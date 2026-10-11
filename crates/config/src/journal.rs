@@ -37,14 +37,14 @@ pub enum Lineage<'a> {
     /// journal made since the parent applies to them.
     /// `first_revision` gives the revision that was served when the applier made a journal, by its
     /// id, from the ledger, or `None` where the ledger does not hold it or cannot be read.
-    /// `chain_of` gives what the ledger says of the journal of a zone that the parent marks, from
-    /// its marks and the header of its file, or `None` where the ledger cannot answer.
+    /// `chain_of` gives what the ledger says of the journal of a zone under the parent: from the
+    /// parent's marks of the zone, whether the parent lists it, and the header of its file. It
+    /// gives `None` where the zone has no anchor, and the reason where the ledger cannot answer.
     Follow {
         parent: &'a crate::generation::ConfigGeneration,
         unchanged: &'a dyn Fn(&ZoneId) -> bool,
         first_revision: &'a dyn Fn([u8; 16]) -> Option<u64>,
-        chain_of:
-            &'a dyn Fn(&ZoneId, &crate::generation::ZoneMarks, &Header) -> Option<ChainReading>,
+        chain_of: &'a ChainOf<'a>,
     },
     /// The files of another generation, put back by a rollback or a restore. The marks of the
     /// running generation, `parent`, say nothing about them, and its lists still name the zones
@@ -54,11 +54,191 @@ pub enum Lineage<'a> {
     },
 }
 
-/// What the ledger says of the journal of a zone that the parent marks: the chain under the
-/// parent's base mark (ADR-079), and the pairs that the ledger and this process know.
+/// The reader of the chain of a zone under the parent, for `Lineage::Follow`.
+pub type ChainOf<'a> = dyn Fn(
+        &ZoneId,
+        Option<&crate::generation::ZoneMarks>,
+        bool,
+        Option<&Header>,
+    ) -> Result<Option<ChainReading>, String>
+    + 'a;
+
+/// What the ledger says of the journal of a zone under the parent: the chain (ADR-079), the pairs
+/// that the ledger and this process know, and whether the current journal is in place and a
+/// waiting command names the zone.
 pub struct ChainReading {
     pub chain: chain::Chain,
     pub pairs: Vec<([u8; 16], u64)>,
+    pub known: lost::Known,
+}
+
+/// What the chain decides for a zone that the parent holds and does not mark (ADR-079).
+enum ByChain {
+    Mark(crate::generation::ZoneMarks),
+    List,
+    Nothing,
+}
+
+/// What the chain decides for zone `zone`, whose journal is at `path`, where the parent holds the
+/// zone and does not mark it (ADR-079). `None` where the zone has no anchor under the parent, or
+/// the ledger cannot answer: the zone then keeps the rules of ADR-074, ADR-076 and ADR-077.
+///
+/// A journal that is lost or does not read keeps the anchor as base and head, where the records
+/// and the apex match the parent's (`unchanged`), and lists the zone otherwise. A missing journal
+/// that is not lost, and a header cut short that the ledger does not record in place, record
+/// nothing, listed or not, because the files hold every known transaction. A ledger that cannot
+/// answer lists a zone whose journal is missing and whose directory is there. Any other journal
+/// takes the first marking from its
+/// floor, which it must hold, onto records that match the parent's. A journal with nothing past
+/// its floor is marked whatever the records hold, because it replays nothing (ADR-077).
+fn unmarked_by_chain(
+    zone: &ZoneId,
+    path: &Path,
+    listed: bool,
+    unchanged: &dyn Fn(&ZoneId) -> bool,
+    chain_of: &ChainOf<'_>,
+) -> Option<ByChain> {
+    use crate::generation::ZoneMarks;
+    let read = std::fs::read(path);
+    // A link to nothing in place of `zones/` or of the directory of the zone makes a file that
+    // does not read, not a missing one (ADR-079): the directory can come back with the journal.
+    let dangling = |at: Option<&Path>| {
+        at.is_some_and(|at| std::fs::symlink_metadata(at).is_ok() && std::fs::metadata(at).is_err())
+    };
+    let directory = path.parent();
+    let missing = matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        && !dangling(Some(path))
+        && !dangling(directory)
+        && !dangling(directory.and_then(Path::parent));
+    let bytes = read.ok();
+    let reading = bytes
+        .as_deref()
+        .and_then(|bytes| zone::journal::read(bytes).ok())
+        .filter(|reading| reading.header.zone == *zone)
+        .filter(|reading| !matches!(reading.end, End::Damaged { .. }));
+    let short = bytes
+        .as_deref()
+        .is_some_and(|bytes| matches!(Header::read(bytes), Err(HeaderError::Short)));
+    let found = match chain_of(
+        zone,
+        None,
+        listed,
+        reading.as_ref().map(|reading| &reading.header),
+    ) {
+        Ok(found) => found?,
+        // A missing journal of a zone whose directory is there can be one that the ledger knows
+        // in place, and the old rules record nothing for it. So the zone is listed, and takes no
+        // update over that journal until a generation reads the ledger. A zone with no directory
+        // never had a journal (ADR-080).
+        Err(why)
+            if missing && directory.is_some_and(|at| std::fs::symlink_metadata(at).is_ok()) =>
+        {
+            tracing::warn!(
+                path = %path.display(),
+                why,
+                "the ledger cannot give the chain of the zone, and its journal is missing, so the \
+                 new generation lists the zone"
+            );
+            return Some(ByChain::List);
+        }
+        Err(why) => {
+            tracing::warn!(
+                path = %path.display(),
+                why,
+                "the ledger cannot give the chain of the zone, so its journal keeps the rules of \
+                 a zone with no anchor"
+            );
+            return None;
+        }
+    };
+    let chain = &found.chain;
+    let anchor = chain.anchor();
+    let list = |why: &str| {
+        tracing::warn!(path = %path.display(), why, "the new generation lists the zone");
+        Some(ByChain::List)
+    };
+    let keep_anchor = |why: &str| {
+        tracing::warn!(path = %path.display(), why, "the journal of a zone with an anchor");
+        Some(match unchanged(zone) {
+            true => ByChain::Mark(ZoneMarks {
+                zone: zone.as_str().to_string(),
+                base: anchor,
+                head: anchor,
+            }),
+            false => ByChain::List,
+        })
+    };
+    let file = match (&reading, missing, short) {
+        (Some(reading), _, _) => lost::FileReading::Holds {
+            header: &reading.header,
+            end: reading
+                .transactions
+                .last()
+                .map_or(reading.header.base, |(transaction, _)| transaction.sequence),
+        },
+        (None, true, _) => lost::FileReading::Missing,
+        (None, false, true) => lost::FileReading::HeaderCutShort,
+        (None, false, false) => return keep_anchor("the journal does not read"),
+    };
+    if let Some(reason) = lost::lost(chain, file, found.pairs.iter().copied(), found.known) {
+        return keep_anchor(&format!("the journal is lost: {reason}"));
+    }
+    let Some(reading) = &reading else {
+        if file == lost::FileReading::HeaderCutShort && found.known.in_place {
+            return keep_anchor("the header of the journal is cut short, and it is in place");
+        }
+        // The files hold every known transaction, and a remake made under a listing parent bound
+        // the zone again (ADR-079), so the generation records nothing for it, listed or not.
+        if file == lost::FileReading::HeaderCutShort {
+            tracing::warn!(
+                path = %path.display(),
+                "the header of the journal is cut short and not in place, so the new generation \
+                 records nothing for the zone"
+            );
+        }
+        return Some(ByChain::Nothing);
+    };
+    let base = (reading.header.base, reading.header.base_checksum);
+    let frame = |sequence: u64| {
+        reading
+            .transactions
+            .iter()
+            .find(|(transaction, _)| transaction.sequence == sequence)
+            .map(|(_, checksum)| *checksum)
+    };
+    let floor = chain.floor();
+    if !chain.holds(&floor, base, frame) {
+        return keep_anchor("the journal does not hold the point that its files start from");
+    }
+    // A journal with nothing past its floor replays nothing, so it is marked onto whatever files
+    // the generation holds (ADR-077). The lost reading above already refused a pair past its end.
+    let past_floor = reading
+        .transactions
+        .iter()
+        .any(|(transaction, _)| transaction.sequence > floor.sequence);
+    if past_floor && !unchanged(zone) {
+        return list(
+            "the records or the apex changed, and the journal holds a transaction past its floor",
+        );
+    }
+    let journal = reading.header.id.octets();
+    let head = reading.transactions.last().map_or(
+        crate::generation::JournalMark {
+            journal,
+            sequence: reading.header.base,
+            checksum: reading.header.base_checksum,
+        },
+        |(transaction, checksum)| crate::generation::JournalMark {
+            journal,
+            sequence: transaction.sequence,
+            checksum: *checksum,
+        },
+    );
+    Some(ByChain::Mark(ZoneMarks {
+        zone: zone.as_str().to_string(),
+        base: floor,
+        head,
+    }))
 }
 
 /// The base that the marks of a marked zone move to (ADR-079): the floor of the current journal.
@@ -78,13 +258,7 @@ fn moved_base(
         header: &reading.header,
         end,
     };
-    // A file that holds a journal reads no more than the chain and the pairs, so the rest of
-    // what a reader knows does not count here.
-    let known = lost::Known {
-        in_place: true,
-        waiting: false,
-    };
-    if let Some(reason) = lost::lost(chain, file, read.pairs.iter().copied(), known) {
+    if let Some(reason) = lost::lost(chain, file, read.pairs.iter().copied(), read.known) {
         return Err(format!("the journal is lost: {reason}"));
     }
     let base = (reading.header.base, reading.header.base_checksum);
@@ -148,10 +322,16 @@ fn moved_base(
 ///   one whose first revision is past the parent's, which no ordinary path makes.
 /// - Any other journal with history is unmarked: under files put back, and for a zone whose
 ///   records or apex changed.
+/// - Where the parent holds the zone and does not mark it, and the zone has an anchor under the
+///   parent, its chain decides before the rules above (ADR-079, `unmarked_by_chain`). A journal
+///   that is lost or does not read keeps the anchor as base and head where the records and the
+///   apex match the parent's, and lists the zone otherwise. A missing journal that is not lost
+///   records nothing, and a listed zone stays listed. Any other journal takes the first marking
+///   from its floor, which it must hold. The rules above hold for a zone with no anchor.
 ///
-/// A journal that is missing, damaged, of another zone or unreadable keeps the parent's marks or
-/// its unmarked entry. With neither, a missing journal and a header cut short record nothing, and
-/// the rest are unmarked.
+/// For a zone with no anchor, a journal that is missing, damaged, of another zone or unreadable
+/// keeps the parent's marks or its unmarked entry. With neither, a missing journal and a header
+/// cut short record nothing, and the rest are unmarked.
 /// Every case that does not mark warns, but a missing journal with nothing to keep. This reads each
 /// journal and writes nothing. Review found each of these cases.
 pub fn marks(
@@ -184,6 +364,30 @@ pub fn marks(
                 "the new generation puts back other files, so it cannot mark the journal of this zone"
             );
             out.unmarked.push(zone.as_str().to_string());
+            continue;
+        }
+        let meta = Path::new(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(crate::zones::META);
+        let held =
+            parent.is_some_and(|parent| parent.manifest.iter().any(|entry| entry.path == meta));
+        // A zone that the parent holds and does not mark, with an anchor under the parent, is
+        // marked by its chain (ADR-079). With no anchor it keeps the rules below.
+        if let Lineage::Follow {
+            unchanged,
+            chain_of,
+            ..
+        } = &lineage
+            && parent_marks.is_none()
+            && held
+            && let Some(decided) =
+                unmarked_by_chain(zone, &path, parent_unmarked, *unchanged, chain_of)
+        {
+            match decided {
+                ByChain::Mark(marks) => out.zones.push(marks),
+                ByChain::List => out.unmarked.push(zone.as_str().to_string()),
+                ByChain::Nothing => {}
+            }
             continue;
         }
         // What a journal that cannot be read leaves: the parent's marks, its unmarked entry, or
@@ -241,11 +445,6 @@ pub fn marks(
             fail(&mut out, "the journal is damaged");
             continue;
         }
-        let meta = Path::new(crate::zones::DIR)
-            .join(zone.as_str())
-            .join(crate::zones::META);
-        let held =
-            parent.is_some_and(|parent| parent.manifest.iter().any(|entry| entry.path == meta));
         if !held {
             tracing::warn!(
                 path = %path.display(),
@@ -277,9 +476,11 @@ pub fn marks(
         if let Some(parent_marks) = &parent_marks {
             // Only a lineage that follows the parent reaches here with the parent's marks.
             let moved = match &lineage {
-                Lineage::Follow { chain_of, .. } => chain_of(zone, parent_marks, &reading.header)
-                    .ok_or_else(|| "the ledger cannot give the chain".to_string())
-                    .and_then(|read| moved_base(&read, &reading, parent_marks)),
+                Lineage::Follow { chain_of, .. } => {
+                    chain_of(zone, Some(parent_marks), false, Some(&reading.header))
+                        .and_then(|read| read.ok_or_else(|| "the zone has no chain".to_string()))
+                        .and_then(|read| moved_base(&read, &reading, parent_marks))
+                }
                 // Neither reaches here: no parent, or the files were put back above.
                 Lineage::Unknown | Lineage::PutBack { .. } => {
                     Err("the lineage does not follow the parent".into())
@@ -785,19 +986,29 @@ mod tests {
         ZoneId::new("home-arpa").unwrap()
     }
 
-    /// The chain of a marked zone from an empty ledger: the parent's base mark and the header of
-    /// the file alone.
+    /// The chain of a zone from an empty ledger: the parent's base mark, or no anchor for a zone
+    /// that the parent does not mark, and the header of the file. The current journal counts as in
+    /// place, and no command waits.
     fn chain_of(
         zone: &ZoneId,
-        marks: &crate::generation::ZoneMarks,
-        header: &Header,
-    ) -> Option<ChainReading> {
-        let standing = chain::Standing::Marked(marks.base);
-        let chain = chain::chain(zone.as_str(), 1, &standing, &[], Some(header))?;
-        Some(ChainReading {
+        marks: Option<&crate::generation::ZoneMarks>,
+        listed: bool,
+        header: Option<&Header>,
+    ) -> Result<Option<ChainReading>, String> {
+        let standing = match (marks, listed) {
+            (Some(marks), _) => chain::Standing::Marked(marks.base),
+            (None, true) => chain::Standing::Listed,
+            (None, false) => chain::Standing::Neither,
+        };
+        let chain = chain::chain(zone.as_str(), 1, &standing, &[], header);
+        Ok(chain.map(|chain| ChainReading {
             chain,
             pairs: Vec::new(),
-        })
+            known: lost::Known {
+                in_place: true,
+                waiting: false,
+            },
+        }))
     }
 
     fn header() -> Header {

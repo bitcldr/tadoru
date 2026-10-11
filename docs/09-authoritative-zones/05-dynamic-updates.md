@@ -681,17 +681,27 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   unmarked. So is a journal made after the publish of a generation did not return, before the next
   generation published: the live snapshot still served the revision before the parent, whose records
   can differ from the parent's. So is a journal whose first revision the ledger does not hold or
-  cannot read, and one whose first revision is past the parent's, which no ordinary path makes. The
-  records are every file of the zone but `zone.toml`, and the parent's apex comes from its
-  generation. The rest of `zone.toml`, such as the update policy, changes no record and does not
-  count. Any other journal with history is unmarked: under files put back, and under records or an
-  apex that changed. A journal that is missing, damaged, of another zone or unreadable keeps the
-  parent's marks or its unmarked entry. With neither, a missing journal and a header cut short
-  record nothing, and the rest are unmarked. Under an unknown lineage, where no parent is read, a
-  header cut short records nothing too, as a missing journal does. Every case that does not mark
-  warns, but a missing journal with nothing to keep. A generation written before journals reads with
-  neither list. Each generation reads every journal. The heads that the applier holds since the task
-  of `Payload::ZoneUpdate` can replace that read, which no task does yet.
+  cannot read, and one whose first revision is past the parent's, which no ordinary path makes.
+  These rules hold for a zone with no anchor under the parent. A zone that the parent holds and does
+  not mark, with an anchor under the parent, is marked by its chain first (ADR-079). A journal that
+  is lost or does not read keeps the anchor as base and head where the records and the apex match
+  the parent's, and lists the zone otherwise. A missing journal that is not lost records nothing,
+  listed or not, because the files hold every known transaction. A ledger that cannot answer lists a
+  zone whose journal is missing and whose directory is there. Any other journal takes the first
+  marking from its floor, which it must hold, and a journal with nothing past its floor is marked
+  whatever the records hold. So a journal made under the parent and missing when the next generation
+  is made, which the ledger knows past its floor, is lost: the generation keeps its anchor, and the
+  start replays the journal when it comes back. The records are every file of the zone but
+  `zone.toml`, and the parent's apex comes from its generation. The rest of `zone.toml`, such as the
+  update policy, changes no record and does not count. Any other journal with history is unmarked:
+  under files put back, and under records or an apex that changed. For a zone with no anchor, a
+  journal that is missing, damaged, of another zone or unreadable keeps the parent's marks or its
+  unmarked entry. With neither, a missing journal and a header cut short record nothing, and the
+  rest are unmarked. Under an unknown lineage, where no parent is read, a header cut short records
+  nothing too, as a missing journal does. Every case that does not mark warns, but a missing journal
+  with nothing to keep. A generation written before journals reads with neither list. Each
+  generation reads every journal. The heads that the applier holds since the task of
+  `Payload::ZoneUpdate` can replace that read, which no task does yet.
 - `ConfigManager::submit_update` (`crates/config/src/command/updates.rs`) applies a
   `Payload::ZoneUpdate` under the lock of the applier. It is the one way in: `submit` refuses the
   payload, alone or in a batch, before it spends a revision. The steps: the ledger row without a
@@ -1414,15 +1424,16 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       a cut short of its point, a remake short of the ledger, a remake of a marked zone through two
       generations and a restart, a remake that does not hold its floor, and a ledger that cannot
       answer.
-- [ ] `journal::marks` marks a zone that the parent does not mark by the chain, by ADR-079. A zone
+- [x] `journal::marks` marks a zone that the parent does not mark by the chain, by ADR-079. A zone
       whose journal is lost or does not read keeps the anchor as base and head where the records and
       the apex match the parent's, and is listed otherwise. Any other journal takes the first
       marking from its floor. A listing parent does not stop it where the floor is the header base
-      of a remake made under that parent. It records nothing for a zone that the parent neither
-      marks nor lists where the journal is missing and not lost, or its header is cut short and not
-      in place.
+      of a remake made under that parent. It records nothing for a zone that the parent does not
+      mark where the journal is missing and not lost, or its header is cut short and not in place.
       Tests: a cut of an unmarked journal, a generation made while a journal is lost, an edit of a
-      lost unmarked zone, and a remake of a listed zone with its file edited.
+      lost unmarked zone, a remake of a listed zone with its file edited or missing, a journal of
+      an anchored zone that does not read or is missing, a lost remake that keeps the anchor, and a
+      ledger that cannot answer over a missing journal.
 - [ ] A rollback and a restore keep no anchor (ADR-079). Their generation lists each zone that the
       parent marked or listed, and each zone whose current journal under the parent is lost. It
       takes no first marking of a journal with history, and marks an empty journal at its base.
