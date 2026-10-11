@@ -1024,6 +1024,25 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   holds is refused, and a refused link writes no row. The origin is that of the other commands of
   the command line, `Api` with the name of the user, so the audit shows the row and the prune of old
   rows, which takes the rows of updates, keeps it. A dynamic update as origin is refused.
+- `ConfigManager::decide_remake` (`command/remake.rs`) decides a remake with the server stopped and
+  writes no transaction. It reads the running revision as the start does, checked against its
+  record. It runs `finish_journal` first, and records in place a current journal that
+  `updates.jnl` holds and the ledger records out of place, both before its refusals. It records in
+  place only a file whose reading is not damaged, which is narrower than the header that reads of
+  ADR-079, so a damaged file is replaced rather than taken. Where either finished a remake, it
+  answers `RemakeDecision::Finished`, before the refusals, only where the start does not stop the
+  zone, so a remake damaged or lost since is made again. A zone with an
+  anchor takes a remake only where `replay_one`, the reading of the start, stops it, so a journal
+  missing and not lost is refused, because the next update makes it again. That reading writes
+  what the start writes: it cuts a torn append and moves a header cut short aside. The decision
+  takes the header that the start takes, a reading that is not damaged, so both build one chain.
+  The count of transactions gone is the highest known pair that counts for the current journal,
+  the cut point included as the lost rule reads it, less the sequence of its floor. Any command
+  with a revision that is not settled refuses the remake. ADR-079 names a staged one. A received
+  one is refused too, because a start writes it off first and the audit stays in order. A row with
+  no zone is refused only where the file holds the journal under another zone, and otherwise the
+  ledger records the zone of the remake on it. A zone with no anchor is refused until the next
+  task gives its link.
 - A row before migration 5 takes the zone of the journal that replaces it. The writer reads the zone
   of such a journal from the header of its file first, and refuses a link where that zone differs,
   because only the writer can read the file. A journal that the ledger never recorded gets no row.
@@ -1508,19 +1527,29 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `activated` and names the zone. Tests: the row lands with the journal and in the audit, a
       refused link writes no row, and an identifier recorded already and the origin of a dynamic
       update are refused.
-- [ ] `ConfigManager` decides a remake of a zone (ADR-079), for a run with the server stopped. It
-      finishes first what an earlier writer left, as the applier does, and stops where that
-      finished a remake. A `.new` that holds no recorded journal, or not the current one, moves to
-      `updates.jnl.replaced`. It then reads the zone again. It writes no transaction, runs no
-      recovery and decides no waiting command. It refuses a zone that the running revision does
-      not hold, a `pending.jnl`, a command with a revision that a start has not settled, and a
-      zone with an anchor that the start does not stop for its journal. A stop
-      for a check of the set is no stop for the journal. It chooses the link of ADR-079. It reads
-      the zone of a journal that the ledger records with no zone from its header, and refuses the
-      link where it differs. It names each waiting command of the zone. With an anchor it counts
-      the known transactions past the floor that are gone. With no anchor it names the journal
-      that it replaces and the highest sequence that the ledger knows of it. Tests: each refusal,
-      each link, a file that holds a journal of another zone, and a row with no zone.
+- [x] `ConfigManager::decide_remake` decides a remake of a zone (ADR-079), for a run with the server
+      stopped. It finishes first what an earlier writer left, as ADR-079 asks of a command, and
+      stops where that finished a remake. A `.new` that holds no recorded journal, or not the
+      current one, moves to `updates.jnl.replaced`. It then reads the zone again. It writes no
+      transaction, runs no recovery and decides no waiting command. It refuses a zone that the
+      running revision does not hold, a command with a revision that a start has not settled, a name
+      that is not a directory in place of the zone, a `pending.jnl`, and a zone with an anchor that
+      the start does not stop for its journal. A stop for a check of the set is no stop for the
+      journal. With an anchor the remake replaces the current journal, and counts the known
+      transactions past the floor that are gone, the point of a cut included. It reads the zone of a
+      journal that the ledger records with no zone from its header, and refuses the link where it
+      differs. It names each waiting command of the zone. Tests: each refusal, a lost journal, a
+      missing one, a cut, a remake, a file of another zone, a row with no zone, waiting commands,
+      and what an earlier writer left, a remake or not.
+- [ ] `replay_one` tells a stop for the ledger from a stop for the journal, and `decide_remake`
+      answers a stop for the ledger as a failure. A read of the ledger that fails once inside the
+      reading of the start reads as a lost journal, which is the safe side for a start and not for
+      a remake. Needed before the command line runs the remake.
+- [ ] The decision of a remake of a zone with no anchor (ADR-079). It replaces the journal of the
+      zone that the file holds, or else the last journal that the ledger records for the zone,
+      where that has no link out, and names the highest sequence that the ledger knows of it.
+      Tests: a zone that never had a journal, a journal in the file, a missing one, a row with no
+      zone, and a file of another zone.
 - [ ] The remake goes through the order of ADR-079, with its audit row. Only the run that records
       the journal writes the row, and a refused run writes none, because the terminal shows the
       refusal. Tests: a crash after each step, then the remake again or a start, with one row, a
