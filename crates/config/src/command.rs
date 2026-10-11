@@ -185,7 +185,9 @@ pub enum CommandError {
     Storage(#[from] StoreError),
 }
 
+mod remake;
 mod updates;
+pub use remake::{Gone, Remake, RemakeDecision, RemakeError};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState};
 
 /// The one writer of every config file.
