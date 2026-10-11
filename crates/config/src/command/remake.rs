@@ -1,0 +1,262 @@
+//! The decision of `tadoru zone journal remake` (ADR-079), for a run with the server stopped: whether
+//! a zone takes a remake, which journal it replaces, and what it names. The steps of the remake are
+//! the next task of `09-authoritative-zones/05-dynamic-updates.md`.
+
+use tadoru_core::{CommandId, CommandState};
+use zone::Origin;
+use zone::journal::Header;
+
+use super::{CommandError, ConfigManager};
+use crate::journal::FILE;
+
+/// A remake of the journal of a zone, decided before any of its steps (ADR-079).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remake {
+    /// The zone.
+    pub zone: zone::ZoneId,
+    /// The running revision, which the remake records as its first.
+    pub revision: u64,
+    /// The journal that the remake replaces, which its link goes out of, or `None`.
+    pub from: Option<[u8; 16]>,
+    /// The commands at `received` with no revision that name the zone or name none. The remake
+    /// decides none of them.
+    pub waiting: Vec<CommandId>,
+    /// What the zone loses.
+    pub gone: Gone,
+}
+
+/// What a remake takes from a zone, as the command names it (ADR-079).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// The zone has an anchor. Its files hold the floor of the current journal, and `count`
+    /// known transactions past it are gone.
+    PastTheFloor { count: u64 },
+}
+
+/// What [`ConfigManager::decide_remake`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemakeDecision {
+    /// A remake that an earlier run left was finished, `journal` is in place, and nothing is left.
+    Finished { journal: [u8; 16] },
+    /// The remake to make.
+    Remake(Remake),
+}
+
+/// Why no remake is decided.
+#[derive(Debug, thiserror::Error)]
+pub enum RemakeError {
+    /// The remake does not run on this zone now.
+    #[error("{0}")]
+    Refused(String),
+    /// What an earlier writer left could not be finished.
+    #[error("{0}")]
+    Unfinished(String),
+    /// A read or a write of the ledger or of the configuration failed.
+    #[error(transparent)]
+    Failed(#[from] CommandError),
+}
+
+impl From<state::StoreError> for RemakeError {
+    fn from(error: state::StoreError) -> Self {
+        Self::Failed(CommandError::from(error))
+    }
+}
+
+impl ConfigManager {
+    /// Decide a remake of the journal of zone `id`, with the server stopped and its root claimed
+    /// (ADR-079).
+    ///
+    /// It finishes first what an earlier writer left, as the applier does: a `.new` that holds the
+    /// current journal goes into place, and any other `.new` to `updates.jnl.replaced`. Where
+    /// `updates.jnl` holds the current journal and the ledger does not record it in place, it is
+    /// recorded in place, where its reading is not damaged, which is narrower than the header
+    /// that reads of ADR-079. Both come before the refusals. Where either finished a remake and
+    /// the start does not stop the zone, there is nothing left to do, before the refusals too.
+    ///
+    /// It refuses a zone that the running revision does not hold, a command with a revision that
+    /// a start has not settled, a name that is not a directory in place of the zone or of `zones/`,
+    /// a `pending.jnl`, and a zone with an anchor that the start does not stop for its journal. A
+    /// stop for a check of the set is no stop for the journal. With an anchor the remake replaces the current journal. A
+    /// zone with no anchor is refused until the next task gives its link. A journal that the
+    /// ledger records with no zone is refused where the file holds it under another zone.
+    ///
+    /// It writes no transaction, runs no recovery and decides no waiting command. The reading of
+    /// the start writes what the start writes: it cuts a torn append, and moves a header cut short
+    /// of a journal not in place aside.
+    pub fn decide_remake(&self, id: &zone::ZoneId) -> Result<RemakeDecision, RemakeError> {
+        let refused = |problem: String| Err(RemakeError::Refused(problem));
+        let Some(revision) = self.verified_current()? else {
+            return refused("no revision is running, so no zone is held".to_string());
+        };
+        let snapshot = self.snapshot_of(revision)?;
+        let Some(served) = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
+            .cloned()
+        else {
+            return refused(format!("revision {revision} holds no zone {id}"));
+        };
+        // A remake that the finish put in place or recorded in place, which leaves nothing to
+        // do where the start does not stop the zone.
+        let mut placed_remake = None;
+        let finished = self
+            .finish_journal(id, revision)
+            .map_err(|failure| match failure {
+                super::UpdateFailed::Command(error) => RemakeError::Failed(error),
+                other => RemakeError::Unfinished(other.to_string()),
+            })?;
+        if let Some(journal) = finished
+            && self.control.journal(journal)?.is_some_and(|row| row.remake)
+        {
+            placed_remake = Some(journal);
+        }
+        let record = self
+            .recorded_generation(revision)?
+            .ok_or_else(|| RemakeError::Refused(format!("revision {revision} has no record")))?;
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == id.as_str());
+        let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let directory = zones_dir.join(id.as_str());
+        let bytes = std::fs::read(directory.join(FILE)).ok();
+        // The header that the reading of the start takes: a whole reading of this zone that is
+        // not damaged, so the two readings of one run build one chain.
+        let header = bytes
+            .as_deref()
+            .and_then(|bytes| zone::journal::read(bytes).ok())
+            .filter(|reading| reading.header.zone == *id)
+            .filter(|reading| !matches!(reading.end, zone::journal::End::Damaged { .. }))
+            .map(|reading| reading.header);
+        let anchored = self
+            .chain_of_zone(id, revision, marks, listed, header.as_ref())
+            .map_err(CommandError::from)?;
+        if let Some((chain, journals)) = &anchored {
+            let current = chain.current();
+            let file_holds = header.as_ref().map(|header| header.id.octets()) == Some(current);
+            let row = journals.iter().find(|journal| journal.journal == current);
+            if file_holds && row.is_some_and(|row| !row.row.in_place) {
+                self.control.record_in_place(current)?;
+                tracing::warn!(zone = %id, "recorded in place a journal that the last writer left");
+                if row.is_some_and(|row| row.row.remake) {
+                    placed_remake = Some(current);
+                }
+            }
+        }
+        // A command whose work is finished this way stops there, before its refusals (ADR-079),
+        // where the start does not stop the zone. A remake damaged or lost since is made again.
+        if let Some(journal) = placed_remake
+            && self
+                .replay_one(&zones_dir, &served, marks, listed, revision)
+                .is_ok()
+        {
+            return Ok(RemakeDecision::Finished { journal });
+        }
+        let unfinished = self.control.unfinished()?;
+        if let Some((command, revision)) = unfinished
+            .iter()
+            .find_map(|command| command.revision.map(|revision| (command, revision)))
+        {
+            return refused(format!(
+                "command {} of revision {revision} is {}, and a start settles it first",
+                command.id,
+                command.state.label()
+            ));
+        }
+        // A name that is not a directory, a link to nothing included, in place of the directory
+        // of the zone or of `zones/`, as the check of the applier reads it.
+        let not_a_directory = |at: &std::path::Path| {
+            std::fs::symlink_metadata(at).is_ok()
+                && !std::fs::metadata(at).is_ok_and(|kind| kind.is_dir())
+        };
+        if not_a_directory(&zones_dir) || not_a_directory(&directory) {
+            return refused(format!(
+                "a name that is not a directory, or a link to nothing, stands in place of the \
+                 directory of zone {id}, and a remake makes no directory through it"
+            ));
+        }
+        match std::fs::symlink_metadata(directory.join("pending.jnl")) {
+            Ok(_) => {
+                return refused(format!(
+                    "zones/{id}/pending.jnl exists, and a start appends it first"
+                ));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => {
+                return refused(format!(
+                    "whether zones/{id}/pending.jnl exists cannot be read: {error}"
+                ));
+            }
+        }
+        let Some((chain, journals)) = anchored else {
+            return refused(format!(
+                "zone {id} has no anchor, and the remake of such a zone is the next task"
+            ));
+        };
+        if let Ok(one) = self.replay_one(&zones_dir, &served, marks, listed, revision) {
+            let reason = one.at_files.map_or_else(String::new, |reason| {
+                format!(". The start serves its files: {reason}")
+            });
+            return refused(format!(
+                "zone {id} has an anchor, and the start does not stop it for its journal{reason}"
+            ));
+        }
+        // The pairs that the lost rule reads: the ledger, the marks, and the point of the cut that
+        // made the current journal.
+        let floor = chain.floor().sequence;
+        let known = self
+            .known_pairs(id, &chain, &journals, marks)
+            .map_err(CommandError::from)?
+            .into_iter()
+            .chain(chain.cut_point())
+            .filter(|(journal, sequence)| chain.counts(*journal, *sequence))
+            .map(|(_, sequence)| sequence)
+            .max()
+            .unwrap_or(floor);
+        let from = chain.current();
+        // A row from before migration 5 names no zone, and the ledger gives it the zone of the
+        // remake. The header of the file is the witness of its zone where the file holds it.
+        let no_zone = journals
+            .iter()
+            .any(|journal| journal.journal == from && journal.row.zone.is_none());
+        let other_zone = bytes
+            .as_deref()
+            .and_then(|bytes| Header::read(bytes).ok())
+            .is_some_and(|(header, _)| header.id.octets() == from && header.zone != *id);
+        if no_zone && other_zone {
+            return refused(format!(
+                "the ledger records journal {} with no zone, and the file holds it under another \
+                 zone",
+                hex(&from)
+            ));
+        }
+        let mut waiting = Vec::new();
+        for command in &unfinished {
+            if command.revision.is_none() && command.state == CommandState::Received {
+                let zones = self.control.zones_of(&command.id)?;
+                if zones.is_empty() || zones.iter().any(|zone| zone == id.as_str()) {
+                    waiting.push(command.id.clone());
+                }
+            }
+        }
+        Ok(RemakeDecision::Remake(Remake {
+            zone: id.clone(),
+            revision,
+            from: Some(from),
+            waiting,
+            gone: Gone::PastTheFloor {
+                count: known.saturating_sub(floor),
+            },
+        }))
+    }
+}
+
+fn hex(octets: &[u8]) -> String {
+    octets.iter().map(|octet| format!("{octet:02x}")).collect()
+}
