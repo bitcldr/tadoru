@@ -6287,6 +6287,219 @@ mod tests {
         assert_eq!(decided.gone, Gone::PastTheFloor { count: 2 });
     }
 
+    /// A zone with no anchor takes a remake (ADR-079). It replaces the journal of the zone that
+    /// the file holds, or else the last journal that the ledger records for the zone, where that
+    /// has no link out, and names the highest sequence that the ledger knows of it. A zone that
+    /// never had a journal replaces none. A journal that the ledger records with no zone is
+    /// replaced where the file holds it with a header of this zone. Under the header of another
+    /// zone, it is no journal of this zone, and the remake replaces none.
+    #[test]
+    fn a_zone_with_no_anchor_replaces_its_last_journal() {
+        for case in [
+            "no journal",
+            "in the file",
+            "missing",
+            "no zone",
+            "no zone, other file",
+        ] {
+            let (dir, manager, _live) = serving();
+            let made_under = manager.generations.current().unwrap().unwrap();
+            generation(&manager, "note", note(), 150);
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let journal_id = header.id.octets();
+            if case != "no journal" {
+                // Made under the revision before the running one, so the zone has no anchor.
+                manager
+                    .control
+                    .record_journal(journal_id, "example-test", 0, [0; 32], made_under)
+                    .unwrap();
+                let zones = dir.path().join("state").join(crate::zones::DIR);
+                drop(Journal::create(&zones, &header).unwrap());
+                manager.control.record_in_place(journal_id).unwrap();
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute(
+                        "INSERT INTO journal_highest (journal, sequence) VALUES (?1, 4)",
+                        [journal_id.as_slice()],
+                    )
+                    .unwrap();
+            }
+            match case {
+                "missing" => std::fs::remove_file(journal(&dir)).unwrap(),
+                "no zone" | "no zone, other file" => {
+                    manager
+                        .control
+                        .lock_for_tests()
+                        .execute(
+                            "UPDATE journals SET zone = NULL WHERE journal = ?1",
+                            [journal_id.as_slice()],
+                        )
+                        .unwrap();
+                }
+                _ => {}
+            }
+            if case == "no zone, other file" {
+                // The file holds the journal under the header of another zone.
+                let other = Header {
+                    zone: zone::ZoneId::new("other-test").unwrap(),
+                    ..header.clone()
+                };
+                let zones = dir.path().join("state").join(crate::zones::DIR);
+                drop(Journal::create(&zones, &other).unwrap());
+                std::fs::rename(zones.join("other-test").join(FILE), journal(&dir)).unwrap();
+            }
+            drop(manager);
+            let decided = stopped(&dir).decide_remake(&example_test());
+            let gone = Gone::Replaced {
+                journal: journal_id,
+                highest: Some(4),
+            };
+            match case {
+                "no journal" => {
+                    let RemakeDecision::Remake(remake) = decided.unwrap() else {
+                        panic!("{case}: a remake is decided");
+                    };
+                    assert_eq!((remake.from, remake.gone), (None, Gone::Nothing), "{case}");
+                }
+                "no zone, other file" => {
+                    let RemakeDecision::Remake(remake) = decided.unwrap() else {
+                        panic!("{case}: a remake is decided");
+                    };
+                    assert_eq!((remake.from, remake.gone), (None, Gone::Nothing), "{case}");
+                }
+                _ => {
+                    let RemakeDecision::Remake(remake) = decided.unwrap() else {
+                        panic!("{case}: a remake is decided");
+                    };
+                    assert_eq!(remake.from, Some(journal_id), "{case}");
+                    assert_eq!(remake.gone, gone, "{case}");
+                }
+            }
+        }
+    }
+
+    /// With no anchor, the journal that the file holds comes before the last journal that the
+    /// ledger records, where it has no link out (ADR-079). Journals a and b are recorded under the
+    /// revision before the running one, and the file holds a. Where b is no link of a, the remake
+    /// replaces a, a damaged a too, and names the commands that wait for the zone. So does a where
+    /// the ledger holds no row of it. Where b replaces a, a has a link out, and the remake replaces
+    /// b. A file whose header has the id of zeros or names another zone, or whose journal the
+    /// ledger records for another zone, names no journal of this zone, and the remake replaces b.
+    #[test]
+    fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
+        for case in [
+            "open",
+            "damaged",
+            "no row",
+            "linked",
+            "zero id",
+            "other zone row",
+            "other zone file",
+        ] {
+            let (dir, manager, _live) = serving();
+            let made_under = manager.generations.current().unwrap().unwrap();
+            generation(&manager, "note", note(), 150);
+            let a = match case {
+                "zero id" => zone::journal::JournalId::new([0; 16]),
+                _ => new_id(),
+            };
+            let b = new_id().octets();
+            let zone_of_a = match case {
+                "other zone row" => "other-test",
+                _ => "example-test",
+            };
+            if !matches!(case, "zero id" | "no row") {
+                manager
+                    .control
+                    .record_journal(a.octets(), zone_of_a, 0, [0; 32], made_under)
+                    .unwrap();
+            }
+            if case == "linked" {
+                manager
+                    .control
+                    .record_replacement(
+                        b,
+                        "example-test",
+                        0,
+                        [0; 32],
+                        made_under,
+                        state::Replacement::Remake {
+                            from: Some(a.octets()),
+                        },
+                    )
+                    .unwrap();
+            } else {
+                manager
+                    .control
+                    .record_journal(b, "example-test", 0, [0; 32], made_under)
+                    .unwrap();
+            }
+            let header = Header {
+                zone: match case {
+                    "other zone file" => zone::ZoneId::new("other-test").unwrap(),
+                    _ => example_test(),
+                },
+                id: a,
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            drop(Journal::create(&zones, &header).unwrap());
+            if case == "other zone file" {
+                std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
+                std::fs::rename(zones.join("other-test").join(FILE), journal(&dir)).unwrap();
+            }
+            if case == "damaged" {
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(journal(&dir))
+                    .unwrap();
+                std::io::Write::write_all(&mut file, &[0xff; 64]).unwrap();
+            }
+            if case == "open" {
+                manager
+                    .control
+                    .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 160)
+                    .unwrap();
+                manager
+                    .control
+                    .record_without_revision(&id("u8"), &origin(), "update", &["other-test"], 161)
+                    .unwrap();
+            }
+            drop(manager);
+            let RemakeDecision::Remake(remake) =
+                stopped(&dir).decide_remake(&example_test()).unwrap()
+            else {
+                panic!("{case}: a remake is decided");
+            };
+            let from = match case {
+                "open" | "damaged" | "no row" => a.octets(),
+                _ => b,
+            };
+            assert_eq!(remake.from, Some(from), "{case}");
+            if case == "no row" {
+                let gone = Gone::Replaced {
+                    journal: from,
+                    highest: None,
+                };
+                assert_eq!(remake.gone, gone, "{case}");
+            }
+            let waiting = match case {
+                "open" => vec![id("u0")],
+                _ => Vec::new(),
+            };
+            assert_eq!(remake.waiting, waiting, "{case}");
+        }
+    }
+
     /// A remake that an earlier run left past step 2 is finished first, and nothing is left to
     /// do (ADR-079): a `.new` goes into place, and a file in place that the ledger does not
     /// record in place is recorded.
@@ -6317,8 +6530,8 @@ mod tests {
     /// (ADR-079): a first journal left in `.new`, or in place and recorded out of place, is put
     /// and recorded in place, and the zone, which replays, is refused. A remake left in place or
     /// in `.new` whose file is damaged after its header, or one that is lost, is no finished
-    /// remake: the start stops the zone, and a remake of it is decided. A zone with no anchor is
-    /// refused until the next task.
+    /// remake: the start stops the zone, and a remake of it is decided. A zone with no anchor and
+    /// no journal decides a remake that replaces none.
     #[test]
     fn what_is_left_and_no_finished_remake_goes_on_to_the_decision() {
         for case in [
@@ -6399,8 +6612,10 @@ mod tests {
                     assert_eq!(row.in_place, case != "damaged", "{case}");
                 }
                 "no anchor" => {
-                    let error = decided.expect_err("refused");
-                    assert!(error.to_string().contains("no anchor"), "{case}: {error}");
+                    let RemakeDecision::Remake(remake) = decided.unwrap() else {
+                        panic!("{case}: a remake is decided");
+                    };
+                    assert_eq!((remake.from, remake.gone), (None, Gone::Nothing), "{case}");
                 }
                 _ => {
                     let error = decided.expect_err("the zone replays");
