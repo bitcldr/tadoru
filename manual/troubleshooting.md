@@ -251,17 +251,19 @@ gets no code either, because the code lives in that record.
 
 The journal of a zone is `zones/<zone-id>/updates.jnl` in the state root. It holds each dynamic
 update that the zone answered. Where the server does not serve the journal of a zone, it stops the
-zone or keeps it at its files. Where an update did not finish, or a new journal was not recorded,
-it marks the zone unsettled until the server stops. The rest of the server answers in each case. `tadoru health` counts these zones,
+zone or keeps it at its files. Where an update did not finish, it marks the zone unsettled until
+the server stops. The rest of the server answers in each case. `tadoru health` counts these zones,
 and the `zones` list of the health route names each zone with the reason.
 
 | State       | The zone answers           | Why                                                                                   |
 | ----------- | -------------------------- | ------------------------------------------------------------------------------------- |
-| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, is missing, ends short of what the server recorded, or holds an update that does not apply to the files. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
-| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or a change of the configuration served the files after an update. Or the journal is missing, the files hold every update that the server knows, and the zone waits for its journal to be made again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
-| `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration. Or the server made a new journal and could not record it, and the file stays until a restart |
+| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, or holds an update that does not apply to the files. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
+| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or a change of the configuration served the files after an update. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
+| `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration |
 
-No state takes a dynamic update. A stop lasts until the server stops, or until a change of the
+No state takes a dynamic update, with one exception. Where the journal of a zone at its files is
+missing and the server knows no update past its files, the next update makes the journal again, and
+the server applies it. A stop lasts until the server stops, or until a change of the
 configuration deletes the zone. A start reads the journal again and decides again. Where the reason
 names a rule with the rest of the configuration, change that configuration and start the server
 again. Where the reason names a change of the configuration after an update, a start replays the
@@ -295,8 +297,8 @@ files start from`, `the header of the journal is cut short, and the ledger recor
 place`, and `the header of the journal is cut short, and the ledger cannot say whether the journal
 is in place`. A header cut short of a journal that the server never finished making moves to
 `updates.jnl.torn`, or the first free name of `updates.jnl.torn.2` and on. A zone that the running
-configuration neither marks nor lists then takes updates again. A zone that it marks stays stopped,
-because its journal is now missing, and a zone that it lists serves its files.
+configuration neither marks nor lists then takes updates again. A zone that it marks or lists serves
+its files, and the next update makes its journal again.
 
 ## An `$INCLUDE` that is refused
 
