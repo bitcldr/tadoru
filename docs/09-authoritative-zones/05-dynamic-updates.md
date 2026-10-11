@@ -1043,6 +1043,21 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   no zone is refused only where the file holds the journal under another zone, and otherwise the
   ledger records the zone of the remake on it. A zone with no anchor is refused until the next
   task gives its link.
+- `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
+  its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
+  such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
+  whole. Both carry the reason that the start gives, and the start stops the zone for either.
+  `knows_past` and `waiting_names` keep their answer on a failure, yes, and `try_knows_past` and
+  `try_waiting_names` give the error, which the reading turns into `Failed` and logs. Where the
+  chain of the zone cannot be read, every later stop is `Failed`, because the rules without an
+  anchor read a cut or a remake as a journal that does not hold its marks. A lost reading is
+  `Failed` where a waiting command alone made it lost and the ledger could not say, and where a
+  missing journal is lost because the ledger cannot be read (ADR-080). That narrows ADR-079 for
+  the remake: such a zone takes a remake once the ledger reads, which the remake needs anyway to
+  record its journal. A file that cannot be opened for its appends is `Failed` too, because it says
+  nothing of the journal. `decide_remake` answers `Failed` as `RemakeError::Unreadable`, so a failed
+  read decides no remake that drops a journal that replays. Each kind has a test, a failed cut or
+  move aside excepted.
 - A row before migration 5 takes the zone of the journal that replaces it. The writer reads the zone
   of such a journal from the header of its file first, and refuses a link where that zone differs,
   because only the writer can read the file. A journal that the ledger never recorded gets no row.
@@ -1541,10 +1556,12 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       differs. It names each waiting command of the zone. Tests: each refusal, a lost journal, a
       missing one, a cut, a remake, a file of another zone, a row with no zone, waiting commands,
       and what an earlier writer left, a remake or not.
-- [ ] `replay_one` tells a stop for the ledger from a stop for the journal, and `decide_remake`
+- [x] `replay_one` tells a stop for the ledger from a stop for the journal, and `decide_remake`
       answers a stop for the ledger as a failure. A read of the ledger that fails once inside the
       reading of the start reads as a lost journal, which is the safe side for a start and not for
-      a remake. Needed before the command line runs the remake.
+      a remake. The start stops the zone as before, with the same reason. Tests: the highest
+      sequences that fail behind a journal that replays, and the zones of a waiting command that
+      fail behind a missing journal.
 - [ ] The decision of a remake of a zone with no anchor (ADR-079). It replaces the journal of the
       zone that the file holds, or else the last journal that the ledger records for the zone,
       where that has no link out, and names the highest sequence that the ledger knows of it.
