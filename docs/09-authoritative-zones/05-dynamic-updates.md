@@ -1041,8 +1041,15 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   with a revision that is not settled refuses the remake. ADR-079 names a staged one. A received
   one is refused too, because a start writes it off first and the audit stays in order. A row with
   no zone is refused only where the file holds the journal under another zone, and otherwise the
-  ledger records the zone of the remake on it. A zone with no anchor is refused until the next
-  task gives its link.
+  ledger records the zone of the remake on it. A zone with no anchor takes a remake whatever its
+  journal reads, and the remake replaces the journal of the zone that the file holds, a damaged
+  one included, where that has no link out. Otherwise it replaces the last journal that the ledger
+  records for the zone, which has no link out, because a journal that replaces it is recorded
+  after it in the same zone. Or it replaces none. A file of another zone names no journal of this
+  zone, so a row with no zone is never taken through it. A file with the id of zeros, or with a
+  journal that the ledger records for another zone, names none either, because the ledger refuses
+  a link from it. The waiting commands are read after the reading of the start, so a ledger that
+  fails there answers as unreadable first.
 - `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
   its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
   such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
@@ -1562,11 +1569,16 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       a remake. The start stops the zone as before, with the same reason. Tests: the highest
       sequences that fail behind a journal that replays, and the zones of a waiting command that
       fail behind a missing journal.
-- [ ] The decision of a remake of a zone with no anchor (ADR-079). It replaces the journal of the
+- [x] The decision of a remake of a zone with no anchor (ADR-079). It replaces the journal of the
       zone that the file holds, or else the last journal that the ledger records for the zone,
       where that has no link out, and names the highest sequence that the ledger knows of it.
       Tests: a zone that never had a journal, a journal in the file, a missing one, a row with no
-      zone, and a file of another zone.
+      zone, a file of another zone, which names no journal of this zone, a damaged file, a file
+      with the id of zeros or of a journal of another zone, a file that holds an older journal
+      than the last, and the waiting commands.
+- [ ] `chain` reads a header with the id of zeros as no file, as the start and `decide_remake` read
+      no journal there. A crafted cut with that id becomes the current journal of an anchored
+      zone today, and a remake would then link from it, which the ledger refuses.
 - [ ] The remake goes through the order of ADR-079, with its audit row. Only the run that records
       the journal writes the row, and a refused run writes none, because the terminal shows the
       refusal. Tests: a crash after each step, then the remake again or a start, with one row, a
