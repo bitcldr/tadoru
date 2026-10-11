@@ -266,6 +266,11 @@ impl Header {
         }
         let zone = ZoneId::new(core::str::from_utf8(zone).ok()?).ok()?;
         let id = JournalId(at.array()?);
+        // The id of zeros names no journal, so no journal has it as its own: no writer makes it,
+        // and the ledger refuses it as the id of a journal.
+        if id.0 == [0; 16] {
+            return None;
+        }
         let base = at.u64()?;
         let base_checksum = at.array()?;
         let (flag, point, from) = (at.u8()?, at.u64()?, at.array()?);
@@ -917,7 +922,8 @@ mod tests {
 
     /// A remake reads back with the journal it replaces or with none, and so does one whose base
     /// the prune moved. A cut reads back below its base too, which a prune past its point gives. A
-    /// cut of the id of zeros is damage, and so is a cut or a remake of the journal itself.
+    /// cut of the id of zeros is damage, and so are a cut or a remake of the journal itself and a
+    /// journal whose own id is zeros.
     #[test]
     fn a_header_says_how_its_journal_replaces_another() {
         let remake = |from: Option<[u8; 16]>| Header {
@@ -940,7 +946,7 @@ mod tests {
             }),
             ..header(true)
         };
-        // The id of zeros names no journal, so a remake of none whose own id is zeros reads too.
+        // The id of zeros names no journal, so no journal has it as its own.
         let zeros = Header {
             id: JournalId::new([0; 16]),
             ..remake(None)
@@ -951,7 +957,6 @@ mod tests {
             pruned,
             below,
             header(true),
-            zeros,
         ] {
             let mut bytes = Vec::new();
             good.write(&mut bytes);
@@ -972,7 +977,7 @@ mod tests {
             }),
             ..header(true)
         };
-        for broken in [of_none, cut_of_itself, remake(Some([7; 16]))] {
+        for broken in [of_none, cut_of_itself, remake(Some([7; 16])), zeros] {
             let mut bytes = Vec::new();
             broken.write(&mut bytes);
             assert_eq!(

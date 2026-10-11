@@ -623,8 +623,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
 - The flag says how the journal replaces another (ADR-079), as `Header::replacement`. Zero is the
   first journal of a zone, with zeros after it. One is a cut: it names the journal it cuts, which is
   not the id of zeros. Two is a remake: its point is 0, and it names the journal it replaces or the
-  id of zeros for none. Neither names the journal itself. The reader reads any other header as
-  damage. The fuzz target `journal_read` holds the reader to a second reading of these rules.
+  id of zeros for none. Neither names the journal itself. No journal has the id of zeros as its
+  own, because it names no journal, no writer makes it, and the ledger refuses it as the id of a
+  journal. The reader reads any other header as damage. The fuzz target `journal_read` holds the
+  reader to a second reading of these rules. Review of the remake found a crafted header with the
+  id of zeros marked by a generation, appended to by an update, and named as the journal that a
+  remake replaces, which the ledger refuses on every run.
 - A remake is made with a base of 0 and a checksum of zeros, and a cut with the base of the journal
   it cuts. `record_replacement` holds those rules, and so will the writers of the cut and the
   remake. The reader does not, because the prune moves the base of any journal. `Journal::create` refuses a header that does not read back as it
@@ -1046,10 +1050,10 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   one included, where that has no link out. Otherwise it replaces the last journal that the ledger
   records for the zone, which has no link out, because a journal that replaces it is recorded
   after it in the same zone. Or it replaces none. A file of another zone names no journal of this
-  zone, so a row with no zone is never taken through it. A file with the id of zeros, or with a
-  journal that the ledger records for another zone, names none either, because the ledger refuses
-  a link from it. The waiting commands are read after the reading of the start, so a ledger that
-  fails there answers as unreadable first.
+  zone, so a row with no zone is never taken through it. A file with a journal that the ledger
+  records for another zone names none either, because the ledger refuses a link from it, and a
+  header with the id of zeros does not read. The waiting commands are read after the reading of
+  the start, so a ledger that fails there answers as unreadable first.
 - `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
   its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
   such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
@@ -1576,9 +1580,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       zone, a file of another zone, which names no journal of this zone, a damaged file, a file
       with the id of zeros or of a journal of another zone, a file that holds an older journal
       than the last, and the waiting commands.
-- [ ] `chain` reads a header with the id of zeros as no file, as the start and `decide_remake` read
-      no journal there. A crafted cut with that id becomes the current journal of an anchored
-      zone today, and a remake would then link from it, which the ledger refuses.
+- [x] The reader of a journal header refuses the id of zeros as the journal's own. A crafted
+      header with that id became the current journal of an anchored zone, or the mark of a zone
+      that a generation marked from it, and a remake would then link from it, which the ledger
+      refuses. Tests: the reader, a generation, the start, an update and the remake over such a
+      file, and the remake of a marked zone whose file holds a cut with that id.
 - [ ] The remake goes through the order of ADR-079, with its audit row. Only the run that records
       the journal writes the row, and a refused run writes none, because the terminal shows the
       refusal. Tests: a crash after each step, then the remake again or a start, with one row, a
