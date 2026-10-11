@@ -650,12 +650,17 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   parent does not hold is listed, empty or not, because no journal is made for a zone that does not
   exist. This covers a zone made again over a kept journal, a generation made where no generation is
   running, and a rollback whose running record cannot be read. Otherwise, where the parent marked
-  the journal, the marks move forward. The parent's base and head must still be in the journal, each
-  with its checksum, and the head moves to the last transaction. A journal that disagrees keeps the
-  parent's marks. A zone that the parent listed stays listed until its journal binds to the files
-  again. A checkpoint, a thaw or a remake under the revision that lists it binds it (ADR-079). So
-  does a rollback or a restore that records its own marks. A journal that holds no transaction past
-  the base of its header gets that base as base and head, because it replays nothing, where nothing
+  the journal, the marks move along the chain under the parent's base mark (ADR-079). The base moves
+  to the floor of the current journal, and the head to its last whole frame. The file must hold the
+  current journal, which is not lost, and hold the floor and each mark of the parent whose pair
+  counts, each with its checksum. So a cut below the head mark moves the head to the cut, and the
+  base stays the floor, a mark in the journal that was cut. A remake moves the base to its header
+  base. A journal that is lost or disagrees keeps the parent's marks, and so does a ledger that
+  cannot give the chain or the pairs (`ChainReading`, which the command applier builds as the start
+  does). A zone that the parent listed stays listed until its journal binds to the files again. A
+  checkpoint, a thaw or a remake under the revision that lists it binds it (ADR-079). So does a
+  rollback or a restore that records its own marks. A journal that holds no transaction past the
+  base of its header gets that base as base and head, because it replays nothing, where nothing
   knows a sequence of its id past that base: the ledger's highest sequence, or the place in a head
   of this process, which can be the only witness where the outcome of an update was not written
   (ADR-077). An append that failed is no witness of its own, because `Journal::append` cuts the file
@@ -1401,18 +1406,28 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       with no anchor. It judges a zone with no directory where the running generation marks or lists
       it or a waiting command names it, and each zone of the ledger where a command names no zone.
       Tests: a waiting update of a lost zone, and the two reasons of a zone with no anchor.
-- [ ] `journal::marks` marks each zone by the chain under the parent, in the five cases of ADR-079.
-      A marked zone moves its marks to a current journal that reads and is not lost. That journal
-      must hold each mark of the parent whose pair counts. Otherwise it keeps the parent's marks. An
-      unmarked zone whose journal is lost keeps the anchor where the records match. A rollback and a
-      restore list the zone. Any other journal takes the first marking from its floor. Until the
-      applier's task, a missing journal that is not lost keeps the parent's marks of a marked zone,
-      as today. It records nothing for a zone that the parent neither marks nor lists. That covers a
-      header cut short of a journal not in place in such a zone. Tests: a cut below the head mark, a
-      remake of a marked zone through two generations and a restart, and a cut of an unmarked
-      journal. Also a generation made while a journal is lost, an edit of a lost unmarked zone, a
-      rollback, a restore, and a remake of a listed zone with its file edited. `manual/backup.md`
-      says what a restore does to a zone with updates.
+- [x] `journal::marks` moves the marks of a zone that the parent marks along the chain under the
+      parent, by ADR-079. The marks move to a current journal that reads and is not lost, and that
+      holds its floor and each mark of the parent whose pair counts. The base becomes the floor.
+      Otherwise the zone keeps the parent's marks. A missing journal keeps them too, until the
+      applier's task remakes a missing journal that is not lost. Tests: a cut below the head mark,
+      a cut short of its point, a remake short of the ledger, a remake of a marked zone through two
+      generations and a restart, a remake that does not hold its floor, and a ledger that cannot
+      answer.
+- [ ] `journal::marks` marks a zone that the parent does not mark by the chain, by ADR-079. A zone
+      whose journal is lost or does not read keeps the anchor as base and head where the records and
+      the apex match the parent's, and is listed otherwise. Any other journal takes the first
+      marking from its floor. A listing parent does not stop it where the floor is the header base
+      of a remake made under that parent. It records nothing for a zone that the parent neither
+      marks nor lists where the journal is missing and not lost, or its header is cut short and not
+      in place.
+      Tests: a cut of an unmarked journal, a generation made while a journal is lost, an edit of a
+      lost unmarked zone, and a remake of a listed zone with its file edited.
+- [ ] A rollback and a restore keep no anchor (ADR-079). Their generation lists each zone that the
+      parent marked or listed, and each zone whose current journal under the parent is lost. It
+      takes no first marking of a journal with history, and marks an empty journal at its base.
+      Tests: a rollback and a restore over a lost journal. `manual/backup.md` says what a restore
+      does to a zone with updates.
 - [ ] The applier makes a journal in the order of ADR-079, and finishes a journal that a crash left
       past step 2. It makes a missing journal that is not lost again as a remake, and logs it. The
       remake comes after a check that writes nothing, and before the row of the update. Where no
