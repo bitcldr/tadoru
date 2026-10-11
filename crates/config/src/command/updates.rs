@@ -1774,7 +1774,7 @@ impl ConfigManager {
 
     /// Whether a command that an earlier run left at `received`, with no revision, names zone
     /// `id` or names no zone (ADR-079). Where the ledger cannot say, it does.
-    fn waiting_names(&self, id: &zone::ZoneId) -> bool {
+    pub(super) fn waiting_names(&self, id: &zone::ZoneId) -> bool {
         let Ok(unfinished) = self.control.unfinished() else {
             return true;
         };
@@ -3865,6 +3865,388 @@ mod tests {
         assert_eq!(running_marks(&manager), parent);
     }
 
+    /// The marks of the zone in the running generation, and whether it lists the zone.
+    fn running_record(manager: &ConfigManager) -> (Vec<crate::generation::ZoneMarks>, Vec<String>) {
+        let revision = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        (record.journals, record.unmarked)
+    }
+
+    /// A cut of a journal that no generation marks takes the first marking from its floor
+    /// (ADR-079): the base is the anchor, the header base of the journal made under the parent,
+    /// and the head is the last frame of the cut.
+    #[test]
+    fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
+        let (dir, manager, _live) = serving();
+        for (name, label, at) in [("u1", "a", 200), ("u2", "b", 201)] {
+            manager
+                .submit_update(command(name, add(label, 1)), at)
+                .unwrap();
+        }
+        let revision = manager.generations.current().unwrap().unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let first = reading.header.id;
+        let cut = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: Some(zone::journal::Replacement::Cut { at: 1, from: first }),
+        };
+        manager
+            .control
+            .record_replacement(
+                cut.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                revision,
+                state::Replacement::Cut {
+                    from: first.octets(),
+                    at: 1,
+                },
+            )
+            .unwrap();
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let mut kept = Journal::create(&zones, &cut).unwrap();
+        let checksum = kept.append(&reading.transactions[0].0).unwrap();
+        drop(kept);
+        manager.control.record_in_place(cut.id.octets()).unwrap();
+        generation(&manager, "n1", note_at("one"), 300);
+        let marks = running_marks(&manager);
+        assert_eq!(
+            marks.base,
+            crate::generation::JournalMark {
+                journal: first.octets(),
+                sequence: 0,
+                checksum: [0; 32],
+            }
+        );
+        assert_eq!(
+            marks.head,
+            crate::generation::JournalMark {
+                journal: cut.id.octets(),
+                sequence: 1,
+                checksum,
+            }
+        );
+    }
+
+    /// A generation made while the journal of a zone that no generation marks is lost keeps the
+    /// anchor as base and head (ADR-079). The file holds another journal of the zone. An edit of
+    /// the records of the lost zone lists it instead.
+    #[test]
+    fn a_generation_while_a_journal_is_lost_keeps_the_anchor() {
+        for edit in [false, true] {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let anchor = crate::generation::JournalMark {
+                journal: reading.header.id.octets(),
+                sequence: 0,
+                checksum: [0; 32],
+            };
+            std::fs::remove_file(journal(&dir)).unwrap();
+            let other = Header {
+                id: new_id(),
+                ..reading.header.clone()
+            };
+            drop(Journal::create(&zones, &other).unwrap());
+            if edit {
+                with_records(&manager, "host IN A 192.0.2.80\n");
+                let (journals, unmarked) = running_record(&manager);
+                assert!(journals.is_empty(), "{journals:?}");
+                assert_eq!(unmarked, ["example-test"]);
+            } else {
+                generation(&manager, "n1", note_at("one"), 300);
+                let marks = running_marks(&manager);
+                assert_eq!((marks.base, marks.head), (anchor, anchor));
+            }
+        }
+    }
+
+    /// The journal of a zone with an anchor under the parent, which the parent does not mark
+    /// (ADR-079). A journal damaged after a whole frame does not read, and neither does a header
+    /// cut short that the ledger records in place, nor a journal that is or is behind a link to
+    /// nothing, so each
+    /// keeps the anchor as base and head. A missing journal that a waiting command names is lost,
+    /// and keeps the anchor too. A missing journal that took no transaction is not lost, and
+    /// neither is a header cut short that is not in place, so the generation records nothing.
+    #[test]
+    fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
+        let cases = [
+            ("damaged", true),
+            ("header cut short", true),
+            ("header cut short, not in place", false),
+            ("missing", false),
+            ("missing, a command waits", true),
+            #[cfg(unix)]
+            ("behind a link to nothing", true),
+            #[cfg(unix)]
+            ("a link to nothing", true),
+        ];
+        for (case, kept) in cases {
+            let (dir, manager, _live) = serving();
+            let revision = manager.generations.current().unwrap().unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            manager
+                .control
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                .unwrap();
+            let mut made = Journal::create(&zones, &header).unwrap();
+            if case == "damaged" {
+                // Two frames, so the damage of the second leaves a whole frame before it.
+                for sequence in [1, 2] {
+                    made.append(&Transaction {
+                        kind: Kind::Change,
+                        sequence,
+                        serial_before: 1,
+                        serial_after: 2,
+                        time: 1,
+                        command: command_digest(&id("u0")),
+                        removed: Vec::new(),
+                        added: Vec::new(),
+                    })
+                    .unwrap();
+                }
+            }
+            drop(made);
+            if case != "header cut short, not in place" {
+                manager.control.record_in_place(header.id.octets()).unwrap();
+            }
+            let anchor = crate::generation::JournalMark {
+                journal: header.id.octets(),
+                sequence: 0,
+                checksum: [0; 32],
+            };
+            let mut bytes = std::fs::read(journal(&dir)).unwrap();
+            match case {
+                "damaged" => {
+                    let last = bytes.len() - 40;
+                    bytes[last] ^= 0xff;
+                    std::fs::write(journal(&dir), &bytes).unwrap();
+                }
+                "header cut short" | "header cut short, not in place" => {
+                    std::fs::write(journal(&dir), &bytes[..10]).unwrap();
+                }
+                "behind a link to nothing" => {
+                    let directory = zones.join("example-test");
+                    std::fs::remove_dir_all(&directory).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(dir.path().join("nowhere"), &directory).unwrap();
+                }
+                "a link to nothing" => {
+                    std::fs::remove_file(journal(&dir)).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(dir.path().join("nowhere"), journal(&dir)).unwrap();
+                }
+                _ => std::fs::remove_file(journal(&dir)).unwrap(),
+            }
+            if case == "missing, a command waits" {
+                manager
+                    .control
+                    .record_without_revision(&id("u9"), &origin(), "update", &["example-test"], 290)
+                    .unwrap();
+            }
+            generation(&manager, "n1", note_at("one"), 300);
+            let (journals, unmarked) = running_record(&manager);
+            assert!(unmarked.is_empty(), "{case}: {unmarked:?}");
+            if !kept {
+                assert!(journals.is_empty(), "{case}: {journals:?}");
+            } else {
+                assert_eq!(journals.len(), 1, "{case}: {journals:?}");
+                assert_eq!(
+                    (journals[0].base, journals[0].head),
+                    (anchor, anchor),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// A lost journal keeps the anchor, not the floor (ADR-079). The journal of the anchor was
+    /// remade under the parent, so the floor is the header base of the remake, and the ledger knows
+    /// sequence 3 of the remake past its end.
+    #[test]
+    fn a_lost_remake_keeps_the_anchor_not_the_floor() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let first = reading.header.id;
+        let remake = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: Some(zone::journal::Replacement::Remake { from: Some(first) }),
+        };
+        manager
+            .control
+            .record_replacement(
+                remake.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                revision,
+                state::Replacement::Remake {
+                    from: Some(first.octets()),
+                },
+            )
+            .unwrap();
+        std::fs::remove_file(journal(&dir)).unwrap();
+        drop(Journal::create(&zones, &remake).unwrap());
+        manager.control.record_in_place(remake.id.octets()).unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "INSERT INTO journal_highest (journal, sequence) VALUES (?1, 3)",
+                [remake.id.octets().as_slice()],
+            )
+            .unwrap();
+        generation(&manager, "n1", note_at("one"), 300);
+        let marks = running_marks(&manager);
+        let anchor = crate::generation::JournalMark {
+            journal: first.octets(),
+            sequence: 0,
+            checksum: [0; 32],
+        };
+        assert_eq!((marks.base, marks.head), (anchor, anchor));
+    }
+
+    /// A ledger that cannot give the chain lists a zone whose journal is missing and whose
+    /// directory is there, because the journal can be one that the ledger knows in place. A zone
+    /// with no directory never had a journal, and the generation records nothing for it.
+    #[test]
+    fn a_ledger_that_cannot_answer_lists_a_zone_with_a_missing_journal() {
+        for directory in [true, false] {
+            let (dir, manager, _live) = serving();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            if directory {
+                std::fs::create_dir_all(zones.join("example-test")).unwrap();
+            }
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch("ALTER TABLE journal_links RENAME TO journal_links_gone")
+                .unwrap();
+            generation(&manager, "n1", note_at("one"), 300);
+            let (journals, unmarked) = running_record(&manager);
+            assert!(journals.is_empty(), "{journals:?}");
+            if directory {
+                assert_eq!(unmarked, ["example-test"]);
+            } else {
+                assert!(unmarked.is_empty(), "{unmarked:?}");
+            }
+        }
+    }
+
+    /// A remake of a zone that the parent lists, made under that parent, takes the first marking
+    /// from its floor, the header base of the remake (ADR-079). An edit of the records lists the
+    /// zone again, because the remake holds a transaction past its floor. A remake that is missing
+    /// and not lost bound the zone again, and its files hold every known transaction, so the
+    /// generation records nothing for the zone.
+    #[test]
+    fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
+        for case in ["marked", "edited", "missing"] {
+            let edit = case == "edited";
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            with_records(&manager, "host IN A 192.0.2.80\n");
+            assert_eq!(running_record(&manager).1, ["example-test"]);
+            let revision = manager.generations.current().unwrap().unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let first = reading.header.id;
+            let remake = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: Some(zone::journal::Replacement::Remake { from: Some(first) }),
+            };
+            manager
+                .control
+                .record_replacement(
+                    remake.id.octets(),
+                    "example-test",
+                    0,
+                    [0; 32],
+                    revision,
+                    state::Replacement::Remake {
+                        from: Some(first.octets()),
+                    },
+                )
+                .unwrap();
+            std::fs::remove_file(journal(&dir)).unwrap();
+            let mut made = Journal::create(&zones, &remake).unwrap();
+            let checksum = made.append(&reading.transactions[0].0).unwrap();
+            drop(made);
+            manager.control.record_in_place(remake.id.octets()).unwrap();
+            if case == "missing" {
+                // The remake took no update, so nothing that the ledger knows is past its floor.
+                std::fs::remove_file(journal(&dir)).unwrap();
+                generation(&manager, "n1", note_at("one"), 300);
+                let (journals, unmarked) = running_record(&manager);
+                assert!(
+                    journals.is_empty() && unmarked.is_empty(),
+                    "{journals:?} {unmarked:?}"
+                );
+                continue;
+            }
+            if edit {
+                generation(
+                    &manager,
+                    "records-2",
+                    super::super::tests::replace(
+                        "zones/example-test/records.zone",
+                        &format!("{ZONE_RECORDS}host IN A 192.0.2.81\n"),
+                    ),
+                    300,
+                );
+                let (journals, unmarked) = running_record(&manager);
+                assert!(journals.is_empty(), "{journals:?}");
+                assert_eq!(unmarked, ["example-test"]);
+            } else {
+                generation(&manager, "n1", note_at("one"), 300);
+                let marks = running_marks(&manager);
+                let journal = remake.id.octets();
+                assert_eq!(
+                    (marks.base, marks.head),
+                    (
+                        crate::generation::JournalMark {
+                            journal,
+                            sequence: 0,
+                            checksum: [0; 32],
+                        },
+                        crate::generation::JournalMark {
+                            journal,
+                            sequence: 1,
+                            checksum,
+                        },
+                    )
+                );
+            }
+        }
+    }
+
     /// A remake of a marked journal: the marks name the journal before it, so their pairs do not
     /// count, and they are no reason for a stop (ADR-079).
     #[test]
@@ -4384,10 +4766,10 @@ mod tests {
     }
 
     /// A journal that the marks name and that is missing is lost, and its zone is stopped. A
-    /// journal with history that no revision marked, made before the running revision, is not
-    /// replayed onto its files: the zone serves them (ADR-078), and takes no update.
+    /// journal made under one revision and missing when the next was made is lost at that
+    /// generation, which keeps its anchor (ADR-079), so the start replays it when it comes back.
     #[test]
-    fn a_lost_or_older_journal_is_not_replayed() {
+    fn a_lost_journal_stops_and_one_lost_at_a_generation_comes_back() {
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -4404,7 +4786,9 @@ mod tests {
             replayed.stopped[0].1
         );
 
-        // Made under revision 1, aside when revision 2 was made, back for the start.
+        // Made under revision 1, aside when revision 2 was made, back for the start. The journal
+        // was lost at revision 2, because the ledger knew sequence 1 of it, so revision 2 kept the
+        // anchor as base and head (ADR-079), and the start replays the journal that came back.
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -4413,23 +4797,14 @@ mod tests {
         let aside = path.with_extension("aside");
         std::fs::rename(&path, &aside).unwrap();
         generation(&manager, "note", note(), 250);
+        let marks = running_marks(&manager);
+        assert_eq!((marks.base.sequence, marks.head.sequence), (0, 0));
         std::fs::rename(&aside, &path).unwrap();
         drop(manager);
-        let (manager, live, replayed) = restarted(&dir);
+        let (_manager, live, replayed) = restarted(&dir);
         assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
-        assert_eq!(replayed.at_files.len(), 1);
-        assert!(
-            replayed.at_files[0].1.contains("made while"),
-            "{}",
-            replayed.at_files[0].1
-        );
-        assert!(!serves(&live, "a"));
-        assert_eq!(stop_of(&live), Some(None));
-        assert!(
-            manager
-                .submit_update(command("u2", add("b", 2)), 300)
-                .is_err()
-        );
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert!(serves(&live, "a"));
     }
 
     /// A header cut short in a zone that no revision marks or lists is a create that did not
@@ -5477,8 +5852,9 @@ mod tests {
     /// sequence past the end, or a ledger that cannot be read. Five cases. A listed journal with a
     /// head past its end. A listed journal whose ledger cannot be read. A journal that the ledger
     /// does not place, with a ledger that cannot be read. That journal with a head past its end. A
-    /// journal placed under another revision and cut short of what the ledger knows. The reason
-    /// names "unmarked" on the listed path alone, so each case holds the path too.
+    /// journal lost when the next revision was made, which kept its anchor, and back cut short of
+    /// what the ledger knows. The reason names "unmarked" on the listed path alone, so each case
+    /// holds the path too.
     #[test]
     fn a_witness_past_the_end_stops_a_journal_at_its_files() {
         let place_of = |dir: &tempfile::TempDir, sequence: u64| {
@@ -5565,7 +5941,8 @@ mod tests {
         stopped_for(&replayed, "past its end");
         assert!(!replayed.stopped[0].1.contains("unmarked"));
 
-        // Placed under another revision, and short of what the ledger knows.
+        // Lost when the next revision was made, which kept the anchor, and back short of what the
+        // ledger knows.
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -5583,7 +5960,7 @@ mod tests {
         bytes.truncate(bytes.len() - 5);
         std::fs::write(&path, &bytes).unwrap();
         let (_manager, _live, replayed) = restarted(&dir);
-        stopped_for(&replayed, "past its end");
+        stopped_for(&replayed, "is lost");
         assert!(!replayed.stopped[0].1.contains("unmarked"));
     }
 
@@ -6949,7 +7326,8 @@ mod tests {
 
     /// A journal with the head's id, cut to a header whose base is the head's place and whose base
     /// checksum is the frame's, is not the journal this process wrote: the digest of its history
-    /// differs, though a generation marks it at that base.
+    /// differs. The ledger keeps base 0 for the journal, so the file does not hold its floor, and
+    /// the generation keeps the anchor (ADR-079).
     #[test]
     fn a_journal_cut_to_the_place_of_the_head_is_lost() {
         let (dir, manager, _live) = serving();
@@ -6972,8 +7350,8 @@ mod tests {
                 record.journals[0].base.sequence,
                 record.journals[0].head.sequence
             ),
-            (1, 1),
-            "marked at its header"
+            (0, 0),
+            "marked at its anchor"
         );
         let error = manager
             .submit_update(command("u2", add("b", 2)), 300)
