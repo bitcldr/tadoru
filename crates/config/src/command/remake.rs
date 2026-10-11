@@ -1,6 +1,6 @@
-//! The decision of `tadoru zone journal remake` (ADR-079), for a run with the server stopped:
-//! whether a zone takes a remake, which journal it replaces, and what it names. The steps of the
-//! remake are a later task of `09-authoritative-zones/05-dynamic-updates.md`.
+//! `tadoru zone journal remake` (ADR-079), for a run with the server stopped: the decision of
+//! whether a zone takes a remake, which journal it replaces, and what it names, and the steps that
+//! make it.
 
 use tadoru_core::{CommandId, CommandState};
 use zone::Origin;
@@ -10,7 +10,7 @@ use super::{CommandError, ConfigManager};
 use crate::journal::FILE;
 
 /// A remake of the journal of a zone, decided before any of its steps (ADR-079).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Remake {
     /// The zone.
     pub zone: zone::ZoneId,
@@ -42,7 +42,7 @@ pub enum Gone {
 }
 
 /// What [`ConfigManager::decide_remake`] found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum RemakeDecision {
     /// A remake that an earlier run left was finished, `journal` is in place, and nothing is left.
     Finished { journal: [u8; 16] },
@@ -56,7 +56,8 @@ pub enum RemakeError {
     /// The remake does not run on this zone now.
     #[error("{0}")]
     Refused(String),
-    /// What an earlier writer left could not be finished.
+    /// What an earlier writer left could not be finished, or a step of this remake on the files
+    /// failed. A failed write of the ledger is [`RemakeError::Failed`].
     #[error("{0}")]
     Unfinished(String),
     /// A read of the ledger, or a write of the reading of the start such as the cut of a torn
@@ -329,6 +330,85 @@ impl ConfigManager {
                 count: known.saturating_sub(floor),
             },
         }))
+    }
+}
+
+impl ConfigManager {
+    /// Make the remake that [`ConfigManager::decide_remake`] decided, with the audit row of
+    /// `command`, in the order of ADR-079: the new journal in `updates.jnl.new`; the journal, its
+    /// link and the row in one transaction of the ledger; the old file, where there is one, to
+    /// `updates.jnl.replaced`; the new journal in place; and its record in place. A step that
+    /// fails leaves what the steps before it made. The next run finishes it in `decide_remake`,
+    /// and writes no second row where no generation ran between. Gives the id of the new journal.
+    ///
+    /// It takes the decision, so one decision makes one remake at most.
+    pub fn make_remake(
+        &self,
+        remake: Remake,
+        command: &state::JournalCommand<'_>,
+    ) -> Result<[u8; 16], RemakeError> {
+        self.make_remake_through(&remake, command, 5)
+    }
+
+    /// The steps of [`ConfigManager::make_remake`] up to step `last`, so a test can leave what a
+    /// crash after that step leaves.
+    pub(super) fn make_remake_through(
+        &self,
+        remake: &Remake,
+        command: &state::JournalCommand<'_>,
+        last: u8,
+    ) -> Result<[u8; 16], RemakeError> {
+        let zone = &remake.zone;
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let directory = zones_dir.join(zone.as_str());
+        let header = Header {
+            zone: zone.clone(),
+            id: crate::journal::new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: Some(zone::journal::Replacement::Remake {
+                from: remake.from.map(zone::journal::JournalId::new),
+            }),
+        };
+        let journal = header.id.octets();
+        let unfinished = |step: &str, error: &dyn std::fmt::Display| {
+            RemakeError::Unfinished(format!(
+                "the remake of zone {zone} could not {step}: {error}"
+            ))
+        };
+        crate::journal::Journal::write_new(&zones_dir, &header)
+            .map_err(|error| unfinished("write its new journal", &error))?;
+        if last < 2 {
+            return Ok(journal);
+        }
+        self.control.record_journal_command(
+            command,
+            journal,
+            zone.as_str(),
+            0,
+            [0; 32],
+            remake.revision,
+            state::Replacement::Remake { from: remake.from },
+        )?;
+        if last < 3 {
+            return Ok(journal);
+        }
+        let path = directory.join(FILE);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            super::updates::move_aside(&directory, &path, "replaced")
+                .map_err(|error| unfinished("move its old journal aside", &error))?;
+        }
+        if last < 4 {
+            return Ok(journal);
+        }
+        crate::journal::Journal::place(&zones_dir, zone)
+            .map_err(|error| unfinished("put its new journal in place", &error))?;
+        if last < 5 {
+            return Ok(journal);
+        }
+        self.control.record_in_place(journal)?;
+        tracing::warn!(zone = %zone, "made the journal of the zone again as a remake");
+        Ok(journal)
     }
 }
 
