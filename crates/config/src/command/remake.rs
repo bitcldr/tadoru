@@ -93,8 +93,8 @@ impl ConfigManager {
     /// holds, where that has no link out, or else the last journal that the ledger records for the
     /// zone, where that has no link out, or none. With an anchor, a journal that the ledger records
     /// with no zone is refused where the file holds it under another zone. With no anchor, a file
-    /// whose header or ledger row names another zone, or whose header has the id of zeros, names no
-    /// journal of this zone.
+    /// whose header or ledger row names another zone names no journal of this zone, and the header
+    /// reader refuses a journal with the id of zeros.
     ///
     /// A read of the ledger, or a write of the reading, that fails inside that reading is no stop
     /// for the journal, and answers [`RemakeError::Unreadable`].
@@ -240,8 +240,7 @@ impl ConfigManager {
                 .and_then(|bytes| Header::read(bytes).ok())
                 .map(|(header, _)| header)
                 .filter(|header| header.zone == *id)
-                .map(|header| header.id.octets())
-                .filter(|journal| *journal != [0; 16]);
+                .map(|header| header.id.octets());
             // The journal of the file is of this zone where the ledger records it for this zone,
             // with no zone, or not at all. The ledger refuses a link from a journal of another
             // zone, so such a file names no journal of this zone.

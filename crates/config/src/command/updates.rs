@@ -5850,6 +5850,24 @@ mod tests {
                             .unwrap();
                     }
                 }
+                // A crafted cut of journal 1 with the id of zeros, no journal of the chain.
+                "zero id" => {
+                    std::fs::remove_file(journal(&dir)).unwrap();
+                    let zeros = Header {
+                        zone: example_test(),
+                        id: zone::journal::JournalId::new([0; 16]),
+                        base: 0,
+                        base_checksum: [0; 32],
+                        replacement: Some(zone::journal::Replacement::Cut {
+                            at: 1,
+                            from: zone::journal::JournalId::new(first),
+                        }),
+                    };
+                    // Written by hand, because the writer refuses a header it cannot read back.
+                    let mut bytes = Vec::new();
+                    zeros.write(&mut bytes);
+                    std::fs::write(journal(&dir), &bytes).unwrap();
+                }
                 "not a directory" => {
                     let directory = journal(&dir).parent().unwrap().to_path_buf();
                     std::fs::remove_dir_all(&directory).unwrap();
@@ -5894,6 +5912,7 @@ mod tests {
             ("no zone, missing", 9),
             ("no zone, own file", 9),
             ("no zone, other journal", 9),
+            ("zero id", 1),
         ] {
             let (decided, first) = decide(case);
             let RemakeDecision::Remake(remake) = decided.unwrap() else {
@@ -6198,6 +6217,59 @@ mod tests {
         );
     }
 
+    /// A file whose header has the id of zeros does not read: no generation marks it, the start
+    /// stops the zone, no update appends to it, and a remake replaces none. Review found such a
+    /// header marked by a generation, appended to by an update, and named as the journal that a
+    /// remake replaces, which the ledger refuses.
+    #[test]
+    fn a_header_with_the_id_of_zeros_does_not_read() {
+        let (dir, manager, _live) = serving();
+        let zeros = Header {
+            zone: example_test(),
+            id: zone::journal::JournalId::new([0; 16]),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let mut bytes = Vec::new();
+        zeros.write(&mut bytes);
+        std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        generation(&manager, "note", note(), 150);
+        let revision = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        // The generation lists the zone, because nothing says which transactions its files hold.
+        assert_eq!(record.unmarked, ["example-test"]);
+        assert!(
+            record
+                .journals
+                .iter()
+                .all(|marks| marks.base.journal != [0; 16] && marks.head.journal != [0; 16]),
+            "{:?}",
+            record.journals
+        );
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(
+            replayed.stopped[0].1.contains("does not read"),
+            "{:?}",
+            replayed.stopped
+        );
+        assert!(
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .is_err()
+        );
+        assert!(manager.control.places_of(&id("u1")).unwrap().is_empty());
+        drop(manager);
+        let RemakeDecision::Remake(remake) = stopped(&dir).decide_remake(&example_test()).unwrap()
+        else {
+            panic!("a remake is decided");
+        };
+        assert_eq!((remake.from, remake.gone), (None, Gone::Nothing));
+    }
+
     /// The count of a remake reads the pairs that the lost rule reads (ADR-079). For a cut, the
     /// point of the cut counts: journal 1 holds 1 to 3, a generation marks its head at 1, and a
     /// cut at 2 that holds 1 and 2 goes missing, so 2 known transactions are gone. For a remake
@@ -6452,7 +6524,15 @@ mod tests {
                 replacement: None,
             };
             let zones = dir.path().join("state").join(crate::zones::DIR);
-            drop(Journal::create(&zones, &header).unwrap());
+            if case == "zero id" {
+                // Written by hand, because the writer refuses a header it cannot read back.
+                let mut bytes = Vec::new();
+                header.write(&mut bytes);
+                std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
+                std::fs::write(journal(&dir), &bytes).unwrap();
+            } else {
+                drop(Journal::create(&zones, &header).unwrap());
+            }
             if case == "other zone file" {
                 std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
                 std::fs::rename(zones.join("other-test").join(FILE), journal(&dir)).unwrap();
