@@ -49,6 +49,7 @@ one command's own.
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
 | `zone export`       | Works. It reads the running configuration                       |
 | `zone import`       | Refused. Nothing serves a zone over the socket yet              |
+| `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
@@ -56,11 +57,12 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Four commands need the server stopped. `restore` replaces the files the server is reading,
+Five commands need the server stopped. `restore` replaces the files the server is reading,
 so it takes the state root's lock. `blocklist import` and `zone import` write configuration
 files, and the socket serves `server.toml` and `node.toml` and no others yet, so they take the
 lock as well. `acme rotate-account-key` writes the account key, which the running server writes
-too.
+too. `zone journal remake` writes the journal of a zone and `control.sqlite`, which the server
+holds.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -353,8 +355,8 @@ the one to look at first.
 
 ## `tadoru zone`
 
-Print a record that a tool computes, take a zone out of the configuration as one master file, or
-put one in.
+Print a record that a tool computes, take a zone out of the configuration as one master file, put
+one in, or make the journal of a zone again.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -372,6 +374,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone tlsa`   | A PEM certificate file                           | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
+| `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 
 | Option       | Default    | Values                                                     |
 | ------------ | ---------- | ---------------------------------------------------------- |
@@ -416,6 +419,22 @@ tadoru zone import lab --name lab.example.org lab.zone
 
 The export can be larger than the files of the zone, because it writes every name in full. An
 export of more than 16 MiB, which is what one master file holds, does not import.
+
+`zone journal remake` makes the journal of dynamic updates of a zone again, empty. Run it where the
+server stops a zone for its journal, for example a lost or damaged journal, and the file cannot
+come back. It also runs on a zone that serves its files and takes no update, because nothing says
+which updates its files hold. The updates that the old journal held past the files of the zone are
+gone, and the command says how many the server knew of. It names each update that waits for the
+zone, and leaves it to the next start. It moves the old file to `updates.jnl.replaced`, and records
+the remake in the audit. It needs the server stopped. Any other zone is refused, for example one
+whose missing journal the next update makes again on its own. Where a run stops partway, the next
+run finishes it and makes no other.
+
+```bash
+tadoru zone journal remake home-arpa
+# 3 updates of zone home-arpa that the server knew past its files are gone
+# made the journal of zone home-arpa again as journal 5f0c…. Start the server
+```
 
 ## `tadoru blocking`
 

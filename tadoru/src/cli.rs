@@ -247,6 +247,29 @@ pub enum ZoneCommand {
         #[arg(value_name = "FILE")]
         file: String,
     },
+    /// Make the journal of dynamic updates of a zone again, where the server cannot use it.
+    ///
+    /// It needs the server stopped, because it writes the journal and `control.sqlite`.
+    Journal {
+        #[command(subcommand)]
+        what: ZoneJournalCommand,
+    },
+}
+
+/// What a `zone journal` command asks for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum ZoneJournalCommand {
+    /// Make the journal of a zone again, empty, where the server stops the zone for its journal.
+    ///
+    /// It runs on a zone that the server stops for its journal, and on a zone that no revision
+    /// places its journal against, which serves its files and takes no update. The updates that
+    /// the old journal held past the files of the zone are gone, and the command says how many it
+    /// knows of. It moves the old file to `updates.jnl.replaced`, and decides no waiting update.
+    Remake {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
 }
 
 /// Run a zone command, and say what went wrong the way a person reads it.
@@ -289,6 +312,12 @@ pub fn zone(
         } => (
             "import",
             roots().and_then(|roots| import_zone(&roots, &zone, name.as_deref(), &file)),
+        ),
+        ZoneCommand::Journal {
+            what: ZoneJournalCommand::Remake { zone },
+        } => (
+            "journal remake",
+            roots().and_then(|roots| remake_journal(&roots, &zone)),
         ),
     };
     match outcome {
@@ -535,6 +564,86 @@ fn imported(
         }
         Err(other) => Err(format!("{from}: {other}")),
     }
+}
+
+/// What `zone journal remake` says where the root is held.
+const ZONE_JOURNAL_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards";
+
+/// `zone journal remake`: decide the remake of the journal of a zone, make it, and say what it
+/// dropped, with the server stopped. A run that finds a remake that an earlier writer left
+/// unfinished finishes it and makes no other.
+fn remake_journal(roots: &Roots, zone: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let _claim = claim(roots, ZONE_JOURNAL_WAY_OUT)?;
+    let manager = open(roots)?;
+    let hex = |journal: &[u8; 16]| -> String {
+        journal.iter().map(|octet| format!("{octet:02x}")).collect()
+    };
+    let remake = match manager
+        .decide_remake(&id)
+        .map_err(|error| error.to_string())?
+    {
+        config::RemakeDecision::Finished { journal } => {
+            println!(
+                "an earlier writer made the journal of zone {id} again as journal {}, and this \
+                 run finished it. Start the server",
+                hex(&journal)
+            );
+            return Ok(());
+        }
+        config::RemakeDecision::Remake(remake) => remake,
+    };
+    let waiting = remake.waiting.clone();
+    let gone = remake.gone;
+    let now = state::backup::now();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let command_id =
+        config::CommandId::new(format!("zone-journal-remake:{id}:{now}.{nanos:09}"))
+            .ok_or_else(|| String::from("could not name the command that records the remake"))?;
+    let origin = config::ChangeOrigin::Api { user: whoami() };
+    let summary = format!("zone journal remake {id}");
+    let command = state::JournalCommand {
+        id: &command_id,
+        origin: &origin,
+        summary: &summary,
+        now,
+    };
+    let journal = manager
+        .make_remake(remake, &command)
+        .map_err(|error| format!("{error}. Run this again, which finishes what this run made"))?;
+    match gone {
+        config::Gone::PastTheFloor { count } => {
+            println!("{count} updates of zone {id} that the server knew past its files are gone")
+        }
+        config::Gone::Replaced {
+            journal,
+            highest: Some(highest),
+        } => println!(
+            "journal {} of zone {id} is replaced, which the server knew up to update {highest}",
+            hex(&journal)
+        ),
+        config::Gone::Replaced {
+            journal,
+            highest: None,
+        } => println!(
+            "journal {} of zone {id} is replaced, of which the server knew no update",
+            hex(&journal)
+        ),
+        config::Gone::Nothing => println!("zone {id} had no journal, so none is replaced"),
+    }
+    for command in &waiting {
+        println!(
+            "command {command} waits for zone {id}. The remake leaves it to the next start, \
+             which reads it against the new journal"
+        );
+    }
+    println!(
+        "made the journal of zone {id} again as journal {}. Start the server",
+        hex(&journal)
+    );
+    Ok(())
 }
 
 /// A zone id, or a sentence about why the text is not one.
@@ -6797,6 +6906,47 @@ mod tests {
         running_bytes(&manager, path)
             .unwrap()
             .map(|bytes| String::from_utf8(bytes).unwrap())
+    }
+
+    /// `zone journal remake` makes the journal of a zone with no anchor again, with one audit row,
+    /// and a second run is refused, because the zone then has an anchor that the start does not
+    /// stop. It refuses a zone that the configuration does not hold, and a root that another
+    /// process holds.
+    #[test]
+    fn a_journal_remake_makes_the_journal_once_with_the_server_stopped() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+
+        let held = claim(&roots, "x").unwrap();
+        let error = remake_journal(&roots, "home-arpa").expect_err("the root is held");
+        assert!(error.contains(ZONE_JOURNAL_WAY_OUT), "{error}");
+        drop(held);
+
+        remake_journal(&roots, "home-arpa").unwrap();
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        let bytes = std::fs::read(&journal).unwrap();
+        let (header, _) = zone::journal::Header::read(&bytes).unwrap();
+        assert_eq!(
+            header.replacement,
+            Some(zone::journal::Replacement::Remake { from: None })
+        );
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let row = control.journal(header.id.octets()).unwrap().unwrap();
+        assert!(row.remake && row.in_place);
+        let audit = control.audit(0, 10).unwrap();
+        let rows: Vec<_> = audit
+            .iter()
+            .filter(|row| row.summary == "zone journal remake home-arpa")
+            .collect();
+        assert_eq!(rows.len(), 1, "{audit:?}");
+        assert_eq!(rows[0].state, tadoru_core::CommandState::Activated);
+        drop(control);
+
+        let again = remake_journal(&roots, "home-arpa").expect_err("the zone has an anchor");
+        assert!(again.contains("does not stop it"), "{again}");
+        let missing = remake_journal(&roots, "lab").expect_err("no such zone");
+        assert!(missing.contains("holds no zone"), "{missing}");
     }
 
     /// A new zone goes in as one revision, `zone.toml` and `records.zone` together, and the
