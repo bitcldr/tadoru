@@ -834,8 +834,8 @@ impl ConfigManager {
         // found a deletion answered `Unchanged` against a zone that lacked the add it deleted.
         // `remake_missing` finished what an earlier writer left, before the row (ADR-079).
         let bound = self.bound(id, published.revision)?;
-        // The zone serves its journal now, so the start's reason to keep it at its files is over,
-        // whether or not the update changes anything.
+        // The zone serves its journal now, so the reason of the start or of a remake to keep it at
+        // its files is over, whether or not the update changes anything.
         self.at_files
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1155,13 +1155,15 @@ impl ConfigManager {
     /// A zone that `snapshot` holds stopped is [`ZoneState::Stopped`]. A zone is
     /// [`ZoneState::AtFiles`] where the revision of `snapshot` lists it as unmarked and it has no
     /// anchor (ADR-079), where the
-    /// replay of the start left it at its files, or where it holds a head of an earlier revision
-    /// than the one of `snapshot`, from an update of this process or from the replay of the
+    /// replay of the start left it at its files, where the check of a remake read its missing
+    /// journal as lost or the remake failed (ADR-079), or where it holds a head of an earlier
+    /// revision than the one of `snapshot`, from an update of this process or from the replay of the
     /// start. After such a head a generation served the zone from its files, and the zone takes no
     /// update until the next start replays its journal. A zone whose append or publish did not
     /// settle is [`ZoneState::Unsettled`]. The first source that names a zone gives its reason, in
     /// that order. A record that cannot be read names no listed zone, and the log says so. A zone
-    /// that `bound` accepts leaves the reasons of the start.
+    /// that `bound` accepts, or whose check of a remake passes, leaves the reasons of the start and
+    /// of a remake.
     pub fn zone_states(
         &self,
         snapshot: &crate::live::Snapshot,
@@ -2230,6 +2232,11 @@ impl ConfigManager {
     /// `received`. Where a check fails, this does nothing, and the update takes the path of today
     /// with its refusals. Where each holds, the remake goes through the steps of ADR-079, and a
     /// step that fails answers SERVFAIL, with no row of `command`.
+    ///
+    /// Where the check reads the journal as lost, or the remake fails, the zone is named at its
+    /// files with the reason, which [`ConfigManager::zone_states`] gives the health report. The
+    /// entry ends at the next update that passes the check, where `bound` accepts the zone, or at
+    /// the next start.
     fn remake_missing(&self, command: &Command, id: &zone::ZoneId) -> Result<(), UpdateFailed> {
         let Some(live) = &self.live else {
             return Ok(());
@@ -2247,8 +2254,13 @@ impl ConfigManager {
             return Ok(());
         };
         // A writer finishes what an earlier writer left first (ADR-079): a `.new` of a remake
-        // that failed or stopped after step 1 or 2.
-        self.finish_journal(id, revision)?;
+        // that failed or stopped after step 1 or 2. A finish that fails is a remake that fails.
+        self.finish_journal(id, revision).inspect_err(|failure| {
+            self.set_at_files(
+                id,
+                format!("a journal that an earlier writer left cannot be finished: {failure}"),
+            );
+        })?;
         if held.stopped().is_some() || matches!(self.head(id), Some(Head::Unsettled { .. })) {
             return Ok(());
         }
@@ -2299,9 +2311,20 @@ impl ConfigManager {
             in_place,
             waiting: self.waiting_names(id),
         };
-        if lost(&chain, FileReading::Missing, pairs, known).is_some() {
+        if let Some(lost) = lost(&chain, FileReading::Missing, pairs, known) {
+            self.set_at_files(
+                id,
+                format!(
+                    "the journal is lost, and no update makes it again while this holds: {lost}"
+                ),
+            );
             return Ok(());
         }
+        // The check passed, so what an earlier refusal or failure named ends here (ADR-079).
+        self.at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id);
         let header = Header {
             zone: id.clone(),
             id: new_id(),
@@ -2313,6 +2336,10 @@ impl ConfigManager {
         };
         let failed = |error: &dyn std::fmt::Display| {
             tracing::error!(zone = %id, %error, "the missing journal of the zone cannot be made again");
+            self.set_at_files(
+                id,
+                format!("the remake of the missing journal did not finish: {error}"),
+            );
             UpdateFailed::failed(format!(
                 "the missing journal of zone {id} cannot be made again: {error}"
             ))
@@ -2336,6 +2363,14 @@ impl ConfigManager {
             .map_err(|error| failed(&error))?;
         tracing::warn!(zone = %id, "made the missing journal of the zone again as a remake");
         Ok(())
+    }
+
+    /// Name zone `id` at its files with `reason`, in place of an earlier reason.
+    fn set_at_files(&self, id: &zone::ZoneId, reason: String) {
+        self.at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), Arc::from(reason));
     }
 
     /// Whether `header`, the header of `updates.jnl.new`, names the current journal of the chain
@@ -2439,7 +2474,8 @@ pub enum ZoneState {
     /// journal.
     Stopped,
     /// The zone serves its files and takes no update: nothing places its files against its
-    /// journal, or a change of the configuration served the files after an update.
+    /// journal, a change of the configuration served the files after an update, or an update
+    /// could not make its missing journal again.
     AtFiles,
     /// An append to the journal, or the publish after it, did not finish. The answers of the zone
     /// can hold that update or not, and come from its files once a later change of the
@@ -5419,6 +5455,135 @@ mod tests {
                     assert!(!new.exists(), "{case}");
                 }
             }
+        }
+    }
+
+    /// A check of a remake that reads the journal as lost for a kept command, a remake that fails,
+    /// and a finish of a `.new` that fails each name the zone at its files with the reason, in
+    /// place of the reason of the start (ADR-079). The kept command stands for an update of this
+    /// run whose outcome was not recorded: the start would stop the zone for one of an earlier run.
+    /// The next update that passes the check ends the entry, or one that `bound` accepts once the
+    /// file is back. In the case of the failure, the row of that update fails too, so `bound` never
+    /// accepts the zone, and only the pass of the check ends the entry.
+    #[test]
+    fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
+        for case in ["kept command", "file back", "fails", "unfinished"] {
+            let (dir, manager, _live) = serving();
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let revision = manager.generations.current().unwrap().unwrap();
+            manager
+                .control
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                .unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            drop(Journal::create(&zones, &header).unwrap());
+            manager.control.record_in_place(header.id.octets()).unwrap();
+            drop(manager);
+            std::fs::remove_file(journal(&dir)).unwrap();
+            let (manager, live, _replayed) = restarted(&dir);
+            let states = |manager: &ConfigManager| -> Vec<(ZoneState, String)> {
+                manager
+                    .zone_states(&live.snapshot())
+                    .into_iter()
+                    .map(|(_, state, reason)| (state, reason.to_string()))
+                    .collect()
+            };
+            let start = states(&manager);
+            assert_eq!(start.len(), 1, "{case}: {start:?}");
+            assert!(start[0].1.contains("makes it again"), "{case}: {start:?}");
+            let new = journal(&dir).with_file_name(format!("{FILE}.new"));
+            match case {
+                "kept command" | "file back" => {
+                    manager
+                        .control
+                        .record_without_revision(
+                            &id("u0"),
+                            &origin(),
+                            "update",
+                            &["example-test"],
+                            250,
+                        )
+                        .unwrap();
+                }
+                "fails" => manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch(
+                        "CREATE TRIGGER no_remake BEFORE INSERT ON journal_links
+                         BEGIN SELECT RAISE(ABORT, 'no remake'); END;",
+                    )
+                    .unwrap(),
+                _ => std::fs::create_dir(&new).unwrap(),
+            }
+            manager
+                .submit_update(command("u1", add("a", 1)), 300)
+                .expect_err("no remake is made");
+            let named = states(&manager);
+            assert_eq!(named.len(), 1, "{case}: {named:?}");
+            assert_eq!(named[0].0, ZoneState::AtFiles, "{case}");
+            let reason = &named[0].1;
+            match case {
+                "kept command" | "file back" => {
+                    assert!(reason.contains("is lost"), "{case}: {reason}");
+                    assert!(reason.contains("waiting command"), "{case}: {reason}");
+                }
+                "fails" => {
+                    assert!(reason.contains("did not finish"), "{case}: {reason}");
+                    assert!(reason.contains("no remake"), "{case}: {reason}");
+                }
+                _ => assert!(reason.contains("cannot be finished"), "{case}: {reason}"),
+            }
+            match case {
+                "kept command" => {
+                    manager
+                        .control
+                        .set_state(&id("u0"), CommandState::Failed, Some("settled"), 305)
+                        .unwrap();
+                    manager
+                        .submit_update(command("u2", add("b", 2)), 310)
+                        .unwrap();
+                }
+                "file back" => {
+                    // The check returns while the file is there, and `bound` accepts the zone.
+                    drop(Journal::create(&zones, &header).unwrap());
+                    manager
+                        .submit_update(command("u2", add("b", 2)), 310)
+                        .unwrap();
+                }
+                "fails" => {
+                    manager
+                        .control
+                        .lock_for_tests()
+                        .execute_batch(
+                            "DROP TRIGGER no_remake;
+                             CREATE TRIGGER no_row BEFORE INSERT ON commands
+                             BEGIN SELECT RAISE(ABORT, 'no row'); END;",
+                        )
+                        .unwrap();
+                    let error = manager
+                        .submit_update(command("u2", add("b", 2)), 310)
+                        .expect_err("the row of the update fails");
+                    assert!(error.to_string().contains("no row"), "{error}");
+                    assert!(journal(&dir).exists(), "{case}: the remake is made");
+                }
+                _ => {
+                    std::fs::remove_dir(&new).unwrap();
+                    manager
+                        .submit_update(command("u2", add("b", 2)), 310)
+                        .unwrap();
+                }
+            }
+            assert!(
+                states(&manager).is_empty(),
+                "{case}: {:?}",
+                states(&manager)
+            );
         }
     }
 
