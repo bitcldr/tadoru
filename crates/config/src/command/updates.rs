@@ -7791,6 +7791,185 @@ mod tests {
         }
     }
 
+    /// `recovered` runs the recovery of a start over the state root of `dir`, with no server.
+    fn recovered(dir: &tempfile::TempDir) -> crate::command::Recovered {
+        stopped(dir).recover(190).unwrap()
+    }
+
+    /// A command waits across a crash of the cut between steps 3 and 4 (ADR-079). The file is
+    /// missing, and the cut is not in place. Past the floor, the point of the cut makes the journal
+    /// lost, so the recovery keeps the command waiting. The cut again finishes, and the next
+    /// recovery decides it. At the floor, the cut keeps nothing past the files. So the recovery
+    /// decides the command at once, as the cut does.
+    #[test]
+    fn a_command_waits_across_a_cut_only_where_its_point_is_past_the_floor() {
+        for (at, point) in [(None, 2), (Some(0), 0)] {
+            let (dir, _) = three("damaged");
+            let old = std::fs::read(journal(&dir)).unwrap();
+            stopped(&dir)
+                .control
+                .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 260)
+                .unwrap();
+            let CutDecision::Cut(cut) = cut_at(&dir, at, "cut-1", 3) else {
+                panic!("at {point}: a cut is decided");
+            };
+            assert_eq!((cut.at(), cut.waiting()), (point, [id("u0")].as_slice()));
+            // The crash after step 3 leaves the file missing, the cut in `.new` with its kept
+            // frames, and the old file aside.
+            let named = |name: &str| journal(&dir).with_file_name(format!("{FILE}.{name}"));
+            assert!(!journal(&dir).exists(), "at {point}");
+            let new = zone::journal::read(&std::fs::read(named("new")).unwrap()).unwrap();
+            let kept = usize::try_from(point).unwrap();
+            assert_eq!(new.transactions.len(), kept, "at {point}");
+            assert_eq!(std::fs::read(named("replaced")).unwrap(), old, "at {point}");
+            let state = |dir: &tempfile::TempDir| {
+                stopped(dir).control.get(&id("u0")).unwrap().unwrap().state
+            };
+            let first = recovered(&dir);
+            let waits = first.waiting.contains(&id("u0"));
+            assert_eq!(waits, point > 0, "at {point}: {first:?}");
+            assert_eq!(first.discarded.contains(&id("u0")), !waits, "at {point}");
+            if waits {
+                assert_eq!(state(&dir), CommandState::Received, "at {point}");
+            }
+            let decided = cut_at(&dir, None, "cut-2", 5);
+            assert!(
+                matches!(decided, CutDecision::Finished { at, .. } if at == point),
+                "at {point}: {decided:?}"
+            );
+            if waits {
+                let next = recovered(&dir);
+                assert!(next.discarded.contains(&id("u0")), "at {point}: {next:?}");
+            }
+            assert_eq!(state(&dir), CommandState::Failed, "at {point}");
+        }
+    }
+
+    /// A cut survives a later generation. The generation moves the head mark to the cut journal.
+    /// The base mark stays the floor, a mark of the journal that the cut replaced. A restart then
+    /// stops nothing. It serves the kept records, without the record that the cut dropped.
+    #[test]
+    fn a_cut_survives_a_later_generation() {
+        let (dir, first) = three("damaged");
+        assert!(matches!(
+            cut_at(&dir, None, "cut-1", 5),
+            CutDecision::Cut(_)
+        ));
+        let (cut, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        let (manager, _live, _replayed) = restarted(&dir);
+        generation(&manager, "after the cut", note_at("cut"), 700);
+        let (held, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        assert_eq!(held, cut, "the file still holds the cut");
+        let marks = running_marks(&manager);
+        assert_eq!(
+            (marks.base.journal, marks.base.sequence, marks.base.checksum),
+            (first, 0, [0; 32])
+        );
+        assert_eq!(
+            (marks.head.journal, marks.head.sequence),
+            (cut.id.octets(), 2)
+        );
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "a") && serves(&live, "b") && !serves(&live, "c"));
+    }
+
+    /// A cut survives a generation that marks past it. The test writes 100 transactions and
+    /// changes `server.toml`, so the head mark is at 100. It damages the 50th, and cuts at the
+    /// 49th, the default point. The start then serves the base with 49 transactions, and none
+    /// of the records of 50 to 100.
+    #[test]
+    fn a_cut_survives_a_generation_that_marks_past_it() {
+        let (dir, manager, _live) = serving();
+        for last in 1..=100u8 {
+            let name = format!("u{last}");
+            manager
+                .submit_update(command(&name, add(&format!("h{last}"), last)), 200)
+                .unwrap();
+        }
+        // The head mark that the generation must record: transaction 100, with its checksum.
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        let head = crate::generation::JournalMark {
+            journal: reading.header.id.octets(),
+            sequence: 100,
+            checksum: reading.transactions[99].1,
+        };
+        let toml = super::super::tests::replace("server.toml", "# a change\n");
+        generation(&manager, "server", toml, 250);
+        assert_eq!(running_marks(&manager).head, head);
+        drop(manager);
+        // The 50th frame starts after the header and 49 frames. Its last octet is the last octet
+        // of the checksum.
+        let mut written = Vec::new();
+        reading.header.write(&mut written);
+        for (transaction, _) in &reading.transactions[..50] {
+            transaction.write(&mut written).unwrap();
+        }
+        bytes[written.len() - 1] ^= 1;
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let CutDecision::Cut(cut) = cut_at(&dir, None, "cut-1", 5) else {
+            panic!("a cut is decided");
+        };
+        assert_eq!((cut.at(), cut.gone()), (49, 51));
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.replayed, [(example_test(), 49)]);
+        assert!(serves(&live, "h1") && serves(&live, "h49"));
+        assert!(!serves(&live, "h50") && !serves(&live, "h51") && !serves(&live, "h100"));
+    }
+
+    /// A crash stops a cut after each step, and a start then stops the zone with a reason
+    /// (ADR-079). The test reads it for a damaged journal and for one that ends short. After step
+    /// 1 it is the reason that the decision found. After step 2 it is the damage, or a file of a
+    /// journal that is not the current one. After step 3 the point past the floor makes the
+    /// journal lost. After step 4 the start stops nothing.
+    #[test]
+    fn a_start_after_each_step_of_a_cut_gives_its_reason() {
+        for (case, last, words) in [
+            ("damaged", 1, Some("damaged after transaction 2")),
+            ("short", 1, Some("does not reach sequence 3")),
+            ("damaged", 2, Some("damaged after transaction 2")),
+            (
+                "short",
+                2,
+                Some("which is not the current journal of the zone"),
+            ),
+            ("damaged", 3, Some("does not reach sequence 2")),
+            ("short", 3, Some("does not reach sequence 2")),
+            ("damaged", 4, None),
+            ("short", 4, None),
+        ] {
+            let (dir, _) = three(case);
+            assert!(matches!(
+                cut_at(&dir, None, "cut-1", last),
+                CutDecision::Cut(_)
+            ));
+            if last == 4 {
+                // Step 5 did not run, so the ledger records the cut out of place.
+                let (cut, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+                let row = stopped(&dir).control.journal(cut.id.octets()).unwrap();
+                assert!(row.is_some_and(|row| !row.in_place), "{case}");
+            }
+            let (_manager, _live, replayed) = restarted(&dir);
+            let reasons: Vec<&str> = replayed
+                .stopped
+                .iter()
+                .map(|(_, reason)| reason.as_str())
+                .collect();
+            let Some(words) = words else {
+                assert!(reasons.is_empty(), "{case}, step {last}: {reasons:?}");
+                continue;
+            };
+            assert_eq!(reasons.len(), 1, "{case}, step {last}: {reasons:?}");
+            assert!(
+                reasons[0].contains(words),
+                "{case}, step {last}: {reasons:?}"
+            );
+        }
+    }
+
     /// While the server runs, `bound` refuses a file that holds another journal of the zone, a
     /// file whose header base is not the floor that the ledger records, and a journal that changed
     /// the transaction that a counting mark names.
