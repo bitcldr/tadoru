@@ -2730,7 +2730,7 @@ impl OpenJournal {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::super::{Gone, JournalCommandError, RemakeDecision};
+    use super::super::{CutDecision, Gone, JournalCommandError, RemakeDecision};
     use super::*;
     use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
     use crate::live::Live;
@@ -7031,6 +7031,503 @@ mod tests {
             .query_row("SELECT count(*) FROM journals", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 2, "no second remake");
+    }
+
+    /// A marked zone whose journal holds transactions 1 to 3, marked at 0 and 3, with what `case`
+    /// leaves of its file: the last frame `damaged`, the last frame `short`, or the file whole.
+    /// Gives the id of the journal.
+    fn three(case: &str) -> (tempfile::TempDir, [u8; 16]) {
+        let (dir, manager, _live) = serving();
+        for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        generation(&manager, "note", note(), 250);
+        let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        match case {
+            "damaged" => *bytes.last_mut().unwrap() ^= 1,
+            "short" => bytes.truncate(bytes.len() - 10),
+            _ => {}
+        }
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        (dir, first)
+    }
+
+    /// Give the record of the running revision a base mark and a head mark of the zone in
+    /// `journal`, each a sequence and a checksum, in place of its marks or its entry as unmarked.
+    fn set_marks(
+        manager: &ConfigManager,
+        journal: [u8; 16],
+        base: (u64, [u8; 32]),
+        head: (u64, [u8; 32]),
+    ) {
+        let revision = manager.generations.current().unwrap().unwrap();
+        let mut record = manager.recorded_generation(revision).unwrap().unwrap();
+        let mark = |(sequence, checksum)| crate::generation::JournalMark {
+            journal,
+            sequence,
+            checksum,
+        };
+        record.journals = vec![crate::generation::ZoneMarks {
+            zone: "example-test".into(),
+            base: mark(base),
+            head: mark(head),
+        }];
+        record.unmarked.retain(|zone| zone != "example-test");
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE commands SET generation = ?1 WHERE revision = ?2",
+                (record.to_bytes().unwrap(), i64::try_from(revision).unwrap()),
+            )
+            .unwrap();
+    }
+
+    /// A cut keeps no frame that the start stops the zone for again: a whole transaction that does
+    /// not replay, or a frame whose checksum differs from the head mark of the revision (ADR-079).
+    /// The point is the frame before it, and a point past it is refused and names it.
+    #[test]
+    fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
+        for (case, bad) in [("does not replay", 4), ("differs from a mark", 3)] {
+            let (dir, first) = three("whole");
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let frames: Vec<Transaction> = reading
+                .transactions
+                .iter()
+                .map(|(transaction, _)| transaction.clone())
+                .collect();
+            std::fs::remove_file(journal(&dir)).unwrap();
+            let mut again = Journal::create(&zones, &reading.header).unwrap();
+            for transaction in &frames[..usize::try_from(bad).unwrap() - 1] {
+                again.append(transaction).unwrap();
+            }
+            // Frame 3 again, at 4 with serials that do not follow, or at 3 at another time.
+            let mut wrong = frames[2].clone();
+            wrong.sequence = bad;
+            match case {
+                "does not replay" => {
+                    wrong.serial_before = wrong.serial_before.wrapping_add(7);
+                    wrong.serial_after = wrong.serial_after.wrapping_add(7);
+                }
+                _ => wrong.time += 1,
+            }
+            again.append(&wrong).unwrap();
+            drop(again);
+            let manager = stopped(&dir);
+            let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+                panic!("{case}: a cut is decided");
+            };
+            assert_eq!((cut.from, cut.at, cut.gone), (first, bad - 1, 1), "{case}");
+            let error = manager
+                .decide_cut(&example_test(), Some(bad))
+                .expect_err("past the last good frame");
+            assert!(
+                matches!(error, JournalCommandError::Refused(_)),
+                "{case}: {error}"
+            );
+            let words = format!("transaction {bad} {case}");
+            assert!(error.to_string().contains(&words), "{case}: {error}");
+        }
+    }
+
+    /// The last whole frame counts where nothing else knows it: a journal of a zone that no
+    /// revision marks, damaged after frame 2, whose highest sequences the ledger lost. A cut at 1
+    /// drops frame 2.
+    #[test]
+    fn the_last_whole_frame_alone_gives_the_count() {
+        let (dir, manager, _live) = serving();
+        for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let manager = stopped(&dir);
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("DELETE FROM journal_highest")
+            .unwrap();
+        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), Some(1)).unwrap() else {
+            panic!("a cut is decided");
+        };
+        assert_eq!((cut.at, cut.gone), (1, 1));
+    }
+
+    /// The cut keeps the header base of the file where the floor is above it. A real generation
+    /// marks no base above the header base, because only a prune or a base transaction moves it,
+    /// and neither is built. So the files of the zone are made to hold transaction 1, as the export
+    /// of the zone after it, and the running record is marked at 1 and 3. Frame 2 replays onto
+    /// those files, and frame 3 is damaged, so the point is 2.
+    #[test]
+    fn a_cut_keeps_the_header_base_where_the_floor_is_above_it() {
+        let (dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let after_one = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .export();
+        for (name, label, last) in [("u2", "b", 2), ("u3", "c", 3)] {
+            manager
+                .submit_update(command(name, add(label, last)), 210)
+                .unwrap();
+        }
+        let records = super::super::tests::replace("zones/example-test/records.zone", &after_one);
+        generation(&manager, "records", records, 250);
+        let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let manager = stopped(&dir);
+        let checksum = |n: usize| reading.transactions[n].1;
+        set_marks(&manager, first, (1, checksum(0)), (3, checksum(2)));
+        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+            panic!("a cut is decided");
+        };
+        assert_eq!(
+            (cut.from, cut.at, cut.base, cut.base_checksum, cut.gone),
+            (first, 2, 0, [0; 32], 1)
+        );
+    }
+
+    /// A cut is decided at the last whole frame of the file where no point is given: the frame
+    /// before the damage, or the last frame of a journal that ends short (ADR-079). It keeps the
+    /// header base of the current journal, counts the known transactions past its point, and
+    /// names the commands that wait for the zone. A row with no zone takes the zone of the header
+    /// of its file, and its base matches the header, so the check of the base passes it.
+    #[test]
+    fn a_cut_is_decided_at_the_last_whole_frame_and_counts_what_it_drops() {
+        for (case, at, point, gone) in [
+            ("damaged", None, 2, 1),
+            ("short", None, 2, 1),
+            ("damaged", Some(1), 1, 2),
+            ("damaged", Some(0), 0, 3),
+            ("no zone", None, 2, 1),
+            ("waiting", None, 2, 1),
+        ] {
+            let (dir, first) = three(match case {
+                "short" => case,
+                _ => "damaged",
+            });
+            let manager = stopped(&dir);
+            if case == "no zone" {
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute(
+                        "UPDATE journals SET zone = NULL WHERE journal = ?1",
+                        [first.as_slice()],
+                    )
+                    .unwrap();
+            }
+            if case == "waiting" {
+                for (name, zone) in [("u0", "example-test"), ("u8", "other-test")] {
+                    manager
+                        .control
+                        .record_without_revision(&id(name), &origin(), "update", &[zone], 260)
+                        .unwrap();
+                }
+            }
+            let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), at).unwrap() else {
+                panic!("{case}: a cut is decided");
+            };
+            let revision = manager.generations.current().unwrap().unwrap();
+            assert_eq!(
+                (
+                    cut.zone,
+                    cut.revision,
+                    cut.from,
+                    cut.base,
+                    cut.base_checksum
+                ),
+                (example_test(), revision, first, 0, [0; 32]),
+                "{case}"
+            );
+            assert_eq!((cut.at, cut.gone), (point, gone), "{case}");
+            let waiting = match case {
+                "waiting" => vec![id("u0")],
+                _ => Vec::new(),
+            };
+            assert_eq!(cut.waiting, waiting, "{case}");
+        }
+    }
+
+    /// A cut is refused, and names the remake, for a zone with no anchor, a missing file, a file
+    /// whose header does not read, a file that holds another journal or a journal of another zone,
+    /// a header base that the ledger does not keep, a file that does not hold the floor, a bad
+    /// frame below the floor, and a point below the floor (ADR-079). A point past the last whole
+    /// frame names that frame, or the base where no frame is whole. A row with no zone whose file
+    /// names another zone, and a zone that the start does not stop for its journal, are refused
+    /// with no remake, because the remake refuses them too: a journal that replays, and one missing
+    /// that the next update makes again. The refusals that every journal command shares hold too,
+    /// such as a `pending.jnl`.
+    #[test]
+    fn a_cut_is_refused_where_its_journal_or_its_point_cannot_take_it() {
+        let header = |zone: &str, id: [u8; 16], base: u64, base_checksum: [u8; 32]| Header {
+            zone: zone::ZoneId::new(zone).unwrap(),
+            id: zone::journal::JournalId::new(id),
+            base,
+            base_checksum,
+            replacement: None,
+        };
+        let write = |dir: &tempfile::TempDir, header: Header| {
+            let mut bytes = Vec::new();
+            header.write(&mut bytes);
+            std::fs::write(journal(dir), &bytes).unwrap();
+        };
+        for (case, at, words) in [
+            ("no anchor", None, "has no anchor"),
+            ("missing", None, "has no journal file"),
+            ("header", None, "does not read"),
+            ("other journal", None, "and the current journal is"),
+            ("other zone", None, "holds a journal of zone other-test"),
+            ("no zone", None, "stands in place of the journal"),
+            ("base", None, "the ledger keeps base 0"),
+            ("base checksum", None, "holds base 2 with another checksum"),
+            ("mark below the base", None, "below the base 2 of the file"),
+            ("floor", None, "which its files start from"),
+            ("bad below the floor", None, "differs from a mark"),
+            ("below the floor", Some(1), "is below the floor"),
+            ("no frame", Some(3), "no whole frame past its base 2"),
+            ("past the last", Some(3), "whole frames up to transaction 2"),
+            ("pending", None, "pending.jnl"),
+            ("replays", Some(1), "does not stop it"),
+            ("missing and empty", None, "serves its files"),
+        ] {
+            let (dir, first) = match case {
+                "no anchor"
+                | "below the floor"
+                | "no frame"
+                | "missing and empty"
+                | "base"
+                | "base checksum"
+                | "mark below the base" => {
+                    let (dir, manager, _live) = serving();
+                    let mut made_id = [0; 16];
+                    if case != "no anchor" {
+                        // A journal in place, made under the running revision, whose base in the
+                        // ledger is the anchor and the floor. Where that base is 2, the ledger
+                        // knows sequence 5, so the journal is lost.
+                        let (row, file) = match case {
+                            "below the floor" | "no frame" | "mark below the base" => {
+                                ((2, [7; 32]), (2, [7; 32]))
+                            }
+                            "base" => ((0, [0; 32]), (2, [7; 32])),
+                            "base checksum" => ((2, [7; 32]), (2, [8; 32])),
+                            _ => ((0, [0; 32]), (0, [0; 32])),
+                        };
+                        let made = header("example-test", new_id().octets(), file.0, file.1);
+                        let revision = manager.generations.current().unwrap().unwrap();
+                        let journal_id = made.id.octets();
+                        manager
+                            .control
+                            .record_journal(journal_id, "example-test", row.0, row.1, revision)
+                            .unwrap();
+                        let zones = dir.path().join("state").join(crate::zones::DIR);
+                        drop(Journal::create(&zones, &made).unwrap());
+                        manager.control.record_in_place(journal_id).unwrap();
+                        if row.0 == 2 {
+                            manager
+                                .control
+                                .lock_for_tests()
+                                .execute(
+                                    "INSERT INTO journal_highest (journal, sequence) VALUES (?1, 5)",
+                                    [journal_id.as_slice()],
+                                )
+                                .unwrap();
+                        }
+                        made_id = journal_id;
+                    }
+                    (dir, made_id)
+                }
+                "replays" => three("whole"),
+                _ => three("damaged"),
+            };
+            let manager = stopped(&dir);
+            match case {
+                "missing" | "missing and empty" => std::fs::remove_file(journal(&dir)).unwrap(),
+                "header" => std::fs::write(journal(&dir), b"not a journal").unwrap(),
+                "other journal" => {
+                    write(&dir, header("example-test", new_id().octets(), 0, [0; 32]))
+                }
+                "other zone" => write(&dir, header("other-test", new_id().octets(), 0, [0; 32])),
+                "no zone" => {
+                    manager
+                        .control
+                        .lock_for_tests()
+                        .execute(
+                            "UPDATE journals SET zone = NULL WHERE journal = ?1",
+                            [first.as_slice()],
+                        )
+                        .unwrap();
+                    write(&dir, header("other-test", first, 0, [0; 32]));
+                }
+                // A base mark at frame 2 with another checksum, so the file does not hold the
+                // floor. Or a base mark at frame 2 and a head mark at frame 1 with another
+                // checksum, a bad frame below the floor.
+                "floor" | "bad below the floor" => {
+                    let reading =
+                        zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+                    let at = |n: usize| reading.transactions[n].1;
+                    match case {
+                        "floor" => set_marks(&manager, first, (2, [9; 32]), (3, [9; 32])),
+                        _ => set_marks(&manager, first, (2, at(1)), (1, [9; 32])),
+                    }
+                }
+                "pending" => {
+                    let directory = journal(&dir).parent().unwrap().to_path_buf();
+                    std::fs::write(directory.join("pending.jnl"), b"").unwrap();
+                }
+                // Marks at the base 2 and below it, at 1, which the file does not hold.
+                "mark below the base" => set_marks(&manager, first, (2, [7; 32]), (1, [9; 32])),
+                _ => {}
+            }
+            let error = manager
+                .decide_cut(&example_test(), at)
+                .expect_err("refused");
+            assert!(
+                matches!(error, JournalCommandError::Refused(_)),
+                "{case}: {error}"
+            );
+            let error = error.to_string();
+            assert!(error.contains(words), "{case}: {error}");
+            let remake = !matches!(
+                case,
+                "past the last"
+                    | "no frame"
+                    | "pending"
+                    | "replays"
+                    | "missing and empty"
+                    | "no zone"
+            );
+            assert_eq!(
+                error.contains("tadoru zone journal remake example-test"),
+                remake,
+                "{case}: {error}"
+            );
+        }
+    }
+
+    /// A read of the ledger that fails inside the reading of the start decides no cut, and
+    /// answers it as unreadable, with the reason that the start gives.
+    #[test]
+    fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_cut() {
+        let (dir, _) = three("short");
+        let manager = stopped(&dir);
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("DROP TABLE journal_highest")
+            .unwrap();
+        let error = manager
+            .decide_cut(&example_test(), None)
+            .expect_err("the ledger cannot say");
+        assert!(
+            matches!(error, JournalCommandError::Unreadable(_)),
+            "{error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("cannot say where the journal ends"),
+            "{error}"
+        );
+    }
+
+    /// A cut that an earlier run left past step 2 is finished first, and nothing is left to do
+    /// (ADR-079): a `.new` goes into place, and a file in place that the ledger does not record
+    /// in place is recorded. A remake reads it as no work of its own, and a second cut is refused,
+    /// because the start does not stop the zone.
+    #[test]
+    fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
+        for left in ["new", "placed"] {
+            let (dir, first) = marked();
+            let manager = stopped(&dir);
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let at = match left {
+                "new" => 0,
+                _ => 1,
+            };
+            let cut = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: Some(zone::journal::Replacement::Cut {
+                    at,
+                    from: zone::journal::JournalId::new(first),
+                }),
+            };
+            let revision = manager.generations.current().unwrap().unwrap();
+            manager
+                .control
+                .record_replacement(
+                    cut.id.octets(),
+                    "example-test",
+                    0,
+                    [0; 32],
+                    revision,
+                    state::Replacement::Cut { from: first, at },
+                )
+                .unwrap();
+            std::fs::remove_file(journal(&dir)).unwrap();
+            match left {
+                "new" => Journal::write_new(&zones, &cut).unwrap(),
+                _ => {
+                    let mut kept = Journal::create(&zones, &cut).unwrap();
+                    kept.append(&reading.transactions[0].0).unwrap();
+                }
+            }
+            // The finished cut answers with its own point, whatever point this run asks for.
+            assert_eq!(
+                manager.decide_cut(&example_test(), Some(0)).unwrap(),
+                CutDecision::Finished {
+                    journal: cut.id.octets(),
+                    at
+                },
+                "{left}"
+            );
+            assert!(
+                manager
+                    .control
+                    .journal(cut.id.octets())
+                    .unwrap()
+                    .unwrap()
+                    .in_place,
+                "{left}"
+            );
+            let new = journal(&dir).with_file_name(format!("{FILE}.new"));
+            assert!(journal(&dir).exists() && !new.exists(), "{left}");
+            let error = manager
+                .decide_remake(&example_test())
+                .expect_err("the cut replays");
+            assert!(
+                error.to_string().contains("does not stop it"),
+                "{left}: {error}"
+            );
+            let error = manager
+                .decide_cut(&example_test(), None)
+                .expect_err("the cut replays");
+            assert!(
+                error.to_string().contains("does not stop it"),
+                "{left}: {error}"
+            );
+        }
     }
 
     /// While the server runs, `bound` refuses a file that holds another journal of the zone, a

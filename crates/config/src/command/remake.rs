@@ -80,6 +80,7 @@ impl From<state::StoreError> for JournalCommandError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Work {
     Remake,
+    Cut,
 }
 
 /// What [`ConfigManager::prepare_journal_command`] found.
@@ -150,6 +151,7 @@ impl ConfigManager {
             let replacement = self.control.replacement(journal)?;
             Ok(match work {
                 Work::Remake => matches!(replacement, Some(state::Replacement::Remake { .. })),
+                Work::Cut => matches!(replacement, Some(state::Replacement::Cut { .. })),
             })
         };
         let mut placed = None;
@@ -503,6 +505,6 @@ impl ConfigManager {
     }
 }
 
-fn hex(octets: &[u8]) -> String {
+pub(super) fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }
