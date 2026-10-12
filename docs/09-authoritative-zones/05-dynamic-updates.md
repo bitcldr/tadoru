@@ -1077,6 +1077,42 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   Where the decision finds a remake that an earlier run left, it says so and makes no other. The
   identifier of its row is new for each run, from the time to the nanosecond, and its origin is
   `Api` with the name of the user, as the other commands of the command line record.
+- `ConfigManager::decide_cut` (`command/cut.rs`) decides a cut at a point with the server stopped,
+  and writes no transaction. It reads the zone through `prepare_journal_command`. The finish can
+  put in place a cut that the start does not stop. Then it answers `CutDecision::Finished` with the
+  point of that cut, as the remake does. A zone with no anchor is refused first. Then the reading
+  of the start runs. A ledger that fails inside it answers as unreadable, as for the remake.
+  - The decision refuses a zone that the start does not stop for its journal, as the remake does.
+    ADR-079 has the cut take a damaged journal or one that ends short. So it drops no answered
+    transaction of a journal that replays. That refusal does not name the remake, because the
+    remake refuses the zone too. Before that refusal, the reading writes what the start writes. It
+    cuts a torn append, and moves a header cut short of a journal not in place aside. A reading
+    that stops the zone writes nothing to the file. The decision then reads the file again, and a
+    file that cannot be read then is unreadable too.
+  - It refuses a missing file and a file whose header does not read. It refuses a file of another
+    zone, and a file of a journal other than the current one. It refuses a header base or checksum
+    that the ledger does not keep for the journal, because the ledger refuses such a cut. It
+    refuses a file whose whole frames do not hold the floor with its checksum. The start stops a
+    journal that does not hold the point its files start from. Each of these refusals names the
+    remake.
+  - A row with no zone takes the zone of the header of its file. Where that zone is another, the
+    cut is refused, and the file of the zone must be put back. That refusal does not name the
+    remake, which refuses the same state.
+  - The point is `--at`, or else the last good frame. A good frame is a whole frame before the
+    first bad one. A bad frame is past the floor and does not replay onto the zone of the revision,
+    which is at the floor. A frame with the sequence of a mark that counts and another checksum is
+    bad too. So is a mark that counts below the header base, which the file does not hold. A
+    journal that does not replay is damage, so a cut that kept such a frame would stop again. Where
+    no frame is bad, the last good frame is the last whole frame. That is the frame before the
+    damage, or the last frame of a journal that ends short.
+  - A bad frame at or below the floor is refused and names the remake. So is a point below the
+    floor. A point past the last good frame is refused. The refusal names the bad frame, the last
+    whole frame, or the base where no frame is whole. It names no remake, because a lower point can
+    still take the cut.
+  - The cut keeps the header base and checksum of the file, which the floor can be above. The count
+    of transactions gone is the highest known pair that counts for the current journal, less the
+    point. The pairs are those of the lost rule and the last whole frame. The cut drops the whole
+    frames past its point, and the ledger can lack them.
 - `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
   its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
   such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
@@ -1219,15 +1255,18 @@ decides what a bad transaction is:
 
 A damaged journal has a way back. `tadoru zone journal cut <zone-id> [--at <sequence>]` runs with
 the server stopped. It keeps the frames up to the point, each with its sequence number and
-checksum, and writes them into a journal with a new id. The point is `--at`, or else the last whole
-frame of the file: the frame before the damage, or the last frame of a journal that ends short with
-no damage. Its header also records the point and
+checksum, and writes them into a journal with a new id. The point is `--at`, or else the last good
+frame of the file. That is the last whole frame before the first frame that does not replay, or
+that differs from a mark that counts. Where no frame is bad, it is the frame before the damage, or
+the last frame of a journal that ends short with no damage. Its header also records the point and
 the id of the journal it came from, and the ledger records the same link (ADR-079). It takes the
 order of the remake (ADR-079), and a second run finishes a link that the ledger records. The
 transactions after the point are gone, and the command says how many. It refuses a point below the
 floor, which the files already hold, a missing file, and a zone with no anchor. It also refuses a
 file whose header does not read, and a file that holds a journal other than the current one. It
-names the remake for each. It refuses while `pending.jnl` exists. `manual/cli.md` lists the command,
+refuses a header base and checksum that the ledger does not keep, and a bad frame at or below the
+floor. It names the remake for each. It refuses a point past the last good frame. It refuses while
+`pending.jnl` exists. `manual/cli.md` lists the command,
 and `manual/troubleshooting.md` names it beside the health line of a damaged zone.
 
 A generation can name a head past the cut, because a change of `server.toml` after the damaged
@@ -1779,11 +1818,14 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       is not a directory and a `pending.jnl`, the reading of the start, and the waiting commands.
       `RemakeError` becomes `JournalCommandError`. No behavior changes, and the tests of the remake
       hold it.
-- [ ] `decide_cut` decides a cut of a zone at a point (ADR-079). The point is the last whole frame
-      of the file where none is given, which is the frame before the damage, or the last frame of
-      a journal that ends short. It refuses a point below the floor and one past the last whole
-      frame, a missing file, a file whose header does not read or that holds a journal other than
-      the current one, and a zone with no anchor, and names the remake for each. It reads the zone
+- [x] `decide_cut` decides a cut of a zone at a point (ADR-079). The point is the last good frame
+      of the file where none is given: the last whole frame before the first frame that does not
+      replay or differs from a mark that counts. With no such frame, it is the frame before the
+      damage, or the last frame of a journal that ends short. It refuses a point below the floor
+      and one past the last good frame, a missing file, a file whose header does not read or that
+      holds a journal other than the current one, and a zone with no anchor. It refuses a header
+      base and checksum that the ledger does not keep, and a bad frame at or below the floor. It
+      names the remake for each, except the point past the last good frame. It reads the zone
       of a journal that the ledger records with no zone from its header, and refuses the cut where
       it differs. It counts the known transactions past the point, and names each waiting command
       of the zone. Tests: each refusal, a damaged journal, one that ends short, and the count.
