@@ -50,6 +50,7 @@ one command's own.
 | `zone export`       | Works. It reads the running configuration                       |
 | `zone import`       | Refused. Nothing serves a zone over the socket yet              |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
+| `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
@@ -57,12 +58,12 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Five commands need the server stopped. `restore` replaces the files the server is reading,
+Six commands need the server stopped. `restore` replaces the files the server is reading,
 so it takes the state root's lock. `blocklist import` and `zone import` write configuration
 files, and the socket serves `server.toml` and `node.toml` and no others yet, so they take the
 lock as well. `acme rotate-account-key` writes the account key, which the running server writes
-too. `zone journal remake` writes the journal of a zone and `control.sqlite`, which the server
-holds.
+too. `zone journal remake` and `zone journal cut` write the journal of a zone and `control.sqlite`,
+which the server holds.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -375,6 +376,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
+| `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 
 | Option       | Default    | Values                                                     |
 | ------------ | ---------- | ---------------------------------------------------------- |
@@ -434,6 +436,31 @@ run finishes it and makes no other.
 tadoru zone journal remake home-arpa
 # 3 updates of zone home-arpa that the server knew past its files are gone
 # made the journal of zone home-arpa again as journal 5f0c…. Start the server
+```
+
+`zone journal cut` keeps the whole frames of a damaged journal up to a point, and drops the rest.
+Run it where the server stops a zone because its journal is damaged or ends short. The default
+point is the last good frame. `--at` names an earlier update to keep.
+
+The command refuses a point past the last good frame. It refuses a point below the files of the
+zone too. The updates past the point are gone, and the command says how many the server knew of.
+It names each update that waits for the zone, and leaves it to the next start.
+
+It moves the old file to `updates.jnl.replaced`, and records the cut in the audit. It needs the
+server stopped. It refuses a zone whose journal the server can use. For a journal that has no good
+frame, `zone journal remake` makes a new, empty journal. Where a run stops partway, the next run
+finishes it and makes no other.
+
+```bash
+# Keep up to the last good frame
+tadoru zone journal cut home-arpa
+# 1 updates of zone home-arpa past update 2 are gone
+# cut the journal of zone home-arpa at update 2 as journal 5f0c…. Start the server
+
+# Keep up to update 1
+tadoru zone journal cut home-arpa --at 1
+# 2 updates of zone home-arpa past update 1 are gone
+# cut the journal of zone home-arpa at update 1 as journal 5f0c…. Start the server
 ```
 
 ## `tadoru blocking`
