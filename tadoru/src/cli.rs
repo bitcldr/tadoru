@@ -247,7 +247,7 @@ pub enum ZoneCommand {
         #[arg(value_name = "FILE")]
         file: String,
     },
-    /// Make the journal of dynamic updates of a zone again, where the server cannot use it.
+    /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use it.
     ///
     /// It needs the server stopped, because it writes the journal and `control.sqlite`.
     Journal {
@@ -269,6 +269,19 @@ pub enum ZoneJournalCommand {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
         zone: String,
+    },
+    /// Keep the whole frames of a damaged journal up to a point, and drop the rest.
+    ///
+    /// It runs on a zone that the server stops for its journal. The default point is the last
+    /// good frame. The updates past the point are gone, and the command says how many it knows
+    /// of. It moves the old file to `updates.jnl.replaced`, and decides no waiting update.
+    Cut {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// The last update to keep. The last good frame where it is left out.
+        #[arg(long, value_name = "SEQUENCE")]
+        at: Option<u64>,
     },
 }
 
@@ -318,6 +331,12 @@ pub fn zone(
         } => (
             "journal remake",
             roots().and_then(|roots| remake_journal(&roots, &zone)),
+        ),
+        ZoneCommand::Journal {
+            what: ZoneJournalCommand::Cut { zone, at },
+        } => (
+            "journal cut",
+            roots().and_then(|roots| cut_journal(&roots, &zone, at)),
         ),
     };
     match outcome {
@@ -569,6 +588,17 @@ fn imported(
 /// What `zone journal remake` says where the root is held.
 const ZONE_JOURNAL_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards";
 
+/// What a journal command that failed in its steps says. A step that failed leaves what the steps
+/// before it made, and the next run finishes it. A refusal or an unreadable ledger made nothing.
+fn made_error(error: config::JournalCommandError) -> String {
+    match error {
+        config::JournalCommandError::Unfinished(_) | config::JournalCommandError::Failed(_) => {
+            format!("{error}. Run this again, which finishes what this run made")
+        }
+        other => other.to_string(),
+    }
+}
+
 /// `zone journal remake`: decide the remake of the journal of a zone, make it, and say what it
 /// dropped, with the server stopped. A run that finds a remake that an earlier writer left
 /// unfinished finishes it and makes no other.
@@ -610,9 +640,6 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<(), String> {
         summary: &summary,
         now,
     };
-    let journal = manager
-        .make_remake(remake, &command)
-        .map_err(|error| format!("{error}. Run this again, which finishes what this run made"))?;
     match gone {
         config::Gone::PastTheFloor { count } => {
             println!("{count} updates of zone {id} that the server knew past its files are gone")
@@ -639,8 +666,64 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<(), String> {
              which reads it against the new journal"
         );
     }
+    let journal = manager.make_remake(remake, &command).map_err(made_error)?;
     println!(
         "made the journal of zone {id} again as journal {}. Start the server",
+        hex(&journal)
+    );
+    Ok(())
+}
+
+/// `zone journal cut`: decide the cut of the journal of a zone, make it, and say what it
+/// dropped, with the server stopped. A run that finds a cut that an earlier writer left unfinished
+/// finishes it and makes no other.
+fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let _claim = claim(roots, ZONE_JOURNAL_WAY_OUT)?;
+    let manager = open(roots)?;
+    let hex = |journal: &[u8; 16]| -> String {
+        journal.iter().map(|octet| format!("{octet:02x}")).collect()
+    };
+    let cut = match manager
+        .decide_cut(&id, at)
+        .map_err(|error| error.to_string())?
+    {
+        config::CutDecision::Finished { journal, at } => {
+            println!(
+                "an earlier writer cut the journal of zone {id}, and this run finished it. \
+                 Journal {} is in place, cut at update {at}. Start the server",
+                hex(&journal)
+            );
+            return Ok(());
+        }
+        config::CutDecision::Cut(cut) => cut,
+    };
+    let waiting = cut.waiting().to_vec();
+    let (point, gone) = (cut.at(), cut.gone());
+    let now = state::backup::now();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let command_id = config::CommandId::new(format!("zone-journal-cut:{id}:{now}.{nanos:09}"))
+        .ok_or_else(|| String::from("could not name the command that records the cut"))?;
+    let origin = config::ChangeOrigin::Api { user: whoami() };
+    let summary = format!("zone journal cut {id} at {point}");
+    let command = state::JournalCommand {
+        id: &command_id,
+        origin: &origin,
+        summary: &summary,
+        now,
+    };
+    println!("{gone} updates of zone {id} past update {point} are gone");
+    for command in &waiting {
+        println!(
+            "command {command} waits for zone {id}. The cut leaves it to the next start, \
+             which reads it against the new journal"
+        );
+    }
+    let journal = manager.make_cut(cut, &command).map_err(made_error)?;
+    println!(
+        "cut the journal of zone {id} at update {point} as journal {}. Start the server",
         hex(&journal)
     );
     Ok(())
@@ -6947,6 +7030,154 @@ mod tests {
         assert!(again.contains("does not stop it"), "{again}");
         let missing = remake_journal(&roots, "lab").expect_err("no such zone");
         assert!(missing.contains("holds no zone"), "{missing}");
+    }
+
+    /// A journal of three updates for the zone `id` of the name `name`, the last frame damaged.
+    /// A manager with a live pointer serves the zone, as a started server would.
+    fn damaged_journal(roots: &Roots, id: &str, name: &str) {
+        let live = std::sync::Arc::new(config::Live::starting());
+        let manager = open(roots).unwrap().with_live(live);
+        let files = |file: &str, content: &str| config::Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{file}")),
+            content: content.into(),
+        };
+        let command_id = |text: &str| config::CommandId::new(format!("{id}-{text}")).unwrap();
+        manager
+            .submit(
+                config::Command {
+                    id: command_id("add-zone"),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::Batch(vec![
+                        files(
+                            "zone.toml",
+                            &format!("name = \"{name}\"\nkind = \"primary\"\n"),
+                        ),
+                        files("records.zone", ZONE),
+                    ]),
+                },
+                150,
+            )
+            .unwrap();
+        let mut wire = Vec::new();
+        for label in name.split('.') {
+            wire.push(u8::try_from(label.len()).unwrap());
+            wire.extend_from_slice(label.as_bytes());
+        }
+        wire.push(0);
+        for (text, label, last) in [("u1", "a", 1u8), ("u2", "b", 2), ("u3", "c", 3)] {
+            let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+            bytes.extend_from_slice(&wire);
+            bytes.extend_from_slice(&[0, 6, 0, 1, 1]);
+            bytes.extend_from_slice(label.as_bytes());
+            bytes.extend_from_slice(&wire);
+            bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
+            let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
+            manager
+                .submit_update(
+                    config::Command {
+                        id: command_id(text),
+                        origin: config::ChangeOrigin::DynamicUpdate { zone: id.into() },
+                        revision: None,
+                        payload: config::Payload::ZoneUpdate {
+                            zone: zone::ZoneId::new(id).unwrap(),
+                            update,
+                        },
+                    },
+                    200,
+                )
+                .unwrap();
+        }
+        let journal = roots.state.path.join(format!("zones/{id}/updates.jnl"));
+        let mut bytes = std::fs::read(&journal).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&journal, &bytes).unwrap();
+    }
+
+    /// The frames that the journal of a zone holds, as the last sequence in its file.
+    fn last_kept(roots: &Roots, id: &str) -> u64 {
+        let path = roots.state.path.join(format!("zones/{id}/updates.jnl"));
+        let bytes = std::fs::read(path).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        reading.header.base + u64::try_from(reading.transactions.len()).unwrap()
+    }
+
+    /// `zone journal cut` keeps the whole frames of a damaged journal with one audit row, and a
+    /// second run is refused, because the cut journal replays. It refuses a zone that the
+    /// configuration does not hold, a root that another process holds, and a point past the good
+    /// frames. `--at` picks an earlier point.
+    #[test]
+    fn a_journal_cut_keeps_the_good_frames_once_with_the_server_stopped() {
+        let (_dir, roots) = adopted();
+        damaged_journal(&roots, "home-arpa", "home.arpa");
+
+        let held = claim(&roots, "x").unwrap();
+        let error = cut_journal(&roots, "home-arpa", None).expect_err("the root is held");
+        assert!(error.contains(ZONE_JOURNAL_WAY_OUT), "{error}");
+        drop(held);
+        let past = cut_journal(&roots, "home-arpa", Some(3)).expect_err("past the good frames");
+        assert!(past.contains("whole frames up to transaction 2"), "{past}");
+
+        cut_journal(&roots, "home-arpa", Some(1)).unwrap();
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        let bytes = std::fs::read(&journal).unwrap();
+        let (header, _) = zone::journal::Header::read(&bytes).unwrap();
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let row = control.journal(header.id.octets()).unwrap().unwrap();
+        assert!(row.in_place && !row.remake);
+        assert!(matches!(
+            control.replacement(header.id.octets()).unwrap(),
+            Some(state::Replacement::Cut { at: 1, .. })
+        ));
+        let audit = control.audit(0, 10).unwrap();
+        let rows: Vec<_> = audit
+            .iter()
+            .filter(|row| row.summary == "zone journal cut home-arpa at 1")
+            .collect();
+        assert_eq!(rows.len(), 1, "{audit:?}");
+        assert_eq!(rows[0].state, tadoru_core::CommandState::Activated);
+        drop(control);
+
+        let again = cut_journal(&roots, "home-arpa", None).expect_err("the journal replays");
+        assert!(again.contains("does not stop it"), "{again}");
+        let missing = cut_journal(&roots, "lab", None).expect_err("no such zone");
+        assert!(missing.contains("holds no zone"), "{missing}");
+    }
+
+    /// A cut with no `--at` keeps the last good frame. Each run records an audit row with the
+    /// origin `Api` and the name of the user, and two runs record two ids.
+    #[test]
+    fn a_journal_cut_at_the_default_point_records_its_origin_and_its_own_id() {
+        let (_dir, roots) = adopted();
+        damaged_journal(&roots, "home-arpa", "home.arpa");
+        damaged_journal(&roots, "lab", "lab.example");
+        assert_eq!(last_kept(&roots, "home-arpa"), 2);
+
+        cut_journal(&roots, "home-arpa", None).unwrap();
+        cut_journal(&roots, "lab", None).unwrap();
+        assert_eq!(last_kept(&roots, "home-arpa"), 2);
+        assert_eq!(last_kept(&roots, "lab"), 2);
+
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let audit = control.audit(0, 20).unwrap();
+        let rows: Vec<_> = audit
+            .iter()
+            .filter(|row| row.summary.starts_with("zone journal cut "))
+            .collect();
+        assert_eq!(rows.len(), 2, "{audit:?}");
+        let mut summaries: Vec<_> = rows.iter().map(|row| row.summary.as_str()).collect();
+        summaries.sort_unstable();
+        assert_eq!(
+            summaries,
+            [
+                "zone journal cut home-arpa at 2",
+                "zone journal cut lab at 2"
+            ]
+        );
+        assert_ne!(rows[0].id, rows[1].id);
+        for row in rows {
+            assert_eq!(row.origin, config::ChangeOrigin::Api { user: whoami() });
+        }
     }
 
     /// A new zone goes in as one revision, `zone.toml` and `records.zone` together, and the

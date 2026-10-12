@@ -269,7 +269,8 @@ names a rule with the rest of the configuration, change that configuration and s
 again. Where the reason names a change of the configuration after an update, a start replays the
 journal again, and serves the updates where they still fit the rest of the configuration. Otherwise
 keep the journal as it is, because it holds the updates that the zone answered. Where it cannot come
-back, `tadoru zone journal remake` makes a new, empty one. This build takes no dynamic update yet,
+back, `tadoru zone journal cut` keeps the readable frames, and `tadoru zone journal remake` makes a
+new, empty one. This build takes no dynamic update yet,
 so a journal comes only from another build.
 
 ### A lost journal
@@ -299,6 +300,15 @@ tadoru zone journal remake home-arpa
 The command says how many updates that the server knew are gone, and names each update that waits
 for the zone. The zone then serves its files without those updates, and takes updates again. Send
 the lost updates again where you know them.
+
+Where the file is damaged or ends short, but its first frames read, keep them instead:
+
+```bash
+tadoru zone journal cut home-arpa
+```
+
+The cut keeps the whole frames up to the last good one, and says how many updates past it are gone.
+The remake keeps none.
 
 Three other reasons stop a zone for the file alone: `the journal does not hold the point that its
 files start from`, `the header of the journal is cut short, and the ledger records the journal in

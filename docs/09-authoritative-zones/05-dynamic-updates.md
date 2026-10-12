@@ -1073,10 +1073,18 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   command is then refused, because the start does not stop the zone. Nothing answered is lost either
   way.
 - `tadoru zone journal remake <zone-id>` (`cli::remake_journal`) claims the state root, runs
-  `decide_remake`, prints each waiting command and what the remake drops, and runs `make_remake`.
+  `decide_remake`, prints what the remake drops and each waiting command, and then runs
+  `make_remake`.
+  The report comes first, so a run that fails partway has still said what it drops. A refused or
+  unreadable `make_remake` prints its message alone. A step that failed adds that the next run
+  finishes it.
   Where the decision finds a remake that an earlier run left, it says so and makes no other. The
   identifier of its row is new for each run, from the time to the nanosecond, and its origin is
   `Api` with the name of the user, as the other commands of the command line record.
+- `tadoru zone journal cut <zone-id> [--at <sequence>]` (`cli::cut_journal`) has the same shape. It
+  runs `decide_cut`, prints how many transactions past the point are gone and each waiting
+  command, and then runs `make_cut`, with the same order and the same error text. Its row says
+  `zone journal cut {id} at {point}`.
 - `ConfigManager::decide_cut` (`command/cut.rs`) decides a cut at a point with the server stopped,
   and writes no transaction. It reads the zone through `prepare_journal_command`. The finish can
   put in place a cut that the start does not stop. Then it answers `CutDecision::Finished` with the
@@ -1871,8 +1879,10 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       with a point past the floor and with a point at the floor. A second test makes a cut and then
       a generation, and the cut survives it. A third test checks the reason of the stop that a
       start gives after each step, for a damaged journal and for one that ends short.
-- [ ] `tadoru zone journal cut <zone-id> [--at <sequence>]` runs the cut with the server stopped and
-      prints what it drops. `manual/cli.md` and `manual/troubleshooting.md` follow.
+- [x] `tadoru zone journal cut <zone-id> [--at <sequence>]` runs the cut with the server stopped and
+      prints what it drops. `manual/cli.md` and `manual/troubleshooting.md` follow. Tests: a cut
+      with `--at` and one audit row, a second run refused, a zone that is not held, a point past
+      the good frames, and a root that another process holds.
 - [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
       random 128-bit part, so two of them never share the digest in the journal.
 - [ ] NOTAUTH and code 18 only for a sender that the zone answers.
