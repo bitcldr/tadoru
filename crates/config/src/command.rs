@@ -185,8 +185,10 @@ pub enum CommandError {
     Storage(#[from] StoreError),
 }
 
+mod cut;
 mod remake;
 mod updates;
+pub use cut::{Cut, CutDecision};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState};
 
