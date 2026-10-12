@@ -453,7 +453,6 @@ impl ConfigManager {
     ) -> Result<[u8; 16], JournalCommandError> {
         let zone = &remake.zone;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let directory = zones_dir.join(zone.as_str());
         let header = Header {
             zone: zone.clone(),
             id: crate::journal::new_id(),
@@ -464,13 +463,8 @@ impl ConfigManager {
             }),
         };
         let journal = header.id.octets();
-        let unfinished = |step: &str, error: &dyn std::fmt::Display| {
-            JournalCommandError::Unfinished(format!(
-                "the remake of zone {zone} could not {step}: {error}"
-            ))
-        };
-        crate::journal::Journal::write_new(&zones_dir, &header)
-            .map_err(|error| unfinished("write its new journal", &error))?;
+        crate::journal::Journal::write_new(&zones_dir, &header, &[])
+            .map_err(|error| Work::Remake.unfinished(zone, "write its new journal", &error))?;
         if last < 2 {
             return Ok(journal);
         }
@@ -483,25 +477,64 @@ impl ConfigManager {
             remake.revision,
             state::Replacement::Remake { from: remake.from },
         )?;
+        self.put_in_place(Work::Remake, zone, journal, last)?;
+        Ok(journal)
+    }
+
+    /// Steps 3 to 5 of the order of ADR-079 for the new journal `journal` of zone `zone`, which
+    /// `work` made, up to step `last`. The old file, where there is one, goes to
+    /// `updates.jnl.replaced`. The new journal goes into place, and the ledger records it in place.
+    pub(super) fn put_in_place(
+        &self,
+        work: Work,
+        zone: &zone::ZoneId,
+        journal: [u8; 16],
+        last: u8,
+    ) -> Result<(), JournalCommandError> {
         if last < 3 {
-            return Ok(journal);
+            return Ok(());
         }
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let directory = zones_dir.join(zone.as_str());
         let path = directory.join(FILE);
         if std::fs::symlink_metadata(&path).is_ok() {
             super::updates::move_aside(&directory, &path, "replaced")
-                .map_err(|error| unfinished("move its old journal aside", &error))?;
+                .map_err(|error| work.unfinished(zone, "move its old journal aside", &error))?;
         }
         if last < 4 {
-            return Ok(journal);
+            return Ok(());
         }
         crate::journal::Journal::place(&zones_dir, zone)
-            .map_err(|error| unfinished("put its new journal in place", &error))?;
+            .map_err(|error| work.unfinished(zone, "put its new journal in place", &error))?;
         if last < 5 {
-            return Ok(journal);
+            return Ok(());
         }
         self.control.record_in_place(journal)?;
-        tracing::warn!(zone = %zone, "made the journal of the zone again as a remake");
-        Ok(journal)
+        match work {
+            Work::Remake => {
+                tracing::warn!(zone = %zone, "made the journal of the zone again as a remake");
+            }
+            Work::Cut => tracing::warn!(zone = %zone, "cut the journal of the zone"),
+        }
+        Ok(())
+    }
+}
+
+impl Work {
+    /// Why a step of this work on the files of zone `zone` failed.
+    pub(super) fn unfinished(
+        self,
+        zone: &zone::ZoneId,
+        step: &str,
+        error: &dyn std::fmt::Display,
+    ) -> JournalCommandError {
+        let work = match self {
+            Self::Remake => "remake",
+            Self::Cut => "cut",
+        };
+        JournalCommandError::Unfinished(format!(
+            "the {work} of zone {zone} could not {step}: {error}"
+        ))
     }
 }
 
