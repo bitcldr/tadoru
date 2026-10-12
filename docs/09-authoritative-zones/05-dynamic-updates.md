@@ -1860,7 +1860,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       then the cut again or a start. A cut journal starts and takes updates. That holds for a
       damaged journal and for one that ends short. It holds for one with a frame that does not
       replay, and for one with a frame that differs from a mark.
-- [ ] A cut can stop between the move of the old file aside and the move of the new one into place.
+- [x] A cut can stop between the move of the old file aside and the move of the new one into place.
       That leaves the file missing and the cut not in place, while `updates.jnl.new` holds its
       kept frames. The lost rule then reads the journal as lost where the point is past the floor.
       The point of the cut counts as a known pair, so the recovery keeps a waiting command of the
