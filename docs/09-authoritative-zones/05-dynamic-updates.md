@@ -1113,6 +1113,28 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     of transactions gone is the highest known pair that counts for the current journal, less the
     point. The pairs are those of the lost rule and the last whole frame. The cut drops the whole
     frames past its point, and the ledger can lack them.
+- `ConfigManager::make_cut` makes the cut that `decide_cut` decided, in the order of ADR-079. The
+  decision keeps the `blake3` digest of the octets of `updates.jnl` that it read. `make_cut` reads
+  the file again first, and compares the digests. Where the file is missing or differs, it refuses
+  and makes nothing, and the cut must be decided again. So the cut copies only frames that the
+  decision checked. A file that cannot be read answers as unreadable.
+  - Step 1 writes the new journal to `updates.jnl.new` through `Journal::write_new`. Its header
+    keeps the header base of the journal it cuts, and names the point and that journal. The frames
+    up to the point follow. Each must write the checksum that it was read with. Where one does
+    not, the new file is taken away again, and the directory of the zone is synced.
+  - Step 2 is `record_journal_command` with `Replacement::Cut`, which writes the journal, its link
+    and the audit row in one transaction. Steps 3 to 5 are those of the remake. Both commands
+    share them in `put_in_place`.
+  - A crash after step 1 leaves a `.new` that no row names. The next run moves it aside and
+    decides the cut again. After step 2, 3 or 4, the next run finishes the recorded cut through
+    `prepare_journal_command`. It answers `CutDecision::Finished`, and writes no second row.
+  - The start finishes nothing. After step 1 the old journal still stops the zone for the reason
+    that the decision found. After step 2 a damaged file stops the zone for its damage. Any other
+    file stops it, because it holds a journal that the chain replaced. After step 3 the file is
+    missing. A point past the floor makes the journal lost, because the point of the cut counts. A
+    point at the floor serves the files, and the next update finishes the cut through
+    `finish_journal`. After step 4 the start serves the cut. The ledger records it out of place
+    until the next writer.
 - `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
   its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
   such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
@@ -1829,19 +1851,26 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       of a journal that the ledger records with no zone from its header, and refuses the cut where
       it differs. It counts the known transactions past the point, and names each waiting command
       of the zone. Tests: each refusal, a damaged journal, one that ends short, and the count.
-- [ ] The cut goes through the order of ADR-079 (`make_cut`): a header that keeps the header base
-      of the journal it cuts and names the point and that journal, the frames up to the point,
-      each with its sequence and checksum, and the link and the audit row in the ledger. A cut
-      that stops between the move of the old file aside and the move of the new one into place
-      leaves the file missing and the cut not in place, while `updates.jnl.new` holds its kept
-      frames. The lost rule then reads the journal as lost where the point is past the floor,
-      because the point of the cut counts as a known pair, so the recovery keeps a waiting command
-      of the zone. Where the point is the floor, the cut keeps nothing past the files, and the
-      recovery decides such a command as the cut does. So the cut names a waiting command and does
-      not refuse it, which it could not do anyway, because the recovery keeps each command of a
-      zone whose journal is damaged. Tests: a crash after each step, then the cut again or a start;
-      a waiting command across the crash between steps 3 and 4, with a point past the floor; a cut
-      survives a later generation; a cut journal starts and takes updates.
+- [x] The cut goes through the order of ADR-079 (`make_cut`). Its header keeps the header base
+      of the journal it cuts, and names the point and that journal. The frames up to the point
+      follow, each with its sequence and checksum. The ledger records the link and the audit row.
+      `Journal::write_new` takes the frames that follow the header. The decision keeps the digest
+      of the octets of the file that it read. The cut reads the file again first, and makes
+      nothing where the file is missing or its digest differs. Tests: a crash after each step,
+      then the cut again or a start. A cut journal starts and takes updates. That holds for a
+      damaged journal and for one that ends short. It holds for one with a frame that does not
+      replay, and for one with a frame that differs from a mark.
+- [ ] A cut can stop between the move of the old file aside and the move of the new one into place.
+      That leaves the file missing and the cut not in place, while `updates.jnl.new` holds its
+      kept frames. The lost rule then reads the journal as lost where the point is past the floor.
+      The point of the cut counts as a known pair, so the recovery keeps a waiting command of the
+      zone. Where the point is the floor, the cut keeps nothing past the files. The recovery then
+      decides such a command as the cut does. So the cut names a waiting command and does not
+      refuse it. It could not refuse it anyway, because the recovery keeps each command of a zone
+      whose journal is damaged. Tests: a waiting command across the crash between steps 3 and 4,
+      with a point past the floor and with a point at the floor. A second test makes a cut and then
+      a generation, and the cut survives it. A third test checks the reason of the stop that a
+      start gives after each step, for a damaged journal and for one that ends short.
 - [ ] `tadoru zone journal cut <zone-id> [--at <sequence>]` runs the cut with the server stopped and
       prints what it drops. `manual/cli.md` and `manual/troubleshooting.md` follow.
 - [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a

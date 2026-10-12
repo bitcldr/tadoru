@@ -2195,7 +2195,7 @@ impl ConfigManager {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones_dir, &header)
+        Journal::write_new(&zones_dir, &header, &[])
             .map_err(|error| UpdateFailed::failed(error.to_string()))?;
         self.control
             .record_journal(
@@ -2416,7 +2416,7 @@ impl ConfigManager {
                 "the missing journal of zone {id} cannot be made again: {error}"
             ))
         };
-        Journal::write_new(&zones_dir, &header).map_err(|error| failed(&error))?;
+        Journal::write_new(&zones_dir, &header, &[]).map_err(|error| failed(&error))?;
         self.control
             .record_replacement(
                 header.id.octets(),
@@ -3159,7 +3159,7 @@ mod tests {
                 base_checksum: [0; 32],
                 replacement: None,
             };
-            Journal::write_new(&zones, &header).unwrap();
+            Journal::write_new(&zones, &header, &[]).unwrap();
             if step >= 2 {
                 manager
                     .control
@@ -3213,7 +3213,7 @@ mod tests {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones, &stray).unwrap();
+        Journal::write_new(&zones, &stray, &[]).unwrap();
         manager
             .submit_update(command("u2", add("b", 2)), 210)
             .unwrap();
@@ -3306,7 +3306,7 @@ mod tests {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones, &header).unwrap();
+        Journal::write_new(&zones, &header, &[]).unwrap();
         manager
             .control
             .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
@@ -3379,7 +3379,7 @@ mod tests {
                             },
                         )
                         .unwrap();
-                    Journal::write_new(&zones, &remake).unwrap();
+                    Journal::write_new(&zones, &remake, &[]).unwrap();
                     // The update can be refused after the finish; the files are what count here.
                     let _ = manager.submit_update(command("u2", add("b", 2)), 300);
                     let (_, placed) = Journal::open(&zones, &example_test()).unwrap();
@@ -3395,7 +3395,7 @@ mod tests {
                     assert_eq!(old.id, first, "{case}");
                 }
                 "the same journal" => {
-                    Journal::write_new(&zones, &reading.header).unwrap();
+                    Journal::write_new(&zones, &reading.header, &[]).unwrap();
                     manager
                         .submit_update(command("u2", add("b", 2)), 300)
                         .unwrap();
@@ -3418,7 +3418,7 @@ mod tests {
                         .control
                         .record_journal(stray.id.octets(), "example-test", 0, [0; 32], running)
                         .unwrap();
-                    Journal::write_new(&zones, &stray).unwrap();
+                    Journal::write_new(&zones, &stray, &[]).unwrap();
                     manager
                         .submit_update(command("u2", add("b", 2)), 300)
                         .unwrap();
@@ -3482,7 +3482,7 @@ mod tests {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones, &header).unwrap();
+        Journal::write_new(&zones, &header, &[]).unwrap();
         let new = zones.join("example-test").join(format!("{FILE}.new"));
         let bytes = std::fs::read(&new).unwrap();
         std::fs::write(&new, &bytes[..10]).unwrap();
@@ -6837,7 +6837,7 @@ mod tests {
     fn a_remake_left_by_an_earlier_run_is_finished_by_the_next() {
         for left in ["new", "placed"] {
             let (dir, remake, ledger) = remade(false, |zones, header, _| match left {
-                "new" => Journal::write_new(zones, header).unwrap(),
+                "new" => Journal::write_new(zones, header, &[]).unwrap(),
                 _ => drop(Journal::create(zones, header).unwrap()),
             });
             drop(ledger);
@@ -6875,7 +6875,7 @@ mod tests {
             let (dir, journal_id) = match case {
                 "damaged" | "new, damaged" | "placed, lost" => {
                     let (dir, remake, ledger) = remade(false, |zones, header, _| match case {
-                        "new, damaged" => Journal::write_new(zones, header).unwrap(),
+                        "new, damaged" => Journal::write_new(zones, header, &[]).unwrap(),
                         _ => drop(Journal::create(zones, header).unwrap()),
                     });
                     let file = match case {
@@ -6921,7 +6921,7 @@ mod tests {
                             .unwrap();
                     }
                     match case {
-                        "new" => Journal::write_new(&zones, &header).unwrap(),
+                        "new" => Journal::write_new(&zones, &header, &[]).unwrap(),
                         "placed" => drop(Journal::create(&zones, &header).unwrap()),
                         _ => {}
                     }
@@ -6996,7 +6996,7 @@ mod tests {
                 from: Some(header.id),
             }),
         };
-        Journal::write_new(&zones, &remake).unwrap();
+        Journal::write_new(&zones, &remake, &[]).unwrap();
         manager
             .control
             .record_replacement(
@@ -7088,7 +7088,8 @@ mod tests {
 
     /// A cut keeps no frame that the start stops the zone for again: a whole transaction that does
     /// not replay, or a frame whose checksum differs from the head mark of the revision (ADR-079).
-    /// The point is the frame before it, and a point past it is refused and names it.
+    /// The point is the frame before it, and a point past it is refused and names it. The cut
+    /// journal then starts and takes updates.
     #[test]
     fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
         for (case, bad) in [("does not replay", 4), ("differs from a mark", 3)] {
@@ -7121,7 +7122,11 @@ mod tests {
             let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
                 panic!("{case}: a cut is decided");
             };
-            assert_eq!((cut.from, cut.at, cut.gone), (first, bad - 1, 1), "{case}");
+            assert_eq!(
+                (cut.from(), cut.at(), cut.gone()),
+                (first, bad - 1, 1),
+                "{case}"
+            );
             let error = manager
                 .decide_cut(&example_test(), Some(bad))
                 .expect_err("past the last good frame");
@@ -7131,6 +7136,8 @@ mod tests {
             );
             let words = format!("transaction {bad} {case}");
             assert!(error.to_string().contains(&words), "{case}: {error}");
+            drop(manager);
+            cut_starts_and_takes_updates(&dir, bad - 1, case);
         }
     }
 
@@ -7158,7 +7165,7 @@ mod tests {
         let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), Some(1)).unwrap() else {
             panic!("a cut is decided");
         };
-        assert_eq!((cut.at, cut.gone), (1, 1));
+        assert_eq!((cut.at(), cut.gone()), (1, 1));
     }
 
     /// The cut keeps the header base of the file where the floor is above it. A real generation
@@ -7199,7 +7206,13 @@ mod tests {
             panic!("a cut is decided");
         };
         assert_eq!(
-            (cut.from, cut.at, cut.base, cut.base_checksum, cut.gone),
+            (
+                cut.from(),
+                cut.at(),
+                cut.base(),
+                cut.base_checksum(),
+                cut.gone()
+            ),
             (first, 2, 0, [0; 32], 1)
         );
     }
@@ -7248,21 +7261,21 @@ mod tests {
             let revision = manager.generations.current().unwrap().unwrap();
             assert_eq!(
                 (
-                    cut.zone,
-                    cut.revision,
-                    cut.from,
-                    cut.base,
-                    cut.base_checksum
+                    cut.zone().clone(),
+                    cut.revision(),
+                    cut.from(),
+                    cut.base(),
+                    cut.base_checksum()
                 ),
                 (example_test(), revision, first, 0, [0; 32]),
                 "{case}"
             );
-            assert_eq!((cut.at, cut.gone), (point, gone), "{case}");
+            assert_eq!((cut.at(), cut.gone()), (point, gone), "{case}");
             let waiting = match case {
                 "waiting" => vec![id("u0")],
                 _ => Vec::new(),
             };
-            assert_eq!(cut.waiting, waiting, "{case}");
+            assert_eq!(cut.waiting(), waiting.as_slice(), "{case}");
         }
     }
 
@@ -7487,7 +7500,7 @@ mod tests {
                 .unwrap();
             std::fs::remove_file(journal(&dir)).unwrap();
             match left {
-                "new" => Journal::write_new(&zones, &cut).unwrap(),
+                "new" => Journal::write_new(&zones, &cut, &[]).unwrap(),
                 _ => {
                     let mut kept = Journal::create(&zones, &cut).unwrap();
                     kept.append(&reading.transactions[0].0).unwrap();
@@ -7526,6 +7539,254 @@ mod tests {
             assert!(
                 error.to_string().contains("does not stop it"),
                 "{left}: {error}"
+            );
+        }
+    }
+
+    /// A cut of zone `example-test` at `at`, or at its default point, decided and made with the
+    /// server stopped, as the command runs it. `last` stops after that step of ADR-079, as a crash
+    /// would. Gives the decision.
+    fn cut_at(dir: &tempfile::TempDir, at: Option<u64>, name: &str, last: u8) -> CutDecision {
+        let manager = stopped(dir);
+        let decided = manager.decide_cut(&example_test(), at).unwrap();
+        if let CutDecision::Cut(cut) = &decided {
+            let origin = tadoru_core::ChangeOrigin::Api {
+                user: "operator".into(),
+            };
+            let id = id(name);
+            let command = state::JournalCommand {
+                id: &id,
+                origin: &origin,
+                summary: "zone journal cut example-test",
+                now: 500,
+            };
+            manager.make_cut_through(cut, &command, last).unwrap();
+        }
+        decided
+    }
+
+    /// The audit rows of the cut commands.
+    fn cut_rows(dir: &tempfile::TempDir) -> i64 {
+        stopped(dir)
+            .control
+            .lock_for_tests()
+            .query_row(
+                "SELECT count(*) FROM commands WHERE summary = 'zone journal cut example-test'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Cut the journal of `dir` at its default point, which is `point`. The reading of the start
+    /// then replays the cut journal. A start replays its `point` transactions and stops nothing.
+    /// An update then goes to the cut journal at the next sequence.
+    fn cut_starts_and_takes_updates(dir: &tempfile::TempDir, point: u64, case: &str) {
+        let CutDecision::Cut(cut) = cut_at(dir, None, "cut-1", 5) else {
+            panic!("{case}: a cut is decided");
+        };
+        assert_eq!(cut.at(), point, "{case}");
+        assert!(reading_of(&stopped(dir)).is_ok(), "{case}: the cut replays");
+        let (manager, _live, replayed) = restarted(dir);
+        assert!(
+            replayed.stopped.is_empty(),
+            "{case}: {:?}",
+            replayed.stopped
+        );
+        let count = usize::try_from(point).unwrap();
+        assert_eq!(replayed.replayed, [(example_test(), count)], "{case}");
+        manager
+            .submit_update(command("u9", add("z", 9)), 600)
+            .unwrap();
+        let place = manager.control.places_of(&id("u9")).unwrap()[0];
+        let (header, _) = Header::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
+        assert_eq!(
+            (place.journal, place.sequence),
+            (header.id.octets(), point + 1),
+            "{case}"
+        );
+    }
+
+    /// A crash stops a cut after each step of ADR-079. The next run of the command finishes it,
+    /// with or without a start between, and one audit row stays. The start finishes nothing. It
+    /// stops the zone after steps 1 to 3, and serves it after step 4. After step 3 the file is
+    /// missing, and the point 2 is past the floor 0, so the journal is lost. The finished cut
+    /// keeps frames 1 and 2, and an update then goes to it at sequence 3.
+    #[test]
+    fn a_cut_stopped_after_each_step_is_finished_with_one_row() {
+        for last in 1..=4 {
+            for then in ["again", "start"] {
+                let case = format!("after step {last}, {then}");
+                let (dir, first) = three("damaged");
+                assert!(matches!(
+                    cut_at(&dir, None, "cut-1", last),
+                    CutDecision::Cut(_)
+                ));
+                if then == "start" {
+                    let (_manager, _live, replayed) = restarted(&dir);
+                    assert_eq!(replayed.stopped.len(), usize::from(last < 4), "{case}");
+                }
+                let decided = cut_at(&dir, None, "cut-2", 5);
+                if last == 1 {
+                    assert!(matches!(decided, CutDecision::Cut(_)), "{case}");
+                } else {
+                    assert!(
+                        matches!(decided, CutDecision::Finished { at: 2, .. }),
+                        "{case}: {decided:?}"
+                    );
+                }
+                assert_eq!(cut_rows(&dir), 1, "{case}");
+                let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+                let replacement = zone::journal::Replacement::Cut {
+                    at: 2,
+                    from: zone::journal::JournalId::new(first),
+                };
+                assert_eq!(reading.header.replacement, Some(replacement), "{case}");
+                assert_eq!(reading.transactions.len(), 2, "{case}");
+                let cut = reading.header.id.octets();
+                let row = stopped(&dir).control.journal(cut).unwrap();
+                assert!(row.is_some_and(|row| !row.remake && row.in_place), "{case}");
+                assert!(
+                    !journal(&dir).with_file_name(format!("{FILE}.new")).exists(),
+                    "{case}"
+                );
+                let (manager, _live, replayed) = restarted(&dir);
+                assert!(
+                    replayed.stopped.is_empty(),
+                    "{case}: {:?}",
+                    replayed.stopped
+                );
+                manager
+                    .submit_update(command("u4", add("d", 4)), 600)
+                    .unwrap();
+                let place = manager.control.places_of(&id("u4")).unwrap()[0];
+                assert_eq!((place.journal, place.sequence), (cut, 3), "{case}");
+            }
+        }
+    }
+
+    /// A cut at the header base keeps no frame. Its header names the point 0 and the journal it
+    /// cuts, and one audit row records it. A start replays nothing and stops nothing, and an
+    /// update goes to the cut at sequence 1.
+    #[test]
+    fn a_cut_at_the_header_base_keeps_no_frame() {
+        let (dir, first) = three("damaged");
+        assert!(matches!(
+            cut_at(&dir, Some(0), "cut-1", 5),
+            CutDecision::Cut(_)
+        ));
+        let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        let replacement = zone::journal::Replacement::Cut {
+            at: 0,
+            from: zone::journal::JournalId::new(first),
+        };
+        assert_eq!(reading.header.replacement, Some(replacement));
+        assert!(reading.transactions.is_empty());
+        assert_eq!(cut_rows(&dir), 1);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(replayed.replayed.is_empty(), "{:?}", replayed.replayed);
+        manager
+            .submit_update(command("u4", add("d", 4)), 600)
+            .unwrap();
+        let place = manager.control.places_of(&id("u4")).unwrap()[0];
+        assert_eq!(
+            (place.journal, place.sequence),
+            (reading.header.id.octets(), 1)
+        );
+    }
+
+    /// A cut journal starts and takes updates, for a damaged journal and for one that ends short.
+    #[test]
+    fn a_cut_journal_starts_and_takes_updates() {
+        for case in ["damaged", "short"] {
+            let (dir, _) = three(case);
+            cut_starts_and_takes_updates(&dir, 2, case);
+        }
+    }
+
+    /// A file that changed between the decision and the cut makes nothing. It writes no new
+    /// journal, no row of the ledger, no audit row and no `.new`. The cut is refused, and must be
+    /// decided again. The file goes missing or holds another journal. Or it keeps its header and
+    /// ends short of the point at 2, holds another frame 2, or holds another header base. A
+    /// directory in place of the file cannot be read, and answers as unreadable.
+    #[test]
+    fn a_cut_of_a_file_that_changed_makes_nothing() {
+        for case in [
+            "missing",
+            "another journal",
+            "short of the point",
+            "another frame",
+            "another base",
+            "a directory",
+        ] {
+            let (dir, _) = three("damaged");
+            let manager = stopped(&dir);
+            let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+                panic!("{case}: a cut is decided");
+            };
+            let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+            std::fs::remove_file(journal(&dir)).unwrap();
+            let mut header = reading.header.clone();
+            match case {
+                "another journal" => header.id = new_id(),
+                "another base" => (header.base, header.base_checksum) = (1, [7; 32]),
+                _ => {}
+            }
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            if case == "a directory" {
+                std::fs::create_dir(journal(&dir)).unwrap();
+            } else if case != "missing" {
+                let mut again = Journal::create(&zones, &header).unwrap();
+                let frames = match case {
+                    "short of the point" | "another frame" => 1,
+                    _ => 0,
+                };
+                for (transaction, _) in &reading.transactions[..frames] {
+                    again.append(transaction).unwrap();
+                }
+                if case == "another frame" {
+                    let mut other = reading.transactions[1].0.clone();
+                    other.time += 1;
+                    again.append(&other).unwrap();
+                }
+            }
+            let journals = |manager: &ConfigManager| -> i64 {
+                manager
+                    .control
+                    .lock_for_tests()
+                    .query_row("SELECT count(*) FROM journals", [], |row| row.get(0))
+                    .unwrap()
+            };
+            let before = journals(&manager);
+            let origin = tadoru_core::ChangeOrigin::Api {
+                user: "operator".into(),
+            };
+            let command = state::JournalCommand {
+                id: &id("cut-1"),
+                origin: &origin,
+                summary: "zone journal cut example-test",
+                now: 500,
+            };
+            let error = manager.make_cut(cut, &command).expect_err("changed");
+            if case == "a directory" {
+                assert!(
+                    matches!(error, JournalCommandError::Unreadable(_)),
+                    "{case}: {error}"
+                );
+            } else {
+                assert!(
+                    matches!(error, JournalCommandError::Refused(_)),
+                    "{case}: {error}"
+                );
+                let words = "changed since the cut was decided";
+                assert!(error.to_string().contains(words), "{case}: {error}");
+            }
+            assert_eq!(journals(&manager), before, "{case}");
+            assert_eq!(cut_rows(&dir), 0, "{case}");
+            assert!(
+                !journal(&dir).with_file_name(format!("{FILE}.new")).exists(),
+                "{case}"
             );
         }
     }
