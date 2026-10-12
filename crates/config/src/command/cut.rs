@@ -6,29 +6,70 @@ use tadoru_core::CommandId;
 use super::remake::{JournalCommandError, Prepared, Work, hex};
 use super::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
-use crate::journal::FILE;
 use crate::journal::chain::Chain;
+use crate::journal::{FILE, Journal};
+use zone::journal::{Header, JournalId, Replacement, Transaction};
 
 /// A cut of the current journal of a zone, decided before any of its steps (ADR-079).
+///
+/// Only [`ConfigManager::decide_cut`] makes one, and its fields are read through its methods.
+/// So [`ConfigManager::make_cut`] keeps exactly what was decided.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Cut {
+    zone: zone::ZoneId,
+    revision: u64,
+    from: [u8; 16],
+    at: u64,
+    base: u64,
+    base_checksum: [u8; 32],
+    waiting: Vec<CommandId>,
+    gone: u64,
+    /// The `blake3` digest of the octets of `updates.jnl` that the decision read.
+    /// [`ConfigManager::make_cut`] makes nothing where the file holds other octets.
+    digest: [u8; 32],
+}
+
+impl Cut {
     /// The zone.
-    pub zone: zone::ZoneId,
+    pub fn zone(&self) -> &zone::ZoneId {
+        &self.zone
+    }
+
     /// The running revision, which the cut records as its first.
-    pub revision: u64,
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The current journal, which the cut replaces. Its link goes out of this journal.
-    pub from: [u8; 16],
-    /// The point. The cut keeps the frames of `from` up to this sequence.
-    pub at: u64,
-    /// The header base of `from`, which the cut keeps, so it keeps the numbering of `from`.
-    pub base: u64,
-    /// The checksum of the header base of `from`.
-    pub base_checksum: [u8; 32],
+    pub fn from(&self) -> [u8; 16] {
+        self.from
+    }
+
+    /// The point. The cut keeps the frames of [`Cut::from`] up to this sequence.
+    pub fn at(&self) -> u64 {
+        self.at
+    }
+
+    /// The header base of [`Cut::from`], which the cut keeps, so it keeps its numbering.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// The checksum of the header base of [`Cut::from`].
+    pub fn base_checksum(&self) -> [u8; 32] {
+        self.base_checksum
+    }
+
     /// The commands at `received` with no revision that name the zone or name none. The cut
     /// decides none of them.
-    pub waiting: Vec<CommandId>,
+    pub fn waiting(&self) -> &[CommandId] {
+        &self.waiting
+    }
+
     /// The count of known transactions past the point, which the cut drops.
-    pub gone: u64,
+    pub fn gone(&self) -> u64 {
+        self.gone
+    }
 }
 
 /// What [`ConfigManager::decide_cut`] found.
@@ -145,6 +186,7 @@ impl ConfigManager {
                 )));
             }
         };
+        let digest = *blake3::hash(&bytes).as_bytes();
         let reading = match zone::journal::read(&bytes) {
             Ok(reading) => reading,
             Err(error) => {
@@ -275,7 +317,106 @@ impl ConfigManager {
             base_checksum: header.base_checksum,
             waiting: self.waiting_for(id, &read)?,
             gone: known.saturating_sub(at),
+            digest,
         }))
+    }
+}
+
+impl ConfigManager {
+    /// Make the cut that [`ConfigManager::decide_cut`] decided, with the audit row of `command`,
+    /// in the order of ADR-079. Gives the id of the new journal.
+    ///
+    /// It reads `updates.jnl` again first, and compares its `blake3` digest with that of the octets
+    /// that the decision read. Where the file is missing or differs, it refuses and makes nothing,
+    /// and the cut must be decided again. A file that cannot be read answers
+    /// [`JournalCommandError::Unreadable`]. Then come the steps:
+    ///
+    /// 1. The new journal goes to `updates.jnl.new`. Its header keeps the header base of the
+    ///    journal it cuts, and names the point and that journal. The frames up to the point
+    ///    follow, each with its sequence and checksum.
+    /// 2. The ledger records the journal, its link and the audit row in one transaction.
+    /// 3. The old file goes to `updates.jnl.replaced`.
+    /// 4. The new journal goes into place.
+    /// 5. The ledger records it in place.
+    ///
+    /// A step that fails leaves what the steps before it made. The next run finishes it in
+    /// `decide_cut`, and writes no second row. It takes the decision, so one decision makes one
+    /// cut at most.
+    pub fn make_cut(
+        &self,
+        cut: Cut,
+        command: &state::JournalCommand<'_>,
+    ) -> Result<[u8; 16], JournalCommandError> {
+        self.make_cut_through(&cut, command, 5)
+    }
+
+    /// The steps of [`ConfigManager::make_cut`] up to step `last`, so a test can leave what a
+    /// crash after that step leaves.
+    pub(super) fn make_cut_through(
+        &self,
+        cut: &Cut,
+        command: &state::JournalCommand<'_>,
+        last: u8,
+    ) -> Result<[u8; 16], JournalCommandError> {
+        let zone = &cut.zone;
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let path = zones_dir.join(zone.as_str()).join(FILE);
+        // The file must be the octets that the decision read, so the cut copies only frames that
+        // the decision checked.
+        let changed = || {
+            JournalCommandError::Refused(format!(
+                "the journal of zone {zone} changed since the cut was decided, so the cut must be \
+                 decided again"
+            ))
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(changed()),
+            Err(error) => {
+                return Err(JournalCommandError::Unreadable(format!(
+                    "the journal of zone {zone} cannot be read: {error}"
+                )));
+            }
+        };
+        if *blake3::hash(&bytes).as_bytes() != cut.digest {
+            return Err(changed());
+        }
+        let reading = zone::journal::read(&bytes).map_err(|_| changed())?;
+        let kept: Vec<(Transaction, [u8; 32])> = reading
+            .transactions
+            .into_iter()
+            .take_while(|(transaction, _)| transaction.sequence <= cut.at)
+            .collect();
+        let header = Header {
+            zone: zone.clone(),
+            id: crate::journal::new_id(),
+            base: cut.base,
+            base_checksum: cut.base_checksum,
+            replacement: Some(Replacement::Cut {
+                at: cut.at,
+                from: JournalId::new(cut.from),
+            }),
+        };
+        let journal = header.id.octets();
+        Journal::write_new(&zones_dir, &header, &kept)
+            .map_err(|error| Work::Cut.unfinished(zone, "write its new journal", &error))?;
+        if last < 2 {
+            return Ok(journal);
+        }
+        self.control.record_journal_command(
+            command,
+            journal,
+            zone.as_str(),
+            cut.base,
+            cut.base_checksum,
+            cut.revision,
+            state::Replacement::Cut {
+                from: cut.from,
+                at: cut.at,
+            },
+        )?;
+        self.put_in_place(Work::Cut, zone, journal, last)?;
+        Ok(journal)
     }
 }
 
