@@ -175,10 +175,10 @@ enum Command {
         invert: bool,
     },
     /// Write a record that a tool computes, take a zone out of the configuration or put one in, or
-    /// make the journal of a zone again.
+    /// make the journal of a zone again or cut it.
     ///
     /// `zone tlsa` reads no root and needs no server. `zone export` reads the running
-    /// configuration. `zone import` and `zone journal remake` need the server stopped.
+    /// configuration. `zone import`, `zone journal remake` and `zone journal cut` need the server stopped.
     // The design is `09-authoritative-zones/02-record-catalog.md` and `04-zone-files.md`. It is not
     // in the doc comment above, because that comment is what `--help` prints.
     Zone {
