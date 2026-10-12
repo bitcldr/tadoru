@@ -1690,7 +1690,8 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       of the user. `manual/cli.md`, `manual/troubleshooting.md` and the storage layout follow.
       Tests: a remake with one audit row, a second run refused, a zone that is not held, and a
       root that another process holds.
-- [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
+- [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start. (Needs
+      the checkpoint through `Document::apply`, below, and `Document` from `04-zone-files.md`.)
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
       `journal_read`.
@@ -1727,7 +1728,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [ ] `bound` refuses an update onto an empty journal that the revision served does not mark and
       that the ledger does not hold as made under that revision, so the applier answers no update
       onto such a journal that the start would leave at the files (ADR-078). It reverses the rule
-      that an empty journal needs no first revision, and needs its own decision.
+      that an empty journal needs no first revision. (Needs an ADR of its own first.)
 - [x] The ledger records a command that makes no revision: migration 3 of `control.sqlite` lets
       `revision` be empty, and `ControlStore::record_without_revision` records one. ADR-075 makes a
       change of the records of a zone a command that makes no revision, so the revisions count
@@ -1764,8 +1765,8 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `ConfigManager::replay_and_publish` returns. Needs the start and every generation to replay
       the journal (the tasks of the start and of the checks of a generation), or a restart and the
       next configuration change lose the update. A lost journal keeps undecided the updates of its
-      zone that a crash left at `received` (ADR-079). So the binary task waits for the cut and the
-      remake commands, or for a troubleshooting entry that says how to clear each.
+      zone that a crash left at `received` (ADR-079). So the binary task waited for the cut and the
+      remake commands, which have landed. (Needs the task of the checks of a generation, below.)
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
 - [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of
