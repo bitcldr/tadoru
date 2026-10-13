@@ -2828,6 +2828,32 @@ impl Zones {
         Self::from_shared(held, self.served)
     }
 
+    /// This set with the operator's zone of each of `ids` taken from `from`, as
+    /// [`Zones::with_zones`] puts each zone in place, and every refusal of a set run once, on the
+    /// set with all of them. Each zone is the `Arc` that `from` holds, so nothing is copied. The
+    /// check of an update puts the zones that it replayed back to the zones served this way, while
+    /// it holds the lock of the applier (`09-authoritative-zones/05-dynamic-updates.md`).
+    ///
+    /// An id that either set does not hold as an operator's zone is refused (`ZoneError::NotHeld`),
+    /// as [`Zones::with_zones`] refuses it. Passing over it would publish the zone that `self`
+    /// holds, such as a replay that the caller meant to put back, and nothing would say so.
+    pub fn with_zones_from(&self, from: &Zones, ids: &[ZoneId]) -> Result<Self, ZoneError> {
+        let operator = |zone: &&Arc<Zone>| zone.origin == Origin::Operator;
+        let mut held: Vec<Arc<Zone>> = self.zones.iter().filter(operator).cloned().collect();
+        for id in ids {
+            let taken = from
+                .zones
+                .iter()
+                .filter(operator)
+                .find(|zone| zone.id == *id);
+            match (taken, held.iter_mut().find(|held| held.id == *id)) {
+                (Some(taken), Some(held)) => *held = Arc::clone(taken),
+                _ => return Err(ZoneError::NotHeld { id: id.clone() }),
+            }
+        }
+        Self::from_shared(held, self.served)
+    }
+
     /// The set of these zones of an operator, each perhaps shared with another set, with the zones
     /// this build serves itself. Every refusal of a set is here.
     fn from_shared(zones: Vec<Arc<Zone>>, served: Served) -> Result<Self, ZoneError> {
@@ -6368,6 +6394,117 @@ ns.iot     IN A  192.168.6.2
                 "a zone this build serves"
             );
         }
+    }
+
+    /// The served zones of the tests of `Zones::with_zones_from`.
+    const SERVED_PAIR: &[&str] = &[
+        "home-arpa home.arpa\nmail IN A 192.0.2.25\n",
+        "example-test example.test\n@ IN MX 10 mail.home.arpa.\n",
+    ];
+
+    /// The `Arc` that `set` holds for the zone `which`.
+    fn arc_of(set: &Zones, which: &str) -> Arc<Zone> {
+        let found = set.zones.iter().find(|zone| zone.id().as_str() == which);
+        Arc::clone(found.expect("a zone of the set"))
+    }
+
+    /// A zone taken from another set is the `Arc` that set holds, not a copy, and the zone that
+    /// was not taken stays the one of this set. The records are the served ones again. The two
+    /// sets are built apart, in another order and with another `Served`, and the result keeps the
+    /// order of this set and the zones that it serves itself.
+    #[test]
+    fn a_set_takes_zones_from_another_by_their_arc() {
+        let served = Zones::new(set_of(SERVED_PAIR), Served::Upstream).unwrap();
+        let own = set_of(&[
+            "example-test example.test\nwww IN A 192.0.2.80\n",
+            "home-arpa home.arpa\nmail IN A 192.0.2.26\n",
+        ]);
+        let replayed = Zones::new(own.clone(), Served::Locally).unwrap();
+        let back = replayed
+            .with_zones_from(&served, &[id("home-arpa")])
+            .unwrap();
+        let home = arc_of(&back, "home-arpa");
+        assert!(Arc::ptr_eq(&home, &arc_of(&served, "home-arpa")));
+        let test = arc_of(&back, "example-test");
+        assert!(Arc::ptr_eq(&test, &arc_of(&replayed, "example-test")));
+        let mail = name("mail.home.arpa");
+        let held = |set: &Zones| -> Vec<String> {
+            let zone = set.covering(&mail).expect("home.arpa");
+            let at_mail = zone.holds().filter(|record| record.name == mail);
+            at_mail.map(|record| record.rdata.to_string()).collect()
+        };
+        assert_eq!(held(&replayed), ["192.0.2.26"]);
+        assert_eq!(held(&back), ["192.0.2.25"]);
+        let order = |set: &Zones| set.iter().map(|zone| zone.id().clone()).collect::<Vec<_>>();
+        assert_eq!(
+            order(&back),
+            order(&replayed),
+            "the order and the built-in zones"
+        );
+        assert!(
+            order(&back).len() > order(&served).len(),
+            "the reverse zones stay"
+        );
+        let [test, _] = <[Zone; 2]>::try_from(own).unwrap();
+        let home = set_of(&[SERVED_PAIR[0]]).pop().unwrap();
+        let expected = Zones::new(vec![test, home], Served::Locally).unwrap();
+        assert_eq!(back, expected);
+        assert_eq!(replayed.with_zones_from(&served, &[]).unwrap(), replayed);
+    }
+
+    /// The rules of a set run once, on the set with every zone taken. A zone taken alone whose MX
+    /// names an alias of this set is refused. Taken with the zone that holds the name, it passes,
+    /// and it comes first: the set with it alone is refused, and no rule runs on that set.
+    #[test]
+    fn a_set_with_zones_from_another_runs_the_rules() {
+        let served = Zones::new(set_of(SERVED_PAIR), Served::Upstream).unwrap();
+        let other = Zones::new(
+            set_of(&[
+                "home-arpa home.arpa\nmail IN CNAME ns\n",
+                "example-test example.test",
+            ]),
+            Served::Upstream,
+        )
+        .unwrap();
+        let refused = other
+            .with_zones_from(&served, &[id("example-test")])
+            .unwrap_err();
+        let ZoneError::TargetIsAlias { id: blamed, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(blamed.as_str(), "example-test");
+        let both = [id("example-test"), id("home-arpa")];
+        assert_eq!(other.with_zones_from(&served, &both).unwrap(), served);
+    }
+
+    /// An id that either set does not hold as a zone of an operator is refused with that id: one
+    /// that neither holds, one that the other set lacks, one that this set lacks, and a zone this
+    /// build serves.
+    #[test]
+    fn a_set_refuses_an_id_that_either_set_lacks() {
+        let served = Zones::new(set_of(SERVED_PAIR), Served::Upstream).unwrap();
+        let home = Zones::new(set_of(&[SERVED_PAIR[0]]), Served::Upstream).unwrap();
+        let built_in = served
+            .iter()
+            .find(|zone| zone.origin() == Origin::BuiltIn)
+            .map(|zone| zone.id().clone())
+            .unwrap();
+        for (from, missing) in [
+            (&served, id("other")),
+            (&home, id("example-test")),
+            (&served, built_in),
+        ] {
+            let ids = [id("home-arpa"), missing.clone()];
+            let refused = served.with_zones_from(from, &ids);
+            assert_eq!(refused, Err(ZoneError::NotHeld { id: missing }));
+        }
+        let refused = home.with_zones_from(&served, &[id("example-test")]);
+        assert_eq!(
+            refused,
+            Err(ZoneError::NotHeld {
+                id: id("example-test")
+            })
+        );
     }
 
     /// Two zones at `db.localhost` break two rules, and `localhost` is the one reported.
