@@ -868,11 +868,13 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   reconcile before the replay does not list it as unmarked. Each cut is logged as a warning and
   named in `Replayed::cut`. The replayed zones go into the set together, through
   `Zones::with_zones`, which runs the checks of a set once: a check after each zone could refuse a
-  mixture of replayed zones and zones still at their files. The checks across the files
-  (`cross_file::check`) then run on that set, as an update runs them. The check of the generation
-  replayed the journals too. So a refusal here comes from a change that the journal brought since,
-  or from a generation that an earlier build checked against its files alone. Where either
-  refuses, the replayed zones go in one at a time, in order, each checked with the zones kept
+  mixture of replayed zones and zones still at their files. The checks of the zones across the files
+  (`cross_file::check_zones`) then run on that set, as an update runs them. Each zone stopped for
+  its journal counts by its name alone there. So does each replayed zone that the set does not keep,
+  because the start stops it. Its files can lack a cut that a forward needs. The check of the
+  generation replayed the journals too. So a refusal here comes from a change that the journal
+  brought since, or from a generation that an earlier build checked against its files alone. Where
+  either refuses, the replayed zones go in one at a time, in order, each checked with the zones kept
   before it. The pass runs again over the zones it refused
   until a pass keeps no zone, so a zone that needs a zone later in the order is kept once that zone
   is. Where the passes stall, the kept zones with every waiting zone but one are checked, one left
@@ -880,13 +882,17 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   need each other, one valid update after another, and those pass only together. Each zone still
   refused is stopped, with the reason of its last check, and the zone left out with the refusal of
   the whole set, which is the set kept with that zone. Where two zones each break a check of their
-  own, a group of zones that need each other can still be stopped. A zone is also stopped where its
-  journal is lost (ADR-079, the bullets on the lost reading below), or is missing while the revision
-  marks it. It is also stopped where its journal is behind a link to nothing, does not open or read,
-  or is damaged. Other stops are a journal that does not hold the marks whose pairs count, or its
-  floor, and a transaction that does not replay. With no anchor, a journal that ends short of a
-  sequence that the ledger or a head knows is a stop too. Each such zone is stopped, because its
-  files are known to be behind its journal. A zone with no anchor that the revision lists as
+  own, a group of zones that need each other can still be stopped. `replay_and_publish` runs the
+  checks of the zones again on the set that it publishes, whatever it replayed. A refusal there
+  comes from no journal, because every replayed zone that breaks a check is stopped. It comes from a
+  zone at its files, or from a name. The start refuses that set, as a check of the files alone does.
+  A zone is also stopped where its journal is lost (ADR-079, the bullets on the lost reading below),
+  or is missing while the revision marks it. It is also stopped where its journal is behind a link
+  to nothing, does not open or read, or is damaged. Other stops are a journal that does not hold the
+  marks whose pairs count, or its floor, and a transaction that does not replay. With no anchor, a
+  journal that ends short of a sequence that the ledger or a head knows is a stop too. Each such
+  zone is stopped, because its files are known to be behind its journal. A zone with no anchor
+  that the revision lists as
   unmarked has its journal read, not opened, so nothing is written or cut. The zone is stopped
   where the journal is damaged, does not read, belongs to another zone, or ends short of a
   sequence that the ledger or a head knows. Such a listed zone serves its files
@@ -904,14 +910,15 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   is refused with the reason of the stop. `cross_file::check_zones` reads a stopped zone by its name
   alone, because its files can lack what its journal holds. A `[[forward]]` at its name and a
   `[[negative_trust_anchor]]` inside it are refused. A forward inside it is not. Its ANAMEs need no
-  route, and `Zones::exit` ends a chain that enters it. So a stop never adds a refusal. Today only
-  the check of an update gets a set that holds stopped zones. So an update of another zone is
+  route, and `Zones::exit` ends a chain that enters it. So a stop never adds a refusal. The check of
+  an update and the start get a set that holds stopped zones. So an update of another zone is
   checked with a stopped zone by its name. A later cut or remake of the stopped zone can then make
-  the next start stop the updated zone. The start and the check of a generation still read a
-  stopped zone at its files. The task "The check across the files runs only on the zones as the
-  generation or the start serves them" changes that. The manager keeps the stop for every later
-  generation of the process (`ConfigManager::keep_stops`), which reads the zone from its files,
-  until a generation deletes the zone and the stop goes with it. The rest of the server starts.
+  the next start stop the updated zone. The check of a generation still reads a stopped zone served,
+  at its replay or its files, and not by its name. The task "The check across the files runs only on
+  the zones as the generation or the start serves them" changes that. The manager keeps the stop for
+  every later generation of the process (`ConfigManager::keep_stops`), which reads the zone from its
+  files, until a generation deletes the zone and the stop goes with it. The rest of the server
+  starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
   answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
@@ -1919,20 +1926,24 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `check_groups` and `check_zones` give each alone. Tests: each check with a stopped zone and
       with the same zone served. A loop over the zones of a set stops each in turn and never adds
       a refusal.
+- [x] The start runs the checks of the zones across the files on the set that it publishes, after
+      the replay. Each stopped zone counts by its name. Its passes count each replayed zone not yet
+      kept as stopped. It refuses a set that breaks a check with every replayed zone stopped, as
+      `snapshot_of` refuses the files. `validate` still checks the files too, so no start refuses
+      what it took before. Tests: a forward inside a zone with no journal and no cut there refuses
+      the start. The start passes where the journal is damaged and the zone stopped. Two zones
+      whose forwards need their own replays keep them, beside two zones whose replays break a check.
 - [ ] The check across the files runs only on the zones as the generation or the start serves
       them. `validate` runs the checks of the groups alone, for a generation and for a start. The
       check of a generation runs the checks of the zones on the set that it publishes. Each zone
-      that it stops for its journal is stopped there, whether it replayed a zone or none. The start
-      runs them on the set that it publishes, after the replay. Its passes count each replayed zone
-      not yet kept as stopped. It refuses only a set that breaks a check with every replayed zone
-      stopped, as `snapshot_of` refused the files before. The recovery checks a staged generation
-      with its own marks, as its check did. A rollback and a restore check each zone that they
-      list at its files (ADR-079), so one whose forward needs a cut that only a journal holds is
-      refused until the rollback and backup tasks. Tests: a forward at a cut that an update added
-      passes, and the next start serves both. After the journal of that zone is damaged, a change
-      of `server.toml` passes, and the start serves the rest. The recovery activates a staged
-      generation with that forward. A rollback to it is refused while it lists the zone. The start
-      refuses a set that breaks a check at the files of a zone with no journal.
+      that it stops for its journal is stopped there, whether it replayed a zone or none. The
+      recovery checks a staged generation with its own marks, as its check did. A rollback and a
+      restore check each zone that they list at its files (ADR-079). So one whose forward needs a
+      cut that only a journal holds is refused until the rollback and backup tasks. Tests: a
+      forward at a cut that an update added passes, and the next start serves both. After the
+      journal of that zone is damaged, a change of `server.toml` passes, and the start serves the
+      rest. The recovery activates a staged generation with that forward. A rollback to it is
+      refused while it lists the zone.
 - [ ] The rules of a set of zones run only on the zones as the generation or the start serves
       them. `validate` still runs them on the files, through `zones::assemble`: the targets of an
       alias, the rules of DNAME and the budget. So an MX that names a host that an update turned
