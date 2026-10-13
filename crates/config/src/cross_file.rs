@@ -14,7 +14,10 @@
 //! It runs where a whole revision is checked. That is `command::validate`, which the write
 //! path, every start and a restore all go through, and `load` in this crate, which reads a
 //! config root as one set. Both have every file in front of them, so neither has to guess.
-//! A restore also checks the staged copy before it replaces anything (`check_set`).
+//! A restore also checks the staged copy before it replaces anything (`check_set`). The checks of
+//! the zones run again on the zones that an update and the start serve, with the journals
+//! replayed. The check of a generation replays the journals too, but reads a stopped zone served
+//! (`09-authoritative-zones/05-dynamic-updates.md`).
 //!
 //! A check here is only for a pair of files that can disagree. Two files that cannot are
 //! checked one at a time, in their own modules, and stay there.
