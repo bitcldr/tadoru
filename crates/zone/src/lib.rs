@@ -2278,9 +2278,34 @@ impl Zone {
     }
 
     /// The zone stopped with `reason`: the query path answers SERVFAIL for every name in it.
-    pub fn with_stopped(mut self, reason: Arc<str>) -> Self {
-        self.stopped = Some(reason);
-        self
+    ///
+    /// A stopped zone keeps its name alone: its id, apex, SOA, shape, origin and policy. Its
+    /// records, its names, its ANAMEs and its warnings go, so [`Zone::records`] and [`Zone::names`]
+    /// give 0. It never holds records again: [`Zone::update`] and [`Zone::replay`] refuse it. A
+    /// stopped zone at its files could otherwise double the memory of a set.
+    pub fn with_stopped(self, reason: Arc<str>) -> Self {
+        self.stopped_with(reason)
+    }
+
+    /// [`Zone::with_stopped`] from a shared zone, which copies none of its records.
+    fn stopped_with(&self, reason: Arc<str>) -> Self {
+        Self {
+            id: self.id.clone(),
+            apex: self.apex.clone(),
+            soa: self.soa.clone(),
+            soa_ttl: self.soa_ttl,
+            names: HashMap::new(),
+            empty: HashSet::new(),
+            cuts: HashMap::new(),
+            dnames: HashMap::new(),
+            glue: HashMap::new(),
+            warnings: Vec::new(),
+            shape: self.shape,
+            origin: self.origin,
+            anames: HashMap::new(),
+            policy: self.policy.clone(),
+            stopped: Some(reason),
+        }
     }
 
     /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers.
@@ -2765,7 +2790,8 @@ impl Zones {
     }
 
     /// This set with each operator's zone that `stops` names stopped with its reason
-    /// ([`Zone::with_stopped`]). The records stay as they are, so no rule of a set runs again. An
+    /// ([`Zone::with_stopped`]). Each such zone keeps its name alone, and its records go. No rule
+    /// of a set runs again, which is safe: a zone with no record lifts refusals and adds none. An
     /// id that the set does not hold is passed over.
     pub fn with_stopped(&self, stops: &[(ZoneId, Arc<str>)]) -> Self {
         let mut set = self.clone();
@@ -2774,7 +2800,7 @@ impl Zones {
                 continue;
             }
             if let Some((_, reason)) = stops.iter().find(|(id, _)| *id == held.id) {
-                *held = Arc::new(Zone::clone(held).with_stopped(Arc::clone(reason)));
+                *held = Arc::new(held.stopped_with(Arc::clone(reason)));
             }
         }
         set
@@ -6164,8 +6190,8 @@ ns.iot     IN A  192.168.6.2
     }
 
     /// A set stops the operator's zones it is given, with their reasons, and no other: not a zone
-    /// this build serves, and not an id it does not hold. A zone made again from new records, as an
-    /// update and a replay make it, stays stopped.
+    /// this build serves, and not an id it does not hold. A stopped zone keeps its name alone. It
+    /// holds no record and no name, and a zone made again from records stays stopped and empty.
     #[test]
     fn a_set_stops_the_zones_it_is_given() {
         let zone = |id_text: &str, apex: &str| {
@@ -6198,10 +6224,14 @@ ns.iot     IN A  192.168.6.2
             .iter()
             .find(|zone| zone.id() == &id("home"))
             .expect("the zone stopped above");
+        assert_eq!((home.records(), home.names()), (0, 0));
+        assert_eq!((home.apex(), home.soa().serial), (&name("home.arpa"), 1));
+        let served = live.covering(&name("home.arpa")).expect("the zone served");
+        assert!(served.records() > 0);
         let again = home
-            .with_records(home.holds().cloned().collect())
-            .expect("the same records");
-        assert_eq!(again.stopped(), Some("damaged"));
+            .with_records(served.holds().cloned().collect())
+            .expect("the stopped zone");
+        assert_eq!((again.stopped(), again.records()), (Some("damaged"), 0));
         assert_eq!(live.with_stopped(&[]), live);
     }
 

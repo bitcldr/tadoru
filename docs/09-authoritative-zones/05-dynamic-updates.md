@@ -886,40 +886,49 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   checks of the zones again on the set that it publishes, whatever it replayed. A refusal there
   comes from no journal, because every replayed zone that breaks a check is stopped. It comes from a
   zone at its files, or from a name. The start refuses that set, as a check of the files alone does.
-  A zone is also stopped where its journal is lost (ADR-079, the bullets on the lost reading below),
-  or is missing while the revision marks it. It is also stopped where its journal is behind a link
+  A zone is also stopped where its journal is lost (ADR-079, the bullets on the lost reading
+  below). So it is where its journal is missing while the revision marks it. It is also stopped
+  where its journal is behind a link
   to nothing, does not open or read, or is damaged. Other stops are a journal that does not hold the
   marks whose pairs count, or its floor, and a transaction that does not replay. With no anchor, a
   journal that ends short of a sequence that the ledger or a head knows is a stop too. Each such
   zone is stopped, because its files are known to be behind its journal. A zone with no anchor
   that the revision lists as
   unmarked has its journal read, not opened, so nothing is written or cut. The zone is stopped
-  where the journal is damaged, does not read, belongs to another zone, or ends short of a
-  sequence that the ledger or a head knows. Such a listed zone serves its files
+  where the journal is damaged, does not read, or belongs to another zone. So it is where the
+  journal ends short of a sequence that the ledger or a head knows. Such a listed zone serves its
+  files
   and takes no update where its journal is whole, torn at its end, or missing. So does a zone whose
   journal with history the ledger does not place under the running revision. In both, where the
-  journal exists, it does so only where neither the ledger nor a head knows a sequence past its end
-  and the ledger can be read. Otherwise the zone is stopped (ADR-078). Nothing places those files
-  against the journal: an edit of the records or a rollback after an update lists the zone, and a
-  stop there would hold at every start until a later task binds the journal again. Review found that
+  journal exists, it does so only where the ledger can be read. Neither the ledger nor a head may
+  know a sequence past its end. Otherwise the zone is stopped (ADR-078). Nothing places those files
+  against the journal: an edit of the records or a rollback after an update lists the zone. A stop
+  there would hold at every start until a later task binds the journal again. Review found that
   stop. The files of such a zone can lack an answered update, which ADR-078 names.
   `Replayed::stopped`, `Replayed::at_files` and the log say why. `Zone::with_stopped` marks it with
-  the reason, the query path answers SERVFAIL for every name in it, an alias into it included, the
-  designation of the resolver gives no address from it, the check of rebinding reads a name in it as
-  inside, a DS question under it goes to it, its ANAME owners are not flattened, and an update of it
-  is refused with the reason of the stop. `cross_file::check_zones` reads a stopped zone by its name
-  alone, because its files can lack what its journal holds. A `[[forward]]` at its name and a
-  `[[negative_trust_anchor]]` inside it are refused. A forward inside it is not. Its ANAMEs need no
-  route, and `Zones::exit` ends a chain that enters it. So a stop never adds a refusal. The check of
-  an update, the check of a generation and the start each read a stopped zone that way. So an update
-  or a generation is checked with a stopped zone by its name. A later cut or remake of the stopped
-  zone can then make the next start stop the updated zone. A zone held stopped whose journal
-  replays is not read by its name in the check of a generation: it takes part with its replay. The
-  manager keeps the stop for every later generation of the process (`ConfigManager::keep_stops`),
-  until a generation deletes the zone and the stop goes with it. Each such generation reads the zone
-  as any other: at its replay, by its name where its journal stops, and at its files where it lists
-  the zone or the zone has no anchor. The rest of the server
-  starts.
+  the reason. It keeps its name alone in memory: its id, apex, SOA, shape, origin and policy, with
+  no record and no name. So a stopped zone at its files does not double the memory of a set. It
+  never holds records again: `Zone::update` and `Zone::replay` refuse it, and a replay, a remake or
+  a cut reads the zone at its files. The query path answers SERVFAIL for every name in it, an alias
+  into it included. The designation of the resolver gives no address from it, and the check of
+  rebinding reads a name in it as inside. A DS question under it goes to it, and its ANAME owners
+  are not flattened. A lookup of the flattening task that enters it fails, and an update of it is
+  refused with the reason of the stop. The answer path of a forwarded or recursive question reads a
+  stopped zone through the rebinding check alone, until the next task. `cross_file::check_zones`
+  reads a stopped zone by its name alone, because its files can lack what its journal holds. A
+  `[[forward]]` at its name and a `[[negative_trust_anchor]]` inside it are refused. A forward
+  inside it is not. Its ANAMEs need no route, and `Zones::exit` ends a chain that enters it. So a
+  stop never adds a refusal. The check of an update, the check of a generation and the start read
+  a zone stopped for its journal that way. They read it so for the rules of a set and the budget
+  too, on the set with its stops applied. So an update that names a host of such a zone holds at
+  the next generation and the next start. A later cut or remake of the stopped zone can then make
+  the next start stop the updated zone. A zone held stopped whose journal replays is read with its
+  replay in the check of a generation. The check of an update reads it by its name, until the next
+  task. The manager keeps the stop for every later generation
+  of the process (`ConfigManager::keep_stops`), until a generation deletes the zone and the stop
+  goes with it. Each such generation reads the zone as any other: at its replay, by its name where
+  its journal stops, and at its files where it lists the zone or the zone has no anchor. The rest of
+  the server starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
   answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
@@ -1984,26 +1993,39 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       So a hidden DNAME no longer refuses a chain or a zone below it. Review found a stop that
       exposed such a DNAME and added a refusal. Tests: a hidden DNAME before a long chain, and a
       zone below a hidden owner, both pass.
-- [ ] A stopped zone keeps its name alone in memory. `Zone::with_stopped` keeps its apex, its id,
-      its policy and the reason of the stop, and drops its records, because the zone answers
-      SERVFAIL for every name in it. So the budget of records holds for the set as served, with
-      a stopped zone spending nothing. Review found that a stopped zone at its files could double
-      the memory of the set. Tests: a stopped zone holds no record, and each reader of a stopped
-      zone still gets what it needs.
-- [ ] The rules of a set read a stopped zone by its name alone, as the checks across the files
-      do. Its records spend nothing of the budget, and its DNAMEs, aliases, targets and ANAMEs are
-      not read. A target, a chain or an ANAME that enters it ends there. Its apex still counts, so
-      a zone below a DNAME of another zone is refused as before. Tests: each rule with a stopped
-      zone and with the same zone served.
+- [x] A stopped zone keeps its name alone in memory. `Zone::with_stopped` keeps its apex, its id,
+      its policy, its SOA and the reason of the stop. It drops its records, because the zone
+      answers SERVFAIL for every name in it. So the budget of records holds for the set as served.
+      The check of a generation and the start apply the stops for a journal first. Then they run
+      the rules of a set, as the check of an update does. A zone held stopped whose journal
+      replays takes part with its replay. Review found that a stopped zone at its files could
+      double the memory of the set. It also found an update that the next start refused. Tests: a
+      stopped zone holds no record. An update that names a host of a stopped zone refuses no later
+      generation, and the next start keeps the updated zone.
+- [ ] The guards and the tests of a stopped zone. A replay onto a stopped zone is a defect of the
+      build, not a stop for the journal, and a cut refuses a stopped base. Tests: each structure of
+      a zone is gone once it stops, an update of a stopped zone answers SERVFAIL through the ledger,
+      and a damaged zone whose files break a rule with a replay refuses nothing.
+- [ ] The check of an update reads a zone held stopped whose journal replays with its replay, as
+      the check of a generation does. So an update that conflicts with that replay is refused at
+      once. Without this, the update passed, and every later generation was refused. The check
+      replays the journal from the disk, only while such a zone exists. Review found it. Tests:
+      such an update is refused, and an update that does not conflict passes.
+- [ ] The readers of a stopped zone take their answer before they read it. The flattening lookup
+      routes a chain as the query path does. So a stopped zone at `arpa` does not fail a chain
+      into `resolver.arpa`. The check of an update gives a stopped zone its answer before the
+      policy runs. So a sender that the policy refuses writes no row. Tests: both cases.
+- [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
+      whether the check of rebinding is on or off, for a fresh answer and for a cached one. The
+      flattening lookup does so already. Review found the upstream data reaching the client with
+      the check off. Tests: a chain into a stopped zone with the check off, fresh and cached.
+- [ ] Each rule of a set has a test with a stopped zone beside the same zone served: the budget,
+      the DNAME rules, the chains, the alias targets and the ANAMEs. `cross_file` reads ANAME owners
+      under `resolver.arpa` as the query path does. Tests: each rule, and an ANAME under
+      `resolver.arpa` in a zone at `arpa`.
 - [ ] A stop never adds a refusal of a set. A loop over sets stops each subset of their zones, and
       a set that passes passes with more zones stopped. The fuzz target `zone_read` holds a zone
-      stopped in a set of one. An update reads its set this way. Tests: the loop, and an update
-      whose MX names a host of a stopped zone passes.
-- [ ] The check of a generation and the start stop each zone first, and then run the rules of a
-      set. A zone stopped for its journal counts by its name. So does a replay that the passes of
-      the start do not keep. A zone held stopped whose journal replays takes part with its replay.
-      Tests: a damaged zone whose files break a rule with the replay of another zone refuses no
-      change. The start keeps that replay and stops the damaged zone.
+      stopped in a set of one. Tests: the loop and the fuzz case.
 - [ ] `Zones::unchecked` builds a set with the rules of its names alone: the count, the root, the
       reserved names and two zones at one apex. `Zones::check` runs the rules of the records on
       the set as it is. `Zones::new`, `with_zone` and `with_zones` run both, as before. No behavior
