@@ -1939,7 +1939,7 @@ impl ConfigManager {
         {
             zone = zone
                 .replay(transaction)
-                .map_err(|error| journal_stop(error.to_string()))?;
+                .map_err(|error| Stop::of_replay(&error, chain_unread))?;
             count += 1;
         }
         // A torn append is cut once the whole frames before it replayed.
@@ -2911,6 +2911,19 @@ impl Stop {
                 );
                 Self::Failed(reason.to_string())
             }
+        }
+    }
+}
+
+impl Stop {
+    /// A stop for a transaction that does not replay, where `unread` says whether the chain of the
+    /// zone could not be read before it. A replay starts from the files, which no stop empties. So
+    /// a replay onto a stopped zone is a defect of this build, and says nothing of the journal.
+    fn of_replay(error: &zone::ReplayError, unread: bool) -> Self {
+        match error {
+            zone::ReplayError::Stopped { .. } => Self::Failed(error.to_string()),
+            error if unread => Self::Failed(error.to_string()),
+            error => Self::Journal(error.to_string()),
         }
     }
 }
@@ -8874,6 +8887,42 @@ mod tests {
             .unwrap();
     }
 
+    /// An update of a stopped zone that reaches `Zone::update` fails as `Failed`, with SERVFAIL.
+    /// Its problem row reads back the same.
+    #[test]
+    fn an_update_of_a_stopped_zone_fails() {
+        let (_dir, _manager, live) = serving();
+        let held = live.load();
+        let zone = held.zones.iter().find(|zone| *zone.id() == example_test());
+        let stopped = zone
+            .expect("the zone")
+            .clone()
+            .with_stopped(Arc::from("damaged"));
+        let now = std::time::SystemTime::now();
+        let error = stopped.update(&add("a", 1), SerialScheme::default(), now);
+        let failed = UpdateFailed::from_update(error.expect_err("a stopped zone"));
+        assert!(matches!(failed, UpdateFailed::Failed { .. }), "{failed}");
+        assert_eq!(failed.rcode(), Rcode::SERVFAIL);
+        let read = UpdateFailed::from_problem(&failed.problem()).expect("a problem that reads");
+        assert!(matches!(read, UpdateFailed::Failed { .. }), "{read}");
+        assert_eq!(read.to_string(), failed.to_string());
+    }
+
+    /// A replay onto a stopped zone is a defect of this build, and no stop for the journal. Any
+    /// other transaction that does not replay stops the zone for its journal, or fails where the
+    /// chain of the zone could not be read.
+    #[test]
+    fn a_replay_onto_a_stopped_zone_is_no_stop_for_the_journal() {
+        let stopped = zone::ReplayError::Stopped {
+            apex: dns_proto::Name::from_text("example.test").unwrap(),
+            reason: "damaged".into(),
+        };
+        assert!(matches!(Stop::of_replay(&stopped, false), Stop::Failed(_)));
+        let other = zone::ReplayError::Refreshed { sequence: 1 };
+        assert!(matches!(Stop::of_replay(&other, false), Stop::Journal(_)));
+        assert!(matches!(Stop::of_replay(&other, true), Stop::Failed(_)));
+    }
+
     /// Flip an octet in the last transaction of the journal of `other.test`, so the start stops it.
     fn damage_other(dir: &tempfile::TempDir) {
         let zones = dir.path().join("state").join(crate::zones::DIR);
@@ -8931,6 +8980,33 @@ mod tests {
         drop(manager);
         let (_manager, _live, replayed) = restarted(&dir);
         other_alone_stopped(&replayed);
+    }
+
+    /// A damaged zone whose files break a rule with the replay of another zone refuses nothing.
+    /// An update of `other.test` turns `mail` from an alias into an address, and an MX of
+    /// `example.test` names it. Then the journal of `other.test` is damaged. The start stops
+    /// `other.test`, keeps the replay of `example.test`, and a generation is not refused.
+    #[test]
+    fn a_damaged_zone_whose_files_break_a_rule_with_a_replay_refuses_nothing() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let delete_alias = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
+        manager
+            .submit_update(command_other("o1", delete_alias), 200)
+            .unwrap();
+        let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 25];
+        let address = update_in(OTHER, &address, b"\x04mail");
+        manager
+            .submit_update(command_other("o2", address), 201)
+            .unwrap();
+        manager
+            .submit_update(command("e1", mx_at_other_mail()), 202)
+            .unwrap();
+        drop(manager);
+        damage_other(&dir);
+        let (manager, _live, replayed) = restarted(&dir);
+        other_alone_stopped(&replayed);
+        generation(&manager, "note", note(), 400);
     }
 
     /// A replay that the passes of the start do not keep counts as stopped for the rules of a set.

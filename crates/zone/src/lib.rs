@@ -6189,6 +6189,66 @@ ns.iot     IN A  192.168.6.2
         ));
     }
 
+    /// A stopped zone keeps its name alone, whatever it held. Its ANAME, DNAME, cut, glue, wildcard
+    /// and warning go. Its id, apex, SOA, shape, origin and policy stay.
+    #[test]
+    fn a_stopped_zone_keeps_its_name_alone() {
+        let lines = format!(
+            "{CUTS}sub IN NS ns1.sub\nsub IN NS ns.example.org.\n*.w IN TXT \"x\"\n\
+             @ IN ANAME lb.example.net.\n"
+        );
+        let rule = UpdateRule::new(
+            vec![dns_proto::IpNet::parse("192.168.1.2").expect("a network")],
+            vec![NamePattern::parse("*.home.arpa").expect("a pattern")],
+            UpdateTypes::Every,
+            false,
+        );
+        let policy = UpdatePolicy::new(rule.into_iter().collect());
+        let full = compiled(&lines, vec![dname("old.home.arpa", "home.example.")])
+            .expect("a zone")
+            .with_policy(policy);
+        let (cut, glue) = (name("lab.home.arpa"), name("ns.lab.home.arpa"));
+        let (below, wild) = (name("x.old.home.arpa"), name("a.w.home.arpa"));
+        // Each structure is there before the stop.
+        assert!(!full.warnings().is_empty() && !full.anames().is_empty());
+        assert!(full.policy().is_some());
+        assert!(full.cut_at(&cut).is_some_and(|cut| cut.glue().count() > 0));
+        assert!(full.types_at(&glue).count() > 0);
+        assert!(full.dname_at_or_above(&below).is_some());
+        assert!(full.chain_step(&below).is_some());
+        let answer = full.look_up(&wild, RecordType::TXT);
+        assert!(
+            matches!(answer, Found::Data(_) | Found::Made(_)),
+            "{answer:?}"
+        );
+        let stopped = full.clone().with_stopped(Arc::from("damaged"));
+        let counts = (stopped.records(), stopped.names(), stopped.holds().count());
+        assert_eq!(counts, (0, 0, 0));
+        assert!(stopped.warnings().is_empty() && stopped.anames().is_empty());
+        assert!(stopped.cut_at(&cut).is_none());
+        assert_eq!(stopped.types_at(&glue).count(), 0);
+        for asked in [&glue, &below, &wild] {
+            assert!(stopped.cut_at_or_above(asked).is_none(), "{asked}");
+            assert!(stopped.dname_at_or_above(asked).is_none(), "{asked}");
+            assert!(stopped.chain_step(asked).is_none(), "{asked}");
+            assert_eq!(
+                stopped.look_up(asked, RecordType::TXT),
+                Found::Missing,
+                "{asked}"
+            );
+        }
+        assert_eq!((stopped.id(), stopped.apex()), (full.id(), full.apex()));
+        assert_eq!(
+            (stopped.soa(), stopped.origin()),
+            (full.soa(), full.origin())
+        );
+        assert_eq!(
+            (stopped.policy(), stopped.shape),
+            (full.policy(), full.shape)
+        );
+        assert_eq!(stopped.negative_soa(), full.negative_soa());
+    }
+
     /// A set stops the operator's zones it is given, with their reasons, and no other: not a zone
     /// this build serves, and not an id it does not hold. A stopped zone keeps its name alone. It
     /// holds no record and no name, and a zone made again from records stays stopped and empty.

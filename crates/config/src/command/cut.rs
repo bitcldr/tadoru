@@ -257,6 +257,13 @@ impl ConfigManager {
                 floor.sequence
             ));
         }
+        // The cut reads the zone at its files, which no stop empties. A stopped zone here is a
+        // defect of this build, and no frame is bad for it.
+        if let Some(reason) = read.served.stopped() {
+            return Err(JournalCommandError::Unreadable(format!(
+                "zone {id} is read as stopped, which is a defect of this server: {reason}"
+            )));
+        }
         let bad = first_bad(
             chain,
             read.marks.as_ref(),
