@@ -999,6 +999,14 @@ impl Policy {
             }
             found => LeadsTo::of(found, &self.settings.rebinding),
         };
+        // The built-in zone answers every name under `resolver.arpa`, ahead of a zone of an
+        // operator's at `arpa`, as `route` reads it. So that zone decides nothing here. Review
+        // found a stopped zone at `arpa` refusing an alias into `resolver.arpa`.
+        if zone::under_resolver_arpa(name)
+            && let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn)
+        {
+            return read(zone, zone.look_up(name, qtype));
+        }
         if let Some(zone) = self
             .settings
             .zones
@@ -10423,6 +10431,73 @@ mod tests {
             )
             .await;
             assert_eq!(message.rcode(), rcode, "stopped: {stopped}");
+        }
+    }
+
+    /// The check of rebinding reads a name under `resolver.arpa` in the built-in zone, as the query
+    /// path answers it, ahead of a zone of an operator's at `arpa` and a `[[forward]]` for `arpa`.
+    /// So the private address that the zone at `arpa` holds there leads nowhere, and neither does
+    /// the forward that may answer private addresses. A name of the zone, and a name of the
+    /// forward, outside `resolver.arpa` are the controls, and they are refused.
+    #[tokio::test]
+    async fn the_check_of_rebinding_reads_resolver_arpa_in_the_built_in_zone() {
+        let arpa = "$TTL 300\n\
+                    @             IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @             IN NS  ns.example.test.\n\
+                    _dns.resolver IN A   192.168.1.1\n\
+                    inside        IN A   192.168.1.1\n";
+        let (router, _) = answering_upstream(Vec::new()).await;
+        let router = router.addresses()[0].socket();
+        let cases = [
+            (
+                zones_from(&[("arpa", "arpa.", arpa)]),
+                None,
+                "_dns.resolver.arpa",
+                Rcode::NOERROR,
+            ),
+            (
+                zones_from(&[("arpa", "arpa.", arpa)]),
+                None,
+                "inside.arpa",
+                Rcode::SERVFAIL,
+            ),
+            (
+                zones_from(&[]),
+                Some(router),
+                "foo.resolver.arpa",
+                Rcode::NOERROR,
+            ),
+            (zones_from(&[]), Some(router), "foo.arpa", Rcode::SERVFAIL),
+        ];
+        for (zones, forward, target, rcode) in cases {
+            let (upstream, _) = answering_upstream(vec![alias("www.example.com", target)]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    forwards: tadoru_core::Forwards::of(
+                        forward
+                            .map(|to| forward_to_router("arpa", to))
+                            .into_iter()
+                            .collect(),
+                    ),
+                    zones,
+                    rebinding: tadoru_core::Rebinding::new(
+                        true,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    ..settings()
+                },
+            );
+            let query = query_for(&wire_of("www.example.com"), RecordType::A);
+            assert_eq!(
+                answer_from(&service, &query).await.rcode(),
+                rcode,
+                "{target}"
+            );
         }
     }
 
