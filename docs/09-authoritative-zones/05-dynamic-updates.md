@@ -1899,11 +1899,37 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       replayed set that breaks a rule of zones is refused. A ledger, a journal file or a directory
       of it that cannot be read refuses the generation, and the zone keeps serving. The check
       writes nothing: a torn tail and a header cut short stay, and the start handles them.
+- [x] `Zones::exit` ends a chain that enters a stopped zone, as the query path does, because that
+      zone answers SERVFAIL for every name in it. So the target of an ANAME that leads into a
+      stopped zone needs no route. Tests: chains by a CNAME, a DNAME and a cut into a stopped zone,
+      and a served child under a stopped parent and the reverse. An update of another zone whose
+      ANAME then enters a stopped zone passes.
+- [ ] A stopped zone takes part in the checks across the files by its name alone. It answers
+      SERVFAIL for every name in it, and what it holds is not known. A `[[forward]]` at its name
+      and a `[[negative_trust_anchor]]` inside it are refused as before. A forward inside it is not
+      refused, and the ANAMEs of the zone need no route. `cross_file::check` keeps both halves, and
+      `check_groups` and `check_zones` give each alone. Tests: each check with a stopped zone and
+      with the same zone served. A loop over the zones of a set stops each in turn and never adds
+      a refusal.
 - [ ] The check across the files runs only on the zones as the generation or the start serves
-      them. `validate` checks the files alone today, for a generation and for a start. So a
-      `[[forward]]` at a cut that an update added is still refused. A start must then not refuse a
-      generation that passed with its journals. Tests: a forward at a cut that an update added
-      passes, and the next start serves both.
+      them. `validate` runs the checks of the groups alone, for a generation and for a start. The
+      check of a generation runs the checks of the zones on the set that it publishes. Each zone
+      that it stops for its journal is stopped there, whether it replayed a zone or none. The start
+      runs them on the set that it publishes, after the replay. Its passes count each replayed zone
+      not yet kept as stopped. It refuses only a set that breaks a check with every replayed zone
+      stopped, as `snapshot_of` refused the files before. The recovery checks a staged generation
+      with its own marks, as its check did. A rollback and a restore check each zone that they
+      list at its files (ADR-079), so one whose forward needs a cut that only a journal holds is
+      refused until the rollback and backup tasks. Tests: a forward at a cut that an update added
+      passes, and the next start serves both. After the journal of that zone is damaged, a change
+      of `server.toml` passes, and the start serves the rest. The recovery activates a staged
+      generation with that forward. A rollback to it is refused while it lists the zone. The start
+      refuses a set that breaks a check at the files of a zone with no journal.
+- [ ] The rules of a set of zones run only on the zones as the generation or the start serves
+      them. `validate` still runs them on the files, through `zones::assemble`: the targets of an
+      alias, the rules of DNAME and the budget. So an MX that names a host that an update turned
+      from an alias into an address is still refused. This needs a set built from the files
+      without its rules in `zone`. Tests: that MX passes, and the next start serves it.
 - [ ] The reconcile of the start is such a generation. So a reconcile that publishes serves each
       zone replayed, and the listeners never answer from files behind the journal. Tests: a
       reconcile that publishes serves an update of the journal before the replay of the start.
