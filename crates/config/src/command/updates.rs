@@ -722,6 +722,9 @@ impl ConfigManager {
         // A missing journal that is not lost is made again before the row (ADR-079), so a remake
         // that fails writes no row.
         self.remake_missing(&command, id)?;
+        // A held zone whose journal cannot be read fails the update before its row too, so the
+        // same identifier can be sent again.
+        let held = self.held_replays(&command, id)?;
         match self
             .control
             .record_without_revision(&command.id, &command.origin, &summary, &[id.as_str()], now)
@@ -766,7 +769,7 @@ impl ConfigManager {
             }
         }
 
-        let outcome = self.apply_update(&command, id, update, now);
+        let outcome = self.apply_update(&command, id, update, held, now);
         if let Err(failure @ (UpdateFailed::Refused { .. } | UpdateFailed::Failed { .. })) =
             &outcome
         {
@@ -782,12 +785,14 @@ impl ConfigManager {
         outcome
     }
 
-    /// Steps 3 to 5 of the design, with the command already recorded.
+    /// Steps 3 to 5 of the design, with the command already recorded. `held` is what
+    /// [`ConfigManager::held_replays`] read before the row.
     fn apply_update(
         &self,
         command: &Command,
         id: &zone::ZoneId,
         update: &dns_proto::Update<'static>,
+        held: Held,
         now: i64,
     ) -> Result<UpdateDone, UpdateFailed> {
         let Some(live) = &self.live else {
@@ -863,18 +868,49 @@ impl ConfigManager {
         // generation runs, on the set with the new zone in it: an update makes no generation, so
         // nothing else runs them. A change that breaks one is refused. Review found an update that
         // deleted the cut under a `[[forward]]` passing.
-        let zones = published
-            .zones
-            .with_zone(applied.zone)
-            .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))?;
-        crate::cross_file::check(
-            &self.roots.config.path,
-            &published.blocking,
-            &published.clients,
-            &published.server,
-            &zones,
-        )
-        .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))?;
+        //
+        // A held zone whose journal replays counts with its replay too, as the check of the next
+        // generation reads it. The set published keeps the copy it serves. A refusal that the
+        // replays give without this update is none of the update's, and the set published
+        // decides then, as before. Review found an update that named a host of such a zone
+        // passing, and every later generation refused.
+        let refused =
+            |error: zone::ZoneError| UpdateFailed::refused(Rcode::REFUSED, error.to_string());
+        let check = |zones: &zone::Zones| {
+            crate::cross_file::check(
+                &self.roots.config.path,
+                &published.blocking,
+                &published.clients,
+                &published.server,
+                zones,
+            )
+            .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))
+        };
+        let Held { replays } = held;
+        let replayed: Vec<zone::ZoneId> = replays.iter().map(|zone| zone.id().clone()).collect();
+        // Each set comes from the one before and shares its zones: the replays, the update in it,
+        // then the copies served put back. Only those copies are copied. A stopped one holds its
+        // name alone, and an `Unsettled` one is copied whole until the next task.
+        let base = (!replayed.is_empty())
+            .then(|| published.zones.with_zones(replays))
+            .and_then(Result::ok)
+            .filter(|base| check(base).is_ok());
+        let zones = match base {
+            Some(base) => {
+                let with = base.with_zone(applied.zone).map_err(refused)?;
+                check(&with)?;
+                let served: Vec<zone::Zone> = published
+                    .zones
+                    .iter()
+                    .filter(|zone| zone.origin() == Origin::Operator)
+                    .filter(|zone| replayed.contains(zone.id()))
+                    .cloned()
+                    .collect();
+                with.with_zones(served).map_err(refused)?
+            }
+            None => published.zones.with_zone(applied.zone).map_err(refused)?,
+        };
+        check(&zones)?;
 
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
@@ -927,6 +963,110 @@ impl ConfigManager {
             .finish_in_journals(&command.id, CommandState::Activated, None, now, &[place])
             .map_err(super::CommandError::from)?;
         Ok(UpdateDone::Applied)
+    }
+
+    /// Each zone held in this process that the check of a generation reads with its replay, as it
+    /// reads it ([`ConfigManager::replay_for_generation`]). A zone is held where this process
+    /// holds it stopped, or where its head is `Unsettled`: the journal of such a zone can hold a
+    /// transaction that the zone served lacks. The zone of the update is left out, because it
+    /// takes no update while it is held.
+    ///
+    /// Each zone is built from the files of the running revision. Its journal is read as the next
+    /// start reads it, and nothing is written. A zone with nothing to replay is at its files. A
+    /// zone that the reading stops for its journal keeps the copy served, until the next task.
+    /// Nothing is read where no zone is held, where the ledger holds a row of
+    /// `command`, whose outcome answers it, or where `apply_update` refuses the update before its
+    /// check. A read that says nothing of a journal fails the update with SERVFAIL, before its row.
+    fn held_replays(
+        &self,
+        command: &Command,
+        updated: &zone::ZoneId,
+    ) -> Result<Held, UpdateFailed> {
+        let Some(live) = &self.live else {
+            return Ok(Held::default());
+        };
+        let published = live.snapshot();
+        let revision = published.revision;
+        // An update that `apply_update` refuses before its check reads nothing, so it gets its own
+        // answer: a zone this server does not hold, and a zone that is itself held.
+        let Some(served) = published
+            .zones
+            .iter()
+            .find(|zone| zone.origin() == Origin::Operator && zone.id() == updated)
+        else {
+            return Ok(Held::default());
+        };
+        if served.stopped().is_some() || matches!(self.head(updated), Some(Head::Unsettled { .. }))
+        {
+            return Ok(Held::default());
+        }
+        let mut held: std::collections::BTreeSet<zone::ZoneId> = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        held.extend(
+            self.heads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(_, head)| matches!(head, Head::Unsettled { .. }))
+                .map(|(id, _)| id.clone()),
+        );
+        held.remove(updated);
+        if held.is_empty() || revision == crate::live::Live::NOTHING_PUBLISHED {
+            return Ok(Held::default());
+        }
+        let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
+        // A ledger that cannot be read does not skip the read: the insert of the row can still
+        // work after it, and the update would then land without the held zones.
+        match self.control.get(&command.id) {
+            Ok(Some(_)) => return Ok(Held::default()),
+            Ok(None) => {}
+            Err(error) => return Err(failed(&error)),
+        }
+        let record = self.recorded_generation(revision).map_err(|e| failed(&e))?;
+        let record = record.ok_or_else(|| failed(&format!("revision {revision} has no record")))?;
+        let files = self.files_of(revision).map_err(|e| failed(&e))?;
+        let directory = self.generations.directory(revision);
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let mut out = Held::default();
+        for id in held {
+            let at_files =
+                crate::zones::zone_of(&directory, &files, &id).map_err(|e| failed(&e))?;
+            let Some(at_files) = at_files else {
+                continue;
+            };
+            let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
+            let marks = record
+                .journals
+                .iter()
+                .find(|marks| marks.zone == id.as_str());
+            let reading = self.replay_one(
+                &zones_dir,
+                &at_files,
+                marks,
+                listed,
+                revision,
+                ReadFor::Generation,
+            );
+            match reading {
+                Ok(one) => out
+                    .replays
+                    .push(one.replayed.map_or(at_files, |(zone, _)| zone)),
+                Err(Stop::Failed(reason)) => {
+                    return Err(UpdateFailed::failed(format!(
+                        "the journal of zone {id} cannot be read: {reason}. The update can be \
+                         submitted again"
+                    )));
+                }
+                // The copy served stays in the check, until the next task.
+                Err(Stop::Journal(_)) => {}
+            }
+        }
+        Ok(out)
     }
 
     /// The snapshot of the running revision with the journal of each zone replayed onto it, for
@@ -2880,6 +3020,13 @@ pub(super) enum ReadFor {
     Generation,
 }
 
+/// The held zones that the check of an update reads ([`ConfigManager::held_replays`]): each one
+/// that replays.
+#[derive(Debug, Default)]
+struct Held {
+    replays: Vec<zone::Zone>,
+}
+
 /// Why the start stops a zone (`ConfigManager::replay_one`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Stop {
@@ -4762,15 +4909,20 @@ mod tests {
             .with_live(Arc::clone(&live));
         manager.recover(190).unwrap();
         before(&manager);
+        let replayed = replay_start(&manager, &live);
+        (manager, live, replayed)
+    }
+
+    /// `replay_and_publish` on the running revision, with a publish to `live`.
+    fn replay_start(manager: &ConfigManager, live: &Arc<Live>) -> Replayed {
         let running = manager.generations.current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(running).unwrap();
-        let replayed = manager
+        manager
             .replay_and_publish(snapshot, |snapshot| {
                 live.publish(snapshot);
                 Ok::<(), super::super::CommandError>(())
             })
-            .unwrap();
-        (manager, live, replayed)
+            .unwrap()
     }
 
     fn restarted(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>, Replayed) {
@@ -9007,6 +9159,226 @@ mod tests {
         let (manager, _live, replayed) = restarted(&dir);
         other_alone_stopped(&replayed);
         generation(&manager, "note", note(), 400);
+    }
+
+    /// The check of an update reads a zone held stopped whose journal replays with its replay, as
+    /// the check of a generation reads it. The journal of `other.test` adds the alias `alias`, and
+    /// its last frame is damaged, so the start stops the zone. A cut keeps the frames before the
+    /// damage, and the zone stays stopped in this process. An MX of `example.test` at
+    /// `alias.other.test` is then refused, and a generation after it is not. An update that names
+    /// no host of the zone passes.
+    #[test]
+    fn an_update_reads_a_zone_held_stopped_with_its_replay() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
+        alias.extend_from_slice(b"\x02ns\x05other\x04test\x00");
+        let address = |last| vec![0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
+        for (name, rest, owner) in [
+            ("o1", alias, &b"\x05alias"[..]),
+            ("o2", address(26), b"\x04more"),
+            ("o3", address(27), b"\x04more"),
+        ] {
+            let change = update_in(OTHER, &rest, owner);
+            manager
+                .submit_update(command_other(name, change), 200)
+                .unwrap();
+        }
+        drop(manager);
+        damage_other(&dir);
+        let (manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let CutDecision::Cut(cut) = manager.decide_cut(&other_test(), Some(2)).unwrap() else {
+            panic!("a cut is decided");
+        };
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let journal_command = state::JournalCommand {
+            id: &id("cut-1"),
+            origin: &origin,
+            summary: "zone journal cut other-test",
+            now: 300,
+        };
+        manager.make_cut(cut, &journal_command).unwrap();
+        let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 20, 0, 10];
+        mx.extend_from_slice(b"\x05alias");
+        mx.extend_from_slice(OTHER);
+        let outcome = manager.submit_update(command("e1", update(&mx, b"\x02mx")), 400);
+        let error = outcome.expect_err("an MX at an alias of the replay");
+        assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
+        assert!(error.to_string().contains("is an alias"), "{error}");
+        generation(&manager, "note", note(), 500);
+        let outcome = manager.submit_update(command("e2", add("a", 1)), 600);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        let snapshot = live.load();
+        let other = snapshot
+            .zones
+            .iter()
+            .find(|zone| *zone.id() == other_test());
+        assert!(other.is_some_and(|zone| zone.stopped().is_some()));
+    }
+
+    /// A manager that serves `example.test` and `other.test`, where an update of `other.test`
+    /// made `alias.other.test` an alias and its publish panicked. The journal holds the alias,
+    /// the zone served lacks it, and the head of `other.test` is `Unsettled`.
+    fn unsettled_alias() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+        let (dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let (armed, hook) = armed_hook();
+        let manager = manager.with_live(Arc::clone(&live)).with_zones_commit(hook);
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+            content: content.into(),
+        };
+        let batch = vec![
+            files("zone.toml", ZONE_META),
+            files("records.zone", ZONE_RECORDS),
+        ];
+        generation(&manager, "add-zone", Payload::Batch(batch), 100);
+        add_other(&manager);
+        let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
+        alias.extend_from_slice(b"\x02ns\x05other\x04test\x00");
+        let alias = command_other("o1", update_in(OTHER, &alias, b"\x05alias"));
+        unsettle(&manager, &armed, alias);
+        assert!(!holds_new_named(&live, "alias.other.test"));
+        (dir, manager, live)
+    }
+
+    use std::sync::atomic::AtomicBool;
+
+    /// A zones hook that panics once each time `armed` is set.
+    fn armed_hook() -> (Arc<AtomicBool>, crate::command::ZonesCommitted) {
+        use std::sync::atomic::Ordering;
+        let armed = Arc::new(AtomicBool::new(false));
+        let set = Arc::clone(&armed);
+        let hook = Box::new(move |_: &Arc<zone::Zones>| {
+            if set.swap(false, Ordering::SeqCst) {
+                panic!("a zones hook that fails once");
+            }
+        });
+        (armed, hook)
+    }
+
+    /// Submit `command` with the hook armed, so its publish panics and its zone is `Unsettled`.
+    fn unsettle(manager: &ConfigManager, armed: &AtomicBool, command: Command) {
+        use std::sync::atomic::Ordering;
+        let Payload::ZoneUpdate { zone, .. } = command.payload.clone() else {
+            panic!("an update");
+        };
+        armed.store(true, Ordering::SeqCst);
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit_update(command, 200)
+        }));
+        assert!(first.is_err(), "the hook panicked");
+        assert!(matches!(manager.head(&zone), Some(Head::Unsettled { .. })));
+    }
+
+    /// The MX of `example.test` at `target.other.test`.
+    fn mx_at_other(target: &[u8]) -> Update<'static> {
+        let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0];
+        mx.push(u8::try_from(2 + target.len() + OTHER.len()).unwrap());
+        mx.extend_from_slice(&[0, 10]);
+        mx.extend_from_slice(target);
+        mx.extend_from_slice(OTHER);
+        update(&mx, b"\x02mx")
+    }
+
+    /// The check of an update reads a zone whose head is `Unsettled` with its replay. The journal
+    /// of `other.test` holds the alias `alias`, which the zone served lacks. An MX of
+    /// `example.test` at `alias.other.test` is refused. An MX at the address `ns.other.test`
+    /// passes, and `other.test` serves the copy it served. A generation after both is not refused.
+    #[test]
+    fn an_update_reads_an_unsettled_zone_with_its_replay() {
+        let (_dir, manager, live) = unsettled_alias();
+        let outcome = manager.submit_update(command("e1", mx_at_other(b"\x05alias")), 300);
+        let error = outcome.expect_err("an MX at an alias of the replay");
+        assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
+        assert!(error.to_string().contains("is an alias"), "{error}");
+        let outcome = manager.submit_update(command("e2", mx_at_other(b"\x02ns")), 400);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        assert!(holds_new_named(&live, "mx.example.test"));
+        assert!(!holds_new_named(&live, "alias.other.test"));
+        generation(&manager, "note", note(), 500);
+    }
+
+    /// A held zone whose journal cannot be read fails the update with SERVFAIL, before its row.
+    /// The same identifier then applies once the journal reads again. An update of a zone that
+    /// this server does not hold reads nothing, and gets NOTAUTH.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, manager, _live) = unsettled_alias();
+        let directory = dir
+            .path()
+            .join("state")
+            .join(crate::zones::DIR)
+            .join("other-test");
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&directory, mode(0o311)).unwrap();
+        // A user that the mode does not stop, such as root, cannot run this test.
+        if std::fs::File::open(&directory).is_ok() {
+            std::fs::set_permissions(&directory, mode(0o755)).unwrap();
+            return;
+        }
+        let outcome = manager.submit_update(command("e1", add("a", 1)), 300);
+        let nowhere = Command {
+            payload: Payload::ZoneUpdate {
+                zone: zone::ZoneId::new("nowhere-test").unwrap(),
+                update: add("a", 1),
+            },
+            ..command("n1", add("a", 1))
+        };
+        let nowhere = manager.submit_update(nowhere, 300);
+        std::fs::set_permissions(&directory, mode(0o755)).unwrap();
+        let error = nowhere.expect_err("a zone that this server does not hold");
+        assert_eq!(error.rcode(), Rcode::NOTAUTH, "{error}");
+        let error = outcome.expect_err("nothing says whether the journal replays");
+        assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
+        assert_eq!(error.rcode(), Rcode::SERVFAIL);
+        assert!(error.to_string().contains("other-test"), "{error}");
+        assert!(manager.control.get(&id("e1")).unwrap().is_none());
+        let outcome = manager.submit_update(command("e1", add("a", 1)), 400);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+    }
+
+    /// A refusal that the replay of a held zone gives without the update is none of the
+    /// update's. The journal of `other.test` deletes its cut `iot`, and a forward under
+    /// `iot.other.test` then breaks the set with the replay, so a generation is refused. The start
+    /// holds the zone stopped, and an update of `example.test` applies.
+    #[test]
+    fn an_update_passes_where_a_held_replay_alone_breaks_the_set() {
+        let (dir, manager, _live) = serving();
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        let records = "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 \
+                       300)\n@ IN NS ns.other.test.\nns IN A 192.0.2.2\n\
+                       iot IN NS ns.iot.other.test.\nns.iot IN A 192.0.2.53\n";
+        let zone_toml = "name = \"other.test\"\nkind = \"primary\"\n";
+        let batch = vec![
+            files("zone.toml", zone_toml),
+            files("records.zone", records),
+        ];
+        generation(&manager, "add-other", Payload::Batch(batch), 120);
+        let delete_cut = update_in(OTHER, &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
+        manager
+            .submit_update(command_other("o1", delete_cut), 200)
+            .unwrap();
+        let forward = "[[forward]]\nsuffix = \"iot.other.test\"\nto = [\"192.0.2.53\"]\n";
+        let forward = super::super::tests::replace("server.toml", forward);
+        generation_of_files(&manager, "forward", forward, 300);
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(stopped, [other_test()]);
+        manager
+            .submit(super::super::tests::command("note", note()), 400)
+            .expect_err("the replay of other.test breaks the forward");
+        let outcome = manager.submit_update(command("e1", add("a", 1)), 500);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     }
 
     /// A replay that the passes of the start do not keep counts as stopped for the rules of a set.

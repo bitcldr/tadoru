@@ -242,6 +242,12 @@ SERVFAIL means the server did not finish the update: 64 updates of the zone were
 or the update reached the deadline of its query, half a second past `resolution_deadline_ms`. Send
 it again later.
 
+An update is also refused, with no code, where it breaks a rule of the zones. An MX at a name that
+is an alias is one such case. A zone can hold updates that it does not serve: it is stopped, or the
+last update of it did not finish. Such a zone counts with those updates where its journal still
+applies. So an update of another zone can be refused for a name of that zone. Where the server
+cannot read the journal of such a zone, the update gets SERVFAIL. Send it again later.
+
 Code 18, "Prohibited", comes over every connection, DNS over HTTPS included, where the refusal is
 the transport itself: a proxy can name the address of its sender. Over UDP the answer leaves the
 code out, because the source address of a datagram can be forged. An update with no OPT record
