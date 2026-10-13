@@ -939,14 +939,17 @@ impl ConfigManager {
     /// frame that nothing knows past is a torn append, and a header cut short in a zone that the
     /// revision neither marks nor lists is a torn create: the start cuts the one and moves the
     /// other aside, and logs a warning. The replayed zones go into the set together
-    /// ([`zone::Zones::with_zones`]), and the checks across the files run on that set. Where the
-    /// set is refused, the zones go in one at a time, in passes, and then with one zone left out at
-    /// a time. Each zone that no such set keeps is stopped. A zone is stopped too where its files
-    /// are known to be behind its journal: the journal is damaged, lost while marked, behind a link
-    /// to nothing, or against its marks, or it does not replay. A zone serves its files where
-    /// nothing places them against its journal (ADR-078). [`Replayed::stopped`],
-    /// [`Replayed::at_files`] and the log say why. [`ConfigManager::replay_and_publish`] stops each
-    /// zone of [`Replayed::stopped`].
+    /// ([`zone::Zones::with_zones`]). Where a zone replays, the checks across the files run on that
+    /// set, with each stopped zone by its name ([`crate::cross_file::check_zones`]).
+    /// [`ConfigManager::replay_and_publish`] runs them again on the set it serves, whatever
+    /// replayed. Where the set is refused, the zones go in one at a time, in passes, and then with
+    /// one zone left out at a time. A replayed zone that a set does not keep counts as stopped.
+    /// Each zone that no such set keeps is stopped. A zone is stopped too where its files are known
+    /// to be behind its journal: the journal is damaged, lost while marked, behind a link to
+    /// nothing, or against its marks, or it does not replay. A zone serves its files where nothing
+    /// places them against its journal (ADR-078). [`Replayed::stopped`], [`Replayed::at_files`] and
+    /// the log say why. [`ConfigManager::replay_and_publish`] stops each zone of
+    /// [`Replayed::stopped`].
     ///
     /// No head is set here. [`ConfigManager::replay_and_publish`] publishes the snapshot, then
     /// sets the heads, so a head never claims a zone that is not served.
@@ -1015,16 +1018,33 @@ impl ConfigManager {
         // refusal of the whole set. Each other zone still refused is stopped, with the reason of
         // its last check. Review found one damaged journal sending every replayed zone to its
         // files, and then a zone refused for a state that the set never held.
+        //
+        // The checks across the files read each zone as the start serves it where the set is kept.
+        // A zone stopped for its journal counts by its name alone. So does each replayed zone that
+        // the set does not keep. Such a zone is stopped, and its files can lack a cut that a
+        // forward needs.
+        let journal_stops: Vec<(zone::ZoneId, Arc<str>)> = replayed
+            .stopped
+            .iter()
+            .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
+            .collect();
+        let replaying: Vec<zone::ZoneId> =
+            zones_after.iter().map(|zone| zone.id().clone()).collect();
         let checked = |zones: &[zone::Zone]| -> Result<zone::Zones, String> {
             let set = snapshot.zones.with_zones(zones.to_vec()).map_err(|error| {
                 format!("the replayed zones break a rule of a set of zones: {error}")
             })?;
-            crate::cross_file::check(
+            let mut stops = journal_stops.clone();
+            stops.extend(
+                replaying
+                    .iter()
+                    .filter(|id| !zones.iter().any(|zone| zone.id() == *id))
+                    .map(|id| (id.clone(), Arc::from("its replay is not kept"))),
+            );
+            crate::cross_file::check_zones(
                 &self.roots.config.path,
-                &snapshot.blocking,
-                &snapshot.clients,
                 &snapshot.server,
-                &set,
+                &set.with_stopped(&stops),
             )
             .map_err(|error| {
                 format!("the replayed zones break a check across the files: {error}")
@@ -1459,6 +1479,10 @@ impl ConfigManager {
     /// start keeping the reconcile's snapshot while the heads named the replay, and then the order
     /// held by a test helper alone.
     ///
+    /// Before the publish, the checks of the zones across the files run on the set that it serves
+    /// ([`crate::cross_file::check_zones`]). A refusal there refuses the start. The replay then
+    /// publishes and settles nothing, though the reconcile of the start may have published before.
+    ///
     /// All of it runs under the lock of the applier, as an update does. An update runs after the
     /// heads are set, or before the replay. In the second case the replay reads the journal of the
     /// zone, and one of three things happens. It replays the transaction where the journal is
@@ -1485,6 +1509,12 @@ impl ConfigManager {
             .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
             .collect();
         snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
+        // The checks across the files, on the set that the start serves, whatever it replayed. The
+        // passes above kept no replay that breaks one, so a refusal here does not come from a
+        // journal. A zone at its files, or a name, breaks it with every replayed zone stopped. The
+        // start refuses that set, as a check of the files alone did.
+        crate::cross_file::check_zones(&self.roots.config.path, &snapshot.server, &snapshot.zones)
+            .map_err(|error| E::from(super::CommandError::Invalid(error)))?;
         let live = self
             .live
             .as_ref()
@@ -8966,6 +8996,96 @@ mod tests {
         manager
             .submit_update(command_other("o3", more), 301)
             .unwrap();
+    }
+
+    /// A start over `dir` in the order of `restarted`, with the settings of `server` in place of
+    /// those of the generation. No generation holds a set that its check refuses, so a test of what
+    /// the start itself checks builds that set here.
+    fn started_with_server(
+        dir: &tempfile::TempDir,
+        server: &str,
+    ) -> (Arc<Live>, Result<Replayed, super::super::CommandError>) {
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        manager.recover(190).unwrap();
+        let running = manager.generations.current().unwrap().unwrap();
+        let mut snapshot = manager.snapshot_of(running).unwrap();
+        let raw: crate::raw::Server = toml::from_str(server).unwrap();
+        let path = std::path::Path::new(crate::server::FILE);
+        snapshot.server = crate::server::Server::validate(raw, path).unwrap();
+        let replayed = manager.replay_and_publish(snapshot, |snapshot| {
+            live.publish(snapshot);
+            Ok::<(), super::super::CommandError>(())
+        });
+        (live, replayed)
+    }
+
+    /// The start runs the checks across the files on the set that it serves. A forward inside
+    /// `example.test`, which has no journal and no cut there, breaks one with no zone replayed. So
+    /// the start is refused, and publishes nothing. Where the journal of the zone is damaged, the
+    /// start stops the zone. The zone counts by its name alone, and the start serves the set.
+    #[test]
+    fn the_start_refuses_a_set_that_breaks_a_check_at_its_files() {
+        let forward = "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n";
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (live, refused) = started_with_server(&dir, forward);
+        let error = refused.expect_err("the zone answers the name of the forward");
+        assert!(error.to_string().contains("forward[0].suffix"), "{error}");
+        assert_eq!(live.revision(), Live::NOTHING_PUBLISHED);
+        let dir = damaged_journal();
+        let (live, started) = started_with_server(&dir, forward);
+        assert_eq!(started.unwrap().stopped.len(), 1);
+        assert!(matches!(stop_of(&live), Some(Some(_))));
+    }
+
+    /// The passes of the start read each replayed zone that a set does not keep as stopped.
+    /// `example.test` and `other.test` each take a cut at `iot` through an update, and a forward
+    /// sits at each cut. `third.test` and `fourth.test` lose their cut at `iot`, under a forward
+    /// too. A pass that read a zone not yet kept at its files found the forward of that zone inside
+    /// it. Then every set with both zones that break a check was refused, and all four zones were
+    /// stopped. Now the two zones with their new cuts keep their replays.
+    #[test]
+    fn the_passes_of_the_start_count_a_zone_not_yet_kept_as_stopped() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        add_cut_zone(&manager, "third", 121);
+        add_cut_zone(&manager, "fourth", 122);
+        let mut cut = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
+        cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
+        manager
+            .submit_update(command("e1", update(&cut, b"\x03iot")), 200)
+            .unwrap();
+        manager
+            .submit_update(command_other("o1", update_in(OTHER, &cut, b"\x03iot")), 201)
+            .unwrap();
+        forward_under_deleted_cuts(&manager, &["third", "fourth"]);
+        drop(manager);
+        let mut forwards = String::new();
+        for label in ["example", "other", "third", "fourth"] {
+            forwards.push_str(&format!(
+                "[[forward]]\nsuffix = \"iot.{label}.test\"\nto = [\"192.0.2.53\"]\n"
+            ));
+        }
+        let (_live, started) = started_with_server(&dir, &forwards);
+        let replayed = started.unwrap();
+        let mut kept: Vec<_> = replayed
+            .replayed
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        kept.sort_unstable();
+        assert_eq!(
+            kept,
+            ["example-test", "other-test"],
+            "{:?}",
+            replayed.stopped
+        );
+        let mut stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.as_str()).collect();
+        stopped.sort_unstable();
+        assert_eq!(stopped, ["fourth-test", "third-test"]);
     }
 
     /// The replay of the start holds the lock of the applier until the heads are set: an update
