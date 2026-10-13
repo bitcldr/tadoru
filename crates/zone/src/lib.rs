@@ -2872,7 +2872,7 @@ impl Zones {
             .iter()
             .filter(|zone| zone.origin == Origin::Operator);
         for zone in written {
-            check_alias_targets(zone, |target| zones.covering(target))?;
+            check_alias_targets(zone, |target| zones.covering_query(target))?;
         }
         zones.check_anames()?;
         Ok(zones)
@@ -2889,7 +2889,7 @@ impl Zones {
             });
         }
         for zone in &self.zones {
-            check_aname_targets(zone, |target| self.covering(target))?;
+            check_aname_targets(zone, |target| self.covering_query(target))?;
         }
         Ok(())
     }
@@ -2906,11 +2906,14 @@ impl Zones {
     pub fn exit(&self, name: &Name<'_>) -> Option<Name<'static>> {
         // A stopped zone is no holder here, so the chain leaves at the first name in it. The name
         // is then told from a name of no zone by the zone that covers it.
-        let served = |at: &Name<'_>| self.covering(at).filter(|zone| zone.stopped.is_none());
+        let served = |at: &Name<'_>| {
+            self.covering_query(at)
+                .filter(|zone| zone.stopped.is_none())
+        };
         match follow(name, served) {
             Followed::Leaves(at)
                 if self
-                    .covering(&at)
+                    .covering_query(&at)
                     .is_some_and(|zone| zone.stopped.is_some()) =>
             {
                 None
@@ -2920,23 +2923,43 @@ impl Zones {
         }
     }
 
-    /// Refuse a loop of DNAME mappings that crosses zones. Each zone checked its own loops, and
-    /// the owner after a target here is the one of the zone that holds the target.
-    fn check_dname_loops(&self) -> Result<(), ZoneError> {
+    /// The DNAME owners that the query path reads, with the id of each zone, sorted by both.
+    ///
+    /// A zone whose owner another zone answers for holds none here ([`Zones::covering_query`]): a
+    /// deeper zone, or the built-in zone of `resolver.arpa`. The query path never reads such an
+    /// owner. Review found a hidden owner refusing a chain that no query follows. So each owner
+    /// name is here once.
+    fn dname_owners(&self) -> Vec<(&ZoneId, &Record<'static>)> {
         let mut owners: Vec<(&ZoneId, &Record<'static>)> = self
             .zones
             .iter()
-            .flat_map(|zone| zone.dnames.values().map(move |dname| (&zone.id, dname)))
+            .flat_map(|zone| {
+                let own = move |dname: &&Record<'static>| {
+                    self.covering_query(&dname.name)
+                        .is_some_and(|holder| holder.apex == zone.apex)
+                };
+                zone.dnames
+                    .values()
+                    .filter(own)
+                    .map(move |dname| (&zone.id, dname))
+            })
             .collect();
-        if owners.is_empty() {
-            return Ok(());
-        }
         owners.sort_unstable_by(|left, right| {
             (left.0.as_str(), key_of(&left.1.name)).cmp(&(right.0.as_str(), key_of(&right.1.name)))
         });
+        owners
+    }
+
+    /// Refuse a loop of DNAME mappings that crosses zones. Each zone checked its own loops, and
+    /// the owner after a target here is the one of the zone that holds the target.
+    fn check_dname_loops(&self) -> Result<(), ZoneError> {
+        let owners = self.dname_owners();
+        if owners.is_empty() {
+            return Ok(());
+        }
         let records: Vec<&Record<'static>> = owners.iter().map(|(_, dname)| *dname).collect();
         let next = |name: &Name<'_>| {
-            self.covering(name)
+            self.covering_query(name)
                 .and_then(|zone| zone.dname_at_or_above(name))
         };
         match dname_loop(&records, next).and_then(|index| owners.get(index)) {
@@ -2951,23 +2974,30 @@ impl Zones {
     /// Refuse a zone whose apex is below a DNAME owner of another zone of the set. The DNAME maps
     /// every name below its owner (RFC 6672 section 2.4), so the zone below holds names that do not
     /// exist. [`Zone::compile`] checks the names of one zone, and this checks the apexes of the rest.
+    ///
+    /// A DNAME that another zone hides maps nothing. A built-in zone that the query path never
+    /// answers from is not checked.
     fn check_below_dnames(&self) -> Result<(), ZoneError> {
-        // Every DNAME owner of the set, by key. Each apex walks its own ancestors against it, so
-        // the work grows with the zones and the depth of a name, not with the zones times the
-        // owners.
-        let owners: HashMap<&[u8], (&ZoneId, &Name<'static>)> = self
-            .zones
-            .iter()
-            .flat_map(|zone| {
-                zone.dnames
-                    .iter()
-                    .map(move |(key, dname)| (key.as_slice(), (&zone.id, &dname.name)))
-            })
+        // Every DNAME owner that the set reads, by key. Each apex walks its own ancestors against
+        // it. So the work grows with the zones and the depth of a name, not with the zones times
+        // the owners.
+        let owners: HashMap<Vec<u8>, (&ZoneId, &Name<'static>)> = self
+            .dname_owners()
+            .into_iter()
+            .map(|(id, dname)| (key_of(&dname.name), (id, &dname.name)))
             .collect();
         if owners.is_empty() {
             return Ok(());
         }
-        for zone in &self.zones {
+        // A built-in zone that the query path never answers from holds no name of its own, such as
+        // one below a zone of an operator.
+        let answers = |zone: &&Arc<Zone>| {
+            zone.origin == Origin::Operator
+                || self
+                    .covering_query(&zone.apex)
+                    .is_some_and(|holder| holder.apex == zone.apex)
+        };
+        for zone in self.zones.iter().filter(answers) {
             let mut buffer = [0u8; KEY];
             let mut at = strip_label(key_in(&zone.apex, &mut buffer));
             while let Some(above) = at {
@@ -3010,17 +3040,10 @@ impl Zones {
         // below each owner stands for them: one label of one byte, the shortest there is. Its
         // walk counts the DNAME links and any wildcard alias on the way. Review found a chain of
         // nine DNAME links that passed.
-        let mut owners: Vec<(&ZoneId, &Record<'static>)> = self
-            .zones
-            .iter()
-            .flat_map(|zone| zone.dnames.values().map(move |dname| (&zone.id, dname)))
-            .collect();
+        let owners = self.dname_owners();
         if owners.is_empty() {
             return Ok(());
         }
-        owners.sort_unstable_by(|left, right| {
-            (left.0.as_str(), key_of(&left.1.name)).cmp(&(right.0.as_str(), key_of(&right.1.name)))
-        });
         for (id, dname) in &owners {
             let mut wire = vec![1, 0];
             wire.extend_from_slice(dname.name.wire());
@@ -3049,7 +3072,7 @@ impl Zones {
             if target.wire_len() + 2 > MAX_NAME_WIRE {
                 return None;
             }
-            let following = self.covering(target)?.dname_at_or_above(target)?;
+            let following = self.covering_query(target)?.dname_at_or_above(target)?;
             Some(key_of(&following.name))
         };
         let mut depth: HashMap<Vec<u8>, usize> = HashMap::new();
@@ -3132,7 +3155,9 @@ impl Zones {
                 // into this path, because a memory here means it terminates.
                 break *known;
             }
-            let target = self.covering(&at).and_then(|zone| zone.chain_step(&at));
+            let target = self
+                .covering_query(&at)
+                .and_then(|zone| zone.chain_step(&at));
             // A name that is not an alias ends the chain.
             let Some(target) = target else { break 0 };
             if path.contains(&at) {
@@ -3204,6 +3229,19 @@ impl Zones {
     /// this the simpler of the two.
     pub fn covering_in(&self, name: &Name<'_>, origin: Origin) -> Option<&Zone> {
         self.at_suffixes(name, |zone| zone.origin == origin)
+    }
+
+    /// The zone that the query path answers this name from: [`Zones::covering`], apart from a name
+    /// under `resolver.arpa`. The built-in zone answers that ahead of any zone of an operator, as
+    /// RFC 9462 section 6.4 asks ([`under_resolver_arpa`]). The rules of a set read the zones this
+    /// way, so they read no data that the server never serves.
+    fn covering_query(&self, name: &Name<'_>) -> Option<&Zone> {
+        if under_resolver_arpa(name)
+            && let Some(zone) = self.covering_in(name, Origin::BuiltIn)
+        {
+            return Some(zone);
+        }
+        self.covering(name)
     }
 
     /// The first zone at a suffix of `name` that `wanted` accepts, walking the longest suffix first.
@@ -4784,6 +4822,99 @@ ns.iot     IN A  192.168.6.2
                 assert_eq!(zones.exit(&name(asked)), exit, "{asked}");
             }
         }
+    }
+
+    /// The zones of a test set. The first line of each file names the id and the apex of its zone.
+    /// The rest are the lines after a SOA and an NS set.
+    fn set_of(files: &[&str]) -> Vec<Zone> {
+        let read = |file: &&str| {
+            let (head, lines) = file.split_once('\n').unwrap_or((file, ""));
+            let (zone, apex) = head.split_once(' ').expect("an id and an apex");
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+                 @ IN NS ns.example.org.\n{lines}"
+            );
+            Zone::read(id(zone), name(apex), &text).expect("a zone this test wrote")
+        };
+        files.iter().map(read).collect()
+    }
+
+    /// A chain of [`MAX_CHAIN`] aliases from a name below `t.example.test`.
+    const CHAIN_BELOW_T: &str = "example-test example.test\nx.t IN CNAME c1\nc1 IN CNAME c2\n\
+        c2 IN CNAME c3\nc3 IN CNAME c4\nc4 IN CNAME c5\nc5 IN CNAME c6\nc6 IN CNAME c7\n\
+        c7 IN CNAME c8\n";
+    /// A DNAME of `home.arpa` that `iot.home.arpa` hides, which leads to that chain.
+    const HIDDEN_OWNER: &str = "home-arpa home.arpa\nx.iot IN DNAME t.example.test.\n";
+
+    /// A DNAME at or below the apex of a deeper zone is not read. The query path answers every name
+    /// there from the deeper zone. Before, such a DNAME refused a chain that no query follows, and
+    /// a zone below its owner.
+    #[test]
+    fn a_dname_that_a_deeper_zone_hides_is_not_read() {
+        for (last, kind) in [
+            (CHAIN_BELOW_T, "ChainTooLong"),
+            ("deep y.x.iot.home.arpa", "BelowDname"),
+        ] {
+            let zones = set_of(&[HIDDEN_OWNER, "iot iot.home.arpa", last]);
+            assert_eq!(Zones::new(zones, Served::Upstream).err(), None, "{last}");
+            // Without the deeper zone, the DNAME answers, and the set is refused.
+            let zones = set_of(&[HIDDEN_OWNER, last]);
+            let refused = Zones::new(zones, Served::Upstream).expect_err(kind);
+            assert!(format!("{refused:?}").starts_with(kind), "{refused:?}");
+        }
+    }
+
+    /// A loop through a hidden owner is no loop. The deeper zone holds a DNAME at the same owner,
+    /// and the walk of the hidden owner met it as its own. The ids put the hidden owner first.
+    #[test]
+    fn a_dname_loop_through_a_hidden_owner_is_not_refused() {
+        let files = [
+            "a-home home.arpa\nx.iot IN DNAME a.example.test.\n",
+            "example-test example.test\na IN DNAME x.iot.home.arpa.\n",
+            "iot iot.home.arpa\nx IN DNAME example.org.\n",
+        ];
+        assert_eq!(Zones::new(set_of(&files), Served::Upstream).err(), None);
+    }
+
+    /// The query path answers every name under `resolver.arpa` from the built-in zone, ahead of an
+    /// operator's zone at `arpa`. So the set reads no DNAME and no alias of that zone there. The
+    /// same records under another name of `arpa` are read, and refused.
+    #[test]
+    fn the_rules_read_resolver_arpa_from_the_built_in_zone() {
+        for (label, refused) in [("resolver", false), ("other", true)] {
+            let dname = format!("arpa arpa\nx.{label} IN DNAME t.example.test.\n");
+            let alias = format!("arpa arpa\na.{label} IN CNAME b.example.test.\n");
+            let back = format!("example-test example.test\nb IN CNAME a.{label}.arpa.\n");
+            let sets = [
+                (vec![dname.as_str(), CHAIN_BELOW_T], "ChainTooLong"),
+                (vec![alias.as_str(), back.as_str()], "ChainLoops"),
+            ];
+            for (files, kind) in sets {
+                let result = Zones::new(set_of(&files), Served::Upstream);
+                match (result, refused) {
+                    (Ok(_), false) => {}
+                    (Err(error), true) => {
+                        assert!(format!("{error:?}").starts_with(kind), "{error:?}")
+                    }
+                    (result, _) => panic!("{files:?}: {:?}", result.err()),
+                }
+            }
+        }
+    }
+
+    /// A built-in zone below a zone of an operator answers nothing, so a DNAME above it refuses
+    /// nothing. The built-in zone of `resolver.arpa` answers below an operator's `arpa`, and a
+    /// DNAME above it is refused.
+    #[test]
+    fn a_built_in_zone_that_answers_nothing_is_not_below_a_dname() {
+        let reverse = set_of(&["in-addr-arpa in-addr.arpa\n192 IN DNAME example.org.\n"]);
+        assert_eq!(Zones::new(reverse, Served::Locally).err(), None);
+        let arpa = set_of(&["arpa arpa\n@ IN DNAME example.org.\n"]);
+        let refused = Zones::new(arpa, Served::Locally).expect_err("resolver.arpa below a DNAME");
+        let ZoneError::BelowDname { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(at, &name("resolver.arpa"));
     }
 
     /// An NS, MX, SRV or PTR target below a DNAME owner is refused (RFC 6672 section 5.1). The

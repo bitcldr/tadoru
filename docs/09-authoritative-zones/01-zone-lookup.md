@@ -290,6 +290,16 @@ form carries it, and each record reads back from its text.
 `Zones::new` checks the second half of `BelowDname` across the set, because one zone cannot see
 another. The update path runs the same check (`05-dynamic-updates.md`).
 
+The checks across the set read the zones as the query path reads them (`Zones::covering_query`). A
+name under `resolver.arpa` goes to the built-in zone, ahead of an operator's zone at `arpa`. Every
+other name goes to `Zones::covering`. A DNAME is hidden where another zone answers for its owner: a
+deeper zone, or the built-in zone of `resolver.arpa`. The query path never reads it, so the set
+reads it nowhere. Before, the set read it. So a chain past the bound through it, which no query
+follows, was refused, and so was a zone below its owner. Both now pass. An alias or a target of an
+operator's zone under `resolver.arpa` is not read either. A built-in zone below a zone of an
+operator answers nothing, so the check of `BelowDname` passes over its apex. Before, an operator's
+`in-addr.arpa` with a DNAME at `192` refused the built-in `168.192.in-addr.arpa`.
+
 `check_chains` counts a DNAME as a link of a chain, and the bound of eight links stays. A DNAME loop
 needs a mapping from one owner into a name below another owner and back. The check walks the graph of
 owners whose targets sit below an owner, and refuses a cycle. Each owner leads to one owner at most,
