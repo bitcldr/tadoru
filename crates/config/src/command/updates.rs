@@ -796,12 +796,6 @@ impl ConfigManager {
             .ok()
             .and_then(|seconds| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
             .ok_or_else(|| UpdateFailed::failed(format!("the clock reads {now}, before 1970")))?;
-        if matches!(self.head(id), Some(Head::Unsettled { .. })) {
-            return Err(UpdateFailed::failed(format!(
-                "an append to the journal of zone {id}, the publish after it, or the replay of \
-                 the start did not settle, and the zone takes no further update in this process"
-            )));
-        }
         let published = live.snapshot();
         // Before the start publishes, nothing is served, which is no reason to tell the client
         // that this server does not hold the zone.
@@ -826,6 +820,13 @@ impl ConfigManager {
         if let Some(reason) = before.stopped() {
             return Err(UpdateFailed::failed(format!(
                 "zone {id} is stopped, and takes no update in this process: {reason}"
+            )));
+        }
+        // After the stop, so a zone that a generation stopped says why.
+        if matches!(self.head(id), Some(Head::Unsettled { .. })) {
+            return Err(UpdateFailed::failed(format!(
+                "an append to the journal of zone {id}, the publish after it, or the replay of \
+                 the start did not settle, and the zone takes no further update in this process"
             )));
         }
 
@@ -978,7 +979,7 @@ impl ConfigManager {
                 .journals
                 .iter()
                 .find(|marks| marks.zone == id.as_str());
-            match self.replay_one(&zones_dir, served, marks, listed, revision) {
+            match self.replay_one(&zones_dir, served, marks, listed, revision, ReadFor::Start) {
                 Ok(one) => {
                     if let Some(reason) = one.at_files {
                         tracing::warn!(
@@ -1110,9 +1111,143 @@ impl ConfigManager {
         Ok((snapshot, replayed))
     }
 
-    /// Keep the stop of each zone in `snapshot` that the replay of the start stopped, for a
-    /// generation of this process: the generation reads the zone from its files, and its journal
-    /// can be ahead of them. A zone that the snapshot no longer holds is passed over, and
+    /// Replay the journal of each zone of `snapshot` onto its files, for the check of a new
+    /// generation (ADR-070). `marks` are the marks that the generation records. The caller
+    /// publishes the snapshot, then settles what this gives ([`ConfigManager::settle_generation`]).
+    ///
+    /// It reads each journal as the next start does, and writes nothing ([`ReadFor::Generation`]).
+    /// The replayed zones go into the set together, and the checks across the files run on that
+    /// set. A refusal of either refuses the generation. A zone that the generation lists, or that
+    /// has no anchor, stays at its files. A zone that this process holds stopped joins the set
+    /// where it replays, and stays stopped. A zone that the start would stop for its journal is
+    /// stopped too, as the start does (ADR-078). Where the generation marks and changes a zone that
+    /// the reading stops, the generation is refused.
+    pub(super) fn replay_for_generation(
+        &self,
+        snapshot: &mut crate::live::Snapshot,
+        marks: &crate::generation::Marks,
+        changed: &dyn Fn(&zone::ZoneId) -> bool,
+    ) -> Result<GenerationReplay, super::CommandError> {
+        let mut out = GenerationReplay::default();
+        #[cfg(test)]
+        if FILES_ALONE.with(|files_alone| files_alone.replace(false)) {
+            return Ok(out);
+        }
+        let refused = |problem: String| {
+            super::CommandError::Invalid(crate::ConfigError::invalid(
+                &self.roots.config.path.join(crate::zones::DIR),
+                "zones",
+                problem,
+            ))
+        };
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let held_stopped: Vec<zone::ZoneId> = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        let mut zones = Vec::new();
+        for served in snapshot.zones.iter() {
+            let id = served.id();
+            if served.origin() != Origin::Operator {
+                continue;
+            }
+            let listed = marks.unmarked.iter().any(|zone| zone == id.as_str());
+            let marked = marks.zones.iter().find(|marks| marks.zone == id.as_str());
+            let reading = self.replay_one(
+                &zones_dir,
+                served,
+                marked,
+                listed,
+                snapshot.revision,
+                ReadFor::Generation,
+            );
+            let refuses = marked.is_some() && changed(id);
+            match reading {
+                Ok(one) => {
+                    if let Some((zone, head)) = one.replayed {
+                        if !held_stopped.contains(id) {
+                            out.heads.push((id.clone(), head));
+                        }
+                        zones.push(zone);
+                    }
+                }
+                // A read that says nothing of the journal refuses the generation, whatever it
+                // changes, and the zone served stays as it was.
+                Err(Stop::Failed(reason)) => {
+                    return Err(refused(format!(
+                        "the journal of zone {id} cannot be read: {reason}. The change can be \
+                         submitted again"
+                    )));
+                }
+                Err(Stop::Journal(reason)) if refuses => {
+                    return Err(refused(format!(
+                        "zone {id} changes, and the next start would stop it for its journal: \
+                         {reason}"
+                    )));
+                }
+                Err(Stop::Journal(reason)) => {
+                    if !held_stopped.contains(id) {
+                        tracing::error!(zone = %id, %reason, "the zone is stopped");
+                        out.stopped.push((id.clone(), Arc::from(reason.as_str())));
+                    }
+                }
+            }
+        }
+        // The zones held stopped are in the set, as the next start reads them: a set that it
+        // would refuse is refused here.
+        if !zones.is_empty() {
+            let set = snapshot.zones.with_zones(zones).map_err(|error| {
+                refused(format!(
+                    "the zones with their journals replayed break a rule of a set of zones: {error}"
+                ))
+            })?;
+            crate::cross_file::check(
+                &self.roots.config.path,
+                &snapshot.blocking,
+                &snapshot.clients,
+                &snapshot.server,
+                &set,
+            )?;
+            snapshot.zones = Arc::new(set);
+        }
+        if !out.stopped.is_empty() {
+            snapshot.zones = Arc::new(snapshot.zones.with_stopped(&out.stopped));
+        }
+        Ok(out)
+    }
+
+    /// Settle what the check of a generation replayed, once the generation is published. Each
+    /// replayed zone gets its head, so the next update finds the zone served holding its journal.
+    /// A zone with a head `Unsettled` keeps it, as at the start
+    /// ([`ConfigManager::settle_replayed`]).
+    /// Each zone that the check stopped stays stopped, and a head `At` of it becomes `Unsettled`.
+    pub(super) fn settle_generation(&self, replay: &GenerationReplay) {
+        for (id, head) in &replay.heads {
+            if !matches!(self.head(id), Some(Head::Unsettled { .. })) {
+                self.set_head(id, *head);
+            }
+        }
+        let mut stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, reason) in &replay.stopped {
+            stopped.insert(id.clone(), Arc::clone(reason));
+        }
+        drop(stopped);
+        for (id, _) in &replay.stopped {
+            if let Some(Head::At { place, .. }) = self.head(id) {
+                self.set_head(id, Head::Unsettled { known: place });
+            }
+        }
+    }
+
+    /// Keep the stop of each zone in `snapshot` that this process stopped, for a generation of this
+    /// process. The check of the generation reads such a zone, but the zone stays stopped until the
+    /// process ends. A zone that the snapshot no longer holds is passed over, and
     /// [`ConfigManager::forget_gone_zones`] drops its stop once the snapshot is published, so a
     /// zone made again answers in this process. The next start reads the journal that it finds
     /// for the zone made again, and can stop that zone.
@@ -1371,6 +1506,7 @@ impl ConfigManager {
         marks: Option<&crate::generation::ZoneMarks>,
         listed: bool,
         revision: u64,
+        reader: ReadFor,
     ) -> Result<OneReplay, Stop> {
         let id = served.id();
         let directory = zones_dir.join(id.as_str());
@@ -1503,19 +1639,23 @@ impl ConfigManager {
                             .to_string(),
                     ));
                 }
-                move_aside(&directory, &path, "torn").map_err(|error| {
-                    Stop::Failed(format!("a header cut short cannot be moved aside: {error}"))
-                })?;
+                if reader == ReadFor::Start {
+                    move_aside(&directory, &path, "torn").map_err(|error| {
+                        Stop::Failed(format!("a header cut short cannot be moved aside: {error}"))
+                    })?;
+                }
                 // The journal was never in place, so it took no append. A zone that the revision
                 // marks or lists now has a missing journal that is not lost, so it serves its files
                 // and the next update makes the journal again, as at the next start. Any other
                 // zone takes a first journal at the next update, as `bound` reads it.
-                tracing::warn!(
-                    zone = %id,
-                    "a header cut short of a journal not in place, moved aside"
-                );
+                if reader == ReadFor::Start {
+                    tracing::warn!(
+                        zone = %id,
+                        "a header cut short of a journal not in place, moved aside"
+                    );
+                }
                 return Ok(OneReplay {
-                    cut: Some("a header cut short, moved aside"),
+                    cut: (reader == ReadFor::Start).then_some("a header cut short, moved aside"),
                     at_files: (marks.is_some() || listed)
                         .then_some("the journal is missing, and the next update makes it again"),
                     ..OneReplay::default()
@@ -1588,7 +1728,15 @@ impl ConfigManager {
                  files hold",
             ));
         }
-        let (mut journal, reading) = match Journal::open(zones_dir, id) {
+        // The start opens the journal for its appends. The check of a generation opens it as the
+        // start does, and writes nothing.
+        let opened = match reader {
+            ReadFor::Start => Journal::open(zones_dir, id).map(|(journal, reading)| {
+                ((journal.sequence(), journal.tail()), reading, Some(journal))
+            }),
+            ReadFor::Generation => read_without_writes(zones_dir, id),
+        };
+        let ((last, tail), reading, mut journal) = match opened {
             Ok(opened) => opened,
             // A header cut short where nothing names the journal is taken as a create that the
             // last run did not finish: the header is synced before any append. Another cause can
@@ -1597,13 +1745,16 @@ impl ConfigManager {
                 source: zone::journal::HeaderError::Short,
                 ..
             }) if marks.is_none() => {
-                // Moved aside rather than deleted, so a journal that something else cut short
-                // leaves its octets for a person to read.
-                move_aside(&directory, &path, "torn").map_err(|error| {
-                    Stop::Failed(format!("a header cut short cannot be moved aside: {error}"))
-                })?;
+                // The start moves it aside rather than deleting it, so a journal that something
+                // else cut short leaves its octets for a person to read. The check of a
+                // generation leaves it for the next start.
+                if reader == ReadFor::Start {
+                    move_aside(&directory, &path, "torn").map_err(|error| {
+                        Stop::Failed(format!("a header cut short cannot be moved aside: {error}"))
+                    })?;
+                }
                 return Ok(OneReplay {
-                    cut: Some("a header cut short, moved aside"),
+                    cut: (reader == ReadFor::Start).then_some("a header cut short, moved aside"),
                     ..OneReplay::default()
                 });
             }
@@ -1614,11 +1765,10 @@ impl ConfigManager {
             }
             Err(error) => return Err(journal_stop(error.to_string())),
         };
-        let last = journal.sequence();
         // Damage first, before the marks, the ledger and the end, so the reason names it: a damaged
         // frame also cuts the reading short of the marks. Review found damage reported as a journal
         // that does not hold its marks.
-        if let tail @ (Tail::Damaged | Tail::Unknown) = journal.tail() {
+        if let Tail::Damaged | Tail::Unknown = tail {
             return Err(journal_stop(format!(
                 "the journal is damaged after transaction {last}: {tail}"
             )));
@@ -1741,8 +1891,8 @@ impl ConfigManager {
             count += 1;
         }
         // A torn append is cut once the whole frames before it replayed.
-        let cut = match journal.tail() {
-            Tail::Short => {
+        let cut = match (tail, &mut journal) {
+            (Tail::Short, Some(journal)) => {
                 journal
                     .cut()
                     .map_err(|error| Stop::Failed(error.to_string()))?;
@@ -1932,10 +2082,9 @@ impl ConfigManager {
     /// journal. A zone listed as `unmarked`
     /// holds an unknown part of it, until a checkpoint, a thaw, a lost, cut or remade journal, or a
     /// rollback or a restore that records its own marks binds the journal to the files again
-    /// (ADR-074). The replay in every generation (a later task) makes the other cases hold after a
-    /// change of the configuration, so until then a zone with updates takes no further update after
-    /// one. Review found a guess from the serial defeated by a hand edit that moved the serial by
-    /// one.
+    /// (ADR-074). The check of each generation replays the journal and sets the heads, so the other
+    /// cases hold after a change of the configuration ([`ConfigManager::replay_for_generation`]).
+    /// Review found a guess from the serial defeated by a hand edit that moved the serial by one.
     fn bound(&self, id: &zone::ZoneId, revision: u64) -> Result<Bound, UpdateFailed> {
         let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
         let lost = || {
@@ -2586,6 +2735,99 @@ impl Replayed {
     }
 }
 
+/// What the check of a generation replayed ([`ConfigManager::replay_for_generation`]).
+#[derive(Debug, Default)]
+pub(super) struct GenerationReplay {
+    /// The head of each replayed zone, set once the generation is published.
+    heads: Vec<(zone::ZoneId, Head)>,
+    /// The zones that the start would stop for their journal, published stopped with the reason.
+    stopped: Vec<(zone::ZoneId, Arc<str>)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to check the next generation of this thread against its files alone. A build
+    /// before the replay of the check did that. So a test can build the state that such a build
+    /// left for the start.
+    pub(super) static FILES_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A journal as `replay_one` reads it: the last sequence and what follows it, and the reading. The
+/// journal opened for its appends comes with them where the reader opened one.
+type Opened = ((u64, Tail), zone::journal::Reading, Option<Journal>);
+
+/// The journal of zone `id` under `zones_dir` as `Journal::open` reads it. It opens the file for
+/// writing and each directory that the start syncs, as the start does. It writes and syncs
+/// nothing. So it gives no failed write or sync of the start. Those are the cut of a torn append,
+/// a move aside, and the sync of a directory. No journal comes back.
+fn read_without_writes(
+    zones_dir: &std::path::Path,
+    id: &zone::ZoneId,
+) -> Result<Opened, crate::journal::JournalFileError> {
+    let directory = zones_dir.join(id.as_str());
+    let path = &directory.join(FILE);
+    use crate::journal::JournalFileError;
+    use std::io::Read as _;
+    // Opened for writing, as the start opens it, so a file that the start cannot append to fails
+    // here too. Nothing is written, and no directory is synced.
+    let io = |doing: &'static str| {
+        move |source| JournalFileError::Io {
+            path: path.to_path_buf(),
+            doing,
+            source,
+        }
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(io("open the journal"))?;
+    let state = match zones_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    for opened in [directory.as_path(), zones_dir, state] {
+        std::fs::File::open(opened).map_err(|source| JournalFileError::Io {
+            path: opened.to_path_buf(),
+            doing: "open the directory",
+            source,
+        })?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(io("read the journal"))?;
+    let reading = zone::journal::read(&bytes).map_err(|source| JournalFileError::Header {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if reading.header.zone != *id {
+        return Err(JournalFileError::OtherZone {
+            path: path.to_path_buf(),
+            expected: id.clone(),
+            found: reading.header.zone,
+        });
+    }
+    let tail = match reading.end {
+        zone::journal::End::Whole => Tail::None,
+        zone::journal::End::Short { .. } => Tail::Short,
+        zone::journal::End::Damaged { .. } => Tail::Damaged,
+    };
+    let last = reading
+        .transactions
+        .last()
+        .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+    Ok(((last, tail), reading, None))
+}
+
+/// Who reads a journal through `ConfigManager::replay_one`. The start can cut a torn append and
+/// move a header cut short aside. The check of a generation runs while the server serves, and
+/// writes nothing: it answers as the start would after those writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadFor {
+    Start,
+    Generation,
+}
+
 /// Why the start stops a zone (`ConfigManager::replay_one`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Stop {
@@ -3032,6 +3274,13 @@ mod tests {
         manager
             .submit(super::super::tests::command(name, payload), now)
             .unwrap();
+    }
+
+    /// A generation checked against its files alone, as a build before the replay of the check
+    /// made one ([`FILES_ALONE`]).
+    fn generation_of_files(manager: &ConfigManager, name: &str, payload: Payload, now: i64) {
+        FILES_ALONE.with(|files_alone| files_alone.set(true));
+        generation(manager, name, payload, now);
     }
 
     fn note() -> Payload {
@@ -3632,20 +3881,203 @@ mod tests {
         assert!(!journal(&dir).exists());
     }
 
-    /// A generation rebuilds the zones from their files, so the zone served no longer holds the
-    /// journal. The next update is refused rather than journaled against the older zone.
+    /// A generation after an update serves the zone with its journal replayed, and the zone takes
+    /// the next update. After a generation checked against its files alone, the zone served lacks
+    /// the journal. The next update is then refused rather than journaled against the older zone.
     #[test]
-    fn an_update_after_a_generation_that_dropped_the_journal_is_refused() {
-        let (dir, manager, _live) = serving();
+    fn an_update_after_a_generation_follows_the_journal() {
+        for files_alone in [false, true] {
+            let (dir, manager, live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            if files_alone {
+                generation_of_files(&manager, "note", note(), 300);
+                let error = manager
+                    .submit_update(command("u2", add("b", 2)), 400)
+                    .expect_err("the zone does not hold the journal");
+                assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
+                assert_eq!(transactions(&dir), [(1, 1, 2)]);
+                continue;
+            }
+            generation(&manager, "note", note(), 300);
+            assert!(serves(&live, "a"), "the replayed zone");
+            assert!(manager.zone_states(&live.snapshot()).is_empty());
+            manager
+                .submit_update(command("u2", add("b", 2)), 400)
+                .unwrap();
+            assert_eq!(transactions(&dir), [(1, 1, 2), (2, 2, 3)]);
+        }
+    }
+
+    /// The check of a generation replays the journal and writes nothing, and a zone that the
+    /// change does not touch refuses nothing. A damaged journal stops its zone, as the start does,
+    /// and the file stays as it is. A torn tail stays, and the zone is served replayed. A header
+    /// cut short stays too. The next start cuts the tail and moves the header aside.
+    #[test]
+    fn the_check_of_a_generation_writes_nothing_and_stops_what_the_start_stops() {
+        for case in ["damaged", "torn", "header"] {
+            let (dir, manager, live) = serving();
+            if case == "header" {
+                std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
+                std::fs::write(journal(&dir), b"TAD").unwrap();
+            } else {
+                for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
+                    manager
+                        .submit_update(command(name, add(label, last)), 200)
+                        .unwrap();
+                }
+            }
+            let mut bytes = std::fs::read(journal(&dir)).unwrap();
+            match case {
+                "damaged" => *bytes.last_mut().unwrap() ^= 1,
+                "torn" => bytes.extend_from_slice(&[0, 0, 1]),
+                _ => {}
+            }
+            std::fs::write(journal(&dir), &bytes).unwrap();
+            generation(&manager, "note", note(), 300);
+            assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes, "{case}");
+            match case {
+                "damaged" => {
+                    let reason = stop_of(&live).flatten().expect("stopped");
+                    assert!(reason.contains("damaged"), "{reason}");
+                    let states = manager.zone_states(&live.snapshot());
+                    assert_eq!(states[0].1, ZoneState::Stopped, "{states:?}");
+                }
+                "torn" => assert!(serves(&live, "b"), "{case}"),
+                _ => assert_eq!(stop_of(&live), Some(None), "{case}"),
+            }
+            drop(manager);
+            let (_manager, _live, replayed) = restarted(&dir);
+            match case {
+                "damaged" => assert_eq!(replayed.stopped.len(), 1, "{case}"),
+                _ => assert_eq!(replayed.cut, [example_test()], "{case}"),
+            }
+        }
+    }
+
+    /// A replayed set that breaks a rule of a set of zones refuses the generation. An update of
+    /// `other.test` makes `host` an alias. A generation then adds an MX of `example.test` at that
+    /// name, which the files of `other.test` do not hold as an alias.
+    #[test]
+    fn a_replayed_set_that_breaks_a_rule_of_zones_refuses_the_generation() {
+        let (_dir, manager, _live) = serving();
+        add_other(&manager);
+        let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
+        alias.extend_from_slice(b"\x02ns\x05other\x04test\x00");
+        manager
+            .submit_update(
+                command_other("o1", update_in(OTHER, &alias, b"\x04host")),
+                200,
+            )
+            .unwrap();
+        let records = format!("{ZONE_RECORDS}@ IN MX 10 host.other.test.\n");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+        let error = manager
+            .submit(super::super::tests::command("mx", edit), 300)
+            .expect_err("the MX names an alias of the replayed zone");
+        assert!(error.to_string().contains("set of zones"), "{error}");
+    }
+
+    /// The check of a generation keeps a head `Unsettled`, as the start does.
+    #[test]
+    fn a_generation_keeps_an_unsettled_head() {
+        let (_dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
+        let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
+            panic!("the update set a head");
+        };
+        let unsettled = Head::Unsettled { known: place };
+        manager.set_head(&example_test(), unsettled);
         generation(&manager, "note", note(), 300);
-        let error = manager
-            .submit_update(command("u2", add("b", 2)), 400)
-            .expect_err("the zone does not hold the journal");
-        assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
-        assert_eq!(transactions(&dir), [(1, 1, 2)]);
+        assert_eq!(manager.head(&example_test()), Some(unsettled));
+    }
+
+    /// A reading that says nothing of the journal refuses the generation, whether the generation
+    /// changes the zone or not. The zone keeps serving as it was. The ledger cannot give the
+    /// highest sequences in two cases. In the others, the start cannot open the journal for its
+    /// appends, or cannot open the directory of the zone to sync it.
+    #[test]
+    fn a_journal_that_cannot_be_read_refuses_the_generation() {
+        for case in ["ledger", "ledger, changed", "read-only", "directory"] {
+            let (dir, manager, live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            if case == "read-only" {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = std::fs::Permissions::from_mode(0o444);
+                    std::fs::set_permissions(journal(&dir), mode).unwrap();
+                }
+                // A user that the mode does not stop, such as root, cannot run this case.
+                let opens = std::fs::OpenOptions::new().write(true).open(journal(&dir));
+                if opens.is_ok() {
+                    continue;
+                }
+            } else if case == "directory" {
+                // The directory of the zone can be passed through and not read, so the start
+                // cannot sync it.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = std::fs::Permissions::from_mode(0o311);
+                    std::fs::set_permissions(journal(&dir).parent().unwrap(), mode).unwrap();
+                }
+                if std::fs::File::open(journal(&dir).parent().unwrap()).is_ok() {
+                    continue;
+                }
+            } else {
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch("DROP TABLE journal_highest")
+                    .unwrap();
+            }
+            let payload = match case {
+                "ledger, changed" => {
+                    let records = format!("{ZONE_RECORDS}host IN A 192.0.2.80\n");
+                    super::super::tests::replace("zones/example-test/records.zone", &records)
+                }
+                _ => note(),
+            };
+            let error = manager
+                .submit(super::super::tests::command("change", payload), 300)
+                .expect_err("nothing says whether the journal replays");
+            // Before the asserts, so a failed assert leaves a directory that can be removed.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(journal(&dir).parent().unwrap(), mode).unwrap();
+            }
+            let error = error.to_string();
+            assert!(error.contains("can be submitted again"), "{case}: {error}");
+            if case == "directory" {
+                let directory = journal(&dir).parent().unwrap().display().to_string();
+                assert!(error.contains("open the directory"), "{case}: {error}");
+                assert!(error.contains(&directory), "{case}: {error}");
+            }
+            assert!(serves(&live, "a") && stop_of(&live) == Some(None), "{case}");
+        }
+    }
+
+    /// A header cut short of a remake that the ledger records out of place stays as it is after a
+    /// generation. The next start moves it aside, as it does today.
+    #[test]
+    fn a_generation_leaves_a_header_cut_short_of_an_anchored_zone() {
+        let (dir, _remake, ledger) = remade(false, |zones, _, _| {
+            std::fs::write(zones.join("example-test").join(FILE), b"TAD").unwrap();
+        });
+        drop(ledger);
+        generation(&stopped(&dir), "after the remake", note_at("after"), 300);
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), b"TAD");
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.cut, [example_test()]);
+        assert!(!journal(&dir).exists());
     }
 
     /// A rollback and a restore list a zone whose current journal under the parent is lost
@@ -3782,7 +4214,8 @@ mod tests {
             .lock_for_tests()
             .execute_batch("ALTER TABLE journal_links RENAME TO journal_links_gone")
             .unwrap();
-        generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        // The marks alone: the replay refuses a generation over a ledger that fails.
+        generation_of_files(&manager, "back", Payload::Rollback { to: 1 }, 300);
         let (journals, unmarked) = running_record(&manager);
         assert!(journals.is_empty(), "{journals:?}");
         assert_eq!(unmarked, ["example-test"]);
@@ -4210,7 +4643,8 @@ mod tests {
             )
             .unwrap();
         assert!(manager.knows_past(header.id.octets(), 0));
-        generation(&manager, "note", note(), 300);
+        // The marks alone: the replay refuses a generation over a ledger that fails.
+        generation_of_files(&manager, "note", note(), 300);
         let running = manager.generations.current().unwrap().unwrap();
         let record = manager.recorded_generation(running).unwrap().unwrap();
         assert!(record.journals.is_empty(), "{:?}", record.journals);
@@ -4375,7 +4809,14 @@ mod tests {
         let zones_dir = dir.path().join("state").join(crate::zones::DIR);
         let running = manager.generations.current().unwrap().unwrap();
         let one = manager
-            .replay_one(&zones_dir, &after_one, Some(&marks), false, running)
+            .replay_one(
+                &zones_dir,
+                &after_one,
+                Some(&marks),
+                false,
+                running,
+                ReadFor::Start,
+            )
             .unwrap();
         assert_eq!(one.count, 1);
         let (zone, _) = one.replayed.unwrap();
@@ -4543,7 +4984,8 @@ mod tests {
                 .lock_for_tests()
                 .execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_gone"))
                 .unwrap();
-            generation(&manager, "n2", note_at("two"), 300);
+            // The marks alone: the replay refuses a generation over a ledger that fails.
+            generation_of_files(&manager, "n2", note_at("two"), 300);
             assert_eq!(running_marks(&manager), parent, "{table}");
         }
     }
@@ -4786,10 +5228,11 @@ mod tests {
     /// The journal of a zone with an anchor under the parent, which the parent does not mark
     /// (ADR-079). A journal damaged after a whole frame does not read, and neither does a header
     /// cut short that the ledger records in place, nor a journal that is or is behind a link to
-    /// nothing, so each
-    /// keeps the anchor as base and head. A missing journal that a waiting command names is lost,
-    /// and keeps the anchor too. A missing journal that took no transaction is not lost, and
-    /// neither is a header cut short that is not in place, so the generation records nothing.
+    /// nothing. So each keeps the anchor as base and head. A missing journal that a waiting command
+    /// names is lost, and keeps the anchor too. A missing journal that took no transaction is not
+    /// lost. Neither is a header cut short that is not in place, so the generation records nothing.
+    /// The check of a generation refuses one over a journal that is a link to nothing. So the marks
+    /// of that case come from a generation checked against its files alone.
     #[test]
     fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
         let cases = [
@@ -4804,7 +5247,7 @@ mod tests {
             ("a link to nothing", true),
         ];
         for (case, kept) in cases {
-            let (dir, manager, _live) = serving();
+            let (dir, manager, live) = serving();
             let revision = manager.generations.current().unwrap().unwrap();
             let zones = dir.path().join("state").join(crate::zones::DIR);
             let header = Header {
@@ -4873,7 +5316,21 @@ mod tests {
                     .record_without_revision(&id("u9"), &origin(), "update", &["example-test"], 290)
                     .unwrap();
             }
-            generation(&manager, "n1", note_at("one"), 300);
+            // A link to nothing cannot be opened, so the check of the generation refuses it. The
+            // zone keeps serving. Its marks come from a generation checked against its files alone.
+            if case == "a link to nothing" {
+                let error = manager
+                    .submit(super::super::tests::command("n1", note_at("one")), 300)
+                    .expect_err("the journal cannot be opened");
+                assert!(
+                    error.to_string().contains("can be submitted again"),
+                    "{case}: {error}"
+                );
+                assert_eq!(stop_of(&live), Some(None), "{case}");
+                generation_of_files(&manager, "n1 of the files", note_at("one"), 310);
+            } else {
+                generation(&manager, "n1", note_at("one"), 300);
+            }
             let (journals, unmarked) = running_record(&manager);
             assert!(unmarked.is_empty(), "{case}: {unmarked:?}");
             if !kept {
@@ -4959,7 +5416,8 @@ mod tests {
                 .lock_for_tests()
                 .execute_batch("ALTER TABLE journal_links RENAME TO journal_links_gone")
                 .unwrap();
-            generation(&manager, "n1", note_at("one"), 300);
+            // The marks alone: the replay refuses a generation over a ledger that fails.
+            generation_of_files(&manager, "n1", note_at("one"), 300);
             let (journals, unmarked) = running_record(&manager);
             assert!(journals.is_empty(), "{journals:?}");
             if directory {
@@ -6028,7 +6486,7 @@ mod tests {
             .find(|marks| marks.zone == "example-test");
         let listed = record.unmarked.iter().any(|zone| zone == "example-test");
         let zones = manager.roots.state.path.join(crate::zones::DIR);
-        manager.replay_one(&zones, &served, marks, listed, revision)
+        manager.replay_one(&zones, &served, marks, listed, revision, ReadFor::Start)
     }
 
     /// A stop that comes after a read of the ledger that failed is a failure, not a stop for the
@@ -8361,7 +8819,7 @@ mod tests {
         manager
             .submit_update(command_other("o1", more), 201)
             .unwrap();
-        generation(
+        generation_of_files(
             &manager,
             "forward",
             super::super::tests::replace(
@@ -8418,8 +8876,9 @@ mod tests {
     }
 
     /// An update of `<label>.test` that deletes its cut at `iot`, then a generation with a
-    /// `[[forward]]` under the cut of each zone in `labels`. The generation passes, because the
-    /// files still hold the cuts, and the replay of each of those zones then breaks a check.
+    /// `[[forward]]` under the cut of each zone in `labels`. The generation is checked against its
+    /// files alone, which still hold the cuts. The replay of each of those zones at the start then
+    /// breaks a check.
     fn forward_under_deleted_cuts(manager: &ConfigManager, labels: &[&str]) {
         let mut forwards = String::new();
         for (at, label) in labels.iter().enumerate() {
@@ -8445,7 +8904,7 @@ mod tests {
                 "[[forward]]\nsuffix = \"iot.{label}.test\"\nto = [\"192.0.2.53\"]\n"
             ));
         }
-        generation(
+        generation_of_files(
             manager,
             "forward",
             super::super::tests::replace("server.toml", &forwards),
@@ -8715,10 +9174,14 @@ mod tests {
         assert!(
             matches!(
                 &refused,
-                Err(UpdateFailed::Failed { reason }) if reason.contains("did not settle")
+                Err(UpdateFailed::Failed { reason }) if reason.contains("is stopped")
             ),
             "{refused:?}"
         );
+        assert!(matches!(
+            manager.head(&other_test()),
+            Some(Head::Unsettled { .. })
+        ));
     }
 
     /// The update `update` of the zone `<label>.test`.
@@ -8896,9 +9359,9 @@ mod tests {
             .map(|zone| zone.stopped().map(str::to_owned))
     }
 
-    /// A zone that the start stops keeps the stop, with its reason, through a later generation,
-    /// which reads the zone from its files. The stop goes with the zone once a generation deletes
-    /// it, so a zone made again answers in this process.
+    /// A zone that the start stops keeps the stop, with its reason, through a later generation.
+    /// The stop goes with the zone once a generation deletes it. A zone made again over the kept
+    /// damaged journal is stopped again by the check of that generation, as the start would.
     #[test]
     fn a_stopped_zone_stays_stopped_through_a_generation() {
         let dir = damaged_journal();
@@ -8947,7 +9410,10 @@ mod tests {
             ]),
             320,
         );
-        assert_eq!(stop_of(&live), Some(None));
+        let again = stop_of(&live)
+            .flatten()
+            .expect("the zone made again is stopped");
+        assert!(again.contains("damaged"), "{again}");
     }
 
     /// A stop alone is published: where the reconcile of the start published the revision and no
@@ -9370,9 +9836,9 @@ mod tests {
         assert!(!replayed.stopped[0].1.contains("unmarked"));
     }
 
-    /// A generation after an update serves the zone from its files, so the zone takes no update
-    /// until the next start: the states name it at its files, once, in the order of the ids. An
-    /// edit of the records after it names each zone once too.
+    /// A generation checked against its files alone after an update serves the zone from its
+    /// files. The zone takes no update until the next start, and the states name it at its files,
+    /// once, in the order of the ids. A generation with the replay then serves the zones replayed.
     #[test]
     fn a_generation_after_an_update_names_the_zone_at_its_files() {
         let (_dir, manager, live) = serving();
@@ -9390,7 +9856,7 @@ mod tests {
             .submit_update(command("u1", add("a", 1)), 201)
             .unwrap();
         assert!(manager.zone_states(&live.snapshot()).is_empty());
-        generation(&manager, "note", note(), 250);
+        generation_of_files(&manager, "note", note(), 250);
         let states = manager.zone_states(&live.snapshot());
         let ids: Vec<&str> = states.iter().map(|(id, _, _)| id.as_str()).collect();
         assert_eq!(ids, ["example-test", "other-test"]);
@@ -9401,9 +9867,10 @@ mod tests {
                 "{reason}"
             );
         }
+        // A generation with the replay serves both zones replayed again, at its heads.
         with_records(&manager, "host IN A 192.0.2.80\n");
         let states = manager.zone_states(&live.snapshot());
-        assert_eq!(states.len(), 2, "{states:?}");
+        assert!(states.is_empty(), "{states:?}");
 
         // A zone made again over its kept journal: no head and no reason of the start name it,
         // and the revision lists it.
@@ -9709,8 +10176,14 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), torn, "the journal as it was");
     }
 
-    /// Replayed zones that break a check across the files are stopped: an update that removed a cut
-    /// before a `[[forward]]` under it was added.
+    /// A `[[forward]]` added after an update removed its cut is refused, because the check of the
+    /// generation replays the journal. The next change of `server.toml` still passes. A generation
+    /// that a build before the replay checked against its files alone leaves such a forward. The
+    /// start then stops the zone whose replay breaks the check across the files. An unrelated
+    /// change is then refused too, because the next start reads the stopped zone. Neither journal
+    /// command takes that zone, because its journal replays. A change that deletes the forward
+    /// passes, and the zone stays stopped. A records edit of that zone, after which its journal
+    /// does not replay, is refused.
     #[test]
     fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
         let (dir, manager, _live) = serving();
@@ -9724,17 +10197,21 @@ mod tests {
         );
         let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
         manager.submit_update(command("u1", delete), 200).unwrap();
-        generation(
-            &manager,
-            "forward",
+        let forward = || {
             super::super::tests::replace(
                 "server.toml",
                 "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
-            ),
-            260,
-        );
+            )
+        };
+        let error = manager
+            .submit(super::super::tests::command("forward", forward()), 260)
+            .expect_err("the replayed zone answers the name of the forward");
+        assert!(error.to_string().contains("forward"), "{error}");
+        let toml = super::super::tests::replace("server.toml", "# a change\n");
+        generation(&manager, "server", toml, 270);
+        generation_of_files(&manager, "forward again", forward(), 280);
         drop(manager);
-        let (_manager, _live, replayed) = restarted(&dir);
+        let (manager, live, replayed) = restarted(&dir);
         assert!(replayed.replayed.is_empty());
         assert_eq!(replayed.stopped.len(), 1);
         assert!(
@@ -9742,6 +10219,34 @@ mod tests {
             "{}",
             replayed.stopped[0].1
         );
+        // An unrelated change is refused too. The zone held stopped is in the set, as the next
+        // start reads it, and its replay breaks the check across the files.
+        let error = manager
+            .submit(
+                super::super::tests::command("unrelated", note_at("unrelated")),
+                290,
+            )
+            .expect_err("the next start would refuse the set");
+        assert!(error.to_string().contains("forward"), "{error}");
+        // The journal replays, so neither journal command takes the zone.
+        for refusal in [
+            stopped(&dir).decide_cut(&example_test(), None).map(drop),
+            stopped(&dir).decide_remake(&example_test()).map(drop),
+        ] {
+            let error = refusal.expect_err("the start does not stop the zone for its journal");
+            assert!(error.to_string().contains("does not stop it"), "{error}");
+        }
+        // A change that deletes the forward passes, and the zone stays stopped.
+        let toml = super::super::tests::replace("server.toml", "# no forward\n");
+        generation(&manager, "no forward", toml, 295);
+        assert!(stop_of(&live).flatten().is_some());
+        // A records edit of the stopped zone after which its journal does not replay is refused.
+        let at_two = delegated.replace("( 1 3600", "( 2 3600");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &at_two);
+        let error = manager
+            .submit(super::super::tests::command("edit", edit), 300)
+            .expect_err("the journal does not replay onto the edit");
+        assert!(error.to_string().contains("would stop it"), "{error}");
     }
 
     /// A short last frame that nothing knows past is a torn append: the start cuts it, replays the
@@ -9963,8 +10468,9 @@ mod tests {
     }
 
     /// A hand edit that moves the serial to where the journal ended does not make the file hold
-    /// the journal. The zone served holds it only where the rule says, so the next update is
-    /// refused: for a zone listed as unmarked and for a zone whose marks moved forward.
+    /// the journal. For a marked zone, the journal no longer replays onto the edited file, so the
+    /// generation is refused. After such an edit checked against its files alone, and for a zone
+    /// listed as unmarked, the next update is refused.
     #[test]
     fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
         let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
@@ -9973,15 +10479,18 @@ mod tests {
             manager
                 .submit_update(command("u1", add("a", 1)), 200)
                 .unwrap();
+            let edit = || super::super::tests::replace("zones/example-test/records.zone", &at_two);
             if marked {
                 generation(&manager, "note", note(), 250);
+                let error = manager
+                    .submit(super::super::tests::command("edit", edit()), 300)
+                    .expect_err("the journal does not replay onto the edit");
+                assert!(error.to_string().contains("would stop it"), "{error}");
+                // An earlier build checked the edit against its files alone, and the marks moved.
+                generation_of_files(&manager, "edit of the files", edit(), 310);
+            } else {
+                generation(&manager, "edit", edit(), 300);
             }
-            generation(
-                &manager,
-                "edit",
-                super::super::tests::replace("zones/example-test/records.zone", &at_two),
-                300,
-            );
             let error = manager
                 .submit_update(command("u2", add("b", 2)), 400)
                 .expect_err("the file does not hold the journal");
@@ -9993,15 +10502,16 @@ mod tests {
         }
     }
 
-    /// After a generation, the zone served lacks the journal, so an update that would change
-    /// nothing there and a prerequisite that would fail there are refused, not answered.
+    /// After a generation checked against its files alone, the zone served lacks the journal. So
+    /// an update that would change nothing there and a prerequisite that would fail there are
+    /// refused, not answered.
     #[test]
     fn nothing_is_decided_against_a_zone_that_lacks_its_journal() {
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
-        generation(&manager, "note", note(), 250);
+        generation_of_files(&manager, "note", note(), 250);
         // Delete the A set at a.example.test: class ANY, type A, no data.
         let delete = update(&[0, 1, 0, 255, 0, 0, 0, 0, 0, 0], b"\x01a");
         // The prerequisite "a.example.test has an A set": class ANY, type A, no data.
@@ -10493,24 +11003,58 @@ mod tests {
         assert_eq!(transactions(&dir), [(1, 1, 2)]);
     }
 
+    /// Whether the update was refused, because the zone `example-test` is stopped for a reason
+    /// with `words`. The check of the generation before the update stops such a zone, as the start
+    /// does. After a generation checked against its files alone, `bound` refuses the update
+    /// instead, as lost.
+    fn refused_and_stopped(
+        manager: &ConfigManager,
+        error: &UpdateFailed,
+        files_alone: bool,
+        words: &str,
+    ) -> bool {
+        let UpdateFailed::Failed { reason } = error else {
+            return false;
+        };
+        if files_alone {
+            return reason.contains("lost");
+        }
+        let states = manager.zone_states(&manager.live().unwrap().snapshot());
+        reason.contains("is stopped")
+            && reason.contains(words)
+            && states.iter().any(|(id, state, why)| {
+                *id == example_test() && *state == ZoneState::Stopped && why.contains(words)
+            })
+    }
+
+    /// The generation `note`, with the replay or checked against its files alone.
+    fn note_of(manager: &ConfigManager, files_alone: bool) {
+        match files_alone {
+            true => generation_of_files(manager, "note", note(), 250),
+            false => generation(manager, "note", note(), 250),
+        }
+    }
+
     /// A journal lost and then followed by a generation that does not mark it is still lost in
     /// this process, which wrote it: the head goes only with the zone.
     #[test]
     fn a_journal_lost_before_an_unrelated_generation_is_lost() {
-        let (dir, manager, _live) = serving();
-        manager
-            .submit_update(command("u1", add("a", 1)), 200)
-            .unwrap();
-        std::fs::remove_file(journal(&dir)).unwrap();
-        generation(&manager, "note", note(), 250);
-        let error = manager
-            .submit_update(command("u2", add("b", 2)), 300)
-            .expect_err("this process wrote the journal");
-        assert!(
-            matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
-            "{error}"
-        );
-        assert!(!journal(&dir).exists(), "no journal was made");
+        for files_alone in [false, true] {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            std::fs::remove_file(journal(&dir)).unwrap();
+            note_of(&manager, files_alone);
+            let error = manager
+                .submit_update(command("u2", add("b", 2)), 300)
+                .expect_err("this process wrote the journal");
+            assert!(
+                refused_and_stopped(&manager, &error, files_alone, "the journal is lost"),
+                "{error}"
+            );
+            assert!(!journal(&dir).exists(), "no journal was made");
+        }
     }
 
     /// A valid frame replaced before the last one, with the last one kept, changes the digest of
@@ -10635,30 +11179,32 @@ mod tests {
     /// empty one with another id after a generation is lost.
     #[test]
     fn a_journal_replaced_after_a_generation_is_lost() {
-        let (dir, manager, _live) = serving();
-        manager
-            .submit_update(command("u1", add("a", 1)), 200)
-            .unwrap();
-        std::fs::remove_file(journal(&dir)).unwrap();
-        generation(&manager, "note", note(), 250);
-        let other = Header {
-            zone: zone::ZoneId::new("example-test").unwrap(),
-            id: new_id(),
-            base: 0,
-            base_checksum: [0; 32],
-            replacement: None,
-        };
-        let mut bytes = Vec::new();
-        other.write(&mut bytes);
-        std::fs::write(journal(&dir), &bytes).unwrap();
-        let error = manager
-            .submit_update(command("u2", add("b", 2)), 300)
-            .expect_err("this process wrote another journal");
-        assert!(
-            matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
-            "{error}"
-        );
-        assert!(transactions(&dir).is_empty());
+        for files_alone in [false, true] {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            std::fs::remove_file(journal(&dir)).unwrap();
+            note_of(&manager, files_alone);
+            let other = Header {
+                zone: zone::ZoneId::new("example-test").unwrap(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let mut bytes = Vec::new();
+            other.write(&mut bytes);
+            std::fs::write(journal(&dir), &bytes).unwrap();
+            let error = manager
+                .submit_update(command("u2", add("b", 2)), 300)
+                .expect_err("this process wrote another journal");
+            assert!(
+                refused_and_stopped(&manager, &error, files_alone, "the journal is lost"),
+                "{error}"
+            );
+            assert!(transactions(&dir).is_empty());
+        }
     }
 
     /// The digest of the head covers the whole header: a header rewritten with a cut it did not
@@ -10755,39 +11301,41 @@ mod tests {
     /// the generation keeps the anchor (ADR-079).
     #[test]
     fn a_journal_cut_to_the_place_of_the_head_is_lost() {
-        let (dir, manager, _live) = serving();
-        manager
-            .submit_update(command("u1", add("a", 1)), 200)
-            .unwrap();
-        let bytes = std::fs::read(journal(&dir)).unwrap();
-        let reading = zone::journal::read(&bytes).unwrap();
-        let mut header = reading.header.clone();
-        header.base = 1;
-        header.base_checksum = reading.transactions[0].1;
-        let mut cut = Vec::new();
-        header.write(&mut cut);
-        std::fs::write(journal(&dir), &cut).unwrap();
-        generation(&manager, "note", note(), 250);
-        let running = manager.generations.current().unwrap().unwrap();
-        let record = manager.recorded_generation(running).unwrap().unwrap();
-        assert_eq!(
-            (
-                record.journals[0].base.sequence,
-                record.journals[0].head.sequence
-            ),
-            (0, 0),
-            "marked at its anchor"
-        );
-        let error = manager
-            .submit_update(command("u2", add("b", 2)), 300)
-            .expect_err("another history");
-        assert!(
-            matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
-            "{error}"
-        );
-        assert!(transactions(&dir).is_empty());
-        let row = manager.control.get(&id("u2")).unwrap().unwrap();
-        assert_eq!(row.state, CommandState::Failed);
+        for files_alone in [false, true] {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            let bytes = std::fs::read(journal(&dir)).unwrap();
+            let reading = zone::journal::read(&bytes).unwrap();
+            let mut header = reading.header.clone();
+            header.base = 1;
+            header.base_checksum = reading.transactions[0].1;
+            let mut cut = Vec::new();
+            header.write(&mut cut);
+            std::fs::write(journal(&dir), &cut).unwrap();
+            note_of(&manager, files_alone);
+            let running = manager.generations.current().unwrap().unwrap();
+            let record = manager.recorded_generation(running).unwrap().unwrap();
+            assert_eq!(
+                (
+                    record.journals[0].base.sequence,
+                    record.journals[0].head.sequence
+                ),
+                (0, 0),
+                "marked at its anchor"
+            );
+            let error = manager
+                .submit_update(command("u2", add("b", 2)), 300)
+                .expect_err("another history");
+            assert!(
+                refused_and_stopped(&manager, &error, files_alone, "does not hold the marks"),
+                "{error}"
+            );
+            assert!(transactions(&dir).is_empty());
+            let row = manager.control.get(&id("u2")).unwrap().unwrap();
+            assert_eq!(row.state, CommandState::Failed);
+        }
     }
 
     /// A journal of zone `example-test` under `dir` with one transaction that names `command`.
