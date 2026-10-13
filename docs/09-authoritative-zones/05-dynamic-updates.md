@@ -976,20 +976,22 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   binary calls `ConfigManager::replay_and_publish`, which replays, stops each zone of
   `Replayed::stopped`, publishes the snapshot where the revision is not live yet or where
   `Replayed::replayed` or `Replayed::stopped` names a zone, and then sets the head of each zone in
-  the snapshot it published. The reconcile of the start can publish the revision first from its
-  files alone, and the replayed and stopped zones still have to replace them. So the next update
-  finds the zone served holding its journal, and no head names a zone that is not served. A zone
-  that is stopped or at its files and has a head from an update before the replay gets an unsettled
-  head at the same place, and a zone whose head is unsettled before the replay keeps it, so neither
-  takes a further update in this process. All of it runs under the lock of the applier, so an update
-  runs after the heads are set, or before the replay. In the second case the replay reads the
-  journal and replays the transaction where the journal is placed against the files, leaves the zone
-  serving its files without it (ADR-078), or stops the zone. Review found the start keeping the
-  snapshot of the reconcile while the heads named the replay, then that order held by a test helper
-  alone, and then an update between the replay and its publish taken away by the publish while its
-  head stayed. The lost journal of ADR-079 is read as the bullets below on `lost` and `bound` say.
-  The transaction that the start writes again (`pending.jnl`) is a task of its own.
-- The fuzz target `journal_read` reads its input in one of four modes, which the first octet
+  the snapshot it published. The reconcile of the start can publish the revision first. Its check
+  replays each journal that the generation places, and stops each zone known to be behind its
+  journal, as every generation does. A zone that nothing places against its journal serves its files
+  (ADR-078). The start publishes again what its own reading decided, with its writes. So the next
+  update finds the zone served holding its journal, and no head names a zone that is not served. A
+  zone that is stopped or at its files and has a head from an update before the replay gets an
+  unsettled head at the same place, and a zone whose head is unsettled before the replay keeps it,
+  so neither takes a further update in this process. All of it runs under the lock of the applier,
+  so an update runs after the heads are set, or before the replay. In the second case the replay
+  reads the journal and replays the transaction where the journal is placed against the files,
+  leaves the zone serving its files without it (ADR-078), or stops the zone. Review found the start
+  keeping the snapshot of the reconcile while the heads named the replay, then that order held by a
+  test helper alone, and then an update between the replay and its publish taken away by the publish
+  while its head stayed. The lost journal of ADR-079 is read as the bullets below on `lost` and
+  `bound` say. The transaction that the start writes again (`pending.jnl`) is a task of its own. -
+  The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
   than the seeds. It holds each stop to a second reading of the layout, and the built transactions
@@ -1841,7 +1843,7 @@ they run one after another in the first lane.
       reason, the query path answers SERVFAIL for a name in it, an alias into it included, the zone
       takes no update, and the manager keeps the stop until the process ends or a generation deletes
       the zone, so a later generation does not serve the files either. The reconcile of the start
-      still serves the files until the replay publishes (the task of the checks of a generation). A
+      serves each zone replayed, because its check of a generation replays each journal. A
       zone that the revision lists as unmarked, with a journal that is whole, torn at its end, or
       missing, serves its files and takes no update. So does a zone whose journal with history the
       ledger places under another revision or none. Each does so only where, if its journal exists,
@@ -1892,7 +1894,7 @@ they run one after another in the first lane.
       the journal (the tasks of the start and of the checks of a generation), or a restart and the
       next configuration change lose the update. A lost journal keeps undecided the updates of its
       zone that a crash left at `received` (ADR-079). So the binary task waited for the cut and the
-      remake commands, which have landed. (Needs the task of the reconcile of the start, below.)
+      remake commands, which have landed. The reconcile of the start serves each zone replayed too.
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
 - [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of
@@ -2066,6 +2068,12 @@ they run one after another in the first lane.
       query path does. Tests: an alias to `_dns.resolver.arpa` beside a zone at `arpa` passes, and a
       `[[forward]]` for `arpa` with the check off no longer makes an alias into `resolver.arpa` lead
       inside, each with a control.
+- [x] The reconcile of the start is such a generation: a reconcile that publishes serves each zone
+      replayed, or stopped for its journal, before the replay of the start. The check of a
+      generation already does this. So the task holds it with tests. It also corrects the text that
+      says the reconcile publishes the files alone. The replay of the start keeps what it decides
+      and publishes again. Tests: a reconcile that publishes serves an update of the journal, and a
+      stopped zone, before the replay of the start.
 - [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
       whether the check of rebinding is on or off, for a fresh answer, a cached one, and the chain
       that a failure of validation holds for a client with CD set. Each name is routed with the DO
@@ -2100,9 +2108,6 @@ they run one after another in the first lane.
       turned from an alias into an address passes. Tests: that MX passes, and the next start
       serves it. A set at its files that breaks a rule is refused by a generation, the recovery
       and the start. A rollback to the MX is refused while it lists the zone.
-- [ ] The reconcile of the start is such a generation. So a reconcile that publishes serves each
-      zone replayed, and the listeners never answer from files behind the journal. Tests: a
-      reconcile that publishes serves an update of the journal before the replay of the start.
 - [ ] `tadoru config validate <zone-dir>` replays the journal of the zone in `STATE_ROOT` where
       the running revision marks it. It reads without a write, and checks the targets of the
       result. `manual/cli.md` says so. Tests: a target that a journal record breaks is refused.
