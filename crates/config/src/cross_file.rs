@@ -11,13 +11,14 @@
 //! a zone is an entry that never acts, for the same reason
 //! (`07-dnssec-validation/04-trust-anchors.md`).
 //!
-//! It runs where a whole revision is checked. That is `command::validate`, which the write
-//! path, every start and a restore all go through, and `load` in this crate, which reads a
-//! config root as one set. Both have every file in front of them, so neither has to guess.
-//! A restore also checks the staged copy before it replaces anything (`check_set`). The checks of
-//! the zones run again on the zones that an update and the start serve, with the journals
-//! replayed. The check of a generation replays the journals too, but reads a stopped zone served
-//! (`09-authoritative-zones/05-dynamic-updates.md`).
+//! The checks of the groups ([`check_groups`]) run where a whole revision is checked. That is
+//! `command::validate`, which the write path, every start and the recovery go through. The
+//! recovery of a command whose revision already runs checks nothing. The checks
+//! of the zones ([`check_zones`]) run on the zones as they are served, with the journals replayed.
+//! That is in the check of an update, of a generation and of a staged one, and at the start
+//! (`09-authoritative-zones/05-dynamic-updates.md`). The files alone can lack a cut that an update
+//! added. `load` in this crate reads a config root as one set and runs both. So does `check_set`,
+//! which a restore runs on the staged copy before it replaces anything. Neither reads a journal.
 //!
 //! A check here is only for a pair of files that can disagree. Two files that cannot are
 //! checked one at a time, in their own modules, and stay there.
