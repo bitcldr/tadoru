@@ -1979,11 +1979,44 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       Review found a rewritten file faking the old name of a zone. Tests: the spoof cannot answer,
       a rewrite with the staged file unchanged passes, and a rollback off a rewritten file
       activates. The recovery refuses a policy edit over a rewritten file where the journal stops.
+- [x] The rules of a set read only the DNAMEs that the query path reads. A DNAME whose owner a
+      deeper zone covers is hidden, because the deeper zone answers every name at and below it.
+      So a hidden DNAME no longer refuses a chain or a zone below it. Review found a stop that
+      exposed such a DNAME and added a refusal. Tests: a hidden DNAME before a long chain, and a
+      zone below a hidden owner, both pass.
+- [ ] A stopped zone keeps its name alone in memory. `Zone::with_stopped` keeps its apex, its id,
+      its policy and the reason of the stop, and drops its records, because the zone answers
+      SERVFAIL for every name in it. So the budget of records holds for the set as served, with
+      a stopped zone spending nothing. Review found that a stopped zone at its files could double
+      the memory of the set. Tests: a stopped zone holds no record, and each reader of a stopped
+      zone still gets what it needs.
+- [ ] The rules of a set read a stopped zone by its name alone, as the checks across the files
+      do. Its records spend nothing of the budget, and its DNAMEs, aliases, targets and ANAMEs are
+      not read. A target, a chain or an ANAME that enters it ends there. Its apex still counts, so
+      a zone below a DNAME of another zone is refused as before. Tests: each rule with a stopped
+      zone and with the same zone served.
+- [ ] A stop never adds a refusal of a set. A loop over sets stops each subset of their zones, and
+      a set that passes passes with more zones stopped. The fuzz target `zone_read` holds a zone
+      stopped in a set of one. An update reads its set this way. Tests: the loop, and an update
+      whose MX names a host of a stopped zone passes.
+- [ ] The check of a generation and the start stop each zone first, and then run the rules of a
+      set. A zone stopped for its journal counts by its name. So does a replay that the passes of
+      the start do not keep. A zone held stopped whose journal replays takes part with its replay.
+      Tests: a damaged zone whose files break a rule with the replay of another zone refuses no
+      change. The start keeps that replay and stops the damaged zone.
+- [ ] `Zones::unchecked` builds a set with the rules of its names alone: the count, the root, the
+      reserved names and two zones at one apex. `Zones::check` runs the rules of the records on
+      the set as it is. `Zones::new`, `with_zone` and `with_zones` run both, as before. No behavior
+      changes. Tests: `check` gives each refusal that `Zones::new` gives, and `unchecked` keeps
+      each refusal of names. The fuzz target `zone_read` holds the two equal.
 - [ ] The rules of a set of zones run only on the zones as the generation or the start serves
-      them. `validate` still runs them on the files, through `zones::assemble`: the targets of an
-      alias, the rules of DNAME and the budget. So an MX that names a host that an update turned
-      from an alias into an address is still refused. This needs a set built from the files
-      without its rules in `zone`. Tests: that MX passes, and the next start serves it.
+      them. `validate` builds the zones through `zones::assemble_unchecked`. It keeps the budget
+      on the files, which bounds the memory of the compile. The check of a generation, the
+      recovery and the start run `Zones::check` on the set they publish. A rollback and a restore
+      check each zone that they list at its files. So an MX that names a host that an update
+      turned from an alias into an address passes. Tests: that MX passes, and the next start
+      serves it. A set at its files that breaks a rule is refused by a generation, the recovery
+      and the start. A rollback to the MX is refused while it lists the zone.
 - [ ] The reconcile of the start is such a generation. So a reconcile that publishes serves each
       zone replayed, and the listeners never answer from files behind the journal. Tests: a
       reconcile that publishes serves an update of the journal before the replay of the start.
