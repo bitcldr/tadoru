@@ -912,45 +912,50 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   a cut reads the zone at its files. The query path answers SERVFAIL for every name in it, an alias
   into it included. The designation of the resolver gives no address from it, and the check of
   rebinding reads a name in it as inside. A DS question under it goes to it, and its ANAME owners
-  are not flattened. A lookup of the flattening task that enters it fails, and an update of it is
-  refused with the reason of the stop. The answer path of a forwarded or recursive question reads a
-  stopped zone through the rebinding check alone, until the next task. `cross_file::check_zones`
-  reads a stopped zone by its name alone, because its files can lack what its journal holds. A
-  `[[forward]]` at its name and a `[[negative_trust_anchor]]` inside it are refused. A forward
-  inside it is not. Its ANAMEs need no route, and `Zones::exit` ends a chain that enters it. So a
-  stop never adds a refusal. The check of an update, the check of a generation and the start read
-  a zone stopped for its journal that way. They read it so for the rules of a set and the budget
-  too, on the set with its stops applied. So an update that names a host of such a zone holds at
-  the next generation and the next start. A later cut or remake of the stopped zone can then make
-  the next start stop the updated zone. A zone held stopped whose journal replays is read with its
-  replay in the check of a generation and in the check of an update. So is a zone whose head is
-  `Unsettled`. Its journal can hold a whole transaction that the zone served lacks. An append that
-  failed with an I/O error leaves that, and so does a publish that did not return. The set published
-  keeps the zone that it serves of each. For the check of an update, `ConfigManager::held_replays`
-  builds each such zone from the files of the running revision. It leaves out the zone of the
-  update, which takes no update while it is held. It reads the journal of each zone as the next
-  start does, and writes nothing. A zone with nothing to replay is at its files. A zone that the
-  reading stops for its journal counts by its name, as the check of a generation reads it. A read
-  that says nothing of a journal fails the update with SERVFAIL. So does a ledger that cannot say
-  whether the update has a row. That happens before the row of the update, as for a remake that
-  fails (ADR-079), so the same identifier can be sent again. A refusal that the replays give without
-  the update is none of the update's. The set published decides then, so a zone whose replay breaks
-  a rule alone does not stop the updates of the other zones. The maintainer chose this. A second
-  conflict that the update adds can hide behind the first refusal. It shows later, as a refused
-  generation that names it, once the first is fixed. Nothing is read while no zone is held. Nothing
-  is read either for an update that the applier refuses before its check. That is an update of a
-  zone that this server does not hold, or of a zone that is held itself. While a zone is held, each
-  update reads the files of the revision and compiles each held zone. It replays the journal of
-  each, and runs the rules of a set on up to three sets. The first set holds the replays and the
-  stops in place of the zones served. The second adds the update to it. The third puts the zones
-  served back, and it is the set published. Where the first is refused, the set published with the
-  update is the one set checked. Each set shares the zones of the one it comes from. The third takes
-  each held zone back from the set served by its `Arc` (`Zones::with_zones_from`), so no zone is
-  copied. The manager keeps the stop for every later generation of the process
-  (`ConfigManager::keep_stops`), until a generation deletes the zone and the stop goes with it. Each
-  such generation reads the zone as any other. It reads it at its replay, and by its name where its
-  journal stops. It reads it at its files where it lists the zone or the zone has no anchor. The
-  rest of the server starts.
+  are not flattened. A lookup of the flattening task that enters it fails. That lookup routes each
+  name of its chain as the query path does, so a stopped zone at `arpa` fails no chain into
+  `resolver.arpa`. The check of an update refuses an update over HTTPS first and then runs the
+  policy. Only then does a stopped zone answer SERVFAIL, so it answers as a served zone wherever the
+  policy decides. Such an update never reaches the command applier and writes no row. The log names
+  the zone and the reason at debug level. The command applier still refuses an update of a stopped
+  zone with the reason, for one that the pipeline let in before the stop. The answer path of a
+  forwarded or recursive question reads a stopped zone through the rebinding check alone, until the
+  next task. `cross_file::check_zones` reads a stopped zone by its name alone, because its files can
+  lack what its journal holds. A `[[forward]]` at its name and a `[[negative_trust_anchor]]` inside
+  it are refused. A forward inside it is not. Its ANAMEs need no route, and `Zones::exit` ends a
+  chain that enters it. So a stop never adds a refusal. The check of an update, the check of a
+  generation and the start read a zone stopped for its journal that way. They read it so for the
+  rules of a set and the budget too, on the set with its stops applied. So an update that names a
+  host of such a zone holds at the next generation and the next start. A later cut or remake of the
+  stopped zone can then make the next start stop the updated zone. A zone held stopped whose journal
+  replays is read with its replay in the check of a generation and in the check of an update. So is
+  a zone whose head is `Unsettled`. Its journal can hold a whole transaction that the zone served
+  lacks. An append that failed with an I/O error leaves that, and so does a publish that did not
+  return. The set published keeps the zone that it serves of each. For the check of an update,
+  `ConfigManager::held_replays` builds each such zone from the files of the running revision. It
+  leaves out the zone of the update, which takes no update while it is held. It reads the journal of
+  each zone as the next start does, and writes nothing. A zone with nothing to replay is at its
+  files. A zone that the reading stops for its journal counts by its name, as the check of a
+  generation reads it. A read that says nothing of a journal fails the update with SERVFAIL. So does
+  a ledger that cannot say whether the update has a row. That happens before the row of the update,
+  as for a remake that fails (ADR-079), so the same identifier can be sent again. A refusal that the
+  replays give without the update is none of the update's. The set published decides then, so a zone
+  whose replay breaks a rule alone does not stop the updates of the other zones. The maintainer
+  chose this. A second conflict that the update adds can hide behind the first refusal. It shows
+  later, as a refused generation that names it, once the first is fixed. Nothing is read while no
+  zone is held. Nothing is read either for an update that the applier refuses before its check. That
+  is an update of a zone that this server does not hold, or of a zone that is held itself. While a
+  zone is held, each update reads the files of the revision and compiles each held zone. It replays
+  the journal of each, and runs the rules of a set on up to three sets. The first set holds the
+  replays and the stops in place of the zones served. The second adds the update to it. The third
+  puts the zones served back, and it is the set published. Where the first is refused, the set
+  published with the update is the one set checked. Each set shares the zones of the one it comes
+  from. The third takes each held zone back from the set served by its `Arc`
+  (`Zones::with_zones_from`), so no zone is copied. The manager keeps the stop for every later
+  generation of the process (`ConfigManager::keep_stops`), until a generation deletes the zone and
+  the stop goes with it. Each such generation reads the zone as any other. It reads it at its
+  replay, and by its name where its journal stops. It reads it at its files where it lists the zone
+  or the zone has no anchor. The rest of the server starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
   answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
@@ -2051,7 +2056,7 @@ they run one after another in the first lane.
       applier. `zone` gives a method that takes the zones of one set into another by their `Arc`.
       Review found a whole copy of such a zone per update. Tests: the published set shares the
       zone with the set before, and holds the same records.
-- [ ] The readers of a stopped zone take their answer before they read it. The flattening lookup
+- [x] The readers of a stopped zone take their answer before they read it. The flattening lookup
       routes a chain as the query path does. So a stopped zone at `arpa` does not fail a chain
       into `resolver.arpa`. The check of an update refuses an update over HTTPS first, then runs
       the policy, and then answers SERVFAIL for a stopped zone. So a stopped zone answers as a

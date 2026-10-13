@@ -173,6 +173,10 @@ pub(crate) enum Verdict {
     /// The zone is held and names the sender in a rule, and the policy or the transport refuses
     /// the update. Code 18 names the reason over a connection.
     Prohibited,
+    /// The policy lets the update in, and the zone is stopped (ADR-078), so it takes no update in
+    /// this process. The answer is SERVFAIL, the code that the command applier gives such an
+    /// update, and the update never reaches the channel, so the applier writes no row for it.
+    Stopped,
     /// The policy lets the update in, and no channel takes it. With a channel, an update of an OPT
     /// record of an unknown version stays here too, and its answer is BADVERS.
     Allowed,
@@ -188,6 +192,7 @@ impl Verdict {
             Self::FormErr => Rcode::FORMERR,
             Self::Refused | Self::Prohibited => Rcode::REFUSED,
             Self::NotAuth => Rcode::NOTAUTH,
+            Self::Stopped => Rcode::SERVFAIL,
             // A server whose binary set no channel takes no update.
             Self::Allowed => Rcode::NOTIMP,
             Self::Applied(rcode) => rcode,
@@ -248,6 +253,15 @@ pub(crate) fn unread(zones: &Zones, query: &[u8], error: &ProtoError, sender: Ip
 /// The zone section decides first ([`zone_verdict`]). At a held zone, a sender that a rule names
 /// is held to the policy. An update over DNS over HTTPS is refused, because the address of its
 /// sender can come from a header of a proxy, which is a claim rather than a handshake (ADR-071).
+/// An update that the policy lets in gets SERVFAIL where the zone is stopped.
+///
+/// The stop comes after the refusals and before the channel. A stopped zone holds no record, and a
+/// deletion of a name is held to the types that the name holds, so the policy can let in more
+/// there than in the zone served, and never less. A refusal stays the refusal it is for the zone
+/// served, and over DNS over HTTPS no sender can tell a stopped zone from a served one. What the
+/// policy let in by the missing records is answered here, so the command applier writes no row
+/// for it. Review found the row, and then the stop answered ahead of the refusal of DNS over
+/// HTTPS.
 pub(crate) fn judge(
     zones: &Zones,
     update: &Update<'_>,
@@ -258,12 +272,24 @@ pub(crate) fn judge(
         Err(verdict) => verdict,
         Ok(false) => Verdict::Refused,
         Ok(true) => {
-            let zone = zones.covering_in(&update.zone().name, Origin::Operator);
-            match transport != Transport::Https
-                && zone.is_some_and(|zone| zone.allows(update, sender, transport == Transport::Udp))
+            let Some(zone) = zones.covering_in(&update.zone().name, Origin::Operator) else {
+                return Verdict::Prohibited;
+            };
+            if transport == Transport::Https
+                || !zone.allows(update, sender, transport == Transport::Udp)
             {
-                true => Verdict::Allowed,
-                false => Verdict::Prohibited,
+                return Verdict::Prohibited;
+            }
+            match zone.stopped() {
+                Some(reason) => {
+                    tracing::debug!(
+                        zone = %zone.id(),
+                        reason,
+                        "an update of a stopped zone is answered SERVFAIL"
+                    );
+                    Verdict::Stopped
+                }
+                None => Verdict::Allowed,
             }
         }
     }
@@ -836,6 +862,106 @@ mod tests {
         let request = requests.recv().await.unwrap();
         request.reply.send(Rcode::NOERROR).unwrap();
         assert_eq!(next.await.unwrap(), Rcode::NOERROR, "the place came back");
+    }
+
+    /// `example.test`, where `192.0.2.1` may change the A records below the apex alone, over UDP
+    /// where `udp` says so, and `laptop` holds an A record and a TXT record. Stopped where
+    /// `stopped` says so, and checked to be.
+    fn deleting(udp: bool, stopped: bool) -> Zones {
+        let text = "$TTL 300\n@ IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @ IN NS ns.example.test.\nns IN A 192.168.1.1\n\
+                    laptop IN A 192.0.2.7\nlaptop IN TXT \"x\"\n";
+        let id = ZoneId::new("example-test").unwrap();
+        let rule = UpdateRule::new(
+            vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
+            vec![NamePattern::parse("*.example.test").unwrap()],
+            UpdateTypes::Only(vec![RecordType::A]),
+            udp,
+        )
+        .unwrap();
+        let zone = Zone::read(id.clone(), Name::from_text("example.test").unwrap(), text)
+            .unwrap()
+            .with_policy(UpdatePolicy::new(vec![rule]));
+        let held = Zones::new(vec![zone], zone::Served::Upstream).unwrap();
+        if !stopped {
+            return held;
+        }
+        let held = held.with_stopped(&[(id, Arc::from("damaged"))]);
+        let apex = Name::from_text("example.test").unwrap();
+        assert!(
+            held.covering_in(&apex, Origin::Operator)
+                .is_some_and(|zone| zone.stopped().is_some()),
+            "the stop took"
+        );
+        held
+    }
+
+    /// A deletion of `laptop.example.test`, with an OPT record where `edns` says so.
+    fn deletion(edns: bool) -> Vec<u8> {
+        let mut query = update("example.test", RecordType::SOA, &[], false);
+        query[9] = 1;
+        Name::from_text("laptop.example.test")
+            .unwrap()
+            .write(&mut query);
+        query.extend_from_slice(&[0x00, 0xff, 0x00, 0xff, 0, 0, 0, 0, 0, 0]);
+        if edns {
+            query[11] = 1;
+            query.extend_from_slice(&[0x00, 0x00, 0x29, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        }
+        query
+    }
+
+    /// A deletion of a name by a sender that may change its A records alone. The zone served
+    /// refuses it, because the deletion takes the TXT record there. The stopped zone holds no
+    /// record, so the policy lets it in, and it gets SERVFAIL rather than reaching the channel. So
+    /// the command applier writes no row for it. A refusal that reads no record stays a refusal on
+    /// the stopped zone: a stranger, DNS over HTTPS with code 18, and a rule closed to UDP. None of
+    /// them reaches the channel.
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_zone_answers_after_the_policy() {
+        use Transport::{Https, Tcp, Udp};
+        let named = "192.0.2.1";
+        let cases = [
+            (deleting(true, false), named, Udp, Rcode::REFUSED, vec![]),
+            (deleting(true, false), named, Tcp, Rcode::REFUSED, vec![18]),
+            (deleting(true, true), named, Udp, Rcode::SERVFAIL, vec![]),
+            (deleting(true, true), named, Tcp, Rcode::SERVFAIL, vec![]),
+            (
+                deleting(true, true),
+                "198.51.100.7",
+                Tcp,
+                Rcode::REFUSED,
+                vec![],
+            ),
+            (deleting(true, true), named, Https, Rcode::REFUSED, vec![18]),
+            (deleting(false, true), named, Udp, Rcode::REFUSED, vec![]),
+            (deleting(false, true), named, Tcp, Rcode::SERVFAIL, vec![]),
+        ];
+        for (zones, client, transport, rcode, codes) in cases {
+            let (channel, mut requests) = mpsc::unbounded_channel();
+            let service = DnsService::new()
+                .with_zones(Arc::new(zones))
+                .with_updates(channel);
+            let mut out = Vec::new();
+            service
+                .handle(&deletion(true), context(client, transport), &mut out)
+                .await;
+            let message = Message::parse(&out).unwrap();
+            let found: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                edns.extended_errors()
+                    .map(|error| error.unwrap().code().value())
+                    .collect()
+            });
+            assert_eq!(
+                (message.rcode(), found),
+                (rcode, codes),
+                "{client} over {transport:?}"
+            );
+            assert!(
+                requests.try_recv().is_err(),
+                "nothing reached the channel, {client} over {transport:?}"
+            );
+        }
     }
 
     /// A request whose query is gone reads as abandoned before its deadline, and one whose

@@ -2097,12 +2097,25 @@ impl DnsService {
             .map(|record| record.clone().into_owned())
             .collect();
         // A stopped zone holds no record to tell an owner by. It answers SERVFAIL for every name
-        // in it, so a chain into it fails the lookup too.
+        // in it, so a chain into it fails the lookup too. Each name takes the route of the query
+        // path, so the zone read is the one that answers it: a name under `resolver.arpa` is the
+        // built-in zone's, whatever an operator's zone at `arpa` holds. Review found
+        // `Zones::covering` here, and a stopped zone at `arpa` failing a chain into
+        // `resolver.arpa`.
+        let dnssec = dnssec_ok(&request);
         let meets_owner = flattened::chain(target, &owned).iter().skip(1).any(|name| {
-            policy.settings.zones.covering(name).is_some_and(|zone| {
-                zone.stopped().is_some()
-                    || matches!(zone.look_up(name, qtype), zone::Found::Flattened { .. })
-            })
+            let step = Question {
+                name: name.clone(),
+                qtype,
+                qclass: Class::IN,
+            };
+            match policy.route(&step, dnssec) {
+                Route::Zone(zone) => {
+                    zone.stopped().is_some()
+                        || matches!(zone.look_up(name, qtype), zone::Found::Flattened { .. })
+                }
+                Route::Forwarded(_) | Route::Upstream => false,
+            }
         });
         // An answer that failed validation is SERVFAIL to a client, and it fails the lookup the
         // same way, before anything reads its records. Stale data never gets here: `resolve` serves
@@ -9678,6 +9691,67 @@ mod tests {
             looked_up(&service, "lb.example.net", RecordType::A).await,
             (Rcode::SERVFAIL, 0)
         );
+    }
+
+    /// A lookup of the flattening task reads each name of its chain in the zone that answers it on
+    /// the query path. So a stopped zone at `arpa` does not fail a chain into `resolver.arpa`,
+    /// which the built-in zone answers, and a chain into the stopped zone itself still fails.
+    #[tokio::test]
+    async fn a_lookup_reads_resolver_arpa_beside_a_stopped_arpa() {
+        let (upstream, asked) = answering_upstream(Vec::new()).await;
+        let service = flattening(upstream);
+        let zones = zones_from(&[
+            (
+                "arpa",
+                "arpa.",
+                "$TTL 300\n\
+                 @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+                 @   IN NS  ns.example.test.\n\
+                 foo IN A   192.0.2.9\n",
+            ),
+            (
+                "example-test",
+                "example.test.",
+                "$TTL 300\n\
+                 @          IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+                 @          IN NS  ns.example.test.\n\
+                 ns         IN A   192.0.2.53\n\
+                 discovery  IN CNAME foo.resolver.arpa.\n\
+                 reverse    IN CNAME foo.arpa.\n",
+            ),
+        ]);
+        let id = zone::ZoneId::new("arpa").expect("an id");
+        let stopped = zones.with_stopped(&[(id, Arc::from("damaged"))]);
+        let arpa = name_of("arpa");
+        assert!(
+            stopped
+                .covering_in(&arpa, zone::Origin::Operator)
+                .is_some_and(|zone| zone.stopped().is_some()),
+            "the stop took"
+        );
+        // The served zone at `arpa` is the control: the chain into it reads its address.
+        for (zones, reverse) in [
+            (Arc::clone(&zones), (Rcode::NOERROR, 2)),
+            (Arc::new(stopped), (Rcode::SERVFAIL, 0)),
+        ] {
+            service.reload(
+                2,
+                Settings {
+                    zones,
+                    ..service.settings()
+                },
+            );
+            // The CNAME, and the NODATA of the built-in zone behind it (RFC 9462 section 6.4).
+            assert_eq!(
+                looked_up(&service, "discovery.example.test", RecordType::A).await,
+                (Rcode::NOERROR, 1)
+            );
+            assert_eq!(
+                looked_up(&service, "reverse.example.test", RecordType::A).await,
+                reverse
+            );
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "every name is local");
     }
 
     /// The flattening task is background work. Where fewer than half the places are free, a lookup
