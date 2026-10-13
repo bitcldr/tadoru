@@ -40,10 +40,23 @@ use crate::server::Server;
 /// forty characters. The operator reads the first few of them anyway.
 const IDS_IN_A_MESSAGE: usize = 8;
 
-/// Check the files of one revision against each other.
+/// Check the files of one revision against each other: the groups ([`check_groups`]), then the
+/// zones ([`check_zones`]).
 ///
 /// The config root is the argument rather than one file, because a refusal names the file
 /// the mistake is in and that is not always the same file.
+pub fn check(
+    root: &Path,
+    blocking: &Blocking,
+    clients: &Checked,
+    server: &Server,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
+    check_groups(root, blocking, clients)?;
+    check_zones(root, server, zones)
+}
+
+/// Check `blocking.toml` and `clients.toml` against each other.
 ///
 /// Two checks, one per direction. Every source a group names is a source `blocking.toml`
 /// defines. And every group a pattern rule names is a group `clients.toml` declares. A group
@@ -54,15 +67,21 @@ const IDS_IN_A_MESSAGE: usize = 8;
 /// Both read names. What the two files build together is [`crate::patterns::compile`], which
 /// runs after this, so a rule that names a group with a typo hears about the typo rather than
 /// about a group nobody declared.
-pub fn check(
+pub fn check_groups(
     root: &Path,
     blocking: &Blocking,
     clients: &Checked,
-    server: &Server,
-    zones: &Zones,
 ) -> Result<(), ConfigError> {
     every_source_a_group_names_exists(root, blocking, clients)?;
-    every_group_a_pattern_names_exists(root, blocking, clients)?;
+    every_group_a_pattern_names_exists(root, blocking, clients)
+}
+
+/// Check `server.toml` against the zones of the set.
+///
+/// A stopped zone takes part by its name alone. It answers SERVFAIL for every name in it. Its files
+/// can lack what its journal holds, so what it delegates and what its ANAMEs ask for are not known
+/// (`09-authoritative-zones/05-dynamic-updates.md`). So stopping a zone never adds a refusal.
+pub fn check_zones(root: &Path, server: &Server, zones: &Zones) -> Result<(), ConfigError> {
     no_forward_lands_in_a_zone(root, server, zones)?;
     no_negative_anchor_lands_where_nothing_validates(root, server, zones)?;
     every_aname_target_has_a_route(root, server, zones)
@@ -221,6 +240,9 @@ fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16, u32) {
 /// the point of the feature: the reverse zones of RFC 6303 are exactly what an operator sends to
 /// the router that knows those names.
 ///
+/// A stopped zone is held to its name alone. A forward at its name is refused, and one inside it is
+/// not, because its files can lack a cut that its journal holds.
+///
 /// The refusal names `server.toml`, because the forward is the newer half of the pair and the
 /// suffix is the line to edit. The zone is named in the text, so both sides are in the message.
 fn no_forward_lands_in_a_zone(
@@ -235,10 +257,13 @@ fn no_forward_lands_in_a_zone(
         let Some(zone) = zones.covering_in(forward.suffix(), zone::Origin::Operator) else {
             continue;
         };
-        if zone.cut_at_or_above(forward.suffix()).is_some() {
+        let at_apex = forward.suffix() == zone.apex();
+        if zone.cut_at_or_above(forward.suffix()).is_some()
+            || (zone.stopped().is_some() && !at_apex)
+        {
             continue;
         }
-        let problem = match forward.suffix() == zone.apex() {
+        let problem = match at_apex {
             true => format!(
                 "is the name of the zone {}, which this server holds records for. A forward and a \
                  zone cannot both answer one name",
@@ -270,6 +295,8 @@ fn no_forward_lands_in_a_zone(
 /// 3. A forward covers it and validates. The entry acts, whatever the built-in zones hold.
 /// 4. A zone this build serves itself covers it. The set passed here already follows
 ///    `local_zones`, so a reverse zone of RFC 6303 counts only where this server answers it.
+///
+/// The walk reads the names of the zones alone, so a stopped zone counts as one that answers.
 fn no_negative_anchor_lands_where_nothing_validates(
     root: &Path,
     server: &Server,
@@ -319,6 +346,9 @@ fn no_negative_anchor_lands_where_nothing_validates(
 /// or recursion. With none of them, the owner answers SERVFAIL forever
 /// (`09-authoritative-zones/03-aname.md`).
 ///
+/// A stopped zone flattens nothing, so its ANAMEs need no route. A chain that enters a stopped zone
+/// ends there ([`Zones::exit`]), as the query path answers it.
+///
 /// The refusal names the master file of the owner, because the ANAME is the line that asks for a
 /// route. The text names what gives one, so both sides are in the message.
 fn every_aname_target_has_a_route(
@@ -329,7 +359,7 @@ fn every_aname_target_has_a_route(
     if !server.forwarders().is_empty() || *server.resolving() == crate::server::Resolving::Recurse {
         return Ok(());
     }
-    for zone in zones.iter() {
+    for zone in zones.iter().filter(|zone| zone.stopped().is_none()) {
         for owner in zone.anames() {
             // A deeper zone that answers for the owner answers its address questions too, so this
             // zone never flattens it.
@@ -496,21 +526,6 @@ mod tests {
 
     fn root() -> &'static Path {
         Path::new("/etc/tadoru")
-    }
-
-    /// The name checks alone, for a test about `blocking.toml` and `clients.toml`.
-    ///
-    /// The other pair reads `server.toml` and the zones, and a set with neither of those has no
-    /// forward and no zone. So the defaults say what such a set says, rather than standing in for
-    /// something a test skipped.
-    fn check_names(root: &Path, blocking: &Blocking, clients: &Checked) -> Result<(), ConfigError> {
-        check(
-            root,
-            blocking,
-            clients,
-            &Server::default(),
-            &Zones::default(),
-        )
     }
 
     fn blocking(text: &str) -> Blocking {
@@ -1268,10 +1283,236 @@ mod tests {
         }
     }
 
+    /// `zones` with the zone `id` stopped, as the start stops a zone for its journal.
+    fn stopped(zones: &Zones, id: &str) -> Zones {
+        let id = zone::ZoneId::new(id).expect("an id this test wrote");
+        let set =
+            zones.with_stopped(&[(id.clone(), std::sync::Arc::from("the journal is damaged"))]);
+        // `with_stopped` passes over an id that the set does not hold.
+        assert!(
+            set.iter()
+                .any(|zone| *zone.id() == id && zone.stopped().is_some()),
+            "the set holds {id} stopped"
+        );
+        set
+    }
+
+    /// The checks of the zones alone, on a server that `text` writes.
+    fn zones_with(text: &str, zones: &Zones) -> Result<(), ConfigError> {
+        check_zones(root(), &server(text), zones)
+    }
+
+    /// A forward inside a stopped zone is accepted, because its files can lack a cut that its
+    /// journal holds. The same forward is refused where the zone is served.
+    #[test]
+    fn a_forward_inside_a_stopped_zone_is_accepted() {
+        let zones = with_zone("home.arpa");
+        let forward = "[[forward]]\nsuffix = \"iot.home.arpa\"\nto = [\"192.168.1.1\"]\n";
+        let error = zones_with(forward, &zones).expect_err("the served zone answers it");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+        let checked = zones_with(forward, &stopped(&zones, "home-arpa"));
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    /// A forward at the name of a stopped zone is refused as for a served one. No cut is at the
+    /// name of a zone, whatever its journal holds.
+    #[test]
+    fn a_forward_at_the_name_of_a_stopped_zone_is_refused() {
+        let zones = with_zone("home.arpa");
+        let forward = "[[forward]]\nsuffix = \"home.arpa\"\nto = [\"192.168.1.1\"]\n";
+        for zones in [zones.clone(), stopped(&zones, "home-arpa")] {
+            let error = zones_with(forward, &zones).expect_err("the name of the zone");
+            assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+            assert!(
+                error.to_string().contains("cannot both answer one name"),
+                "{error}"
+            );
+        }
+    }
+
+    /// A negative trust anchor inside a stopped zone is refused as for a served one. The zone
+    /// answers SERVFAIL there, so the entry never acts either way.
+    #[test]
+    fn a_negative_anchor_inside_a_stopped_zone_is_refused() {
+        let zones = with_zone("corp.example");
+        let entry = "[[negative_trust_anchor]]\nsuffix = \"a.corp.example\"\n\
+                     until = 2026-10-01T18:00:00Z\n";
+        for zones in [zones.clone(), stopped(&zones, "corp-example")] {
+            let error = zones_with(entry, &zones).expect_err("inside the zone");
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("negative_trust_anchor[0].suffix")
+            );
+        }
+    }
+
+    /// An ANAME of a stopped zone needs no route, because the zone flattens nothing. The same
+    /// ANAME of the served zone does.
+    #[test]
+    fn an_aname_of_a_stopped_zone_needs_no_route() {
+        let zones = home_with("@ IN ANAME lb.example.net.\n");
+        let error = zones_with("", &zones).expect_err("no route reaches the target");
+        assert!(error.problem.contains("No route reaches"), "{error}");
+        let checked = zones_with("", &stopped(&zones, "home-arpa"));
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    /// An ANAME whose target enters a stopped zone needs no route, because the chain ends in that
+    /// zone. Where the zone is served, the target is at or below its cut and needs one.
+    #[test]
+    fn an_aname_whose_target_enters_a_stopped_zone_needs_no_route() {
+        let text = |lines: &str| {
+            format!("$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n{lines}")
+        };
+        let read = |id: &str, apex: &str, lines: &str| {
+            zone::Zone::read(
+                zone::ZoneId::new(id).expect("an id"),
+                dns_proto::Name::from_text(apex).expect("a name"),
+                &text(lines),
+            )
+            .expect("the zone this test wrote")
+        };
+        let zones = Zones::new(
+            vec![
+                read(
+                    "home-arpa",
+                    "home.arpa",
+                    "@ IN ANAME www.lab.example.test.\n",
+                ),
+                read(
+                    "example-test",
+                    "example.test",
+                    "lab IN NS ns.example.org.\n",
+                ),
+            ],
+            zone::Served::Locally,
+        )
+        .expect("two zones");
+        let error = zones_with("", &zones).expect_err("the target is below a cut");
+        assert!(
+            error
+                .problem
+                .contains("at or below a cut of the zone example-test"),
+            "{error}"
+        );
+        let checked = zones_with("", &stopped(&zones, "example-test"));
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    /// Stopping a zone never adds a refusal, so a start that stops a zone never refuses a set that
+    /// passed with the zone served. Every server of the list is checked with every subset of the
+    /// zones stopped. Where a subset passes, every larger subset passes too. Some refusals must go
+    /// once a zone stops. Otherwise the loop proves nothing.
+    #[test]
+    fn stopping_a_zone_never_adds_a_refusal() {
+        let read = |id: &str, apex: &str, lines: &str| {
+            zone::Zone::read(
+                zone::ZoneId::new(id).expect("an id"),
+                dns_proto::Name::from_text(apex).expect("a name"),
+                &format!(
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                     ns IN A 192.0.2.1\n{lines}"
+                ),
+            )
+            .expect("the zone this test wrote")
+        };
+        let zones = Zones::new(
+            vec![
+                read(
+                    "home-arpa",
+                    "home.arpa",
+                    "lab IN NS ns.example.org.\n@ IN ANAME web\nweb IN CNAME www.iot\n\
+                     far IN ANAME www.edge.iot.home.arpa.\n",
+                ),
+                read(
+                    "iot-home-arpa",
+                    "iot.home.arpa",
+                    "www IN CNAME far.example.test.\nedge IN NS ns.example.org.\n",
+                ),
+                read(
+                    "example-test",
+                    "example.test",
+                    "far IN A 192.0.2.9\naway IN CNAME lb.example.net.\n@ IN ANAME away\n",
+                ),
+            ],
+            zone::Served::Locally,
+        )
+        .expect("three zones");
+        let ids = ["home-arpa", "iot-home-arpa", "example-test"];
+        let forward =
+            |suffix: &str| format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n");
+        let anchor = |suffix: &str| {
+            format!(
+                "forwarders = [\"192.168.1.1\"]\n[[negative_trust_anchor]]\nsuffix = \"{suffix}\"\n\
+                 until = 2026-10-01T18:00:00Z\n"
+            )
+        };
+        let mut servers = vec![String::new(), String::from("resolution = \"recurse\"\n")];
+        for suffix in [
+            "home.arpa",
+            "lab.home.arpa",
+            "web.home.arpa",
+            "iot.home.arpa",
+            "a.iot.home.arpa",
+            "edge.iot.home.arpa",
+            "example.test",
+            "far.example.test",
+            "lb.example.net",
+        ] {
+            servers.push(forward(suffix));
+            servers.push(format!(
+                "forwarders = [\"192.168.1.1\"]\n{}",
+                forward(suffix)
+            ));
+            servers.push(anchor(suffix));
+        }
+        let with = |mask: usize| {
+            let stops: Vec<(zone::ZoneId, std::sync::Arc<str>)> = ids
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| mask & (1 << at) != 0)
+                .map(|(_, id)| {
+                    (
+                        zone::ZoneId::new(id).expect("an id"),
+                        std::sync::Arc::from("stopped"),
+                    )
+                })
+                .collect();
+            let set = zones.with_stopped(&stops);
+            // `with_stopped` passes over an id that the set does not hold.
+            let held = set.iter().filter(|zone| zone.stopped().is_some()).count();
+            assert_eq!(held, stops.len(), "every stop names a zone of the set");
+            set
+        };
+        let all = 1 << ids.len();
+        let mut lifted = 0;
+        for text in &servers {
+            let server = server(text);
+            let passes: Vec<bool> = (0..all)
+                .map(|mask| check_zones(root(), &server, &with(mask)).is_ok())
+                .collect();
+            for (mask, passed) in passes.iter().enumerate() {
+                for (more, passes_too) in passes.iter().enumerate() {
+                    if more & mask != mask {
+                        continue;
+                    }
+                    assert!(
+                        !passed || *passes_too,
+                        "{text}: stopping {more:b} refuses what stopping {mask:b} passes"
+                    );
+                    if !passed && *passes_too {
+                        lifted += 1;
+                    }
+                }
+            }
+        }
+        assert!(lifted > 0, "no refusal went with a stop");
+    }
+
     #[test]
     fn a_group_naming_a_source_that_exists_is_accepted() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n");
-        assert!(check_names(root(), &one_source(), &clients).is_ok());
+        assert!(check_groups(root(), &one_source(), &clients).is_ok());
     }
 
     /// The refusal an operator reads after a typo. It names the group, the id they wrote and
@@ -1281,7 +1522,7 @@ mod tests {
     fn a_group_naming_a_source_that_does_not_exist_is_refused() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"add\"]\n");
         let error =
-            check_names(root(), &one_source(), &clients).expect_err("no source is called `add`");
+            check_groups(root(), &one_source(), &clients).expect_err("no source is called `add`");
         // The field rather than the rendered line, so moving the setting into the problem
         // text cannot keep this test green. Found by review.
         assert_eq!(error.setting.as_deref(), Some("group.kids.sources"));
@@ -1298,8 +1539,8 @@ mod tests {
     #[test]
     fn a_group_taking_every_source_is_never_refused() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
-        assert!(check_names(root(), &blocking(""), &clients).is_ok());
-        assert!(check_names(root(), &one_source(), &clients).is_ok());
+        assert!(check_groups(root(), &blocking(""), &clients).is_ok());
+        assert!(check_groups(root(), &one_source(), &clients).is_ok());
     }
 
     /// A group with an empty list uses no source list, which is not the same as naming one
@@ -1307,15 +1548,15 @@ mod tests {
     #[test]
     fn a_group_with_no_sources_is_accepted() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = []\n");
-        assert!(check_names(root(), &blocking(""), &clients).is_ok());
+        assert!(check_groups(root(), &blocking(""), &clients).is_ok());
     }
 
     /// The `default` group of a file that declares nothing takes every source, so a revision
     /// with no `clients.toml` passes whatever `blocking.toml` says.
     #[test]
     fn a_revision_that_names_no_client_is_accepted() {
-        assert!(check_names(root(), &one_source(), &Checked::default()).is_ok());
-        assert!(check_names(root(), &blocking(""), &Checked::default()).is_ok());
+        assert!(check_groups(root(), &one_source(), &Checked::default()).is_ok());
+        assert!(check_groups(root(), &blocking(""), &Checked::default()).is_ok());
     }
 
     /// The first wrong id stops the check, and the message is about that group. A second
@@ -1330,7 +1571,7 @@ mod tests {
              [[group]]\nname = \"kids\"\nsources = [\"tracking\"]\n",
         );
         let error =
-            check_names(root(), &one_source(), &clients).expect_err("no source is `malware`");
+            check_groups(root(), &one_source(), &clients).expect_err("no source is `malware`");
         assert_eq!(error.setting.as_deref(), Some("group.guests.sources"));
         let said = error.to_string();
         assert!(said.contains("malware"), "{said}");
@@ -1341,7 +1582,8 @@ mod tests {
     #[test]
     fn a_refusal_against_a_file_with_no_sources_says_that() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n");
-        let error = check_names(root(), &blocking(""), &clients).expect_err("there are no sources");
+        let error =
+            check_groups(root(), &blocking(""), &clients).expect_err("there are no sources");
         let said = error.to_string();
         assert!(said.contains("no sources at all"), "{said}");
     }
@@ -1351,17 +1593,17 @@ mod tests {
     fn a_pattern_rule_naming_a_group_that_exists_is_accepted() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kids\"]\n");
-        assert!(check_names(root(), &rules, &clients).is_ok());
+        assert!(check_groups(root(), &rules, &clients).is_ok());
 
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"default\"]\n");
-        assert!(check_names(root(), &rules, &Checked::default()).is_ok());
+        assert!(check_groups(root(), &rules, &Checked::default()).is_ok());
     }
 
     /// A rule with no `groups` is every group, so it can never name a wrong one.
     #[test]
     fn a_pattern_rule_naming_no_group_is_never_refused() {
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\n");
-        assert!(check_names(root(), &rules, &Checked::default()).is_ok());
+        assert!(check_groups(root(), &rules, &Checked::default()).is_ok());
     }
 
     /// The refusal an operator reads after a typo in `groups`. It names `blocking.toml`, the rule
@@ -1373,7 +1615,7 @@ mod tests {
             "[[regex]]\npattern = \"^one\\\\.\"\n\n\
              [[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kid\"]\n",
         );
-        let error = check_names(root(), &rules, &clients).expect_err("no group is called `kid`");
+        let error = check_groups(root(), &rules, &clients).expect_err("no group is called `kid`");
         assert_eq!(error.setting.as_deref(), Some("regex[1].groups"));
         assert_eq!(error.file, root().join(crate::blocking::FILE));
         let said = error.to_string();
@@ -1391,7 +1633,7 @@ mod tests {
         }
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"nope\"]\n");
         let error =
-            check_names(root(), &rules, &clients(&text)).expect_err("no group is called `nope`");
+            check_groups(root(), &rules, &clients(&text)).expect_err("no group is called `nope`");
         let said = error.to_string();
         // Twelve groups and the `default` one, so eight are named and five are counted.
         assert!(said.contains("and 5 more"), "{said}");
@@ -1408,7 +1650,7 @@ mod tests {
         }
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"nope\"]\n");
         let error =
-            check_names(root(), &blocking(&text), &clients).expect_err("no source is `nope`");
+            check_groups(root(), &blocking(&text), &clients).expect_err("no source is `nope`");
         let said = error.to_string();
         assert!(said.contains("and 4 more"), "{said}");
         assert!(!said.contains("list9"), "{said}");
