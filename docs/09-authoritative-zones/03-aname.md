@@ -272,14 +272,15 @@ question that has recursion, under a group that tests nothing, as the server: no
 counts, so no client rule applies and no client is charged. A lookup that meets an ANAME owner
 answers SERVFAIL: a flag on the query fails a local chain at the owner, and an alias from outside
 that leads to an owner fails the same way. So does a lookup whose chain enters a stopped zone, which
-keeps its name alone and holds no owner to tell (`05-dynamic-updates.md`). A lookup that misses the
-cache resolves under its own trigger, `Trigger::Background`: it takes a place under half the cap,
-and charges no client's rate budget, because no client asked. A server with a cap of one has no
-place for it, as it has none for
-a prefetch (ADR-039), so an owner whose target is outside its zones gets no set there. A resolution
-that finds no place, or a full table of questions in flight, asks nothing, and the lookup answers
-`Lookup::Skipped`. A local answer and a cache hit need no place, so a target in a local zone
-refreshes under any load. With sixteen lookups running, a due owner waits for one to end.
+keeps its name alone and holds no owner to tell (`05-dynamic-updates.md`). The lookup routes each
+name of its chain as the query path does, so a name under `resolver.arpa` is read in the built-in
+zone. A lookup that misses the cache resolves under its own trigger, `Trigger::Background`: it takes
+a place under half the cap, and charges no client's rate budget, because no client asked. A server
+with a cap of one has no place for it, as it has none for a prefetch (ADR-039), so an owner whose
+target is outside its zones gets no set there. A resolution that finds no place, or a full table of
+questions in flight, asks nothing, and the lookup answers `Lookup::Skipped`. A local answer and a
+cache hit need no place, so a target in a local zone refreshes under any load. With sixteen lookups
+running, a due owner waits for one to end.
 `DnsService::aname_owners` names the owners of the running revision that this server answers for.
 
 The lookups of the owners run beside one another, sixteen owners at most, so a slow owner holds up
