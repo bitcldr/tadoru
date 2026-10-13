@@ -65,11 +65,14 @@ impl UpdateFailed {
 
     /// The failure of an update that `Zone::update` did not apply. A change that does not replay is
     /// a defect of this build rather than something the update asks, so it fails with SERVFAIL as
-    /// `Failed`, which is also how the ledger reads it back. Every other reason is refused with its
-    /// own code. Review found the defect filed as `Refused` and read back as `Failed`.
+    /// `Failed`, which is also how the ledger reads it back. So does an update of a stopped zone,
+    /// which the check above refuses first. Every other reason is refused with its own code. Review
+    /// found the defect filed as `Refused` and read back as `Failed`.
     fn from_update(error: zone::UpdateError) -> Self {
         match error {
-            zone::UpdateError::Unreplayable { .. } => Self::failed(error.to_string()),
+            zone::UpdateError::Unreplayable { .. } | zone::UpdateError::Stopped { .. } => {
+                Self::failed(error.to_string())
+            }
             error => Self::refused(error.rcode(), error.to_string()),
         }
     }
@@ -1030,10 +1033,11 @@ impl ConfigManager {
             .collect();
         let replaying: Vec<zone::ZoneId> =
             zones_after.iter().map(|zone| zone.id().clone()).collect();
+        // The rules of a set and the checks across the files read one set. It holds each stopped
+        // zone by its name, as the check of an update and of a generation read it. Review found
+        // the rules reading the files of a stopped zone here, which refused a replay that an
+        // update had passed.
         let checked = |zones: &[zone::Zone]| -> Result<zone::Zones, String> {
-            let set = snapshot.zones.with_zones(zones.to_vec()).map_err(|error| {
-                format!("the replayed zones break a rule of a set of zones: {error}")
-            })?;
             let mut stops = journal_stops.clone();
             stops.extend(
                 replaying
@@ -1041,14 +1045,17 @@ impl ConfigManager {
                     .filter(|id| !zones.iter().any(|zone| zone.id() == *id))
                     .map(|id| (id.clone(), Arc::from("its replay is not kept"))),
             );
-            crate::cross_file::check_zones(
-                &self.roots.config.path,
-                &snapshot.server,
-                &set.with_stopped(&stops),
-            )
-            .map_err(|error| {
-                format!("the replayed zones break a check across the files: {error}")
-            })?;
+            let set = snapshot
+                .zones
+                .with_stopped(&stops)
+                .with_zones(zones.to_vec())
+                .map_err(|error| {
+                    format!("the replayed zones break a rule of a set of zones: {error}")
+                })?;
+            crate::cross_file::check_zones(&self.roots.config.path, &snapshot.server, &set)
+                .map_err(|error| {
+                    format!("the replayed zones break a check across the files: {error}")
+                })?;
             Ok(set)
         };
         let (set, kept) = match checked(&zones_after) {
@@ -1229,9 +1236,11 @@ impl ConfigManager {
             }
         }
         // The zones held stopped are in the set, as the next start reads them: a set that it
-        // would refuse is refused here.
+        // would refuse is refused here. A zone stopped for its journal counts by its name alone,
+        // as the start reads it.
         if !zones.is_empty() {
-            let set = snapshot.zones.with_zones(zones).map_err(|error| {
+            let set = snapshot.zones.with_stopped(&journal_stops);
+            let set = set.with_zones(zones).map_err(|error| {
                 refused(format!(
                     "the zones with their journals replayed break a rule of a set of zones: {error}"
                 ))
@@ -7669,6 +7678,33 @@ mod tests {
         assert_eq!((cut.at(), cut.gone()), (1, 1));
     }
 
+    /// A cut of a zone that the start stopped reads the zone at its files. The stopped zone of the
+    /// live set keeps its name alone, and no frame replays onto it. Frames 1 and 2 replay onto the
+    /// files, and frame 3 is damaged.
+    #[test]
+    fn a_cut_of_a_stopped_zone_starts_from_its_files() {
+        let (dir, manager, _live) = serving();
+        for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let (manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let held = live.load();
+        let zone = held.zones.iter().find(|zone| *zone.id() == example_test());
+        let zone = zone.expect("the zone, stopped");
+        assert_eq!((zone.stopped().is_some(), zone.records()), (true, 0));
+        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), Some(2)).unwrap() else {
+            panic!("a cut is decided");
+        };
+        assert_eq!(cut.at(), 2);
+    }
+
     /// The cut keeps the header base of the file where the floor is above it. A real generation
     /// marks no base above the header base, because only a prune or a base transaction moves it,
     /// and neither is built. So the files of the zone are made to hold transaction 1, as the export
@@ -8836,6 +8872,111 @@ mod tests {
         manager
             .submit_update(command_other("o3", more), 301)
             .unwrap();
+    }
+
+    /// Flip an octet in the last transaction of the journal of `other.test`, so the start stops it.
+    fn damage_other(dir: &tempfile::TempDir) {
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let path = zones.join("other-test").join(FILE);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.len() - 40;
+        bytes[at] ^= 0x01;
+        std::fs::write(&path, &bytes).unwrap();
+    }
+
+    /// Hold that the start stopped `other.test` alone and kept the replay of `example.test`.
+    fn other_alone_stopped(replayed: &Replayed) {
+        let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(stopped, [other_test()]);
+        let kept = replayed
+            .replayed
+            .iter()
+            .any(|(id, _)| *id == example_test());
+        assert!(kept, "{:?}", replayed.replayed);
+    }
+
+    /// The MX of `example.test` at `mail.other.test`, which the files of `other.test` hold as an
+    /// alias.
+    fn mx_at_other_mail() -> Update<'static> {
+        let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 19, 0, 10];
+        mx.extend_from_slice(b"\x04mail");
+        mx.extend_from_slice(OTHER);
+        update(&mx, b"\x02mx")
+    }
+
+    /// The check of an update, the check of a generation and the start read a stopped zone by its
+    /// name alone. The rules of a set do so too. With `other.test` stopped, an update of
+    /// `example.test` names `mail.other.test`, which its files hold as an alias. The update passes,
+    /// a generation after it is not refused, and the next start keeps the replay. Review found the
+    /// generation and the start reading the files of the stopped zone, so the start stopped
+    /// `example.test`.
+    #[test]
+    fn a_host_of_a_stopped_zone_holds_through_a_generation_and_a_start() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        for (name, last) in [("o1", 26), ("o2", 27)] {
+            let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
+            let more = update_in(OTHER, &address, b"\x04more");
+            manager
+                .submit_update(command_other(name, more), 200)
+                .unwrap();
+        }
+        drop(manager);
+        damage_other(&dir);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let outcome = manager.submit_update(command("e1", mx_at_other_mail()), 300);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        generation(&manager, "note", note(), 400);
+        drop(manager);
+        let (_manager, _live, replayed) = restarted(&dir);
+        other_alone_stopped(&replayed);
+    }
+
+    /// A replay that the passes of the start do not keep counts as stopped for the rules of a set.
+    /// The journal of `other.test` turns `mail` into an address and deletes its cut `iot`, and an
+    /// MX of `example.test` names `mail.other.test`. A forward under `iot.other.test` then breaks
+    /// the replay of `other.test`. The start stops it, and keeps the replay of `example.test`.
+    #[test]
+    fn a_replay_that_the_start_does_not_keep_counts_as_stopped() {
+        let (dir, manager, _live) = serving();
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        let records = "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 \
+                       300)\n\
+                       @ IN NS ns.other.test.\nns IN A 192.0.2.2\nmail IN CNAME ns.other.test.\n\
+                       iot IN NS ns.iot.other.test.\nns.iot IN A 192.0.2.53\n";
+        let zone_toml = "name = \"other.test\"\nkind = \"primary\"\n";
+        let batch = vec![
+            files("zone.toml", zone_toml),
+            files("records.zone", records),
+        ];
+        generation(&manager, "add-other", Payload::Batch(batch), 120);
+        let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 25];
+        for (name, rest, owner) in [
+            (
+                "o1",
+                &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0][..],
+                &b"\x04mail"[..],
+            ),
+            ("o2", &address[..], b"\x04mail"),
+            ("o3", &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0][..], b"\x03iot"),
+        ] {
+            let change = update_in(OTHER, rest, owner);
+            manager
+                .submit_update(command_other(name, change), 200)
+                .unwrap();
+        }
+        let mx = command("e1", mx_at_other_mail());
+        manager.submit_update(mx, 202).unwrap();
+        let forward = "[[forward]]\nsuffix = \"iot.other.test\"\nto = [\"192.0.2.53\"]\n";
+        let forward = super::super::tests::replace("server.toml", forward);
+        generation_of_files(&manager, "forward", forward, 300);
+        drop(manager);
+        let (_manager, _live, replayed) = restarted(&dir);
+        other_alone_stopped(&replayed);
     }
 
     /// Where the replayed set is refused, the zones go in one at a time: the zone that breaks a

@@ -77,6 +77,10 @@ pub enum UpdateError {
     /// the answer is the REFUSED of a zone this server does not hold.
     #[error("the zone {apex} is one this server serves itself, and it takes no update")]
     BuiltIn { apex: Name<'static> },
+    /// A stopped zone, which holds no record to update ([`Zone::with_stopped`]). `config` refuses
+    /// such an update first, so this is a guard. The answer is SERVFAIL, as the zone answers.
+    #[error("the zone {apex} is stopped, and takes no update: {reason}")]
+    Stopped { apex: Name<'static>, reason: String },
     /// A name of a prerequisite or a change outside the zone (RFC 2136 sections 3.2 and 3.4.1).
     #[error("{name} is outside the zone of the update")]
     NotZone { name: Name<'static> },
@@ -130,6 +134,7 @@ impl UpdateError {
     /// The response code of the answer (RFC 2136 section 2.2). Another zone, a built-in zone, too
     /// many records, a type that a signer makes and a zone that breaks a rule are REFUSED, the code of
     /// this server's own rules. A change that does not replay, a defect of this build, is SERVFAIL.
+    /// So is an update of a stopped zone, which answers SERVFAIL for every name in it.
     pub fn rcode(&self) -> Rcode {
         match self {
             Self::NotZone { .. } => Rcode::NOTZONE,
@@ -142,7 +147,7 @@ impl UpdateError {
             | Self::TooManyRecords { .. }
             | Self::SignedType { .. }
             | Self::Broken(_) => Rcode::REFUSED,
-            Self::Unreplayable { .. } => Rcode::SERVFAIL,
+            Self::Unreplayable { .. } | Self::Stopped { .. } => Rcode::SERVFAIL,
         }
     }
 }
@@ -188,6 +193,12 @@ impl Zone {
         if self.origin != Origin::Operator {
             return Err(UpdateError::BuiltIn {
                 apex: self.apex.clone(),
+            });
+        }
+        if let Some(reason) = self.stopped() {
+            return Err(UpdateError::Stopped {
+                apex: self.apex.clone(),
+                reason: reason.to_owned(),
             });
         }
         let records = update.prerequisites().len() + update.updates().len();
@@ -253,8 +264,12 @@ impl Zone {
 
     /// This zone with `records` in place of its own: the same id, apex, ANAME sets, warnings about
     /// its files, policy and stop, and the checks of a zone. An update and a replay of the journal
-    /// both change records and nothing else.
+    /// both change records and nothing else. A stopped zone never holds records again, so it stays
+    /// as it is.
     pub(crate) fn with_records(&self, records: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
+        if self.stopped.is_some() {
+            return Ok(self.clone());
+        }
         let anames: Vec<Aname> = self
             .anames
             .values()
@@ -1379,6 +1394,30 @@ a.b.deep A     192.0.2.60
             built_in.replay(&good),
             Err(ReplayError::BuiltIn { .. })
         ));
+    }
+
+    /// A stopped zone holds no record, so it takes no update and no transaction of its journal.
+    /// `config` refuses an update of it first, and a replay starts from the files, so both are
+    /// guards. An update of a stopped zone answers SERVFAIL, as the zone does.
+    #[test]
+    fn a_stopped_zone_takes_no_update_and_no_transaction() {
+        let bytes = message(&[], &[data("x", Class::IN, 300, a(9))]);
+        let update = Update::parse(&bytes).expect("an update that reads");
+        let applied = zone().update(&update, SerialScheme::Increment, now());
+        let transaction = transaction_of(&zone(), &applied.expect("the served zone takes it"));
+        let stopped = zone().with_stopped(std::sync::Arc::from("damaged"));
+        assert_eq!((stopped.records(), stopped.names()), (0, 0));
+        assert_eq!(stopped.soa(), zone().soa());
+        let refused = stopped
+            .update(&update, SerialScheme::Increment, now())
+            .expect_err("a stopped zone");
+        assert!(matches!(refused, UpdateError::Stopped { .. }), "{refused}");
+        assert_eq!(refused.rcode(), Rcode::SERVFAIL);
+        let refused = stopped.replay(&transaction).expect_err("a stopped zone");
+        assert!(
+            matches!(refused, crate::ReplayError::Stopped { .. }),
+            "{refused}"
+        );
     }
 
     /// The records of a list of a change but the SOA, which every change that changes the zone
