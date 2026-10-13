@@ -247,6 +247,37 @@ the transport itself: a proxy can name the address of its sender. Over UDP the a
 code out, because the source address of a datagram can be forged. An update with no OPT record
 gets no code either, because the code lives in that record.
 
+## A change that the updates of a zone refuse
+
+A change of the configuration is checked against each zone as it answers: its file, with the
+updates of its journal applied. These refusals come from that check:
+
+```
+tadoru config: ./data/config/zones, setting zones: zone home changes, and the next start would stop it for its journal: transaction 1 starts from serial 1, and the zone is at 2
+```
+
+| The refusal says                            | What to change                                                  |
+| ------------------------------------------- | --------------------------------------------------------------- |
+| `the next start would stop it for its journal` | The edit of `records.zone` does not fit the updates that the zone took since the last change. Undo the edit, or leave out the records that the updates changed. `tadoru zone journal cut` and `tadoru zone journal remake` take a journal only where the start stops the zone for it |
+| `The change can be submitted again`         | The server failed to open or read `control.sqlite`, the journal file of the zone, or a directory above it. Those directories are the directory of the zone, `zones/` and the state root. A start opens each of them for writing or for a sync, so give the server read and write access to them. Then apply the change again |
+| `break a rule of a set of zones`            | A record of the change meets a name that an update changed, such as an MX at a name that an update made an alias. Change or remove the record of the change |
+
+A `[[forward]]` can be refused for a name that an update changed, while the zone file still holds
+the delegation:
+
+```
+tadoru config: ./data/config/server.toml, setting forward[0].suffix: is inside the zone home, whose name is home.arpa.. The zone answers that name itself, so a forward for it is a second answer
+```
+
+An update removed the delegation, so the zone answers that name itself. Delete the forward, or add
+the delegation again with an update.
+
+A zone that is stopped can refuse a change that does not touch it. The check reads the updates of
+the stopped zone as a start does, and they break a rule with the rest of the configuration. The
+refusal names the rule, such as a `[[forward]]` at a name that the updates of the stopped zone
+answer. Change or delete the `[[forward]]` or the record that the refusal names. The journal of
+such a zone replays, so `tadoru zone journal cut` and `tadoru zone journal remake` do not take it.
+
 ## A zone that answers SERVFAIL, or takes no update
 
 The journal of a zone is `zones/<zone-id>/updates.jnl` in the state root. It holds each dynamic
@@ -258,7 +289,7 @@ and the `zones` list of the health route names each zone with the reason.
 | State       | The zone answers           | Why                                                                                   |
 | ----------- | -------------------------- | ------------------------------------------------------------------------------------- |
 | `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, or holds an update that does not apply to the files. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
-| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or a change of the configuration served the files after an update. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
+| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration |
 
 No state takes a dynamic update, with one exception. Where the journal of a zone at its files is
@@ -266,12 +297,11 @@ missing and the server knows no update past its files, the next update makes the
 the server applies it. A stop lasts until the server stops, or until a change of the
 configuration deletes the zone. A start reads the journal again and decides again. Where the reason
 names a rule with the rest of the configuration, change that configuration and start the server
-again. Where the reason names a change of the configuration after an update, a start replays the
-journal again, and serves the updates where they still fit the rest of the configuration. Otherwise
-keep the journal as it is, because it holds the updates that the zone answered. Where it cannot come
-back, `tadoru zone journal cut` keeps the readable frames, and `tadoru zone journal remake` makes a
-new, empty one. This build takes no dynamic update yet,
-so a journal comes only from another build.
+again. A change of the configuration reads each journal as a start does, so it can stop a zone for
+the same reasons. Otherwise keep the journal as it is, because it holds the updates that the zone
+answered. Where it cannot come back, `tadoru zone journal cut` keeps the readable frames, and
+`tadoru zone journal remake` makes a new, empty one. This build takes no dynamic update yet, so a
+journal comes only from another build.
 
 ### A lost journal
 
