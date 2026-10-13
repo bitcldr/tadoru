@@ -192,3 +192,47 @@ Reasons:
   unchanged, from every starting state.
 - Name tests as sentences that state the property:
   `response_template_does_not_reflect_client_bits`.
+
+### A test must be able to fail
+
+A test is worth its lines only where a broken implementation makes it fail.
+Before you finish a test, break the code it covers and run it again. Swap a `<`
+for `<=`, return early, drop a filter, or invert a match arm. If the test still
+passes, rewrite it or delete it.
+
+Do not write these tests:
+
+- An expected value that the test computes with the code under test, or with a
+  copy of its logic. Write the expected value by hand, from the RFC, the design
+  text or a worked example.
+- An assertion on a constant, a default or an accessor that only restates the
+  code: `assert_eq!(MAX_CHAIN, 8)` proves nothing that the code does with it.
+- An assertion that cannot fail: `assert!(true)`, `assert_eq!(x, x)`, or
+  `.is_ok()` where the `Ok` value holds the result to check. Match the value, or
+  the error variant and its fields.
+- A test whose setup makes the property true whatever the code does. For
+  example, a check that a zone counts as changed, in a zone that no journal
+  marks: the branch under test never runs.
+- A test of a builder that skips an unknown identifier without a word, where
+  nothing asserts that the identifier took. `Zones::with_stopped` skips an
+  unknown identifier.
+- A test of a condition without its control. Test the same input with the
+  condition and without it, and assert both outcomes.
+- A replacement of the unit under test. Use the real types, with a `tempfile`
+  directory for the disk. A fake is legal only for a separate dependency: the
+  clock (pass `now` as an argument), the network or an upstream server.
+
+Do this:
+
+- Assert observable outputs for known inputs: wire bytes, records, `Rcode`, the
+  error variant, the file on disk. Cover the edge cases and the error paths, not
+  only the happy path.
+- For a property over many cases, loop over every case. Where the setup is to
+  change an outcome (a stop never adds a refusal), assert that one case changes.
+  A loop for an invariant or a round trip needs no such case.
+- Watch each new test fail before you trust it. Run it against the old code, or
+  against a deliberate break, with `cargo test -p <crate> <test_name>`. Then
+  restore the code. Say in the report which break you used.
+- Put each crash input from fuzzing into `fuzz/regressions/<target>/`. Then add
+  a named test that says what the input must now do (AGENTS.md, "Verification
+  and fuzzing").
