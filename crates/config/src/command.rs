@@ -1089,42 +1089,7 @@ impl ConfigManager {
             None => None,
         };
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        // Whether the records and the apex of a zone match the parent's, so a journal made since
-        // the parent applies to them. The rest of `zone.toml`, such as the update policy, changes
-        // no record. Review found a comment in `zone.toml` that made a zone unmarked.
-        let unchanged = |zone: &zone::ZoneId| {
-            let Some(parent) = &parent else {
-                return false;
-            };
-            let directory = Path::new(crate::zones::DIR).join(zone.as_str());
-            let meta = directory.join(crate::zones::META);
-            let in_records = |path: &Path| path.starts_with(&directory) && path != meta;
-            // Maps, so the compare does not lean on the order of the manifest.
-            let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
-                .manifest
-                .iter()
-                .filter(|entry| in_records(&entry.path))
-                .map(|entry| (entry.path.as_path(), entry.digest))
-                .collect();
-            let after: std::collections::BTreeMap<&Path, [u8; 32]> = files
-                .iter()
-                .filter(|(path, _)| in_records(path))
-                .map(|(path, (bytes, _))| (path.as_path(), crate::generation::digest_of(bytes)))
-                .collect();
-            let apex_of = |bytes: &[u8]| {
-                let text = std::str::from_utf8(bytes).ok()?;
-                let raw: crate::raw::Zone = toml::from_str(text).ok()?;
-                dns_proto::Name::from_text(raw.name.as_deref()?)
-            };
-            // The parent's apex comes from its generation, because the config root can already
-            // hold the edit.
-            let parent_apex =
-                std::fs::read(self.generations.directory(parent.revision).join(&meta))
-                    .ok()
-                    .and_then(|bytes| apex_of(&bytes));
-            let apex = files.get(&meta).and_then(|(bytes, _)| apex_of(bytes));
-            before == after && matches!((parent_apex, apex), (Some(old), Some(new)) if old == new)
-        };
+        let unchanged = |zone: &zone::ZoneId| self.zone_unchanged(parent.as_ref(), &files, zone);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
         // is lost under the parent is listed too (ADR-079). A restore submits `Payload::Adopt`
@@ -1217,6 +1182,49 @@ impl ConfigManager {
             snapshot,
             replay,
         })
+    }
+
+    /// Whether the records and the apex of `zone` in `files` match those of `parent`, so a
+    /// journal made since the parent applies to them. The rest of `zone.toml`, such as the update
+    /// policy, changes no record. Review found a comment in `zone.toml` that made a zone unmarked.
+    /// With no parent, every zone has changed. The write path and the recovery of a staged
+    /// generation both ask this.
+    fn zone_unchanged(
+        &self,
+        parent: Option<&ConfigGeneration>,
+        files: &FileSet,
+        zone: &zone::ZoneId,
+    ) -> bool {
+        let Some(parent) = parent else {
+            return false;
+        };
+        let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+        let meta = directory.join(crate::zones::META);
+        let in_records = |path: &Path| path.starts_with(&directory) && path != meta;
+        // Maps, so the compare does not lean on the order of the manifest.
+        let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
+            .manifest
+            .iter()
+            .filter(|entry| in_records(&entry.path))
+            .map(|entry| (entry.path.as_path(), entry.digest))
+            .collect();
+        let after: std::collections::BTreeMap<&Path, [u8; 32]> = files
+            .iter()
+            .filter(|(path, _)| in_records(path))
+            .map(|(path, (bytes, _))| (path.as_path(), crate::generation::digest_of(bytes)))
+            .collect();
+        let apex_of = |bytes: &[u8]| {
+            let text = std::str::from_utf8(bytes).ok()?;
+            let raw: crate::raw::Zone = toml::from_str(text).ok()?;
+            dns_proto::Name::from_text(raw.name.as_deref()?)
+        };
+        // The parent's apex comes from its generation, because the config root can already hold
+        // the edit.
+        let parent_apex = std::fs::read(self.generations.directory(parent.revision).join(&meta))
+            .ok()
+            .and_then(|bytes| apex_of(&bytes));
+        let apex = files.get(&meta).and_then(|(bytes, _)| apex_of(bytes));
+        before == after && matches!((parent_apex, apex), (Some(old), Some(new)) if old == new)
     }
 
     /// Refuse a command written against a configuration that has moved on.
@@ -3088,25 +3096,31 @@ impl ConfigManager {
         );
         // The checks of the zones, with the journals replayed to the marks that the generation
         // records, as its own check ran them. The start publishes and sets the heads, so the heads
-        // go. A zone that the reading stops is stopped there, and refuses nothing: the start stops
-        // it too. A journal or a ledger that cannot be read refuses. The command can then be
-        // submitted again. The commands that the last run left at `received` are still waiting
-        // here. So the lost reading counts them. That can stop a zone, and it refuses nothing.
+        // go. A zone that the reading stops is stopped there, where the generation does not change
+        // it: the start stops it too. A journal or a ledger that cannot be read refuses. The
+        // command can then be submitted again. The commands that the last run left at `received`
+        // are still waiting here. So the lost reading counts them, which can stop a zone.
         //
-        // `changed` is `|_| false`. The write path ran the real test on this generation when it
-        // staged it, under the same journals. The recovery runs first after the crash, and nothing
-        // appends between the stage and it. So the two readings differ only where the disk
-        // changed, and the start then stops the zone anyway.
+        // A zone that the generation changes and the reading stops refuses it, as the write path
+        // refuses it. The parent is the one that the generation names, which the write path staged
+        // against. The test of a change is the write path's own (`zone_unchanged`). A record of
+        // the parent that is missing or names another revision counts every zone as changed. One
+        // that cannot be read refuses. Both are as in the write path. Review found the recovery
+        // activating such a change after the journal was damaged on the disk.
         //
-        // Two differences from `stage_and_flip` are deliberate. The recovery refuses where the
-        // start would stop a zone and serve the rest, which only a change on the disk reaches. And
-        // the preflight runs after the replay, on the replayed snapshot. No preflight of today
-        // reads the zones.
+        // Two differences from `stage_and_flip` are deliberate. A set that breaks a check is
+        // refused here, where the start would stop a zone and serve the rest. And the preflight
+        // runs after the replay, on the replayed snapshot. No preflight of today reads the zones.
+        let parent = match generation.parent_revision {
+            Some(parent) => self.recorded_generation(parent)?,
+            None => None,
+        };
+        let changed = |zone: &zone::ZoneId| !self.zone_unchanged(parent.as_ref(), &files, zone);
         let marks = crate::generation::Marks {
             zones: generation.journals.clone(),
             unmarked: generation.unmarked.clone(),
         };
-        self.replay_for_generation(&mut snapshot, &marks, &|_| false)?;
+        self.replay_for_generation(&mut snapshot, &marks, &changed)?;
         if let Some(preflight) = &self.preflight
             && let Err(problem) = preflight(&snapshot)
         {
