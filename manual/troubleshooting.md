@@ -240,7 +240,9 @@ yet, so an update that the rules cover gets NOTIMP. The other answers:
 
 SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already,
 or the update reached the deadline of its query, half a second past `resolution_deadline_ms`. Send
-it again later.
+it again later. A zone that is stopped also answers SERVFAIL to every update that its rules allow,
+and the update writes no command row. The zone stays stopped until its journal is fixed, so a
+retry does not help. See "A zone that answers SERVFAIL, or takes no update".
 
 An update is also refused, with no code, where it breaks a rule of the zones. An MX at a name that
 is an alias is one such case. A zone can hold updates that it does not serve: it is stopped, or the
