@@ -923,12 +923,35 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   too, on the set with its stops applied. So an update that names a host of such a zone holds at
   the next generation and the next start. A later cut or remake of the stopped zone can then make
   the next start stop the updated zone. A zone held stopped whose journal replays is read with its
-  replay in the check of a generation. The check of an update reads it by its name, until the next
-  task. The manager keeps the stop for every later generation
-  of the process (`ConfigManager::keep_stops`), until a generation deletes the zone and the stop
-  goes with it. Each such generation reads the zone as any other: at its replay, by its name where
-  its journal stops, and at its files where it lists the zone or the zone has no anchor. The rest of
-  the server starts.
+  replay in the check of a generation and in the check of an update. So is a zone whose head is
+  `Unsettled`. Its journal can hold a whole transaction that the zone served lacks. An append that
+  failed with an I/O error leaves that, and so does a publish that did not return. The set published
+  keeps the copy that it serves of each. For the check of an update, `ConfigManager::held_replays`
+  builds each such zone from the files of the running revision. It leaves out the zone of the
+  update, which takes no update while it is held. It reads the journal of each zone as the next
+  start does, and writes nothing. A zone with nothing to replay is at its files. The copy served of
+  a zone held stopped holds its name alone. Where the reading stops such a zone for its journal, it
+  counts by its name. A zone with an `Unsettled` head that the reading stops for its journal is
+  checked with its served records, until the next task. A read that says nothing of a journal fails
+  the update with SERVFAIL. So does a ledger that cannot say whether the update has a row. That
+  happens before the row of the update, as for a remake that fails (ADR-079), so the same identifier
+  can be sent again. A refusal that the replays give without the update is none of the update's. The
+  set published decides then, so a zone whose replay breaks a rule alone does not stop the updates
+  of the other zones. The maintainer chose this. A second conflict that the update adds can hide
+  behind the first refusal. It shows later, as a refused generation that names it, once the first is
+  fixed. Nothing is read while no zone is held. Nothing is read either for an update that the
+  applier refuses before its check. That is an update of a zone that this server does not hold, or
+  of a zone that is held itself. While a zone is held, each update reads the files of the revision
+  and compiles each held zone. It replays the journal of each, and runs the rules of a set on up to
+  three sets. The first set holds the replays in place of the copies served. The second adds the
+  update to it. The third puts the copies served back, and it is the set published. Where the first
+  is refused, the set published with the update is the one set checked. Each set shares the zones of
+  the one it comes from. Only the copies served are copied. A stopped zone holds its name alone. A
+  zone whose head is `Unsettled` is copied whole, until the next task. The manager keeps the stop
+  for every later generation of the process (`ConfigManager::keep_stops`), until a generation
+  deletes the zone and the stop goes with it. Each such generation reads the zone as any other. It
+  reads it at its replay, and by its name where its journal stops. It reads it at its files where it
+  lists the zone or the zone has no anchor. The rest of the server starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
   answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
@@ -1599,6 +1622,14 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 
 ## Tasks
 
+Three lanes of these tasks can run at once, because they edit different files (AGENTS.md, step 2).
+The core of the command applier is in `crates/config/src/command/`. Its lane takes the check of an
+update, the reconcile, `config validate`, the binary and the move of the rules of a set out of
+`validate`. The pipeline is in `crates/pipeline/`: the readers of a stopped zone, the client path,
+and NOTAUTH with code 18. The zone is in `crates/zone/`: the tests of the rules with a stopped zone,
+the loop and `Zones::unchecked`. Most other tasks edit `crates/config/src/command/updates.rs`, so
+they run one after another in the first lane.
+
 - [x] `dns_proto::Update`: the zone, the prerequisites and the update records, with the empty data of
       class ANY and NONE, and a fuzz target `update_parse`.
 - [x] `Zone::update` with the two tables, the rules of section 3.4.2, one lifetime per set, the zone
@@ -2006,15 +2037,26 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       build, not a stop for the journal, and a cut refuses a stopped base. Tests: each structure of
       a zone is gone once it stops, an update of a stopped zone answers SERVFAIL through the ledger,
       and a damaged zone whose files break a rule with a replay refuses nothing.
-- [ ] The check of an update reads a zone held stopped whose journal replays with its replay, as
+- [x] The check of an update reads a zone held stopped whose journal replays with its replay, as
       the check of a generation does. So an update that conflicts with that replay is refused at
       once. Without this, the update passed, and every later generation was refused. The check
       replays the journal from the disk, only while such a zone exists. Review found it. Tests:
       such an update is refused, and an update that does not conflict passes.
+- [ ] The check of an update reads a zone with an `Unsettled` head that the reading stops for its
+      journal by its name, as the check of a generation does. Its served copy stays only in the set
+      that is published. Review found the update checked against the served records of such a
+      zone. Tests: an update that conflicts only with the replay of another zone is refused, and a
+      later generation passes.
+- [ ] The check of an update puts each held zone back in the set that it publishes by the `Arc` of
+      the zone served, so a zone with an `Unsettled` head is not copied under the lock of the
+      applier. `zone` gives a method that takes the zones of one set into another by their `Arc`.
+      Review found a whole copy of such a zone per update. Tests: the published set shares the
+      zone with the set before, and holds the same records.
 - [ ] The readers of a stopped zone take their answer before they read it. The flattening lookup
       routes a chain as the query path does. So a stopped zone at `arpa` does not fail a chain
-      into `resolver.arpa`. The check of an update gives a stopped zone its answer before the
-      policy runs. So a sender that the policy refuses writes no row. Tests: both cases.
+      into `resolver.arpa`. The check of an update refuses an update over HTTPS first, then runs
+      the policy, and then answers SERVFAIL for a stopped zone. So a stopped zone answers as a
+      served one wherever the policy decides, and no update of it writes a row. Tests: both cases.
 - [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
       whether the check of rebinding is on or off, for a fresh answer and for a cached one. The
       flattening lookup does so already. Review found the upstream data reaching the client with
@@ -2023,6 +2065,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       the DNAME rules, the chains, the alias targets and the ANAMEs. `cross_file` reads ANAME owners
       under `resolver.arpa` as the query path does. Tests: each rule, and an ANAME under
       `resolver.arpa` in a zone at `arpa`.
+- [ ] The flattening task reads its ANAME owners as the query path does, through
+      `Zones::covering_query`. So an owner under `resolver.arpa`, in a zone of the operator at
+      `arpa`, is not flattened, because the built-in zone answers it. Review found the check of the
+      route and the task reading the owners two ways. Tests: an owner at `resolver.arpa` and one
+      under it are left out, and `www.other.arpa` is kept.
 - [ ] A stop never adds a refusal of a set. A loop over sets stops each subset of their zones, and
       a set that passes passes with more zones stopped. The fuzz target `zone_read` holds a zone
       stopped in a set of one. Tests: the loop and the fuzz case.
@@ -2091,7 +2138,13 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       the good frames, and a root that another process holds.
 - [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
       random 128-bit part, so two of them never share the digest in the journal.
-- [ ] NOTAUTH and code 18 only for a sender that the zone answers.
+- [x] NOTAUTH and code 18 only for a sender that a rule of the zone names: the `from` half. A
+      stranger, a zone without a policy and a name of no zone get the same REFUSED, with no code.
+      Done with the pipeline branch (`a_stranger_learns_no_zone`,
+      `the_zone_decides_before_the_records`).
+- [ ] The `query_from` half: NOTAUTH and code 18 only for a sender that the zone also answers, and
+      the same REFUSED for a frozen zone. (Needs `query_from` from `08-zone-defaults.md` and the
+      freeze state from `06-freeze-thaw.md`.)
 - [x] `Zones` holds `Arc<Zone>`, so a new set shares the zones that did not change.
 - [x] `DnsService::handle` reads the opcode before `Message::parse`, and sends opcode 5 to
       `Update::parse`. Done with the pipeline branch, which needs it.

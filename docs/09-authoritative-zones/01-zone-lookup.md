@@ -425,8 +425,8 @@ zone compiles, so a set past the budget stops at the zone that passes it, with a
 more in memory. `Zones::new` adds them all again. The served zones of this build hold a few records
 each and do not count. A stopped zone keeps its name alone, so it holds and spends nothing. The
 check of an update, of a generation and of the start read a zone stopped for its journal that way.
-A zone held stopped whose journal replays is read with its replay in the check of a generation.
-The check of an update reads it by its name, until the next task (`05-dynamic-updates.md`).
+A zone held stopped whose journal replays is read with its replay. The check of a generation and
+the check of an update both read it so (`05-dynamic-updates.md`).
 
 The text of the master file of a zone is bounded at 16 MiB, and `04-zone-files.md` holds that
 bound. 100,000 records with long names and their comments fit in it, PTR records with long targets
