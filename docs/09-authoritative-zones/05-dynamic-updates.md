@@ -929,29 +929,28 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   keeps the copy that it serves of each. For the check of an update, `ConfigManager::held_replays`
   builds each such zone from the files of the running revision. It leaves out the zone of the
   update, which takes no update while it is held. It reads the journal of each zone as the next
-  start does, and writes nothing. A zone with nothing to replay is at its files. The copy served of
-  a zone held stopped holds its name alone. Where the reading stops such a zone for its journal, it
-  counts by its name. A zone with an `Unsettled` head that the reading stops for its journal is
-  checked with its served records, until the next task. A read that says nothing of a journal fails
-  the update with SERVFAIL. So does a ledger that cannot say whether the update has a row. That
-  happens before the row of the update, as for a remake that fails (ADR-079), so the same identifier
-  can be sent again. A refusal that the replays give without the update is none of the update's. The
-  set published decides then, so a zone whose replay breaks a rule alone does not stop the updates
-  of the other zones. The maintainer chose this. A second conflict that the update adds can hide
-  behind the first refusal. It shows later, as a refused generation that names it, once the first is
-  fixed. Nothing is read while no zone is held. Nothing is read either for an update that the
-  applier refuses before its check. That is an update of a zone that this server does not hold, or
-  of a zone that is held itself. While a zone is held, each update reads the files of the revision
-  and compiles each held zone. It replays the journal of each, and runs the rules of a set on up to
-  three sets. The first set holds the replays in place of the copies served. The second adds the
-  update to it. The third puts the copies served back, and it is the set published. Where the first
-  is refused, the set published with the update is the one set checked. Each set shares the zones of
-  the one it comes from. Only the copies served are copied. A stopped zone holds its name alone. A
-  zone whose head is `Unsettled` is copied whole, until the next task. The manager keeps the stop
-  for every later generation of the process (`ConfigManager::keep_stops`), until a generation
-  deletes the zone and the stop goes with it. Each such generation reads the zone as any other. It
-  reads it at its replay, and by its name where its journal stops. It reads it at its files where it
-  lists the zone or the zone has no anchor. The rest of the server starts.
+  start does, and writes nothing. A zone with nothing to replay is at its files. A zone that the
+  reading stops for its journal counts by its name, as the check of a generation reads it. A read
+  that says nothing of a journal fails the update with SERVFAIL. So does a ledger that cannot say
+  whether the update has a row. That happens before the row of the update, as for a remake that
+  fails (ADR-079), so the same identifier can be sent again. A refusal that the replays give without
+  the update is none of the update's. The set published decides then, so a zone whose replay breaks
+  a rule alone does not stop the updates of the other zones. The maintainer chose this. A second
+  conflict that the update adds can hide behind the first refusal. It shows later, as a refused
+  generation that names it, once the first is fixed. Nothing is read while no zone is held. Nothing
+  is read either for an update that the applier refuses before its check. That is an update of a
+  zone that this server does not hold, or of a zone that is held itself. While a zone is held, each
+  update reads the files of the revision and compiles each held zone. It replays the journal of
+  each, and runs the rules of a set on up to three sets. The first set holds the replays and the
+  stops in place of the copies served. The second adds the update to it. The third puts the copies
+  served back, and it is the set published. Where the first is refused, the set published with the
+  update is the one set checked. Each set shares the zones of the one it comes from. Only the copies
+  served are copied. A stopped zone holds its name alone. A zone whose head is `Unsettled` is copied
+  whole, until the next task. The manager keeps the stop for every later generation of the process
+  (`ConfigManager::keep_stops`), until a generation deletes the zone and the stop goes with it. Each
+  such generation reads the zone as any other. It reads it at its replay, and by its name where its
+  journal stops. It reads it at its files where it lists the zone or the zone has no anchor. The
+  rest of the server starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
   answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
@@ -2042,7 +2041,7 @@ they run one after another in the first lane.
       once. Without this, the update passed, and every later generation was refused. The check
       replays the journal from the disk, only while such a zone exists. Review found it. Tests:
       such an update is refused, and an update that does not conflict passes.
-- [ ] The check of an update reads a zone with an `Unsettled` head that the reading stops for its
+- [x] The check of an update reads a zone with an `Unsettled` head that the reading stops for its
       journal by its name, as the check of a generation does. Its served copy stays only in the set
       that is published. Review found the update checked against the served records of such a
       zone. Tests: an update that conflicts only with the replay of another zone is refused, and a

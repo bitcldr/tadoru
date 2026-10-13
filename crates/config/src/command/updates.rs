@@ -886,13 +886,15 @@ impl ConfigManager {
             )
             .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))
         };
-        let Held { replays } = held;
-        let replayed: Vec<zone::ZoneId> = replays.iter().map(|zone| zone.id().clone()).collect();
-        // Each set comes from the one before and shares its zones: the replays, the update in it,
-        // then the copies served put back. Only those copies are copied. A stopped one holds its
-        // name alone, and an `Unsettled` one is copied whole until the next task.
+        let Held { replays, stops } = held;
+        let mut replayed: Vec<zone::ZoneId> =
+            replays.iter().map(|zone| zone.id().clone()).collect();
+        replayed.extend(stops.iter().map(|(id, _)| id.clone()));
+        // Each set comes from the one before and shares its zones: the replays and the stops, the
+        // update in it, then the copies served put back. Only those copies are copied. A stopped
+        // one holds its name alone, and an `Unsettled` one is copied whole until the next task.
         let base = (!replayed.is_empty())
-            .then(|| published.zones.with_zones(replays))
+            .then(|| published.zones.with_stopped(&stops).with_zones(replays))
             .and_then(Result::ok)
             .filter(|base| check(base).is_ok());
         let zones = match base {
@@ -973,8 +975,8 @@ impl ConfigManager {
     ///
     /// Each zone is built from the files of the running revision. Its journal is read as the next
     /// start reads it, and nothing is written. A zone with nothing to replay is at its files. A
-    /// zone that the reading stops for its journal keeps the copy served, until the next task.
-    /// Nothing is read where no zone is held, where the ledger holds a row of
+    /// zone that the reading stops for its journal counts by its name, as the check of a
+    /// generation reads it. Nothing is read where no zone is held, where the ledger holds a row of
     /// `command`, whose outcome answers it, or where `apply_update` refuses the update before its
     /// check. A read that says nothing of a journal fails the update with SERVFAIL, before its row.
     fn held_replays(
@@ -1062,8 +1064,7 @@ impl ConfigManager {
                          submitted again"
                     )));
                 }
-                // The copy served stays in the check, until the next task.
-                Err(Stop::Journal(_)) => {}
+                Err(Stop::Journal(reason)) => out.stops.push((id, Arc::from(reason.as_str()))),
             }
         }
         Ok(out)
@@ -3021,10 +3022,11 @@ pub(super) enum ReadFor {
 }
 
 /// The held zones that the check of an update reads ([`ConfigManager::held_replays`]): each one
-/// that replays.
+/// that replays, and each one that the reading stops for its journal, with the reason.
 #[derive(Debug, Default)]
 struct Held {
     replays: Vec<zone::Zone>,
+    stops: Vec<(zone::ZoneId, Arc<str>)>,
 }
 
 /// Why the start stops a zone (`ConfigManager::replay_one`).
@@ -9341,6 +9343,69 @@ mod tests {
         assert!(manager.control.get(&id("e1")).unwrap().is_none());
         let outcome = manager.submit_update(command("e1", add("a", 1)), 400);
         assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+    }
+
+    /// An `Unsettled` zone that the reading stops for its journal counts by its name, as the check
+    /// of a generation reads it. The journal of `other.test` makes `alias` an alias. The files of
+    /// `example.test` then name it in an MX, so the start stops `other.test`. `example.test` takes
+    /// an update whose publish panics, and its journal is damaged. An MX of `third.test` at
+    /// `alias.other.test` is refused, and a generation after it is not.
+    #[test]
+    fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
+        alias.extend_from_slice(b"\x02ns\x05other\x04test\x00");
+        let alias = command_other("o1", update_in(OTHER, &alias, b"\x05alias"));
+        manager.submit_update(alias, 200).unwrap();
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/third-test/{name}")),
+            content: content.into(),
+        };
+        let records = format!("{ZONE_RECORDS}mx IN MX 10 alias.other.test.\n");
+        let third_records = "$TTL 300\n@ IN SOA ns.third.test. admin.third.test. (1 3600 600 \
+                             604800 300)\n@ IN NS ns.third.test.\nns IN A 192.0.2.3\n";
+        let batch = vec![
+            super::super::tests::replace("zones/example-test/records.zone", &records),
+            files("zone.toml", "name = \"third.test\"\nkind = \"primary\"\n"),
+            files("records.zone", third_records),
+        ];
+        generation_of_files(&manager, "edit", Payload::Batch(batch), 300);
+        drop(manager);
+        let live = Arc::new(Live::starting());
+        let (armed, hook) = armed_hook();
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
+            .unwrap()
+            .with_live(Arc::clone(&live))
+            .with_zones_commit(hook);
+        manager.recover(190).unwrap();
+        let replayed = replay_start(&manager, &live);
+        let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(stopped, [other_test()]);
+        unsettle(&manager, &armed, command("e1", add("a", 1)));
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        let at = bytes.len() - 40;
+        bytes[at] ^= 0x01;
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 20, 0, 10];
+        mx.extend_from_slice(b"\x05alias");
+        mx.extend_from_slice(OTHER);
+        let third = Command {
+            origin: ChangeOrigin::DynamicUpdate {
+                zone: "third-test".into(),
+            },
+            payload: Payload::ZoneUpdate {
+                zone: zone::ZoneId::new("third-test").unwrap(),
+                update: update_in(b"\x05third\x04test\x00", &mx, b"\x02mx"),
+            },
+            ..command("t1", add("a", 1))
+        };
+        let error = manager
+            .submit_update(third, 400)
+            .expect_err("an MX at an alias");
+        assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
+        assert!(error.to_string().contains("is an alias"), "{error}");
+        generation(&manager, "note", note(), 500);
     }
 
     /// A refusal that the replay of a held zone gives without the update is none of the
