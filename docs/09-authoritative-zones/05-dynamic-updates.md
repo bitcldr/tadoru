@@ -926,7 +926,7 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   replay in the check of a generation and in the check of an update. So is a zone whose head is
   `Unsettled`. Its journal can hold a whole transaction that the zone served lacks. An append that
   failed with an I/O error leaves that, and so does a publish that did not return. The set published
-  keeps the copy that it serves of each. For the check of an update, `ConfigManager::held_replays`
+  keeps the zone that it serves of each. For the check of an update, `ConfigManager::held_replays`
   builds each such zone from the files of the running revision. It leaves out the zone of the
   update, which takes no update while it is held. It reads the journal of each zone as the next
   start does, and writes nothing. A zone with nothing to replay is at its files. A zone that the
@@ -942,11 +942,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   zone that this server does not hold, or of a zone that is held itself. While a zone is held, each
   update reads the files of the revision and compiles each held zone. It replays the journal of
   each, and runs the rules of a set on up to three sets. The first set holds the replays and the
-  stops in place of the copies served. The second adds the update to it. The third puts the copies
+  stops in place of the zones served. The second adds the update to it. The third puts the zones
   served back, and it is the set published. Where the first is refused, the set published with the
-  update is the one set checked. Each set shares the zones of the one it comes from. Only the copies
-  served are copied. A stopped zone holds its name alone. A zone whose head is `Unsettled` is copied
-  whole, until the next task. The manager keeps the stop for every later generation of the process
+  update is the one set checked. Each set shares the zones of the one it comes from. The third takes
+  each held zone back from the set served by its `Arc` (`Zones::with_zones_from`), so no zone is
+  copied. The manager keeps the stop for every later generation of the process
   (`ConfigManager::keep_stops`), until a generation deletes the zone and the stop goes with it. Each
   such generation reads the zone as any other. It reads it at its replay, and by its name where its
   journal stops. It reads it at its files where it lists the zone or the zone has no anchor. The
@@ -2046,7 +2046,7 @@ they run one after another in the first lane.
       that is published. Review found the update checked against the served records of such a
       zone. Tests: an update that conflicts only with the replay of another zone is refused, and a
       later generation passes.
-- [ ] The check of an update puts each held zone back in the set that it publishes by the `Arc` of
+- [x] The check of an update puts each held zone back in the set that it publishes by the `Arc` of
       the zone served, so a zone with an `Unsettled` head is not copied under the lock of the
       applier. `zone` gives a method that takes the zones of one set into another by their `Arc`.
       Review found a whole copy of such a zone per update. Tests: the published set shares the
@@ -2056,10 +2056,19 @@ they run one after another in the first lane.
       into `resolver.arpa`. The check of an update refuses an update over HTTPS first, then runs
       the policy, and then answers SERVFAIL for a stopped zone. So a stopped zone answers as a
       served one wherever the policy decides, and no update of it writes a row. Tests: both cases.
+- [ ] The check of rebinding reads a name under `resolver.arpa` in the built-in zone first, as the
+      query path does. Tests: an alias to `_dns.resolver.arpa` beside a zone at `arpa` passes, and a
+      `[[forward]]` for `arpa` with the check off no longer makes an alias into `resolver.arpa` lead
+      inside, each with a control.
 - [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
-      whether the check of rebinding is on or off, for a fresh answer and for a cached one. The
-      flattening lookup does so already. Review found the upstream data reaching the client with
-      the check off. Tests: a chain into a stopped zone with the check off, fresh and cached.
+      whether the check of rebinding is on or off, for a fresh answer, a cached one, and the chain
+      that a failure of validation holds for a client with CD set. Each name is routed with the DO
+      bit of the client, and the SERVFAIL keeps the source of the answer. Review found the upstream
+      data reaching the client with the check off. Tests: fresh, cached, a chase, a held chain, and
+      the DO bit, each with the zone served as the control.
+- [ ] That guard also reads the name that a DNAME makes of a walked name, and the target of an SVCB
+      or HTTPS record in AliasMode. Review found both passing with the check off. Tests: a bare
+      DNAME, a DNAME with its CNAME, HTTPS and SVCB, fresh and cached.
 - [ ] Each rule of a set has a test with a stopped zone beside the same zone served: the budget,
       the DNAME rules, the chains, the alias targets and the ANAMEs. `cross_file` reads ANAME owners
       under `resolver.arpa` as the query path does. Tests: each rule, and an ANAME under
