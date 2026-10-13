@@ -272,6 +272,7 @@ impl ConfigManager {
             read.marks.as_ref(),
             read.listed,
             read.revision,
+            super::updates::ReadFor::Start,
         )
     }
 

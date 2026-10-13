@@ -868,9 +868,10 @@ impl ConfigManager {
             Ok(Flipped {
                 generation,
                 mut snapshot,
+                replay,
             }) => {
-                // A zone that the start stopped stays stopped: this generation reads it from its
-                // files, which its journal can be ahead of.
+                // A zone that this process stopped stays stopped, though the check of this
+                // generation read its journal.
                 self.keep_stops(&mut snapshot);
                 // Served before the row is written, and before the config root
                 // is. The pointer has moved, so this generation is what the
@@ -920,6 +921,8 @@ impl ConfigManager {
                             .iter()
                             .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
                     });
+                // The zones that the check replayed are served at the head of this generation.
+                self.settle_generation(&replay);
 
                 self.control
                     .set_state(&command.id, CommandState::Activated, None, now)?;
@@ -1039,7 +1042,7 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .map(|zone| zone.id().clone())
             .collect();
-        let snapshot = Snapshot::new(
+        let mut snapshot = Snapshot::new(
             revision,
             checked.node,
             checked.server,
@@ -1188,6 +1191,10 @@ impl ConfigManager {
         };
         let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);
         let marks = crate::journal::marks(&zones_dir, &zone_ids, lineage, &behind);
+        // Each zone as its file with its journal replayed to the head that this generation
+        // records, checked as a set, before anything is staged. A check of the files alone lets
+        // through a `[[forward]]` at a cut that an update already removed (ADR-070).
+        let replay = self.replay_for_generation(&mut snapshot, &marks, &|zone| !unchanged(zone))?;
         let staged = self
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
@@ -1204,6 +1211,7 @@ impl ConfigManager {
         Ok(Flipped {
             generation,
             snapshot,
+            replay,
         })
     }
 
@@ -1686,6 +1694,8 @@ struct Flipped {
     generation: ConfigGeneration,
     /// Built while validating, so publishing it cannot fail.
     snapshot: Snapshot,
+    /// What the check replayed, settled once the snapshot is published.
+    replay: updates::GenerationReplay,
 }
 
 /// Check that a file set is a configuration this server can run on, and return
