@@ -1089,13 +1089,37 @@ impl ConfigManager {
             None => None,
         };
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let unchanged = |zone: &zone::ZoneId| self.zone_unchanged(parent.as_ref(), &files, zone);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
         // is lost under the parent is listed too (ADR-079). A restore submits `Payload::Adopt`
         // over the generation it put back. Review found both taking the marks of the files, and
         // then both dropping the parent's lists.
         let put_back = matches!(command.payload, Payload::Rollback { .. } | Payload::Adopt);
+        // Asked for each zone before the marks. Where the marks follow the parent, they read the
+        // answer, and a zone counted as changed loses its marks. So a parent that cannot answer
+        // refuses there. A rollback and a restore mark nothing from it. Their one reader refuses a
+        // marked zone that changes and whose journal stops, so a changed zone is the cautious
+        // side, and a rollback off a damaged generation still works.
+        let unchanged_zones = zone_ids
+            .iter()
+            .map(|zone| {
+                let unchanged = match self.zone_unchanged(parent.as_ref(), &files, zone) {
+                    Ok(unchanged) => unchanged,
+                    Err(UnverifiedParent(error)) if !put_back => return Err(error),
+                    Err(UnverifiedParent(error)) => {
+                        tracing::warn!(
+                            zone = %zone,
+                            %error,
+                            "the zone.toml of the running generation does not verify, so the \
+                             zone counts as changed"
+                        );
+                        false
+                    }
+                };
+                Ok((zone.clone(), unchanged))
+            })
+            .collect::<Result<std::collections::BTreeMap<zone::ZoneId, bool>, CommandError>>()?;
+        let unchanged = |zone: &zone::ZoneId| unchanged_zones.get(zone).copied().unwrap_or(false);
         // A first revision that cannot be read is not known, so the journal is not marked.
         let first_revision = |journal: [u8; 16]| {
             self.control
@@ -1187,16 +1211,21 @@ impl ConfigManager {
     /// Whether the records and the apex of `zone` in `files` match those of `parent`, so a
     /// journal made since the parent applies to them. The rest of `zone.toml`, such as the update
     /// policy, changes no record. Review found a comment in `zone.toml` that made a zone unmarked.
-    /// With no parent, every zone has changed. The write path and the recovery of a staged
-    /// generation both ask this.
+    /// With no parent, every zone has changed, and so has a zone that only one of the two holds.
+    /// The write path and the recovery of a staged generation both ask this.
+    ///
+    /// A `zone.toml` with the digest that the parent records keeps the apex, and no file is read.
+    /// Otherwise the apex of the parent comes from its generation, where the bytes match that
+    /// digest. Where they do not, or the file cannot be read, nothing says whether the apex
+    /// changed, and the answer is [`UnverifiedParent`]. Each caller decides what that means.
     fn zone_unchanged(
         &self,
         parent: Option<&ConfigGeneration>,
         files: &FileSet,
         zone: &zone::ZoneId,
-    ) -> bool {
+    ) -> Result<bool, UnverifiedParent> {
         let Some(parent) = parent else {
-            return false;
+            return Ok(false);
         };
         let directory = Path::new(crate::zones::DIR).join(zone.as_str());
         let meta = directory.join(crate::zones::META);
@@ -1213,18 +1242,55 @@ impl ConfigManager {
             .filter(|(path, _)| in_records(path))
             .map(|(path, (bytes, _))| (path.as_path(), crate::generation::digest_of(bytes)))
             .collect();
+        let recorded = parent
+            .manifest
+            .iter()
+            .find(|entry| entry.path == meta)
+            .map(|entry| entry.digest);
+        let (Some(recorded), Some((staged, _))) = (recorded, files.get(&meta)) else {
+            return Ok(false);
+        };
+        if before != after {
+            return Ok(false);
+        }
+        if crate::generation::digest_of(staged) == recorded {
+            return Ok(true);
+        }
         let apex_of = |bytes: &[u8]| {
             let text = std::str::from_utf8(bytes).ok()?;
             let raw: crate::raw::Zone = toml::from_str(text).ok()?;
             dns_proto::Name::from_text(raw.name.as_deref()?)
         };
         // The parent's apex comes from its generation, because the config root can already hold
-        // the edit.
-        let parent_apex = std::fs::read(self.generations.directory(parent.revision).join(&meta))
-            .ok()
-            .and_then(|bytes| apex_of(&bytes));
-        let apex = files.get(&meta).and_then(|(bytes, _)| apex_of(bytes));
-        before == after && matches!((parent_apex, apex), (Some(old), Some(new)) if old == new)
+        // the edit. Only bytes with the digest of its manifest count. Review found a file
+        // rewritten on the disk that hid a new apex.
+        let path = self.generations.directory(parent.revision).join(&meta);
+        let unverified = |problem: String| {
+            UnverifiedParent(CommandError::Invalid(ConfigError::invalid(
+                &path,
+                "generation",
+                problem,
+            )))
+        };
+        let bytes = std::fs::read(&path).map_err(|error| {
+            unverified(format!(
+                "the zone.toml of the running generation of zone {zone} cannot be read: {error}. \
+                 Give the server read access to it, or look at the disk, then submit the change \
+                 again"
+            ))
+        })?;
+        if crate::generation::digest_of(&bytes) != recorded {
+            return Err(unverified(format!(
+                "the zone.toml of the running generation of zone {zone} changed on the disk \
+                 during this change, so nothing says whether the change keeps the name of the \
+                 zone. Submit the change again. If the server then says that the revision does \
+                 not match what was recorded, roll back or restore from a backup"
+            )));
+        }
+        Ok(matches!(
+            (apex_of(&bytes), apex_of(staged)),
+            (Some(old), Some(new)) if old == new
+        ))
     }
 
     /// Refuse a command written against a configuration that has moved on.
@@ -1700,6 +1766,12 @@ fn scope_of(relative: &std::path::Path) -> Scope {
         _ => Scope::Shared,
     }
 }
+
+/// Why [`ConfigManager::zone_unchanged`] cannot answer: the `zone.toml` of the parent does not
+/// read, or does not match its manifest. Where the marks follow the parent, it refuses the
+/// generation. A rollback, a restore and the recovery count the zone as changed instead.
+#[derive(Debug)]
+struct UnverifiedParent(CommandError);
 
 /// A generation that flipped, and what the server runs because of it.
 struct Flipped {
@@ -3105,8 +3177,10 @@ impl ConfigManager {
         // refuses it. The parent is the one that the generation names, which the write path staged
         // against. The test of a change is the write path's own (`zone_unchanged`). A record of
         // the parent that is missing or names another revision counts every zone as changed. One
-        // that cannot be read refuses. Both are as in the write path. Review found the recovery
-        // activating such a change after the journal was damaged on the disk.
+        // that cannot be read refuses, as in the write path. A `zone.toml` of the parent that does
+        // not verify counts its zone as changed, as in a rollback: the recovery computes no marks.
+        // Review found the recovery activating such a change after the journal was damaged on the
+        // disk.
         //
         // Two differences from `stage_and_flip` are deliberate. A set that breaks a check is
         // refused here, where the start would stop a zone and serve the rest. And the preflight
@@ -3115,7 +3189,26 @@ impl ConfigManager {
             Some(parent) => self.recorded_generation(parent)?,
             None => None,
         };
-        let changed = |zone: &zone::ZoneId| !self.zone_unchanged(parent.as_ref(), &files, zone);
+        let changed_zones: std::collections::BTreeSet<zone::ZoneId> = snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .filter(|zone| {
+                !self
+                    .zone_unchanged(parent.as_ref(), &files, zone.id())
+                    .unwrap_or_else(|UnverifiedParent(error)| {
+                        tracing::warn!(
+                            zone = %zone.id(),
+                            %error,
+                            "the zone.toml of the parent of a staged generation does not verify, \
+                             so the zone counts as changed"
+                        );
+                        false
+                    })
+            })
+            .map(|zone| zone.id().clone())
+            .collect();
+        let changed = |zone: &zone::ZoneId| changed_zones.contains(zone);
         let marks = crate::generation::Marks {
             zones: generation.journals.clone(),
             unmarked: generation.unmarked.clone(),
@@ -4816,6 +4909,47 @@ mod tests {
             manager.control.get(&id("c2")).unwrap().unwrap().state,
             CommandState::Activated
         );
+    }
+
+    /// `zone_unchanged` reads no file where the staged `zone.toml` has the digest that the parent
+    /// records, so a parent file rewritten on the disk changes nothing there. Where the staged file
+    /// differs, the parent file must read and match its manifest. A rewrite to the staged apex,
+    /// which hid a new apex, cannot answer, and neither can a file that is gone. Review found that
+    /// spoof.
+    #[test]
+    fn a_rewritten_zone_toml_of_the_parent_is_held_to_its_manifest() {
+        let (_dir, manager) = manager();
+        let create = |name: &str, content: &str| Payload::CreateFile {
+            path: PathBuf::from(format!("zones/example-test/{name}")),
+            content: content.into(),
+        };
+        let zone_files = Payload::Batch(vec![
+            create("zone.toml", ZONE_META),
+            create("records.zone", ZONE_RECORDS),
+        ]);
+        manager.submit(command("zone", zone_files), 100).unwrap();
+        let running = manager.generations.current().unwrap().unwrap();
+        let parent = manager.recorded_generation(running).unwrap().unwrap();
+        let mut files = manager.current_files(Some(running)).unwrap();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let unchanged = |files: &FileSet| manager.zone_unchanged(Some(&parent), files, &id);
+        assert!(unchanged(&files).unwrap());
+        let renamed = "name = \"renamed.test\"\nkind = \"primary\"\n";
+        let meta = PathBuf::from("zones/example-test/zone.toml");
+        let on_disk = manager.generations.directory(running).join(&meta);
+        std::fs::remove_file(&on_disk).unwrap();
+        std::fs::write(&on_disk, renamed).unwrap();
+        assert!(
+            unchanged(&files).unwrap(),
+            "the staged file is the recorded one"
+        );
+        files.insert(meta, (renamed.as_bytes().to_vec(), Scope::Shared));
+        let UnverifiedParent(error) =
+            unchanged(&files).expect_err("the parent file does not match");
+        assert!(error.to_string().contains("changed on the disk"), "{error}");
+        std::fs::remove_file(&on_disk).unwrap();
+        let UnverifiedParent(error) = unchanged(&files).expect_err("the parent file is gone");
+        assert!(error.to_string().contains("cannot be read"), "{error}");
     }
 
     /// An identifier that names a change of the records of a zone, which made no revision, is
