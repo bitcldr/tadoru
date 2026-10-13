@@ -2900,9 +2900,21 @@ impl Zones {
     /// (`03-aname.md`).
     ///
     /// `None` where the data of a zone ends the chain, with an answer, NODATA or NXDOMAIN, and where
-    /// the chain meets an ANAME owner, which every set refuses for a target.
+    /// the chain meets an ANAME owner, which every set refuses for a target. `None` too where the
+    /// chain enters a stopped zone, which answers SERVFAIL for every name in it and holds nothing
+    /// that is known. The query path reads such a name as inside the zones.
     pub fn exit(&self, name: &Name<'_>) -> Option<Name<'static>> {
-        match follow(name, |at| self.covering(at)) {
+        // A stopped zone is no holder here, so the chain leaves at the first name in it. The name
+        // is then told from a name of no zone by the zone that covers it.
+        let served = |at: &Name<'_>| self.covering(at).filter(|zone| zone.stopped.is_none());
+        match follow(name, served) {
+            Followed::Leaves(at)
+                if self
+                    .covering(&at)
+                    .is_some_and(|zone| zone.stopped.is_some()) =>
+            {
+                None
+            }
             Followed::Leaves(at) => Some(at),
             Followed::Ends | Followed::Aname => None,
         }
@@ -4690,6 +4702,87 @@ ns.iot     IN A  192.168.6.2
             ("none.home.arpa", None),
         ] {
             assert_eq!(zones.exit(&name(asked)), exit.map(name), "{asked}");
+        }
+    }
+
+    /// A chain that enters a stopped zone ends there, whether its files end it, delegate the name,
+    /// map it with a DNAME or lead out of the zones. The same names leave where the zone is served.
+    /// A served child under a stopped parent still answers, and a stopped child ends the chain.
+    #[test]
+    fn the_exit_ends_in_a_stopped_zone() {
+        let home = compiled(
+            &format!("{CUTS}out IN CNAME www.example.test.\nold IN DNAME lab.example.test.\n"),
+            Vec::new(),
+        )
+        .expect("home");
+        let zone = |zone: &str, apex: &str, lines: &str| {
+            Zone::read(
+                id(zone),
+                name(apex),
+                &format!(
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+                     @ IN NS ns.example.org.\n{lines}"
+                ),
+            )
+            .expect("a zone this test wrote")
+        };
+        let test = zone(
+            "example-test",
+            "example.test",
+            "www IN CNAME lb.example.net.\nlab IN NS ns.example.org.\n",
+        );
+        let kids = zone("kids", "kids.home.arpa", "www IN CNAME lb.example.net.\n");
+        let zones = Zones::new(vec![home, test, kids], Served::Upstream).expect("a set");
+        let stopped = |zone: &str| zones.with_stopped(&[(id(zone), Arc::from("damaged"))]);
+        let asked = [
+            "out.home.arpa",
+            "www.example.test",
+            "lab.example.test",
+            "lab.home.arpa",
+            "lb.example.net",
+            "x.old.home.arpa",
+            "www.kids.home.arpa",
+        ];
+        // The exit of each name asked, in order, with "-" for none.
+        let lb = "lb.example.net";
+        for (zones, exits) in [
+            (
+                zones.clone(),
+                [
+                    lb,
+                    lb,
+                    "lab.example.test",
+                    "lab.home.arpa",
+                    lb,
+                    "x.lab.example.test",
+                    lb,
+                ],
+            ),
+            (
+                stopped("example-test"),
+                ["-", "-", "-", "lab.home.arpa", lb, "-", lb],
+            ),
+            (
+                stopped("home-arpa"),
+                ["-", lb, "lab.example.test", "-", lb, "-", lb],
+            ),
+            (
+                stopped("kids"),
+                [
+                    lb,
+                    lb,
+                    "lab.example.test",
+                    "lab.home.arpa",
+                    lb,
+                    "x.lab.example.test",
+                    "-",
+                ],
+            ),
+        ] {
+            for (asked, exit) in asked.iter().zip(exits) {
+                let exit = (exit != "-").then(|| name(exit));
+                assert_eq!(zones.exit(&name(asked)), exit, "{asked}");
+            }
         }
     }
 

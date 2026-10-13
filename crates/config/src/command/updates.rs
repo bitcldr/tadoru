@@ -9444,6 +9444,64 @@ mod tests {
         assert!(!journal(&dir).exists());
     }
 
+    /// The check of an update reads a zone stopped for its journal by its name alone. An update of
+    /// `other.test` makes the target of its ANAME an alias into the cut `lab` of `example.test`.
+    /// Where `example.test` is served, the chain leaves at the cut. The server has no route, so the
+    /// update is refused. Where the start stopped `example.test` for a damaged journal, the chain
+    /// ends in it, and the update passes.
+    #[test]
+    fn an_update_reads_a_stopped_zone_by_its_name() {
+        for damaged in [false, true] {
+            let (dir, manager, _live) = serving();
+            let delegated = format!("{ZONE_RECORDS}lab IN NS ns.example.org.\n");
+            let records =
+                super::super::tests::replace("zones/example-test/records.zone", &delegated);
+            generation(&manager, "cut", records, 110);
+            let other = |name: &str, content: &str| Payload::CreateFile {
+                path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+                content: content.into(),
+            };
+            generation(
+                &manager,
+                "add-other",
+                Payload::Batch(vec![
+                    other("zone.toml", "name = \"other.test\"\nkind = \"primary\"\n"),
+                    other(
+                        "records.zone",
+                        "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 \
+                         300)\n@ IN NS ns.other.test.\nns IN A 192.0.2.2\n@ IN ANAME t.other.test.\n",
+                    ),
+                ]),
+                120,
+            );
+            for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
+                manager
+                    .submit_update(command(name, add(label, last)), 200)
+                    .unwrap();
+            }
+            drop(manager);
+            if damaged {
+                let mut bytes = std::fs::read(journal(&dir)).unwrap();
+                let at = bytes.len() - 40;
+                bytes[at] ^= 0x01;
+                std::fs::write(journal(&dir), &bytes).unwrap();
+            }
+            let (manager, _live, replayed) = restarted(&dir);
+            assert_eq!(replayed.stopped.len(), usize::from(damaged));
+            let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 22];
+            alias.extend_from_slice(b"\x03www\x03lab\x07example\x04test\x00");
+            let outcome =
+                manager.submit_update(command_other("o1", update_in(OTHER, &alias, b"\x01t")), 300);
+            if damaged {
+                assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+            } else {
+                let error = outcome.expect_err("no route reaches the cut");
+                assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
+                assert!(error.to_string().contains("No route"), "{error}");
+            }
+        }
+    }
+
     /// An edit of the records after an update lists the zone as unmarked. The start then serves the
     /// edited files, which a generation of the process before served, and does not stop it. Two
     /// updates, so that the end of the journal is its last transaction and not its first.
