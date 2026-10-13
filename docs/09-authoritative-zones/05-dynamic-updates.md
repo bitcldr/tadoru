@@ -2002,7 +2002,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       double the memory of the set. It also found an update that the next start refused. Tests: a
       stopped zone holds no record. An update that names a host of a stopped zone refuses no later
       generation, and the next start keeps the updated zone.
-- [ ] The guards and the tests of a stopped zone. A replay onto a stopped zone is a defect of the
+- [x] The guards and the tests of a stopped zone. A replay onto a stopped zone is a defect of the
       build, not a stop for the journal, and a cut refuses a stopped base. Tests: each structure of
       a zone is gone once it stops, an update of a stopped zone answers SERVFAIL through the ledger,
       and a damaged zone whose files break a rule with a replay refuses nothing.
