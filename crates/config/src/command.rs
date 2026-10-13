@@ -391,6 +391,10 @@ impl ConfigManager {
     /// (`03-generations.md`), so this is what a start publishes. Reading the
     /// config root instead would run the server on a copy that a half-finished
     /// projection or an unimported edit can differ from.
+    ///
+    /// The zones are at their files, and the checks of the zones across the files have not run
+    /// on them. The start runs those on the zones it serves, after the replay of the journals
+    /// ([`ConfigManager::replay_and_publish`]).
     pub fn snapshot_of(&self, revision: u64) -> Result<Snapshot, CommandError> {
         let files = self.files_of(revision)?;
         let checked = validate(&files, &self.roots)?;
@@ -1205,8 +1209,8 @@ impl ConfigManager {
 
         // 4. Flip the pointer. This is the point of no return. A crash between
         //    here and step 5 leaves a generation active and a command reading
-        //    `staged`, which is why recovery for `staged` is "activate it":
-        //    doing that again writes the pointer the value it already holds.
+        //    `staged`. The recovery sees that the pointer already names the
+        //    revision, and finishes the command as activated, without the checks.
         self.generations.activate(staged)?;
         Ok(Flipped {
             generation,
@@ -1705,7 +1709,9 @@ struct Flipped {
 /// engine's to validate, and a file no version knows about is somebody's note.
 /// What this catches is the mistake that stops the server: a `node.toml` or a
 /// `server.toml` that does not parse or holds a value out of range, a required
-/// file somebody deleted, and a disagreement between two files (`cross_file`).
+/// file somebody deleted, and a group that names what another file does not hold
+/// (`cross_file::check_groups`). The checks of the zones across the files are the
+/// caller's, on the zones as they are served (`cross_file::check_zones`).
 ///
 /// It returns the checked values rather than `()`, which is what makes "a
 /// generation that validated can be published" true by construction rather than
@@ -1837,13 +1843,12 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // first refer to each other (`03-config-store-and-api/03-generations.md`). It runs on the
     // set this command would produce, so a group naming a source that a second edit deleted
     // is refused before the flip rather than found at the next start.
-    crate::cross_file::check(
-        &roots.config.path,
-        &config.blocking,
-        &config.clients,
-        &config.server,
-        &config.zones,
-    )?;
+    //
+    // The groups alone. The checks of the zones run on the zones as they are served, with the
+    // journals replayed. That is in the check of a generation, in the recovery and at the start.
+    // The files alone refuse a `[[forward]]` at a cut that an update added
+    // (`09-authoritative-zones/05-dynamic-updates.md`).
+    crate::cross_file::check_groups(&roots.config.path, &config.blocking, &config.clients)?;
 
     // The pattern rules, compiled, after the names in them are known to be real. This is the
     // last step that can refuse a revision, and it is the only one that builds something the
@@ -2570,9 +2575,9 @@ impl ConfigManager {
     /// Finish what the last run left half done, before anything else writes.
     ///
     /// `staged` means the directory is written and verified, so the command is
-    /// finished by activating it. That is safe to repeat: activating a
-    /// generation that is already active writes the pointer the value it
-    /// already holds.
+    /// finished by activating it. Where the pointer already names its revision,
+    /// the crash fell after the flip. The command is then finished as activated,
+    /// without the checks.
     ///
     /// A command with a revision at `received` means the revision was allocated and the command
     /// never got as far as saying it had staged one. There may be a complete generation directory
@@ -3049,6 +3054,12 @@ impl ConfigManager {
         if current.is_some_and(|running| running > generation.revision) {
             return Ok(Finished::Superseded);
         }
+        // The pointer already names this revision: the crash fell between the flip and the
+        // record of it. The revision is running, so nothing below can take it back. A check that
+        // fails now would write off a command whose revision the server serves. Review found that.
+        if current == Some(generation.revision) {
+            return Ok(Finished::Activated);
+        }
 
         let staged = self.generations.reopen(&generation)?;
 
@@ -3066,19 +3077,40 @@ impl ConfigManager {
         // refuses. Found by review.
         let files = self.generations.files(generation.revision)?;
         let checked = validate(&files, &self.roots)?;
-        if let Some(preflight) = &self.preflight {
-            let snapshot = Snapshot::new(
-                generation.revision,
-                checked.node,
-                checked.server,
-                checked.blocking,
-                checked.clients,
-                checked.patterns,
-                checked.zones,
-            );
-            if let Err(problem) = preflight(&snapshot) {
-                return Ok(Finished::Unservable(problem));
-            }
+        let mut snapshot = Snapshot::new(
+            generation.revision,
+            checked.node,
+            checked.server,
+            checked.blocking,
+            checked.clients,
+            checked.patterns,
+            checked.zones,
+        );
+        // The checks of the zones, with the journals replayed to the marks that the generation
+        // records, as its own check ran them. The start publishes and sets the heads, so the heads
+        // go. A zone that the reading stops is stopped there, and refuses nothing: the start stops
+        // it too. A journal or a ledger that cannot be read refuses. The command can then be
+        // submitted again. The commands that the last run left at `received` are still waiting
+        // here. So the lost reading counts them. That can stop a zone, and it refuses nothing.
+        //
+        // `changed` is `|_| false`. The write path ran the real test on this generation when it
+        // staged it, under the same journals. The recovery runs first after the crash, and nothing
+        // appends between the stage and it. So the two readings differ only where the disk
+        // changed, and the start then stops the zone anyway.
+        //
+        // Two differences from `stage_and_flip` are deliberate. The recovery refuses where the
+        // start would stop a zone and serve the rest, which only a change on the disk reaches. And
+        // the preflight runs after the replay, on the replayed snapshot. No preflight of today
+        // reads the zones.
+        let marks = crate::generation::Marks {
+            zones: generation.journals.clone(),
+            unmarked: generation.unmarked.clone(),
+        };
+        self.replay_for_generation(&mut snapshot, &marks, &|_| false)?;
+        if let Some(preflight) = &self.preflight
+            && let Err(problem) = preflight(&snapshot)
+        {
+            return Ok(Finished::Unservable(problem));
         }
 
         self.generations.activate(staged)?;
@@ -4729,6 +4761,47 @@ mod tests {
         // Running it again is nothing to do, which is what makes recovery safe
         // to repeat.
         assert!(manager.recover(400).unwrap().is_empty());
+    }
+
+    /// A crash between the flip and the record leaves the command staged with its revision
+    /// running. The recovery finishes it as activated, without the checks. A preflight that refuses
+    /// now cannot write off a revision that the server serves. Review found the checks running
+    /// there. The preflight stands for every check, because the generation holds no journal.
+    #[test]
+    fn a_command_staged_after_its_flip_skips_the_preflight() {
+        let (dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let mut files = manager.current_files(Some(1)).unwrap();
+        files.insert(
+            PathBuf::from("server.toml"),
+            (b"# flipped\n".to_vec(), Scope::Shared),
+        );
+        manager
+            .control
+            .record(&id("c2"), &api(), "replace server.toml", 200)
+            .unwrap();
+        let staged = manager
+            .generations
+            .stage(2, Some(1), &files, Vec::new())
+            .unwrap();
+        let bytes = staged.generation().to_bytes().unwrap();
+        manager.control.stage(&id("c2"), &bytes).unwrap();
+        manager.generations.activate(staged).unwrap();
+        drop(manager);
+
+        let manager = ConfigManager::open(&roots_of(&dir))
+            .unwrap()
+            .with_preflight(Box::new(|_snapshot| Err("the port is taken".to_string())));
+        let recovered = manager.recover(300).unwrap();
+        assert_eq!(recovered.finished, vec![id("c2")]);
+        assert!(recovered.unfinishable.is_empty(), "{recovered:?}");
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+        assert_eq!(
+            manager.control.get(&id("c2")).unwrap().unwrap().state,
+            CommandState::Activated
+        );
     }
 
     /// An identifier that names a change of the records of a zone, which made no revision, is

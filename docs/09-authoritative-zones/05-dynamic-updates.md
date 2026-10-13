@@ -911,13 +911,14 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   alone, because its files can lack what its journal holds. A `[[forward]]` at its name and a
   `[[negative_trust_anchor]]` inside it are refused. A forward inside it is not. Its ANAMEs need no
   route, and `Zones::exit` ends a chain that enters it. So a stop never adds a refusal. The check of
-  an update and the start get a set that holds stopped zones. So an update of another zone is
-  checked with a stopped zone by its name. A later cut or remake of the stopped zone can then make
-  the next start stop the updated zone. The check of a generation still reads a stopped zone served,
-  at its replay or its files, and not by its name. The task "The check across the files runs only on
-  the zones as the generation or the start serves them" changes that. The manager keeps the stop for
-  every later generation of the process (`ConfigManager::keep_stops`), which reads the zone from its
-  files, until a generation deletes the zone and the stop goes with it. The rest of the server
+  an update, the check of a generation and the start each read a stopped zone that way. So an update
+  or a generation is checked with a stopped zone by its name. A later cut or remake of the stopped
+  zone can then make the next start stop the updated zone. A zone held stopped whose journal
+  replays is not read by its name in the check of a generation: it takes part with its replay. The
+  manager keeps the stop for every later generation of the process (`ConfigManager::keep_stops`),
+  until a generation deletes the zone and the stop goes with it. Each such generation reads the zone
+  as any other: at its replay, by its name where its journal stops, and at its files where it lists
+  the zone or the zone has no anchor. The rest of the server
   starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
@@ -1161,14 +1162,18 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     `finish_journal`. After step 4 the start serves the cut. The ledger records it out of place
     until the next writer.
 - `ConfigManager::replay_for_generation` replays the journal of each zone of a new generation onto
-  its files. It runs after the preflight, which binds what the generation needs, and before the
-  generation is staged. It reads each journal through `replay_one` under the marks of the new
-  generation, as the next start does. With `ReadFor::Generation` it opens the journal for writing,
-  and each directory that the start syncs, as the start does. So a file or a directory that the
-  start cannot open fails here too. It writes nothing, syncs nothing, cuts no torn append and moves
-  no header aside. So it gives none of the start's failed writes or syncs: the cut of a torn
-  append, a move aside, or the sync of a directory. The replayed zones go through
-  `Zones::with_zones` and `cross_file::check`, and a refusal refuses the generation.
+  its files. In the write path it runs after the preflight, which binds what the generation needs,
+  and before the generation is staged. The recovery calls it on a generation already staged, before
+  its own preflight, and drops what it gives. It reads each journal through `replay_one` under the
+  marks of the new generation, as the next start does. With `ReadFor::Generation` it opens the
+  journal for writing, and each directory that the start syncs, as the start does. So a file or a
+  directory that the start cannot open fails here too. It writes nothing, syncs nothing, cuts no
+  torn append and moves no header aside. So it gives none of the start's failed writes or syncs: the
+  cut of a torn append, a move aside, or the sync of a directory. The replayed zones go through
+  `Zones::with_zones`. `cross_file::check_zones` then runs on the set as the next start serves it,
+  whether a zone replayed or none. Each zone stopped for its journal counts by its name. A refusal
+  of either refuses the generation. `validate` runs only `cross_file::check_groups`, because the
+  files alone refuse a `[[forward]]` at a cut that an update added.
   - A zone stays at its files where the generation lists it or where it has no anchor. A zone
     that this process holds stopped is read too. Where it replays, it joins the set, as the next
     start reads it, and it stays stopped. So a set that breaks a rule with the replay of a zone
@@ -1193,8 +1198,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     cut short, record nothing. Any other journal lists the zone, and so does a journal of a zone
     that the parent does not hold.
   - A test switch, `FILES_ALONE`, checks one generation against its files alone, as an earlier
-    build did. Tests that need the state that such a build left use it. So do the tests of the
-    marks over a ledger that cannot answer.
+    build did. It runs `cross_file::check_zones` on the files and replays nothing. Tests that need
+    the state that such a build left use it. So do the tests of the marks over a ledger that
+    cannot answer.
 - `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
   its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
   such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
@@ -1405,7 +1411,12 @@ Every check of a new generation reads the zones that way: the file, with the jou
 the base to its end, which is the head that the new generation records. Between two checkpoints the
 file is not the live zone. A check against the file alone lets through a `[[forward]]` at a cut that
 an update already removed. It also refuses one at a cut that an update added. The command applier
-replays the journal for the check of a generation, and writes nothing. `tadoru config validate` of
+replays the journal for the check of a generation, and writes nothing. The recovery finishes a
+generation left staged with the same check, under the marks that the generation records. A
+command whose revision already runs is finished without the check, because the pointer moved. A
+rollback lists each zone that its parent marked, and checks it at its files. So a rollback to a
+generation whose forward needs a cut that only a journal holds is refused. The rollback task lifts
+that. `tadoru config validate` of
 a zone is to read the journal the same way, in its own task below. The check of a restore reads no
 journal while the archive carries none. The generation of the restore lists each zone that the
 parent marked or listed, and each zone whose journal under the parent is lost. It serves such a
@@ -1933,7 +1944,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       what it took before. Tests: a forward inside a zone with no journal and no cut there refuses
       the start. The start passes where the journal is damaged and the zone stopped. Two zones
       whose forwards need their own replays keep them, beside two zones whose replays break a check.
-- [ ] The check across the files runs only on the zones as the generation or the start serves
+- [x] The check across the files runs only on the zones as the generation or the start serves
       them. `validate` runs the checks of the groups alone, for a generation and for a start. The
       check of a generation runs the checks of the zones on the set that it publishes. Each zone
       that it stops for its journal is stopped there, whether it replayed a zone or none. The
@@ -1943,7 +1954,13 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       forward at a cut that an update added passes, and the next start serves both. After the
       journal of that zone is damaged, a change of `server.toml` passes, and the start serves the
       rest. The recovery activates a staged generation with that forward. A rollback to it is
-      refused while it lists the zone.
+      refused while it lists the zone. A start whose final check refuses keeps the revision that
+      its reconcile published.
+- [ ] The recovery refuses a generation left staged as the write path does, where it changes a zone
+      whose journal the reading stops. It rebuilds the test of a changed zone from the manifest of
+      the parent and the staged files, and shares it with the write path. Review found the recovery
+      activating such a generation after the journal was damaged on disk. Tests: a crash before the
+      flip, then a damaged journal of a changed zone, writes the command off and keeps the parent.
 - [ ] The rules of a set of zones run only on the zones as the generation or the start serves
       them. `validate` still runs them on the files, through `zones::assemble`: the targets of an
       alias, the rules of DNAME and the budget. So an MX that names a host that an update turned

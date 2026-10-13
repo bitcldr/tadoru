@@ -1132,16 +1132,19 @@ impl ConfigManager {
     }
 
     /// Replay the journal of each zone of `snapshot` onto its files, for the check of a new
-    /// generation (ADR-070). `marks` are the marks that the generation records. The caller
+    /// generation (ADR-070). `marks` are the marks that the generation records. The write path
     /// publishes the snapshot, then settles what this gives ([`ConfigManager::settle_generation`]).
+    /// The recovery of a staged generation checks with it, and drops what it gives, because the
+    /// start publishes and settles.
     ///
     /// It reads each journal as the next start does, and writes nothing ([`ReadFor::Generation`]).
-    /// The replayed zones go into the set together, and the checks across the files run on that
-    /// set. A refusal of either refuses the generation. A zone that the generation lists, or that
-    /// has no anchor, stays at its files. A zone that this process holds stopped joins the set
-    /// where it replays, and stays stopped. A zone that the start would stop for its journal is
-    /// stopped too, as the start does (ADR-078). Where the generation marks and changes a zone that
-    /// the reading stops, the generation is refused.
+    /// The replayed zones go into the set together. The checks of the zones across the files then
+    /// run on the set as the next start serves it, whatever replayed. A zone stopped for its
+    /// journal counts by its name alone there. A refusal of either refuses the generation. A zone
+    /// that the generation lists, or that has no anchor, stays at its files. A zone that this
+    /// process holds stopped joins the set where it replays, and stays stopped. A zone that the
+    /// start would stop for its journal is stopped too, as the start does (ADR-078). Where the
+    /// generation marks and changes a zone that the reading stops, the generation is refused.
     pub(super) fn replay_for_generation(
         &self,
         snapshot: &mut crate::live::Snapshot,
@@ -1151,6 +1154,11 @@ impl ConfigManager {
         let mut out = GenerationReplay::default();
         #[cfg(test)]
         if FILES_ALONE.with(|files_alone| files_alone.replace(false)) {
+            crate::cross_file::check_zones(
+                &self.roots.config.path,
+                &snapshot.server,
+                &snapshot.zones,
+            )?;
             return Ok(out);
         }
         let refused = |problem: String| {
@@ -1169,6 +1177,8 @@ impl ConfigManager {
             .cloned()
             .collect();
         let mut zones = Vec::new();
+        // Each zone that the reading stops for its journal, held stopped or not.
+        let mut journal_stops: Vec<(zone::ZoneId, Arc<str>)> = Vec::new();
         for served in snapshot.zones.iter() {
             let id = served.id();
             if served.origin() != Origin::Operator {
@@ -1209,10 +1219,12 @@ impl ConfigManager {
                     )));
                 }
                 Err(Stop::Journal(reason)) => {
+                    let reason: Arc<str> = Arc::from(reason.as_str());
                     if !held_stopped.contains(id) {
                         tracing::error!(zone = %id, %reason, "the zone is stopped");
-                        out.stopped.push((id.clone(), Arc::from(reason.as_str())));
+                        out.stopped.push((id.clone(), Arc::clone(&reason)));
                     }
+                    journal_stops.push((id.clone(), reason));
                 }
             }
         }
@@ -1224,15 +1236,16 @@ impl ConfigManager {
                     "the zones with their journals replayed break a rule of a set of zones: {error}"
                 ))
             })?;
-            crate::cross_file::check(
-                &self.roots.config.path,
-                &snapshot.blocking,
-                &snapshot.clients,
-                &snapshot.server,
-                &set,
-            )?;
             snapshot.zones = Arc::new(set);
         }
+        // The checks of the zones across the files, every time, on the set as the next start
+        // serves it. A zone stopped for its journal counts by its name alone, a zone held stopped
+        // whose journal replays counts with its replay, and a listed zone with its files.
+        crate::cross_file::check_zones(
+            &self.roots.config.path,
+            &snapshot.server,
+            &snapshot.zones.with_stopped(&journal_stops),
+        )?;
         if !out.stopped.is_empty() {
             snapshot.zones = Arc::new(snapshot.zones.with_stopped(&out.stopped));
         }
@@ -9086,6 +9099,182 @@ mod tests {
         let mut stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.as_str()).collect();
         stopped.sort_unstable();
         assert_eq!(stopped, ["fourth-test", "third-test"]);
+    }
+
+    /// A `[[forward]]` at `iot.example.test`, a name inside `example.test` without a cut.
+    const FORWARD: &str = "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n";
+
+    /// An update of `example.test` that adds a cut at `iot`, then a generation with [`FORWARD`].
+    fn forward_at_added_cut(manager: &ConfigManager) {
+        let mut cut = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
+        cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
+        manager
+            .submit_update(command("cut", update(&cut, b"\x03iot")), 200)
+            .unwrap();
+        let forward = super::super::tests::replace("server.toml", FORWARD);
+        generation(manager, "forward", forward, 260);
+    }
+
+    /// A forward at a cut that an update added passes, because the check of the generation reads
+    /// the zone with its journal replayed. A check of the files alone refuses it, as an earlier
+    /// build did. The next start serves the forward and the cut.
+    #[test]
+    fn a_forward_at_a_cut_that_an_update_added_passes() {
+        let (dir, manager, _live) = serving();
+        FILES_ALONE.with(|files_alone| files_alone.set(true));
+        let forward = super::super::tests::replace("server.toml", FORWARD);
+        let error = manager
+            .submit(super::super::tests::command("files", forward), 150)
+            .expect_err("the files hold no cut at iot");
+        assert!(error.to_string().contains("forward[0].suffix"), "{error}");
+        forward_at_added_cut(&manager);
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.replayed, [(example_test(), 1)]);
+        let snapshot = live.snapshot();
+        assert_eq!(snapshot.server.forwards().iter().count(), 1);
+        let iot = dns_proto::Name::from_text("iot.example.test").unwrap();
+        let zone = snapshot.zones.covering(&iot).unwrap();
+        assert!(zone.stopped().is_none() && zone.cut_at_or_above(&iot).is_some());
+    }
+
+    /// The journal of the zone of such a forward is damaged. A change of `server.toml` still
+    /// passes, because the check reads the zone that it stops by its name alone. The start then
+    /// stops that zone, and serves `other.test`.
+    #[test]
+    fn a_damaged_zone_under_such_a_forward_stops_alone() {
+        let (dir, manager, live) = serving();
+        add_other(&manager);
+        manager
+            .submit_update(command("a", add("a", 1)), 190)
+            .unwrap();
+        forward_at_added_cut(&manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        let at = bytes.len() - 40;
+        bytes[at] ^= 0x01;
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let toml = super::super::tests::replace("server.toml", &format!("{FORWARD}# a change\n"));
+        generation(&manager, "server", toml, 270);
+        assert!(matches!(stop_of(&live), Some(Some(_))));
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1);
+        assert!(matches!(stop_of(&live), Some(Some(_))));
+        let other = dns_proto::Name::from_text("ns.other.test").unwrap();
+        assert!(
+            live.snapshot()
+                .zones
+                .covering(&other)
+                .is_some_and(|zone| zone.stopped().is_none())
+        );
+    }
+
+    /// The recovery finishes a generation left staged by a crash before the flip. It checks the
+    /// generation with the journals replayed to the marks that the generation records. So a staged
+    /// copy of such a forward is activated. Staged with no marks, the zone has no anchor and stays
+    /// at its files, so the same copy is written off.
+    #[test]
+    fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
+        for marked in [true, false] {
+            let (_dir, manager, _live) = serving();
+            forward_at_added_cut(&manager);
+            let running = manager.generations.current().unwrap().unwrap();
+            let record = manager.recorded_generation(running).unwrap().unwrap();
+            let marks = match marked {
+                true => crate::generation::Marks {
+                    zones: record.journals.clone(),
+                    unmarked: record.unmarked.clone(),
+                },
+                false => crate::generation::Marks::default(),
+            };
+            let files = manager.current_files(Some(running)).unwrap();
+            let Outcome::Recorded(revision) = manager
+                .control
+                .record(&id("staged"), &ChangeOrigin::Filesystem, "a copy", 300)
+                .unwrap()
+            else {
+                panic!("a new identifier");
+            };
+            let staged = manager
+                .generations
+                .stage_with_marks(revision, Some(running), &files, Vec::new(), marks)
+                .unwrap();
+            let bytes = staged.generation().to_bytes().unwrap();
+            drop(staged);
+            manager.control.stage(&id("staged"), &bytes).unwrap();
+            let recovered = manager.recover(310).unwrap();
+            let current = manager.generations.current().unwrap();
+            if marked {
+                assert_eq!(recovered.finished, [id("staged")]);
+                assert_eq!(current, Some(revision));
+            } else {
+                assert_eq!(recovered.unfinishable.len(), 1);
+                assert!(
+                    recovered.unfinishable[0].1.contains("forward"),
+                    "{recovered:?}"
+                );
+                assert_eq!(current, Some(running));
+            }
+        }
+    }
+
+    /// A rollback lists the zone of such a forward and serves its files (ADR-079), which lack the
+    /// cut. So a rollback to the generation of the forward is refused while it lists the zone.
+    #[test]
+    fn a_rollback_that_lists_the_zone_of_such_a_forward_is_refused() {
+        let (_dir, manager, _live) = serving();
+        forward_at_added_cut(&manager);
+        let to = manager.generations.current().unwrap().unwrap();
+        let toml = super::super::tests::replace("server.toml", "# no forward\n");
+        generation(&manager, "no forward", toml, 270);
+        let error = manager
+            .submit(
+                super::super::tests::command("back", Payload::Rollback { to }),
+                280,
+            )
+            .expect_err("the files of the zone hold no cut");
+        assert!(error.to_string().contains("forward[0].suffix"), "{error}");
+    }
+
+    /// The reconcile of the start can publish a revision before the replay. Where the final check
+    /// of the start then refuses the set, the start ends there. The revision of the reconcile stays
+    /// live, with the head that its check set, and the replay settles nothing. No generation of
+    /// this build gives that set, so the test hands the start a forward inside `other.test`, which
+    /// has no journal and serves its files.
+    #[test]
+    fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        manager
+            .submit_update(command("a", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        manager.recover(250).unwrap();
+        generation(&manager, "reconcile", note(), 260);
+        let published = live.revision();
+        let head = manager.head(&example_test());
+        assert!(matches!(head, Some(Head::At { .. })), "{head:?}");
+        let mut snapshot = manager.snapshot_of(published).unwrap();
+        let forward = "[[forward]]\nsuffix = \"x.other.test\"\nto = [\"192.0.2.53\"]\n";
+        let raw: crate::raw::Server = toml::from_str(forward).unwrap();
+        let path = std::path::Path::new(crate::server::FILE);
+        snapshot.server = crate::server::Server::validate(raw, path).unwrap();
+        let error = manager
+            .replay_and_publish(snapshot, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), super::super::CommandError>(())
+            })
+            .expect_err("the files of other.test answer the name of the forward");
+        assert!(error.to_string().contains("forward[0].suffix"), "{error}");
+        assert_eq!(live.revision(), published);
+        assert!(live.snapshot().server.forwards().iter().count() == 0);
+        assert!(serves(&live, "a"));
+        assert_eq!(manager.head(&example_test()), head);
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
     }
 
     /// The replay of the start holds the lock of the applier until the heads are set: an update

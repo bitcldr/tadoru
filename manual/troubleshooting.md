@@ -272,6 +272,12 @@ tadoru config: ./data/config/server.toml, setting forward[0].suffix: is inside t
 An update removed the delegation, so the zone answers that name itself. Delete the forward, or add
 the delegation again with an update.
 
+A rollback can refuse the same forward where an update added the delegation. A rollback serves each
+zone with a journal from its files, and the files lack that delegation. Make the change by hand
+instead, and write the delegation into `records.zone`. A restore refuses such an archive for the
+same reason, because the archive carries no journal. Restore a backup made after the delegation
+was in `records.zone`.
+
 A zone that is stopped can refuse a change that does not touch it. The check reads the updates of
 the stopped zone as a start does, and they break a rule with the rest of the configuration. The
 refusal names the rule, such as a `[[forward]]` at a name that the updates of the stopped zone
@@ -907,6 +913,12 @@ the server cannot tell a lost pointer from a first boot. The message names the d
 error. The server sets the mode of that directory at every start, so the cause is a directory that
 went away, a disk or a mount that failed, or a security policy that refused the read. Remove the
 cause, then start again.
+
+The start also stops where the zones it serves break a check across the files, even with every
+replayed zone stopped. An example is a `[[forward]]` inside a zone that has no journal and no
+delegation there. No change of this build commits such a set. A generation that a build with
+fewer checks wrote can hold one. The message names the setting. Edit the file in the config root,
+then start again. The start takes the edit as a new revision before it serves.
 
 ## A restore that did not finish
 

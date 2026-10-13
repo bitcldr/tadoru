@@ -840,8 +840,11 @@ A forward beats a reverse name this server answers itself, which is the point of
 of your own beats a forward. A zone holds every name below its own name, so a forward for a
 zone of yours, or for a name inside one, is refused. A delegation in the zone is the exception,
 because it hands the names at and below it to another server. A forward at or below a delegation
-is allowed, and it answers the clients that ask with recursion. A delegation to a server inside
-your network needs one, because the forwarders cannot see that server.
+is allowed, and it answers the clients that ask with recursion. A delegation that a dynamic update
+added counts too, where the journal of the zone replays. A zone stopped for its journal counts by
+its name alone, so a forward inside it is allowed. A zone stopped earlier whose journal now replays
+counts with its updates, as any other. A delegation to a server inside your network
+needs one, because the forwarders cannot see that server.
 [Local Zones](zones.md) has the delegation.
 
 `rebind_protection` on a forward is the setting of that name, for one suffix. Your router
