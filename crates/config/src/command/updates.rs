@@ -1630,8 +1630,10 @@ impl ConfigManager {
     /// ([`zone::Zone::with_stopped`]), published through `publish` where the revision is not live
     /// yet or [`Replayed::replayed`] or [`Replayed::stopped`] names a zone, and then the heads of
     /// the replayed zones set (`ConfigManager::settle_replayed`). The reconcile of the start can
-    /// publish the revision first from its files alone, and the replayed and stopped zones still
-    /// have to replace them. A head is set only once the zone it names is served. Review found the
+    /// publish the revision first. Its check replays each journal that the generation places, and
+    /// stops each zone known to be behind its journal, as every generation does. The start
+    /// publishes again what its own reading decided, with its writes: a torn append cut, a header
+    /// cut short moved aside. A head is set only once the zone it names is served. Review found the
     /// start keeping the reconcile's snapshot while the heads named the replay, and then the order
     /// held by a test helper alone.
     ///
@@ -2914,8 +2916,8 @@ impl Replayed {
     /// Whether the start publishes the replayed snapshot: where the revision is not live yet, or
     /// where [`Replayed::replayed`] names a zone, which the snapshot holds after its checks, or
     /// where [`Replayed::stopped`] names a zone, which the snapshot holds stopped. The reconcile of
-    /// the start can publish the revision first, from its files alone, and the replayed and stopped
-    /// zones still have to replace them.
+    /// the start can publish the revision first, with each journal replayed. The start still
+    /// publishes what its own reading decided, which can differ where it writes.
     fn needs_publish(&self, live: u64, revision: u64) -> bool {
         live != revision || !self.replayed.is_empty() || !self.stopped.is_empty()
     }
@@ -4891,9 +4893,10 @@ mod tests {
         ));
     }
 
-    /// The manager of a start over the state root of `dir`, in the order of the binary: the
-    /// recovery, `before` (as the reconcile of the start, which can publish a generation), and
-    /// `replay_and_publish`, the method the binary calls, with a publish to `live`.
+    /// The manager of a start over the state root of `dir`, in the order of the binary. First the
+    /// recovery, then `before`, as the reconcile of the start. That can publish a generation with
+    /// its journals replayed. Last `replay_and_publish`, the method the binary calls, with a
+    /// publish to `live`.
     fn restarted_with(
         dir: &tempfile::TempDir,
         before: impl FnOnce(&ConfigManager),
@@ -4961,8 +4964,8 @@ mod tests {
         assert!(serves(&live, "c"));
     }
 
-    /// The reconcile of the start can publish a generation from its files before the replay. The
-    /// replayed snapshot still replaces it, so the answered update is served, and the next update
+    /// The reconcile of the start can publish a generation before the replay. The replayed snapshot
+    /// of the start then replaces it, so the answered update is served, and the next update
     /// follows it.
     #[test]
     fn the_start_serves_the_replay_after_a_publish_of_the_reconcile() {
@@ -4986,6 +4989,38 @@ mod tests {
             serves(&live, "a") && serves(&live, "b"),
             "and again after the next start"
         );
+    }
+
+    /// A reconcile that publishes serves the update of the journal before the replay of the start,
+    /// with the head of the zone at its revision. Without a reconcile, nothing is published before
+    /// the replay. The start serves the update either way, and takes the next one.
+    #[test]
+    fn a_reconcile_that_publishes_serves_the_journal_before_the_replay() {
+        for reconciles in [true, false] {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            drop(manager);
+            let (manager, live, _replayed) = restarted_with(&dir, |manager| {
+                let live = manager.live.as_ref().expect("a live pointer");
+                if !reconciles {
+                    assert_eq!(live.revision(), Live::NOTHING_PUBLISHED);
+                    return;
+                }
+                generation(manager, "note", note(), 250);
+                assert!(serves(live, "a"), "the reconcile serves the journal");
+                let head = manager.head(&example_test());
+                let revision = live.revision();
+                assert!(
+                    matches!(head, Some(Head::At { revision: at, .. }) if at == revision),
+                    "{head:?}"
+                );
+            });
+            assert!(serves(&live, "a"), "{reconciles}");
+            let outcome = manager.submit_update(command("u2", add("b", 2)), 300);
+            assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{reconciles}");
+        }
     }
 
     /// The replay starts past the base of the marks: a zone that holds the transaction at the base
@@ -10631,13 +10666,17 @@ mod tests {
         assert!(again.contains("damaged"), "{again}");
     }
 
-    /// A stop alone is published: where the reconcile of the start published the revision and no
-    /// zone replayed, the stopped zone still replaces the zone at its files.
+    /// A stop alone is published. The reconcile of the start publishes the zone stopped for its
+    /// damaged journal before the replay, as its check reads it. The replay of the start replays
+    /// no zone, and publishes the stop again.
     #[test]
     fn a_stop_alone_is_published() {
         let dir = damaged_journal();
-        let (_manager, live, replayed) =
-            restarted_with(&dir, |manager| generation(manager, "note", note(), 250));
+        let (_manager, live, replayed) = restarted_with(&dir, |manager| {
+            generation(manager, "note", note(), 250);
+            let live = manager.live.as_ref().expect("a live pointer");
+            assert!(matches!(stop_of(live), Some(Some(_))), "before the replay");
+        });
         assert!(replayed.replayed.is_empty());
         assert_eq!(replayed.stopped.len(), 1);
         assert!(matches!(stop_of(&live), Some(Some(_))));

@@ -804,8 +804,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // whose files are known to be behind its journal is stopped and answers SERVFAIL, and a zone
     // that nothing places against its journal serves its files and takes no update. The replay logs
     // why. The publish runs where the revision is not live yet, or where a zone was replayed or
-    // stopped: the reconcile above can have published the revision from its files alone. The heads
-    // of the replayed zones are set after it.
+    // stopped. The reconcile above can have published the revision already, as every generation
+    // does: each journal that it places replayed, and each zone known to be behind its journal
+    // stopped. This publishes what the start decided, with its writes: a
+    // torn append cut, a header cut short moved aside. The heads of the replayed zones are set
+    // after it.
     let replayed = manager.replay_and_publish(held, |snapshot| {
         // The snapshot read above rather than a second read of the same revision. Validating a
         // revision compiles every group's pattern rules, so a second read paid for that twice at
