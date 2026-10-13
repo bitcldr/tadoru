@@ -891,8 +891,7 @@ impl ConfigManager {
             replays.iter().map(|zone| zone.id().clone()).collect();
         replayed.extend(stops.iter().map(|(id, _)| id.clone()));
         // Each set comes from the one before and shares its zones: the replays and the stops, the
-        // update in it, then the copies served put back. Only those copies are copied. A stopped
-        // one holds its name alone, and an `Unsettled` one is copied whole until the next task.
+        // update in it, then the zones served put back by their `Arc`. No zone is copied.
         let base = (!replayed.is_empty())
             .then(|| published.zones.with_stopped(&stops).with_zones(replays))
             .and_then(Result::ok)
@@ -901,14 +900,8 @@ impl ConfigManager {
             Some(base) => {
                 let with = base.with_zone(applied.zone).map_err(refused)?;
                 check(&with)?;
-                let served: Vec<zone::Zone> = published
-                    .zones
-                    .iter()
-                    .filter(|zone| zone.origin() == Origin::Operator)
-                    .filter(|zone| replayed.contains(zone.id()))
-                    .cloned()
-                    .collect();
-                with.with_zones(served).map_err(refused)?
+                with.with_zones_from(&published.zones, &replayed)
+                    .map_err(refused)?
             }
             None => published.zones.with_zone(applied.zone).map_err(refused)?,
         };
@@ -9302,6 +9295,25 @@ mod tests {
         assert!(holds_new_named(&live, "mx.example.test"));
         assert!(!holds_new_named(&live, "alias.other.test"));
         generation(&manager, "note", note(), 500);
+    }
+
+    /// The set that an update publishes shares each held zone with the set served before it,
+    /// rather than a copy. `other.test` is `Unsettled`, and an update of `example.test` applies.
+    /// The zone `other.test` that the new set holds is the one the set before held, at the same
+    /// address, and `example.test` is a new zone.
+    #[test]
+    fn an_update_publishes_a_held_zone_by_its_arc() {
+        let (_dir, manager, live) = unsettled_alias();
+        let before = live.snapshot();
+        let outcome = manager.submit_update(command("e1", add("a", 1)), 300);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        let after = live.snapshot();
+        let zone = |snapshot: &crate::live::Snapshot, id: zone::ZoneId| {
+            let held = snapshot.zones.iter().find(|zone| *zone.id() == id);
+            std::ptr::from_ref(held.expect("the zone is held"))
+        };
+        assert_eq!(zone(&after, other_test()), zone(&before, other_test()));
+        assert_ne!(zone(&after, example_test()), zone(&before, example_test()));
     }
 
     /// A held zone whose journal cannot be read fails the update with SERVFAIL, before its row.
