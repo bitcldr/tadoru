@@ -228,9 +228,10 @@ targets.
 The rule of the route needs `server.toml`, so `config::cross_file` holds it. `Zones::exit` gives the
 name where the chain from a target leaves the zones of the set: a name of no zone, or one at or below
 a cut. A chain that enters a stopped zone ends there, because such a zone answers SERVFAIL for every
-name in it (`05-dynamic-updates.md`). A server with forwarders or recursion has a route for every
-such name. Without them, a `[[forward]]` that covers the name is the only route, and a target with
-no route is refused. The two rules of `query_from` wait for that setting (`08-zone-defaults.md`).
+name in it (`05-dynamic-updates.md`). The owners of a stopped zone need no route either, because
+such a zone flattens nothing. A server with forwarders or recursion has a route for every such name.
+Without them, a `[[forward]]` that covers the name is the only route, and a target with no route is
+refused. The two rules of `query_from` wait for that setting (`08-zone-defaults.md`).
 
 ### The flattening task
 

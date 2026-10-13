@@ -901,9 +901,17 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   the reason, the query path answers SERVFAIL for every name in it, an alias into it included, the
   designation of the resolver gives no address from it, the check of rebinding reads a name in it as
   inside, a DS question under it goes to it, its ANAME owners are not flattened, and an update of it
-  is refused with the reason of the stop. The manager keeps the stop for every later generation of
-  the process (`ConfigManager::keep_stops`), which reads the zone from its files, until a generation
-  deletes the zone and the stop goes with it. The rest of the server starts.
+  is refused with the reason of the stop. `cross_file::check_zones` reads a stopped zone by its name
+  alone, because its files can lack what its journal holds. A `[[forward]]` at its name and a
+  `[[negative_trust_anchor]]` inside it are refused. A forward inside it is not. Its ANAMEs need no
+  route, and `Zones::exit` ends a chain that enters it. So a stop never adds a refusal. Today only
+  the check of an update gets a set that holds stopped zones. So an update of another zone is
+  checked with a stopped zone by its name. A later cut or remake of the stopped zone can then make
+  the next start stop the updated zone. The start and the check of a generation still read a
+  stopped zone at its files. The task "The check across the files runs only on the zones as the
+  generation or the start serves them" changes that. The manager keeps the stop for every later
+  generation of the process (`ConfigManager::keep_stops`), which reads the zone from its files,
+  until a generation deletes the zone and the stop goes with it. The rest of the server starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
   answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
@@ -1904,7 +1912,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       stopped zone needs no route. Tests: chains by a CNAME, a DNAME and a cut into a stopped zone,
       and a served child under a stopped parent and the reverse. An update of another zone whose
       ANAME then enters a stopped zone passes.
-- [ ] A stopped zone takes part in the checks across the files by its name alone. It answers
+- [x] A stopped zone takes part in the checks across the files by its name alone. It answers
       SERVFAIL for every name in it, and what it holds is not known. A `[[forward]]` at its name
       and a `[[negative_trust_anchor]]` inside it are refused as before. A forward inside it is not
       refused, and the ANAMEs of the zone need no route. `cross_file::check` keeps both halves, and
