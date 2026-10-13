@@ -2043,7 +2043,8 @@ impl DnsService {
     /// A lookup never reads another flattened set. One that meets an ANAME owner on its chain
     /// answers SERVFAIL: a local chain to an owner, and an outside alias that leads to one. The
     /// zones refuse a target that leads to an owner, so only an outside alias that changed meets
-    /// one here.
+    /// one here. A lookup whose chain enters a stopped zone answers SERVFAIL too, because that
+    /// zone holds no record to tell an owner by.
     ///
     /// It is background work under ADR-039. A resolution it starts takes a place only where fewer
     /// than half are in use, and charges no client's budget. Where it finds no place, the lookup
@@ -2095,9 +2096,12 @@ impl DnsService {
             .iter()
             .map(|record| record.clone().into_owned())
             .collect();
+        // A stopped zone holds no record to tell an owner by. It answers SERVFAIL for every name
+        // in it, so a chain into it fails the lookup too.
         let meets_owner = flattened::chain(target, &owned).iter().skip(1).any(|name| {
             policy.settings.zones.covering(name).is_some_and(|zone| {
-                matches!(zone.look_up(name, qtype), zone::Found::Flattened { .. })
+                zone.stopped().is_some()
+                    || matches!(zone.look_up(name, qtype), zone::Found::Flattened { .. })
             })
         });
         // An answer that failed validation is SERVFAIL to a client, and it fails the lookup the
@@ -9643,6 +9647,36 @@ mod tests {
         assert_eq!(
             looked_up(&service, "lb.example.net", RecordType::A).await,
             (Rcode::NOERROR, 1)
+        );
+    }
+
+    /// A lookup of the flattening task whose chain from outside enters a stopped zone fails, at a
+    /// name that is no ANAME owner too. A stopped zone holds no record to tell an owner by. The
+    /// rebinding check is off, because its own reading of a stopped zone fails the lookup as well.
+    #[tokio::test]
+    async fn a_lookup_into_a_stopped_zone_fails() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("lb.example.net", "x.example.test"),
+            address_of("x.example.test", [203, 0, 113, 9]),
+        ])
+        .await;
+        let service = flattening(upstream);
+        let id = zone::ZoneId::new("example-test").expect("an id");
+        let zones = service
+            .settings()
+            .zones
+            .with_stopped(&[(id, Arc::from("damaged"))]);
+        service.reload(
+            2,
+            Settings {
+                zones: Arc::new(zones),
+                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                ..service.settings()
+            },
+        );
+        assert_eq!(
+            looked_up(&service, "lb.example.net", RecordType::A).await,
+            (Rcode::SERVFAIL, 0)
         );
     }
 

@@ -24,6 +24,10 @@ pub enum ReplayError {
     /// A zone that this build serves itself, which no transaction changes.
     #[error("the zone {apex} is one this server serves itself, and it takes no transaction")]
     BuiltIn { apex: Name<'static> },
+    /// A stopped zone, which holds no record to replay onto ([`Zone::with_stopped`]). A replay
+    /// starts from the files of a zone, so this is a guard.
+    #[error("the zone {apex} is stopped, and takes no transaction: {reason}")]
+    Stopped { apex: Name<'static>, reason: String },
     /// A freeze, a thaw or a base, which later tasks replay.
     #[error("transaction {sequence} is a {kind}, which this build does not replay yet")]
     Kind { sequence: u64, kind: Kind },
@@ -121,6 +125,12 @@ impl Zone {
         if self.origin != Origin::Operator {
             return Err(ReplayError::BuiltIn {
                 apex: self.apex.clone(),
+            });
+        }
+        if let Some(reason) = self.stopped() {
+            return Err(ReplayError::Stopped {
+                apex: self.apex.clone(),
+                reason: reason.to_owned(),
             });
         }
         if transaction.kind != Kind::Change {
