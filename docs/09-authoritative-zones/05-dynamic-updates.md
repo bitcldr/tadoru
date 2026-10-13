@@ -911,9 +911,10 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   never holds records again: `Zone::update` and `Zone::replay` refuse it, and a replay, a remake or
   a cut reads the zone at its files. The query path answers SERVFAIL for every name in it, an alias
   into it included. The designation of the resolver gives no address from it, and the check of
-  rebinding reads a name in it as inside. A DS question under it goes to it, and its ANAME owners
-  are not flattened. A lookup of the flattening task that enters it fails. That lookup routes each
-  name of its chain as the query path does, so a stopped zone at `arpa` fails no chain into
+  rebinding reads a name in it as inside. That check reads a name under `resolver.arpa` in the
+  built-in zone first, as the query path does. A DS question under it goes to it, and its ANAME
+  owners are not flattened. A lookup of the flattening task that enters it fails. That lookup routes
+  each name of its chain as the query path does, so a stopped zone at `arpa` fails no chain into
   `resolver.arpa`. The check of an update refuses an update over HTTPS first and then runs the
   policy. Only then does a stopped zone answer SERVFAIL, so it answers as a served zone wherever the
   policy decides. Such an update never reaches the command applier and writes no row. The log names
@@ -2061,7 +2062,7 @@ they run one after another in the first lane.
       into `resolver.arpa`. The check of an update refuses an update over HTTPS first, then runs
       the policy, and then answers SERVFAIL for a stopped zone. So a stopped zone answers as a
       served one wherever the policy decides, and no update of it writes a row. Tests: both cases.
-- [ ] The check of rebinding reads a name under `resolver.arpa` in the built-in zone first, as the
+- [x] The check of rebinding reads a name under `resolver.arpa` in the built-in zone first, as the
       query path does. Tests: an alias to `_dns.resolver.arpa` beside a zone at `arpa` passes, and a
       `[[forward]]` for `arpa` with the check off no longer makes an alias into `resolver.arpa` lead
       inside, each with a control.
