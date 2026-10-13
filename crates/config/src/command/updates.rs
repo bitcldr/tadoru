@@ -9218,13 +9218,76 @@ mod tests {
         }
     }
 
+    /// `zone.toml` of `example.test` with an update policy, and the same apex.
+    fn policy_meta() -> String {
+        format!(
+            "{ZONE_META}[[update.allow]]\nfrom = [\"192.0.2.0/24\"]\nnames = [\"*.example.test\"]\n\
+             types = [\"A\"]\n"
+        )
+    }
+
+    /// Stage `files` over `parent` with `marks` as the command `staged`, and stop there, as a crash
+    /// before the flip does. Gives the revision of the staged generation.
+    fn left_staged(
+        manager: &ConfigManager,
+        parent: u64,
+        files: &crate::generation::FileSet,
+        marks: crate::generation::Marks,
+    ) -> u64 {
+        let Outcome::Recorded(revision) = manager
+            .control
+            .record(&id("staged"), &ChangeOrigin::Filesystem, "an edit", 300)
+            .unwrap()
+        else {
+            panic!("a new identifier");
+        };
+        let staged = manager
+            .generations
+            .stage_with_marks(revision, Some(parent), files, Vec::new(), marks)
+            .unwrap();
+        let bytes = staged.generation().to_bytes().unwrap();
+        drop(staged);
+        manager.control.stage(&id("staged"), &bytes).unwrap();
+        revision
+    }
+
+    /// Rewrite the `zone.toml` of `example.test` in the generation of `revision` on the disk, with
+    /// the same apex, so it no longer matches its manifest.
+    fn rewrite_zone_toml(manager: &ConfigManager, revision: u64) {
+        let meta = manager
+            .generations
+            .directory(revision)
+            .join("zones/example-test/zone.toml");
+        std::fs::remove_file(&meta).unwrap();
+        std::fs::write(&meta, format!("{ZONE_META}# rewritten\n")).unwrap();
+    }
+
+    /// The marks that `revision` records.
+    fn marks_of(manager: &ConfigManager, revision: u64) -> crate::generation::Marks {
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        crate::generation::Marks {
+            zones: record.journals,
+            unmarked: record.unmarked,
+        }
+    }
+
     /// A crash before the flip leaves a generation staged, and then the journal of `example.test`
     /// is damaged on the disk. Where the generation changes the records of that zone, the recovery
     /// refuses it as the write path does, and the parent stays current. Where it changes only
-    /// `server.toml`, the recovery activates it, and the next start stops the zone.
+    /// `server.toml`, the recovery activates it, and the next start stops the zone. So it does
+    /// where it changes only the update policy in `zone.toml`: the test of a change reads the
+    /// records and the apex alone.
     #[test]
     fn the_recovery_refuses_a_staged_change_of_a_zone_whose_journal_stops() {
-        for edits_records in [true, false] {
+        for (path, content) in [
+            (
+                "zones/example-test/records.zone",
+                format!("{ZONE_RECORDS}host IN A 192.0.2.80\n"),
+            ),
+            ("server.toml", String::from("# staged\n")),
+            ("zones/example-test/zone.toml", policy_meta()),
+        ] {
+            let edits_records = path.ends_with("records.zone");
             let (dir, manager, _live) = serving();
             for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
                 manager
@@ -9235,35 +9298,20 @@ mod tests {
             let running = manager.generations.current().unwrap().unwrap();
             let record = manager.recorded_generation(running).unwrap().unwrap();
             let mut files = manager.current_files(Some(running)).unwrap();
-            let (path, content) = match edits_records {
-                true => (
-                    "zones/example-test/records.zone",
-                    format!("{ZONE_RECORDS}host IN A 192.0.2.80\n"),
-                ),
-                false => ("server.toml", String::from("# staged\n")),
-            };
             files.insert(
                 std::path::PathBuf::from(path),
                 (content.into_bytes(), crate::generation::Scope::Shared),
             );
-            let Outcome::Recorded(revision) = manager
-                .control
-                .record(&id("staged"), &ChangeOrigin::Filesystem, "an edit", 300)
-                .unwrap()
-            else {
-                panic!("a new identifier");
-            };
-            let marks = crate::generation::Marks {
-                zones: record.journals.clone(),
-                unmarked: record.unmarked.clone(),
-            };
-            let staged = manager
-                .generations
-                .stage_with_marks(revision, Some(running), &files, Vec::new(), marks)
-                .unwrap();
-            let bytes = staged.generation().to_bytes().unwrap();
-            drop(staged);
-            manager.control.stage(&id("staged"), &bytes).unwrap();
+            // The policy is outside the records, and the apex stays, so only the records edit is a
+            // change.
+            assert_eq!(
+                manager
+                    .zone_unchanged(Some(&record), &files, &example_test())
+                    .unwrap(),
+                !edits_records,
+                "{path}"
+            );
+            let revision = left_staged(&manager, running, &files, marks_of(&manager, running));
             drop(manager);
             let mut journal_bytes = std::fs::read(journal(&dir)).unwrap();
             let at = journal_bytes.len() - 40;
@@ -9282,12 +9330,131 @@ mod tests {
                 assert_eq!(current, Some(running));
                 continue;
             }
-            assert_eq!(recovered.finished, [id("staged")]);
+            assert_eq!(recovered.finished, [id("staged")], "{path}: {recovered:?}");
             assert_eq!(current, Some(revision));
             drop(manager);
             let (_manager, _live, replayed) = restarted(&dir);
             assert_eq!(replayed.stopped.len(), 1);
             assert_eq!(replayed.stopped[0].0, example_test());
+        }
+    }
+
+    /// The `zone.toml` of the running generation is rewritten on the disk. The write path refuses
+    /// every change first, because the running generation does not verify. A generation left
+    /// staged that does not touch the zone still finishes: its `zone.toml` has the recorded digest,
+    /// so the test of a change reads no file. The next start replays the journal of the zone.
+    #[test]
+    fn a_staged_generation_beside_a_rewritten_zone_toml_finishes() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        let running = manager.generations.current().unwrap().unwrap();
+        let mut files = manager.current_files(Some(running)).unwrap();
+        files.insert(
+            std::path::PathBuf::from("server.toml"),
+            (b"# staged\n".to_vec(), crate::generation::Scope::Shared),
+        );
+        left_staged(&manager, running, &files, marks_of(&manager, running));
+        rewrite_zone_toml(&manager, running);
+        let toml = super::super::tests::replace("server.toml", "# refused\n");
+        let error = manager
+            .submit(super::super::tests::command("refused", toml), 305)
+            .expect_err("the running generation does not verify");
+        assert!(
+            error
+                .to_string()
+                .contains("does not match what was recorded"),
+            "{error}"
+        );
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        let recovered = manager.recover(310).unwrap();
+        assert_eq!(recovered.finished, [id("staged")], "{recovered:?}");
+        drop(manager);
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.replayed, [(example_test(), 1)]);
+    }
+
+    /// A rollback is the way off a running generation that does not verify. That revision changed
+    /// only the update policy of `example.test`, and its `zone.toml` is then rewritten on the disk.
+    /// The rollback to the revision before activates, live and from a crash before its flip. A
+    /// rollback marks nothing from the parent, so a parent file that does not verify counts its
+    /// zone as changed rather than refusing.
+    #[test]
+    fn a_rollback_off_a_rewritten_zone_toml_activates() {
+        for live in [true, false] {
+            let (dir, manager, _live) = serving();
+            let before = manager.generations.current().unwrap().unwrap();
+            let policy =
+                super::super::tests::replace("zones/example-test/zone.toml", &policy_meta());
+            generation(&manager, "policy", policy, 150);
+            let running = manager.generations.current().unwrap().unwrap();
+            rewrite_zone_toml(&manager, running);
+            if live {
+                let back = Payload::Rollback { to: before };
+                manager
+                    .submit(super::super::tests::command("back", back), 160)
+                    .unwrap();
+                assert_ne!(manager.generations.current().unwrap(), Some(running));
+                continue;
+            }
+            let files = manager.files_of(before).unwrap();
+            let revision = left_staged(&manager, running, &files, Default::default());
+            drop(manager);
+            let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+            let recovered = manager.recover(170).unwrap();
+            assert_eq!(recovered.finished, [id("staged")], "{recovered:?}");
+            assert_eq!(manager.generations.current().unwrap(), Some(revision));
+        }
+    }
+
+    /// A policy edit of `example.test` left staged, over a parent whose `zone.toml` is then
+    /// rewritten on the disk. The staged file differs from the parent's, and the parent's does not
+    /// verify. The recovery computes no marks, so it counts the zone as changed. With its journal
+    /// whole, the generation finishes. With its journal damaged, the zone changes and its journal
+    /// stops, so the recovery writes the command off, and the parent stays current.
+    ///
+    /// The arm of a rollback that counts such a zone as changed has no such test. A rollback marks
+    /// only an empty journal that reads, and such a journal replays, so its refusal never fires.
+    #[test]
+    fn a_staged_policy_edit_over_a_rewritten_zone_toml_counts_as_a_change() {
+        for damaged in [false, true] {
+            let (dir, manager, _live) = serving();
+            for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
+                manager
+                    .submit_update(command(name, add(label, last)), 200)
+                    .unwrap();
+            }
+            generation(&manager, "note", note(), 250);
+            let running = manager.generations.current().unwrap().unwrap();
+            let mut files = manager.current_files(Some(running)).unwrap();
+            files.insert(
+                std::path::PathBuf::from("zones/example-test/zone.toml"),
+                (policy_meta().into_bytes(), crate::generation::Scope::Shared),
+            );
+            let revision = left_staged(&manager, running, &files, marks_of(&manager, running));
+            rewrite_zone_toml(&manager, running);
+            drop(manager);
+            if damaged {
+                let mut bytes = std::fs::read(journal(&dir)).unwrap();
+                let at = bytes.len() - 40;
+                bytes[at] ^= 0x01;
+                std::fs::write(journal(&dir), &bytes).unwrap();
+            }
+            let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+            let recovered = manager.recover(310).unwrap();
+            let current = manager.generations.current().unwrap();
+            if damaged {
+                assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
+                let reason = &recovered.unfinishable[0].1;
+                assert!(reason.contains("changes, and the next start"), "{reason}");
+                assert_eq!(current, Some(running));
+            } else {
+                assert_eq!(recovered.finished, [id("staged")], "{recovered:?}");
+                assert_eq!(current, Some(revision));
+            }
         }
     }
 

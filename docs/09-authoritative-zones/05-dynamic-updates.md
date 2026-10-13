@@ -1186,8 +1186,15 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   - A zone whose journal the start would stop is published stopped with the reason (ADR-078). So
     no answered update goes from the answers. Where the generation marks the zone and changes its
     records or its apex, the generation is refused instead. `ConfigManager::zone_unchanged`
-    compares the records and the apex with the parent's. The recovery asks it too, against the
-    parent that a staged generation names.
+    compares the records and the apex with the parent's. A `zone.toml` with the digest that the
+    parent records keeps the apex, and no file is read. Otherwise the parent's `zone.toml` must
+    read and match its manifest. Where it does not, the answer is `UnverifiedParent`. A change
+    whose marks follow the parent is refused then, because a zone counted as changed is listed as
+    unmarked and loses its journal. `verified_base` checks the running generation first, so only
+    a change of the disk during the change reaches that. A rollback and a restore mark nothing from
+    the parent, and the recovery computes no marks. Each counts such a zone as changed, which
+    refuses only a marked zone whose journal stops. So a rollback off a damaged generation works.
+    The recovery asks it against the parent that a staged generation names.
   - After the publish, `settle_generation` sets the head of each replayed zone to the new
     revision. So the next update finds the zone served holding its journal. A head `Unsettled`
     stays. A zone that the check stopped is kept stopped, and its head `At` becomes `Unsettled`.
@@ -1964,6 +1971,14 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       the parent and the staged files, and shares it with the write path. Review found the recovery
       activating such a generation after the journal was damaged on disk. Tests: a crash before the
       flip, then a damaged journal of a changed zone, writes the command off and keeps the parent.
+- [x] The test of a changed zone holds the `zone.toml` of the parent to its manifest. A staged
+      file with the digest of the parent reads no file. Otherwise the file of the parent counts
+      only where its digest matches. A change whose marks follow the parent refuses where it does
+      not, because counting the zone as changed lists a good journal as unmarked. A rollback, a
+      restore and the recovery count it as changed, so a rollback off a damaged generation works.
+      Review found a rewritten file faking the old name of a zone. Tests: the spoof cannot answer,
+      a rewrite with the staged file unchanged passes, and a rollback off a rewritten file
+      activates. The recovery refuses a policy edit over a rewritten file where the journal stops.
 - [ ] The rules of a set of zones run only on the zones as the generation or the start serves
       them. `validate` still runs them on the files, through `zones::assemble`: the targets of an
       alias, the rules of DNAME and the budget. So an MX that names a host that an update turned
