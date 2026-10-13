@@ -1185,7 +1185,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     or read. The change can be submitted again, and the zone served stays as it was.
   - A zone whose journal the start would stop is published stopped with the reason (ADR-078). So
     no answered update goes from the answers. Where the generation marks the zone and changes its
-    records or its apex, the generation is refused instead.
+    records or its apex, the generation is refused instead. `ConfigManager::zone_unchanged`
+    compares the records and the apex with the parent's. The recovery asks it too, against the
+    parent that a staged generation names.
   - After the publish, `settle_generation` sets the head of each replayed zone to the new
     revision. So the next update finds the zone served holding its journal. A head `Unsettled`
     stays. A zone that the check stopped is kept stopped, and its head `At` becomes `Unsettled`.
@@ -1412,19 +1414,20 @@ the base to its end, which is the head that the new generation records. Between 
 file is not the live zone. A check against the file alone lets through a `[[forward]]` at a cut that
 an update already removed. It also refuses one at a cut that an update added. The command applier
 replays the journal for the check of a generation, and writes nothing. The recovery finishes a
-generation left staged with the same check, under the marks that the generation records. A
+generation left staged with the same check, under the marks that the generation records. It reads a
+change of a zone against the parent that the generation names, with the test of the write path
+(`zone_unchanged`). So a change of a zone whose journal the reading stops is refused there too. A
 command whose revision already runs is finished without the check, because the pointer moved. A
 rollback lists each zone that its parent marked, and checks it at its files. So a rollback to a
 generation whose forward needs a cut that only a journal holds is refused. The rollback task lifts
-that. `tadoru config validate` of
-a zone is to read the journal the same way, in its own task below. The check of a restore reads no
-journal while the archive carries none. The generation of the restore lists each zone that the
-parent marked or listed, and each zone whose journal under the parent is lost. It serves such a
-zone from its files, or stops it where the start would. For any other zone that the parent holds,
-a journal with nothing past its header base is marked at that base, where nothing knows a
-transaction past it, and replays nothing. A missing journal, and a header cut short, record
-nothing. Any other journal lists the zone. The backup task that copies the journals replays them
-there.
+that. `tadoru config validate` of a zone is to read the journal the same way, in its own task below.
+The check of a restore reads no journal while the archive carries none. The generation of the
+restore lists each zone that the parent marked or listed, and each zone whose journal under the
+parent is lost. It serves such a zone from its files, or stops it where the start would. For any
+other zone that the parent holds, a journal with nothing past its header base is marked at that
+base, where nothing knows a transaction past it, and replays nothing. A missing journal, and a
+header cut short, record nothing. Any other journal lists the zone. The backup task that copies the
+journals replays them there.
 
 A checkpoint makes a generation whose `records.zone` is the zone at the head. It uses
 `Document::apply` of `04-zone-files.md`, so the file keeps its comments. It runs where more than
@@ -1956,7 +1959,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       rest. The recovery activates a staged generation with that forward. A rollback to it is
       refused while it lists the zone. A start whose final check refuses keeps the revision that
       its reconcile published.
-- [ ] The recovery refuses a generation left staged as the write path does, where it changes a zone
+- [x] The recovery refuses a generation left staged as the write path does, where it changes a zone
       whose journal the reading stops. It rebuilds the test of a changed zone from the manifest of
       the parent and the staged files, and shares it with the write path. Review found the recovery
       activating such a generation after the journal was damaged on disk. Tests: a crash before the

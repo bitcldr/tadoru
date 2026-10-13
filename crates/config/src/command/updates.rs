@@ -9218,6 +9218,79 @@ mod tests {
         }
     }
 
+    /// A crash before the flip leaves a generation staged, and then the journal of `example.test`
+    /// is damaged on the disk. Where the generation changes the records of that zone, the recovery
+    /// refuses it as the write path does, and the parent stays current. Where it changes only
+    /// `server.toml`, the recovery activates it, and the next start stops the zone.
+    #[test]
+    fn the_recovery_refuses_a_staged_change_of_a_zone_whose_journal_stops() {
+        for edits_records in [true, false] {
+            let (dir, manager, _live) = serving();
+            for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
+                manager
+                    .submit_update(command(name, add(label, last)), 200)
+                    .unwrap();
+            }
+            generation(&manager, "note", note(), 250);
+            let running = manager.generations.current().unwrap().unwrap();
+            let record = manager.recorded_generation(running).unwrap().unwrap();
+            let mut files = manager.current_files(Some(running)).unwrap();
+            let (path, content) = match edits_records {
+                true => (
+                    "zones/example-test/records.zone",
+                    format!("{ZONE_RECORDS}host IN A 192.0.2.80\n"),
+                ),
+                false => ("server.toml", String::from("# staged\n")),
+            };
+            files.insert(
+                std::path::PathBuf::from(path),
+                (content.into_bytes(), crate::generation::Scope::Shared),
+            );
+            let Outcome::Recorded(revision) = manager
+                .control
+                .record(&id("staged"), &ChangeOrigin::Filesystem, "an edit", 300)
+                .unwrap()
+            else {
+                panic!("a new identifier");
+            };
+            let marks = crate::generation::Marks {
+                zones: record.journals.clone(),
+                unmarked: record.unmarked.clone(),
+            };
+            let staged = manager
+                .generations
+                .stage_with_marks(revision, Some(running), &files, Vec::new(), marks)
+                .unwrap();
+            let bytes = staged.generation().to_bytes().unwrap();
+            drop(staged);
+            manager.control.stage(&id("staged"), &bytes).unwrap();
+            drop(manager);
+            let mut journal_bytes = std::fs::read(journal(&dir)).unwrap();
+            let at = journal_bytes.len() - 40;
+            journal_bytes[at] ^= 0x01;
+            std::fs::write(journal(&dir), &journal_bytes).unwrap();
+            let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+            let recovered = manager.recover(310).unwrap();
+            let current = manager.generations.current().unwrap();
+            if edits_records {
+                assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
+                let reason = &recovered.unfinishable[0].1;
+                assert!(
+                    reason.contains("changes, and the next start would stop it"),
+                    "{reason}"
+                );
+                assert_eq!(current, Some(running));
+                continue;
+            }
+            assert_eq!(recovered.finished, [id("staged")]);
+            assert_eq!(current, Some(revision));
+            drop(manager);
+            let (_manager, _live, replayed) = restarted(&dir);
+            assert_eq!(replayed.stopped.len(), 1);
+            assert_eq!(replayed.stopped[0].0, example_test());
+        }
+    }
+
     /// A rollback lists the zone of such a forward and serves its files (ADR-079), which lack the
     /// cut. So a rollback to the generation of the forward is refused while it lists the zone.
     #[test]
