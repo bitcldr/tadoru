@@ -2818,6 +2818,14 @@ impl Zones {
     /// alias of. The start puts back the zones of every journal it replays this way
     /// (`09-authoritative-zones/05-dynamic-updates.md`).
     pub fn with_zones(&self, zones: Vec<Zone>) -> Result<Self, ZoneError> {
+        Self::from_shared(self.replaced(zones)?, self.served)
+    }
+
+    /// The zones of an operator of this set, in their order, with each of `zones` in place of the
+    /// zone of the same id. A zone this build serves itself, or one whose id the set does not
+    /// hold, is refused (`ZoneError::NotHeld`). [`Zones::with_zones`] and
+    /// [`UncheckedZones::with_zones`] both build on this.
+    fn replaced(&self, zones: Vec<Zone>) -> Result<Vec<Arc<Zone>>, ZoneError> {
         let mut held: Vec<Arc<Zone>> = self
             .zones
             .iter()
@@ -2830,7 +2838,7 @@ impl Zones {
                 _ => return Err(ZoneError::NotHeld { id: zone.id }),
             }
         }
-        Self::from_shared(held, self.served)
+        Ok(held)
     }
 
     /// This set with the operator's zone of each of `ids` taken from `from`, as
@@ -3461,6 +3469,26 @@ impl Zones {
 pub struct UncheckedZones(Zones);
 
 impl UncheckedZones {
+    /// This set with each operator's zone that `stops` names stopped with its reason, as
+    /// [`Zones::with_stopped`] does, and still unchecked. A stop keeps the name of a zone, so no
+    /// rule of the names runs again, and it drops its records, which [`UncheckedZones::check`]
+    /// reads. An id that the set does not hold is passed over, as there.
+    pub fn with_stopped(&self, stops: &[(ZoneId, Arc<str>)]) -> Self {
+        Self(self.0.with_stopped(stops))
+    }
+
+    /// This set with each of `zones` in place of the operator's zone of the same id, as
+    /// [`Zones::with_zones`] does, and still unchecked. The rules of the names run again on the
+    /// result, because a zone in place can have another apex. No rule of the records runs:
+    /// [`UncheckedZones::check`] runs them once, on the set that the caller serves. A zone this
+    /// build serves itself, or one whose id the set does not hold, is refused
+    /// (`ZoneError::NotHeld`).
+    pub fn with_zones(&self, zones: Vec<Zone>) -> Result<Self, ZoneError> {
+        let held = self.0.replaced(zones)?;
+        Zones::check_count(&held)?;
+        Zones::named(held, self.0.served).map(Self)
+    }
+
     /// Run the rules of the records on this set as it is, and give the set to serve: the
     /// [`Budget`] of the zones of an operator, a zone below a DNAME, the loops of DNAMEs, the
     /// chains, the NS, MX, SRV and PTR targets, and the ANAME owners and their targets. After
@@ -7204,6 +7232,97 @@ ns.iot     IN A  192.168.6.2
         assert_eq!(set.check_from(past), Err(refused));
         let stopped = set.with_stopped(&[(id("home-arpa"), Arc::from("damaged"))]);
         assert_eq!(stopped.check_from(past), Ok(()));
+    }
+
+    /// `home.arpa` at its files, where `mail` is an alias that the MX of `example.test` names.
+    const HOME_ALIAS: &str = "home-arpa home.arpa\nmail IN CNAME ns\n";
+
+    /// The files of a set can break a rule of the records that the set as served keeps: an MX
+    /// that names an alias, which a replay turns into an address. The unchecked set takes the
+    /// replay in place, and the check passes on the set as served. The set at its files is
+    /// refused. The other way round, a replay that adds the alias goes in unchecked, and the
+    /// check refuses it.
+    #[test]
+    fn an_unchecked_set_takes_its_replays_before_the_check() {
+        let files = set_of(&[HOME_ALIAS, SERVED_PAIR[1]]);
+        let unchecked = Zones::unchecked(files, Served::Locally).unwrap();
+        let at_files = unchecked.clone().check();
+        let Err(ZoneError::TargetIsAlias { id: blamed, .. }) = &at_files else {
+            panic!("{at_files:?}");
+        };
+        assert_eq!(blamed.as_str(), "example-test");
+        let served = unchecked
+            .with_zones(set_of(&[SERVED_PAIR[0]]))
+            .unwrap()
+            .check();
+        let expected = Zones::new(set_of(SERVED_PAIR), Served::Locally).unwrap();
+        assert_eq!(served, Ok(expected));
+
+        let unchecked = Zones::unchecked(set_of(SERVED_PAIR), Served::Locally).unwrap();
+        let replaced = unchecked.with_zones(set_of(&[HOME_ALIAS])).unwrap();
+        let refused = replaced.check();
+        let Err(ZoneError::TargetIsAlias { id: blamed, .. }) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(blamed.as_str(), "example-test");
+    }
+
+    /// An unchecked set stops its zones before the check, as the start stops a zone for its
+    /// journal. The set at its files is refused, and with the zone stopped, it is the set of the
+    /// same zones with that zone stopped. An id that the set does not hold is passed over, so
+    /// the set stays refused.
+    #[test]
+    fn an_unchecked_set_stops_its_zones_before_the_check() {
+        let files = set_of(&[HOME_ALIAS, SERVED_PAIR[1]]);
+        let unchecked = Zones::unchecked(files.clone(), Served::Locally).unwrap();
+        let reason: Arc<str> = Arc::from("damaged");
+        let stops = [(id("home-arpa"), Arc::clone(&reason))];
+        let served = unchecked.with_stopped(&stops).check();
+        let mut expected = files;
+        expected[0] = expected[0].clone().with_stopped(reason);
+        assert_eq!(served, Ok(Zones::new(expected, Served::Locally).unwrap()));
+        let other = [(id("other"), Arc::from("damaged"))];
+        let refused = unchecked.with_stopped(&other).check();
+        assert!(
+            matches!(refused, Err(ZoneError::TargetIsAlias { .. })),
+            "{refused:?}"
+        );
+    }
+
+    /// The rules of the names run again on each zone in place, with the refusal that
+    /// `Zones::with_zones` gives: a zone at the apex of another, at the root, or at a reserved
+    /// name. The same id at its own apex passes. A zone that the set does not hold, and a zone
+    /// this build serves, are refused.
+    #[test]
+    fn an_unchecked_set_runs_the_rules_of_the_names_on_each_zone_in_place() {
+        let unchecked = Zones::unchecked(set_of(SERVED_PAIR), Served::Upstream).unwrap();
+        let served = Zones::new(set_of(SERVED_PAIR), Served::Upstream).unwrap();
+        for (file, kind) in [
+            ("example-test home.arpa", "TwoZones"),
+            ("example-test .", "RootZone"),
+            ("example-test db.localhost", "ReservedZone"),
+        ] {
+            let refused = unchecked.with_zones(set_of(&[file])).unwrap_err();
+            assert!(format!("{refused:?}").starts_with(kind), "{refused:?}");
+            assert_eq!(served.with_zones(set_of(&[file])), Err(refused), "{file}");
+        }
+        let own = set_of(&["example-test example.test\nwww IN A 192.0.2.80\n"]);
+        let checked = unchecked.with_zones(own.clone()).unwrap().check();
+        assert_eq!(checked, served.with_zones(own));
+        assert!(checked.is_ok(), "{checked:?}");
+        let built_in = served
+            .iter()
+            .find(|zone| zone.origin() == Origin::BuiltIn)
+            .cloned()
+            .unwrap();
+        let missing = set_of(&["other other.test"]);
+        for (zones, which) in [
+            (missing, id("other")),
+            (vec![built_in.clone()], built_in.id),
+        ] {
+            let refused = unchecked.with_zones(zones);
+            assert_eq!(refused.err(), Some(ZoneError::NotHeld { id: which }));
+        }
     }
 
     /// Two zones at `db.localhost` break two rules, and `localhost` is the one reported.
