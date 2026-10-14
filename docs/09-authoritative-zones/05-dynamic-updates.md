@@ -938,14 +938,21 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   the zone and the reason at debug level. The command applier still refuses an update of a stopped
   zone with the reason, for one that the pipeline let in before the stop. An answer from outside
   whose answer section names a stopped zone answers SERVFAIL with no record, whether the check of
-  rebinding is on or off. The names read are the question, the owner of each record and the target
-  of each CNAME. Each is routed as the query path routes it, with the DO bit of the client. For a
-  client with CD set, the chain that a failure of validation holds is read the same way. The check
-  runs as the answer leaves `ask_elsewhere`, on its cache-only path for RD clear, and on the answer
-  that a chase out of a local alias reads. So it holds for a fresh answer, a cached or stale one,
-  and one that the cache took before the zone stopped. The SERVFAIL keeps the source of the answer
-  and its state of validation, and AD stays clear, because a SERVFAIL holds no data. A question of
-  type CNAME follows no chain, and passes. `cross_file::check_zones` reads a stopped zone by its
+  rebinding is on or off. The names read are the owner of each record, the target of each CNAME, and
+  the target of each SVCB or HTTPS record, in AliasMode or ServiceMode, where the question asks for
+  that type or for every type. The DNAMEs of the answer then rewrite the question and those targets,
+  and each name they make in turn, as a client follows them. A DNAME that rewrites none of them does
+  not count. The walk refuses where it reaches more than `MAX_CHAIN` DNAMEs or makes more than
+  `MAX_CHAIN` names, and where a DNAME that it reaches does not read. A question of type ANY reads
+  no CNAME target. Each name is routed as the query path routes it, with the DO bit of the client.
+  For a client with CD set, the chain that a failure of validation holds is read the same way. The
+  check runs as the answer leaves `ask_elsewhere`, on its cache-only path for RD clear, and on the
+  answer that a chase out of a local alias reads. So it holds for a fresh answer, a cached or stale
+  one, and one that the cache took before the zone stopped. The SERVFAIL keeps the source of the
+  answer and its state of validation, and AD stays clear, because a SERVFAIL holds no data. A
+  question of type CNAME is read by the owner of an SOA in its authority section alone, because only
+  the records of the queried name reach the client. Review found each of these passing with the
+  check off. `cross_file::check_zones` reads a stopped zone by its
   name alone, because its files can
   lack what its journal holds. A `[[forward]]` at its name and a `[[negative_trust_anchor]]` inside
   it are refused. A forward inside it is not. Its ANAMEs need no route, and `Zones::exit` ends a
@@ -2173,9 +2180,17 @@ they run one after another in the first lane.
       `arpa`, is not flattened, because the built-in zone answers it. Review found the check of the
       route and the task reading the owners two ways. Tests: an owner at `resolver.arpa` and one
       under it are left out, and `www.other.arpa` is kept.
-- [ ] That guard also reads the name that a DNAME makes of a walked name, and the target of an SVCB
-      or HTTPS record in AliasMode. Review found both passing with the check off. Tests: a bare
-      DNAME, a DNAME with its CNAME, HTTPS and SVCB, fresh and cached.
+- [x] That guard also reads the names that the DNAMEs make of the question and the targets, under
+      the bound of a walk, and the targets of SVCB and HTTPS records in AliasMode and in
+      ServiceMode, for SVCB, HTTPS and ANY. For a question of type CNAME it reads the owner of an
+      SOA in the authority section. Review found these passing with the check off. Tests: a bare
+      DNAME, a DNAME with its CNAME, two DNAMEs in a row, a chain of DNAMEs past the bound, many
+      unrelated DNAMEs, ServiceMode fan-out, HTTPS and SVCB in both modes and under ANY, an opaque
+      DNAME, and the SOA of a CNAME question, fresh and cached.
+- [ ] For a question of type CNAME under a DNAME, the scrub keeps the DNAME beside the CNAME made
+      from it, as RFC 6672 section 3.4 answers, and the guard walks it. So a name made into a
+      stopped zone answers SERVFAIL. Review found such an answer passing, with only the outside
+      CNAME and the code reaching the client. Tests: fresh and cached, with no SOA.
 - [x] The alias check of rebinding runs again, with the zones in force, on every answer from
       outside that holds a CNAME, a DNAME, an SVCB or an HTTPS record, as it leaves for the client.
       A change of the zones moves no generation of the cache, so an answer from the cache or a
