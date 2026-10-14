@@ -2098,7 +2098,7 @@ they run one after another in the first lane.
       the DNAME rules, the chains, the alias targets and the ANAMEs. `cross_file` reads ANAME owners
       under `resolver.arpa` as the query path does. Tests: each rule, and an ANAME under
       `resolver.arpa` in a zone at `arpa`.
-- [ ] A stop never adds a refusal of a set. A loop over sets stops each subset of their zones, and
+- [x] A stop never adds a refusal of a set. A loop over sets stops each subset of their zones, and
       a set that passes passes with more zones stopped. The fuzz target `zone_read` holds a zone
       stopped in a set of one. Tests: the loop and the fuzz case.
 - [ ] `Zones::unchecked` builds a set with the rules of its names alone: the count, the root, the
