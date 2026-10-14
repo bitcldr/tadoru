@@ -28,12 +28,16 @@
 //!   names below a cut belong to the zone below (`09-authoritative-zones/01-zone-lookup.md`).
 //! - The export of the zone reads back into the same records, each name in its case, and the same
 //!   ANAME sets, where it fits the text one zone reads (`09-authoritative-zones/04-zone-files.md`).
+//! - A zone that a set of one takes, the set takes stopped too, and the zone in it is stopped. A set
+//!   reads a stopped zone by its name alone, so a stop never adds a refusal
+//!   (`09-authoritative-zones/05-dynamic-updates.md`).
 //!
 //! `docs/04-blocking-and-first-deploy/10-local-zone-lite.md` has the format and the limits.
 
 #![no_main]
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
@@ -610,6 +614,32 @@ fuzz_target!(|data: &[u8]| {
         zones.covering(&apex).is_some(),
         "a zone does not cover its own apex"
     );
+
+    // The zone stopped takes its own place, alone and with the rest of a generation. So does a set
+    // stopped in place and built again, as the start builds one.
+    let reason: Arc<str> = Arc::from("fuzzed");
+    let stopped = zone.clone().with_stopped(Arc::clone(&reason));
+    for built in [
+        zones.with_zone(stopped.clone()),
+        zones.with_zones(vec![stopped]),
+        zones
+            .with_stopped(&[(mine.clone(), reason)])
+            .with_zones(Vec::new()),
+    ] {
+        let built = built.unwrap_or_else(|refused| panic!("a stop added a refusal: {refused}"));
+        let held = built.covering(&apex).expect("the zone covers its own apex");
+        assert_eq!(
+            (held.id(), held.stopped()),
+            (&mine, Some("fuzzed")),
+            "the zone did not stop in its own place"
+        );
+        // Its name alone: no record, no name and no ANAME owner.
+        assert_eq!(
+            (held.records(), held.names(), held.anames().len()),
+            (0, 0, 0),
+            "a stopped zone kept what it held"
+        );
+    }
 
     // And the zones this server answers itself never take the apex of a zone an operator wrote,
     // whatever that apex is. A served zone with the same apex is left out, and `covering` reads the

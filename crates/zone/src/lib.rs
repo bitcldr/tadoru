@@ -5287,6 +5287,128 @@ ns.iot     IN A  192.168.6.2
         assert_eq!(spend([&home, &stopped]), Ok(home.names()));
     }
 
+    /// Stopping a zone never adds a refusal of a set: each rule loses what the zone holds, and a
+    /// stop leaves its apex as it is. Each set here is built with every subset of its zones
+    /// stopped. A set that passes with some zones stopped passes with more of them stopped, and
+    /// with all of them. The second column says by hand whether the set as served is refused, so
+    /// a stop lifts some refusal, and the loop proves something. One set holds exactly
+    /// [`MAX_ANAME_OWNERS`] owners beside a zone with none, so a stop that counted toward the
+    /// limit would refuse it.
+    #[test]
+    fn stopping_a_zone_never_adds_a_refusal_of_a_set() {
+        let hidden_dname = [
+            HIDDEN_OWNER,
+            "iot iot.home.arpa\nx IN DNAME example.org.\n",
+            CHAIN_BELOW_T,
+        ];
+        let owners: String = (0..MAX_ANAME_OWNERS)
+            .map(|at| format!("host{at} IN ANAME lb.example.net.\n"))
+            .collect();
+        let at_limit = format!("home-arpa home.arpa\n{owners}");
+        let at_limit = [at_limit.as_str(), "example-test example.test"];
+        let sets: [(&[&str], bool); 14] = [
+            (
+                &[
+                    "home-arpa home.arpa\n@ IN MX 10 mail.example.test.\n",
+                    "example-test example.test\nmail IN CNAME lb.example.net.\n",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "home-arpa home.arpa\n@ IN MX 10 x.old.example.test.\n",
+                    "example-test example.test\nold IN DNAME example.org.\n",
+                ],
+                true,
+            ),
+            (
+                &[
+                    HOME_FILES,
+                    "example-test example.test\n@ IN MX 10 files.home.arpa.\n",
+                ],
+                true,
+            ),
+            (CHAIN_LOOP, true),
+            (DNAME_LOOP, true),
+            (
+                &[
+                    "home-arpa home.arpa\na IN DNAME t.example.test.\n",
+                    CHAIN_BELOW_T,
+                ],
+                true,
+            ),
+            (BELOW_DNAME, true),
+            (
+                &[
+                    "home-arpa home.arpa\n@ IN ANAME web.example.test.\nwww IN ANAME lb.example.net.\n",
+                    "example-test example.test\nweb IN CNAME www.home.arpa.\n",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "home-arpa home.arpa\n@ IN ANAME www.example.test.\n",
+                    "example-test example.test\nwww IN ANAME lb.example.net.\n",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "home-arpa home.arpa\nfiles IN CNAME nas\nnas IN A 192.0.2.1\n\
+                x.iot IN MX 10 files\nwww IN ANAME lb.example.net.\ny.iot IN ANAME www\n",
+                    "iot iot.home.arpa",
+                ],
+                false,
+            ),
+            (&hidden_dname, false),
+            (
+                &[
+                    "arpa arpa\nx.resolver IN CNAME lb.example.net.\n",
+                    "example-test example.test\n@ IN MX 10 x.resolver.arpa.\n",
+                ],
+                false,
+            ),
+            (
+                &[
+                    "arpa arpa\nx.other IN CNAME lb.example.net.\n",
+                    "example-test example.test\n@ IN MX 10 x.other.arpa.\n",
+                ],
+                true,
+            ),
+            (&at_limit, false),
+        ];
+        for (files, refused) in sets {
+            let zones = set_of(files);
+            // The ids of the zones that bit `at` of `mask` names.
+            let stops = |mask: usize| -> Vec<&str> {
+                let ids = zones.iter().enumerate();
+                ids.filter(|(at, _)| mask & (1 << at) != 0)
+                    .map(|(_, zone)| zone.id().as_str())
+                    .collect()
+            };
+            let masks = 1usize << files.len();
+            let passed: Vec<bool> = (0..masks)
+                .map(|mask| {
+                    let Ok(set) = stopping(&zones, &stops(mask)) else {
+                        return false;
+                    };
+                    // Each stop took, and no other zone stopped.
+                    let stopped = set.iter().filter(|zone| zone.stopped().is_some());
+                    assert!(stopped.map(|zone| zone.id().as_str()).eq(stops(mask)));
+                    true
+                })
+                .collect();
+            assert_eq!(passed.first(), Some(&!refused), "{files:?} as served");
+            assert_eq!(passed.last(), Some(&true), "{files:?} all stopped");
+            for fewer in (0..masks).filter(|fewer| passed.get(*fewer) == Some(&true)) {
+                for more in (0..masks).filter(|more| fewer & !more == 0) {
+                    let pair = (stops(fewer), stops(more));
+                    assert_eq!(passed.get(more), Some(&true), "{files:?}: {pair:?}");
+                }
+            }
+        }
+    }
+
     /// An NS, MX, SRV or PTR target below a DNAME owner is refused (RFC 6672 section 5.1). The
     /// owner itself is no alias, so a target at the owner reads.
     #[test]
