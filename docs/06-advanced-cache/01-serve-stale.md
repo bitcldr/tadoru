@@ -431,12 +431,14 @@ A refreshing answer replaces the stale data through the writes of phase 02. A re
 the set of its type. An NXDOMAIN clears every type at the name, so a name that stopped existing
 answers NXDOMAIN at once. A NODATA replaces the set of its type.
 
-Two answers of the rebinding check need a sentence
-(`04-blocking-and-first-deploy/11-first-deploy-safety.md`). A refused answer returns SERVFAIL
-from `fetch` before any write, so it is a failed refresh, and the client gets the stale answer.
-That is safe, because the stale address passed the same check on its way into the cache. An answer
-`rebind_allow` lets through goes to the clients that asked and is not cached. It counts as a
-refresh for them, and the stale entry stays for the next query.
+Three answers of the rebinding check need a sentence
+(`04-blocking-and-first-deploy/11-first-deploy-safety.md`). A refused answer returns SERVFAIL from
+`fetch` before any write, so it is a failed refresh, and the client gets the stale answer. The stale
+address passed the check of addresses on its way into the cache. Its alias meets the alias check
+again as it leaves, with the zones in force, so a change of the zones that makes it lead into this
+network refuses it with SERVFAIL. The entry stays in the cache, and each later query decides again.
+An answer `rebind_allow` lets through goes to the clients that asked and is not cached. It counts as
+a refresh for them, and the stale entry stays for the next query.
 
 ### The failure recheck window
 

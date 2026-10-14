@@ -195,10 +195,10 @@ The targets come first, each read as the flattening task asks it: A and AAAA. A 
 zone leads where its records lead, and a target behind a `[[forward]]` without rebinding protection
 leads inside. A name in `rebind_allow` on the way leads inside too, at the target or behind a local
 alias, because the task can get an address of this network for it. `Policy::target_leads_inside`
-holds that walk. The set alone is not enough. A set changes without a revision, and the cache
-does not run the check again. So an alias that passed under an old set, or before the first lookup,
-would stay in the cache after a set of this network arrived. The targets give the same answer at
-every moment.
+holds that walk. The set alone is not enough. A set changes without a revision, and an answer from
+the cache is read again only as it leaves, with the set of that moment. Before the first lookup of
+the flattening task, there is no set at all. So a target that can lead inside makes its owner lead
+inside, with or without a set, and no decision waits on a lookup.
 
 The targets are read with no map of sets, so an ANAME owner met on the way reads as leading inside.
 The zones refuse a target that leads to an owner, so that is a shape that changed, and refusing is
