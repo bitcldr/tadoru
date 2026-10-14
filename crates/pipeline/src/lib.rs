@@ -1144,6 +1144,59 @@ impl Policy {
         }
     }
 
+    /// Whether an answer from outside to `question` reaches into a zone that is stopped, by
+    /// `records`, its answer section, or by `held`, the chain of a failure that a client with CD set
+    /// reads. Each name is read by [`Policy::route`], as the query path reads it, so a name under
+    /// `resolver.arpa` is the built-in zone's.
+    ///
+    /// A stopped zone answers SERVFAIL for every name in it, an alias into it included
+    /// (`09-authoritative-zones/05-dynamic-updates.md`). An answer from outside that leads into it
+    /// carries data for a name that this server says it cannot answer, or sends the client there,
+    /// so the caller answers SERVFAIL too. The names read are the question, the owner of each
+    /// record and the target of each CNAME. After `without_volunteered` these are the names of the
+    /// chain, and a chain past the bound of a walk, or with two aliases at one name, keeps every
+    /// record as it arrived. A question for the alias itself is answered with the alias, whose
+    /// chain is not followed (RFC 1034 section 4.3.2), so it reads nothing here. An answer with no
+    /// alias, and a set with no stopped zone, are read without a route, which is nearly every
+    /// answer.
+    fn leads_into_stopped(
+        &self,
+        question: &Question<'_>,
+        records: &[Record<'_>],
+        held: &[Record<'_>],
+        dnssec_ok: bool,
+    ) -> bool {
+        if question.qtype == RecordType::CNAME {
+            return false;
+        }
+        let all = || records.iter().chain(held);
+        if !all().any(|record| matches!(record.rdata, RData::Cname(_)))
+            || self
+                .settings
+                .zones
+                .iter()
+                .all(|zone| zone.stopped().is_none())
+        {
+            return false;
+        }
+        let stopped = |name: &Name<'_>| {
+            let question = Question {
+                name: name.clone(),
+                qtype: question.qtype,
+                qclass: Class::IN,
+            };
+            match self.route(&question, dnssec_ok) {
+                Route::Zone(zone) => zone.stopped().is_some(),
+                Route::Forwarded(_) | Route::Upstream => false,
+            }
+        };
+        stopped(&question.name)
+            || all().any(|record| {
+                stopped(&record.name)
+                    || matches!(&record.rdata, RData::Cname(target) if stopped(target))
+            })
+    }
+
     /// Every chain store this policy holds: the ordinary route's, and one per `[[forward]]` that
     /// validates (`07-dnssec-validation/01-chain-of-trust.md`).
     fn chain_stores(&self) -> impl Iterator<Item = &resolver::Chain> {
@@ -3743,6 +3796,7 @@ impl DnsService {
                 deciding.asker(),
             )
             .await;
+        let chased = held_to_stops(policy, &outside.question, Asked::of(request), chased);
         // The aliases of a zone here are not judged, so the answer is no stronger than
         // `Unchecked`. A Bogus target stays Bogus.
         let verdict = chased.verdict.clone().map(|verdict| resolver::Verdict {
@@ -3820,7 +3874,10 @@ impl DnsService {
                 false => self
                     .tailored(&forward, policy, deciding.asker(), None)
                     .map(|(answer, _)| answer)
-                    .or_else(|| self.cached(&forward, policy, &forwarder)),
+                    .or_else(|| self.cached(&forward, policy, &forwarder))
+                    .map(|answer| {
+                        held_to_stops(policy, &forward.question, Asked::of(request), answer)
+                    }),
                 true => None,
             }
             // Code 20, which RFC 8914 section 4.21 asks for here. The fix is on the client's side.
@@ -3829,14 +3886,16 @@ impl DnsService {
             });
         }
 
-        self.resolve(
-            &forwarder,
-            &forward,
-            policy,
-            deciding.origin,
-            deciding.asker(),
-        )
-        .await
+        let answer = self
+            .resolve(
+                &forwarder,
+                &forward,
+                policy,
+                deciding.origin,
+                deciding.asker(),
+            )
+            .await;
+        held_to_stops(policy, &forward.question, Asked::of(request), answer)
     }
 
     /// Whether blocking is off right now.
@@ -6073,8 +6132,14 @@ fn written<'a>(
             )
         }),
     };
+    // A SERVFAIL holds no data for AD to vouch for, though the SERVFAIL of a chain into a stopped
+    // zone keeps the state of the answer it replaced. AD says that the records of the answer and
+    // the authority sections are authentic (RFC 4035 section 3.2.3), so every other code keeps it,
+    // such as a YXDOMAIN whose DNAME was proved (RFC 6672 section 2.2). Review found an allowlist
+    // of NOERROR and NXDOMAIN that cleared AD there.
     let authentic = validation == tadoru_core::Validation::Secure
         && judged
+        && answer.rcode != Rcode::SERVFAIL
         && (asked.dnssec_ok || asked.authentic_data);
     (answer, authentic)
 }
@@ -7597,6 +7662,38 @@ enum Rebound {
     Allowed,
     /// The answer points inside and no exception covers it. The client gets SERVFAIL.
     Refused,
+}
+
+/// SERVFAIL in place of an answer from outside to `question` that reaches into a stopped zone
+/// ([`Policy::leads_into_stopped`]), and the answer itself otherwise. `asked` holds the bits of
+/// the client, not the ones that went out: DO, which the route of a name reads, and CD, without
+/// which the client never reads the held chain of a failure of validation, so the chain is read
+/// for a client with CD set alone. Any other client gets that failure as it is, with its code.
+///
+/// The SERVFAIL carries no record and no held chain. It keeps the verdict, the source and the
+/// upstream, so the query log, the counts of validation and the Extended DNS Error say what the
+/// answer was and where it came from. AD stays clear, because a SERVFAIL holds no data. The log
+/// line names nobody's question.
+fn held_to_stops(
+    policy: &Policy,
+    question: &Question<'_>,
+    asked: Asked,
+    answer: Answer<'static>,
+) -> Answer<'static> {
+    let held = match (&answer.held, asked.checking_disabled) {
+        (Some(held), true) => held.answers.as_slice(),
+        _ => &[],
+    };
+    if !policy.leads_into_stopped(question, &answer.records, held, asked.dnssec_ok) {
+        return answer;
+    }
+    tracing::debug!("an answer from outside reaches into a stopped zone, and is answered SERVFAIL");
+    Answer {
+        source: answer.source,
+        upstream: answer.upstream,
+        verdict: answer.verdict,
+        ..Answer::code(Rcode::SERVFAIL)
+    }
 }
 
 /// The answer with the records nobody asked for taken out of its answer section.
@@ -10431,6 +10528,405 @@ mod tests {
             )
             .await;
             assert_eq!(message.rcode(), rcode, "stopped: {stopped}");
+        }
+    }
+
+    /// The zones of the tests of an answer from outside into a stopped zone: `example.test` and
+    /// `arpa`, and `home.test` with an alias out of it, which is never stopped. The first two are
+    /// stopped where `stopped` says so, and checked to be.
+    fn stopping(stopped: bool) -> Arc<zone::Zones> {
+        let zones = zones_from(&[
+            (
+                "example-test",
+                "example.test.",
+                "$TTL 300\n\
+                 @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                 @   IN NS  ns.example.test.\n\
+                 ns  IN A   192.0.2.53\n",
+            ),
+            (
+                "arpa",
+                "arpa.",
+                "$TTL 300\n\
+                 @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                 @   IN NS  ns.example.test.\n",
+            ),
+            (
+                "home-test",
+                "home.test.",
+                "$TTL 300\n\
+                 @   IN SOA ns.home.test. admin.home.test. ( 1 3600 600 604800 300 )\n\
+                 @   IN NS  ns.home.test.\n\
+                 ns  IN A   192.0.2.54\n\
+                 out IN CNAME www.example.com.\n",
+            ),
+        ]);
+        if !stopped {
+            return zones;
+        }
+        let ids = ["example-test", "arpa"].map(|id| {
+            (
+                zone::ZoneId::new(id).expect("an id this test wrote"),
+                Arc::from("damaged"),
+            )
+        });
+        let stopped = zones.with_stopped(&ids);
+        for apex in ["example.test", "arpa"] {
+            assert!(
+                stopped
+                    .covering_in(&name_of(apex), zone::Origin::Operator)
+                    .is_some_and(|zone| zone.stopped().is_some()),
+                "the stop of {apex} took"
+            );
+        }
+        Arc::new(stopped)
+    }
+
+    /// A service that forwards to an upstream answering every question with `records`, over the
+    /// zones of [`stopping`], with the check of rebinding on or off, and the count of the asking.
+    async fn forwarding_into(
+        records: Vec<Record<'static>>,
+        stopped: bool,
+        check: bool,
+    ) -> (DnsService, Arc<AtomicUsize>) {
+        let (upstream, asked) = answering_upstream(records).await;
+        let service = service();
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                zones: stopping(stopped),
+                rebinding: tadoru_core::Rebinding::new(check, Vec::new(), Vec::new(), Vec::new()),
+                ..settings()
+            },
+        );
+        (service, asked)
+    }
+
+    /// The code and the size of the answer section of an answer.
+    fn sized(message: &Message<'_>) -> (Rcode, usize) {
+        (message.rcode(), message.answers.len())
+    }
+
+    /// The upstream answers of the tests below, each with its question and the size of the answer
+    /// that the zone served gives. Each passes with the zone served.
+    fn into_stopped_answers() -> Vec<(Vec<Record<'static>>, &'static str, RecordType, usize)> {
+        let www = vec![
+            alias("www.example.com", "h.example.test"),
+            address_of("h.example.test", [203, 0, 113, 9]),
+        ];
+        vec![(www, "www.example.com", RecordType::A, 2)]
+    }
+
+    /// A forwarded answer that leads into a stopped zone answers SERVFAIL, with no record of the
+    /// upstream in it, whether the check of rebinding is on or off. The zone served is the
+    /// control. A chain under `resolver.arpa` enters the built-in zone rather than the stopped
+    /// `arpa`, and a question for the alias itself follows no chain, so both pass.
+    #[tokio::test]
+    async fn a_fresh_answer_into_a_stopped_zone_answers_servfail() {
+        let passing = [
+            (
+                vec![alias("discovery.example.com", "foo.resolver.arpa")],
+                "discovery.example.com",
+                RecordType::A,
+            ),
+            (
+                vec![alias("www.example.com", "h.example.test")],
+                "www.example.com",
+                RecordType::CNAME,
+            ),
+        ];
+        for check in [false, true] {
+            for stopped in [false, true] {
+                for (records, name, qtype, served) in into_stopped_answers() {
+                    let (service, _) = forwarding_into(records, stopped, check).await;
+                    let message = answer_from(&service, &query_for(&wire_of(name), qtype)).await;
+                    let expected = match stopped {
+                        true => (Rcode::SERVFAIL, 0),
+                        false => (Rcode::NOERROR, served),
+                    };
+                    assert_eq!(
+                        sized(&message),
+                        expected,
+                        "{name} {qtype} {check} {stopped}"
+                    );
+                }
+                for (records, name, qtype) in passing.clone() {
+                    let (service, _) = forwarding_into(records, stopped, check).await;
+                    let message = answer_from(&service, &query_for(&wire_of(name), qtype)).await;
+                    let expected = (Rcode::NOERROR, 1);
+                    assert_eq!(
+                        sized(&message),
+                        expected,
+                        "{name} {qtype} {check} {stopped}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An answer that the cache took while the zone was served answers SERVFAIL once the zone
+    /// stops, with the check of rebinding on or off, and with RD clear too. The query log says
+    /// that the cache answered. The cache still holds it: the upstream is asked once, and the
+    /// answer comes back when the zone is served again.
+    #[tokio::test]
+    async fn a_cached_answer_into_a_stopped_zone_answers_servfail() {
+        use state::telemetry::Source::{Cache, Forwarded};
+        for check in [false, true] {
+            for (records, name, qtype, served) in into_stopped_answers() {
+                let loud = query_for(&wire_of(name), qtype);
+                let mut quiet = loud.clone();
+                quiet[2] &= !0x01;
+                let dir = tempfile::tempdir().expect("a directory");
+                let telemetry = query_log(dir.path());
+                let (service, asked) = forwarding_into(records, false, check).await;
+                let service = service.with_query_log(telemetry.log.clone());
+                for (generation, stopped, expected) in [
+                    (1, false, (Rcode::NOERROR, served)),
+                    (2, true, (Rcode::SERVFAIL, 0)),
+                    (3, false, (Rcode::NOERROR, served)),
+                ] {
+                    let zones = stopping(stopped);
+                    let settings = service.settings();
+                    service.reload(generation, Settings { zones, ..settings });
+                    for query in [&loud, &quiet] {
+                        let message = answer_from(&service, query).await;
+                        let case = format!("{name} {qtype} {check} {stopped} {}", query == &loud);
+                        assert_eq!(sized(&message), expected, "{case}");
+                    }
+                }
+                assert_eq!(asked.load(Ordering::Relaxed), 1, "{name} {qtype} {check}");
+                let rows = wait_for_rows(&telemetry.store, 6);
+                let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
+                assert_eq!(sources, [Cache, Cache, Cache, Cache, Cache, Forwarded]);
+            }
+        }
+    }
+
+    /// A local alias whose target is outside, where the answer from there enters a stopped zone,
+    /// answers SERVFAIL with the local alias alone, as an alias into the stopped zone does. The
+    /// zone served is the control.
+    #[tokio::test]
+    async fn a_chase_into_a_stopped_zone_answers_servfail() {
+        for (stopped, expected) in [(false, (Rcode::NOERROR, 3)), (true, (Rcode::SERVFAIL, 1))] {
+            let records = into_stopped_answers().swap_remove(0).0;
+            let (service, _) = forwarding_into(records, stopped, false).await;
+            let query = query_for(&wire_of("out.home.test"), RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(sized(&message), expected, "stopped {stopped}");
+            let first = &message.answers[0];
+            assert_eq!(
+                (&first.name, &first.rdata),
+                (
+                    &name_of("out.home.test"),
+                    &RData::Cname(name_of("www.example.com"))
+                ),
+                "stopped {stopped}"
+            );
+        }
+    }
+
+    /// The chain of a failure of validation, which the cache holds for a client with CD set, leads
+    /// into the stopped zone. Such a client gets SERVFAIL, twice and with RD clear, where the zone
+    /// served gives it the chain, from the cache the last two times: the upstream is asked once.
+    /// The refusal keeps the state of the answer: code 6, the row of the query log and the count of
+    /// a Bogus answer, as the zone served gives them. A client without CD reads no held chain, so it
+    /// gets the failure as it is, with code 6, served or stopped.
+    #[test]
+    fn a_held_chain_into_a_stopped_zone_answers_servfail() {
+        for (stopped, expected) in [(false, (Rcode::NOERROR, 1)), (true, (Rcode::SERVFAIL, 0))] {
+            let tally = browsing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let rows = metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let (service, asked) = signed_forwarding(|example| {
+                        let mut signed = example.sign(vec![alias("www.example", "x.example.test")]);
+                        signed[0].rdata = RData::Cname(name_of("h.example.test"));
+                        signed
+                    })
+                    .await;
+                    let service = service.with_query_log(telemetry.log.clone());
+                    // The check of rebinding off, because it refuses such an answer before the
+                    // cache.
+                    let rebinding =
+                        tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
+                    let zones = stopping(stopped);
+                    let settings = service.settings();
+                    service.reload(
+                        2,
+                        Settings {
+                            zones,
+                            rebinding,
+                            ..settings
+                        },
+                    );
+                    let plain = query_with_edns(&wire_of("www.example"), RecordType::A, 1232);
+                    let mut checking_disabled = plain.clone();
+                    checking_disabled[3] |= 0x10;
+                    let mut quiet = checking_disabled.clone();
+                    quiet[2] &= !0x01;
+                    for (query, expected) in [
+                        (&checking_disabled, expected),
+                        (&checking_disabled, expected),
+                        (&quiet, expected),
+                        (&plain, (Rcode::SERVFAIL, 0)),
+                    ] {
+                        let message = answer_from(&service, query).await;
+                        let codes: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                            edns.extended_errors()
+                                .map(|error| error.expect("a code").code().value())
+                                .collect()
+                        });
+                        assert_eq!(
+                            (sized(&message), codes),
+                            (expected, vec![6]),
+                            "stopped {stopped}"
+                        );
+                    }
+                    let www = ("www.example.".to_string(), RecordType::A);
+                    let times = asked
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|key| **key == www)
+                        .count();
+                    assert_eq!(times, 1, "stopped {stopped}");
+                    wait_for_rows(&telemetry.store, 4)
+                })
+            });
+            let states: Vec<_> = rows.iter().map(|row| row.dnssec.as_deref()).collect();
+            assert_eq!(states, [Some("bogus"); 4], "stopped {stopped}");
+            let bogus = tally.of(telemetry::DNSSEC_BOGUS, Some(("fault", "signature")));
+            assert_eq!(bogus, 4, "stopped {stopped}");
+        }
+    }
+
+    /// A Secure chain into a stopped zone answers SERVFAIL with AD clear, though the refusal keeps
+    /// the state of the answer. The zone served is the control: there the chain answers with AD.
+    #[tokio::test]
+    async fn a_secure_chain_into_a_stopped_zone_has_no_ad() {
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.example.test.\n";
+        let zones = zones_from(&[("host-example", "host.example.", text)]);
+        let id = zone::ZoneId::new("host-example").expect("an id this test wrote");
+        let stopped = Arc::new(zones.with_stopped(&[(id, Arc::from("damaged"))]));
+        for (zones, rcode, authentic) in [
+            (zones, Rcode::NOERROR, true),
+            (stopped, Rcode::SERVFAIL, false),
+        ] {
+            let (service, _) = signed_forwarding(|example| {
+                let mut chain = example.sign(vec![alias("www.example", "host.example")]);
+                chain.extend(example.sign(vec![a_record("host.example")]));
+                chain
+            })
+            .await;
+            let rebinding = tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
+            let settings = service.settings();
+            service.reload(
+                2,
+                Settings {
+                    zones,
+                    rebinding,
+                    ..settings
+                },
+            );
+            let query = query_with_dnssec(&wire_of("www.example"), RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(
+                (message.rcode(), message.flags.authentic_data()),
+                (rcode, authentic)
+            );
+        }
+    }
+
+    /// Each name of the chain is routed with the client's DO bit, not the one that a route that
+    /// validates sends. A DS question for `home.arpa` with DO set goes upstream (RFC 8375 section
+    /// 4), and without it a zone at `home.arpa` answers. So where that zone is stopped, a client
+    /// without DO whose chain enters it gets SERVFAIL: a resolution, an answer from the cache with
+    /// RD clear, and a chase out of a local alias. A client with DO gets the chain. The zone served
+    /// is the control. The chain is Secure up to `home.arpa`, which a negative trust anchor for
+    /// `arpa` makes Insecure, so no failure of validation hides the guard.
+    #[tokio::test]
+    async fn the_guard_routes_by_the_do_bit_of_the_client() {
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.example.test.\n";
+        let local = "$TTL 300\n\
+                     @   IN SOA ns.home.test. admin.home.test. ( 1 3600 600 604800 300 )\n\
+                     @   IN NS  ns.home.test.\n\
+                     ns  IN A   192.0.2.54\n\
+                     out IN CNAME www.example.\n";
+        let zones = zones_from(&[
+            ("home-arpa", "home.arpa.", text),
+            ("home-test", "home.test.", local),
+        ]);
+        let id = zone::ZoneId::new("home-arpa").expect("an id this test wrote");
+        let stopped = Arc::new(zones.with_stopped(&[(id, Arc::from("damaged"))]));
+        assert!(
+            stopped
+                .covering_in(&name_of("home.arpa"), zone::Origin::Operator)
+                .is_some_and(|zone| zone.stopped().is_some()),
+            "the stop took"
+        );
+        let ds = query_for(&wire_of("www.example"), RecordType::DS);
+        let mut quiet = ds.clone();
+        quiet[2] &= !0x01;
+        let chased = query_for(&wire_of("out.home.test"), RecordType::DS);
+        let with_do = query_with_dnssec(&wire_of("www.example"), RecordType::DS);
+        for (zones, plain, chase) in [
+            (zones, (Rcode::NOERROR, 2), (Rcode::NOERROR, 3)),
+            (stopped, (Rcode::SERVFAIL, 0), (Rcode::SERVFAIL, 1)),
+        ] {
+            let root = resolver::testing::Signed::around_now(".");
+            let example = resolver::testing::Signed::around_now("example");
+            let mut table = std::collections::HashMap::new();
+            table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+            let delegation = root.sign(vec![example.ds()]);
+            table.insert(("example.".to_string(), RecordType::DS), delegation);
+            table.insert(
+                ("example.".to_string(), RecordType::DNSKEY),
+                example.key_set(),
+            );
+            // The DS set at the end of the chain, unsigned under the negative anchor, so the
+            // cache holds the whole answer.
+            let mut chain = example.sign(vec![alias("www.example", "home.arpa")]);
+            chain.push(Record {
+                name: name_of("home.arpa"),
+                ..example.ds()
+            });
+            table.insert(("www.example.".to_string(), RecordType::DS), chain);
+            let (upstream, _) = scripted_upstream(table).await;
+            let validator = validating(root.anchor());
+            let until = std::time::SystemTime::now() + Duration::from_secs(3_600);
+            let anchor = tadoru_core::NegativeAnchor::new(name_of("arpa"), until, None, true);
+            let anchors = tadoru_core::NegativeAnchors::new(vec![anchor]);
+            validator.negative.store(Arc::new(anchors));
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                dnssec: Some(validator),
+                zones,
+                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                ..settings()
+            });
+            for (query, expected, case) in [
+                (&ds, plain, "a resolution"),
+                (&quiet, plain, "the cache with RD clear"),
+                (&chased, chase, "a chase"),
+            ] {
+                let message = answer_from(&service, query).await;
+                assert_eq!(sized(&message), expected, "{case}");
+            }
+            assert_eq!(
+                answer_from(&service, &with_do).await.rcode(),
+                Rcode::NOERROR,
+                "DO"
+            );
         }
     }
 
@@ -27648,6 +28144,41 @@ mod tests {
             assert!(authentic, "a stale Secure answer cleared AD");
             let codes: Vec<u16> = answer.extended.iter().map(|e| e.code().value()).collect();
             assert_eq!(codes, [3]);
+        }
+
+        /// A Secure YXDOMAIN keeps AD: its DNAME was proved, and its rewrite is past the length
+        /// of a name (RFC 6672 section 2.2). A Secure SERVFAIL, which the guard of a stopped zone
+        /// gives, has none.
+        #[test]
+        fn a_secure_yxdomain_sets_ad_and_a_servfail_does_not() {
+            let service = service();
+            let policy = service.policy.load_full();
+            let dname = Record::new(
+                Name::from_text("example").expect("a name"),
+                Class::IN,
+                Ttl::new(300).expect("a lifetime"),
+                RData::Dname(Name::from_text("long.example").expect("a name")),
+            );
+            let dnssec = Asked {
+                dnssec_ok: true,
+                ..PLAIN
+            };
+            let question = Question {
+                name: Name::from_text("www.example").expect("a name"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            };
+            for (rcode, records, set) in [
+                (Rcode::YXDOMAIN, vec![dname], true),
+                (Rcode::SERVFAIL, Vec::new(), false),
+            ] {
+                let answer = Answer {
+                    rcode,
+                    ..judged_answer(records, tadoru_core::Validation::Secure, Vec::new())
+                };
+                let (_, authentic) = written(answer, Some(&question), dnssec, &policy);
+                assert_eq!(authentic, set, "{rcode}");
+            }
         }
 
         /// A judged set whose proof holds the NSEC set at `w.example`.

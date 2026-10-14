@@ -932,9 +932,17 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   policy. Only then does a stopped zone answer SERVFAIL, so it answers as a served zone wherever the
   policy decides. Such an update never reaches the command applier and writes no row. The log names
   the zone and the reason at debug level. The command applier still refuses an update of a stopped
-  zone with the reason, for one that the pipeline let in before the stop. The answer path of a
-  forwarded or recursive question reads a stopped zone through the rebinding check alone, until the
-  next task. `cross_file::check_zones` reads a stopped zone by its name alone, because its files can
+  zone with the reason, for one that the pipeline let in before the stop. An answer from outside
+  whose answer section names a stopped zone answers SERVFAIL with no record, whether the check of
+  rebinding is on or off. The names read are the question, the owner of each record and the target
+  of each CNAME. Each is routed as the query path routes it, with the DO bit of the client. For a
+  client with CD set, the chain that a failure of validation holds is read the same way. The check
+  runs as the answer leaves `ask_elsewhere`, on its cache-only path for RD clear, and on the answer
+  that a chase out of a local alias reads. So it holds for a fresh answer, a cached or stale one,
+  and one that the cache took before the zone stopped. The SERVFAIL keeps the source of the answer
+  and its state of validation, and AD stays clear, because a SERVFAIL holds no data. A question of
+  type CNAME follows no chain, and passes. `cross_file::check_zones` reads a stopped zone by its
+  name alone, because its files can
   lack what its journal holds. A `[[forward]]` at its name and a `[[negative_trust_anchor]]` inside
   it are refused. A forward inside it is not. Its ANAMEs need no route, and `Zones::exit` ends a
   chain that enters it. So a stop never adds a refusal. The check of an update, the check of a
@@ -2117,7 +2125,7 @@ they run one after another in the first lane.
 - [x] `UncheckedZones::iter` gives the zones of the set, as `Zones::iter` does, so a replay reads
       each zone at its files without a second compile. It reads single zones and no lookup of the
       set. Test: it lists each zone of the operator and each zone this build serves.
-- [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
+- [x] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
       whether the check of rebinding is on or off, for a fresh answer, a cached one, and the chain
       that a failure of validation holds for a client with CD set. Each name is routed with the DO
       bit of the client, and the SERVFAIL keeps the source of the answer. Review found the upstream
