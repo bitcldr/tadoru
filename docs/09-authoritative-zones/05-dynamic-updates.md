@@ -2094,13 +2094,7 @@ they run one after another in the first lane.
       finishes what an earlier writer left, and a delete reads the types that the name holds under
       the lock. The check of the policy takes the lock guard as an argument, so no test of a race
       is needed.
-- [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
-      whether the check of rebinding is on or off, for a fresh answer, a cached one, and the chain
-      that a failure of validation holds for a client with CD set. Each name is routed with the DO
-      bit of the client, and the SERVFAIL keeps the source of the answer. Review found the upstream
-      data reaching the client with the check off. Tests: fresh, cached, a chase, a held chain, and
-      the DO bit, each with the zone served as the control.
-- [ ] Each rule of a set has a test with a stopped zone beside the same zone served: the budget,
+- [x] Each rule of a set has a test with a stopped zone beside the same zone served: the budget,
       the DNAME rules, the chains, the alias targets and the ANAMEs. `cross_file` reads ANAME owners
       under `resolver.arpa` as the query path does. Tests: each rule, and an ANAME under
       `resolver.arpa` in a zone at `arpa`.
@@ -2112,6 +2106,16 @@ they run one after another in the first lane.
       the set as it is. `Zones::new`, `with_zone` and `with_zones` run both, as before. No behavior
       changes. Tests: `check` gives each refusal that `Zones::new` gives, and `unchecked` keeps
       each refusal of names. The fuzz target `zone_read` holds the two equal.
+- [ ] `UncheckedZones::with_stopped` and `UncheckedZones::with_zones` keep a set unchecked while
+      the stops and the replays go in, and only the consuming `check` gives the set to serve.
+      `with_zones` runs the rules of the names again. Tests: each keeps the rules of the names, and
+      the set after `check` equals the one that `Zones::new` builds from the same zones.
+- [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
+      whether the check of rebinding is on or off, for a fresh answer, a cached one, and the chain
+      that a failure of validation holds for a client with CD set. Each name is routed with the DO
+      bit of the client, and the SERVFAIL keeps the source of the answer. Review found the upstream
+      data reaching the client with the check off. Tests: fresh, cached, a chase, a held chain, and
+      the DO bit, each with the zone served as the control.
 - [ ] The flattening task reads its ANAME owners as the query path does, through
       `Zones::covering_query`. So an owner under `resolver.arpa`, in a zone of the operator at
       `arpa`, is not flattened, because the built-in zone answers it. Review found the check of the
@@ -2137,10 +2141,6 @@ they run one after another in the first lane.
       says what NOERROR and a late SERVFAIL mean. Tests: the query path serves an update, the
       discovery report follows an update of the TLS name, and an update on the wire is served and
       survives a restart.
-- [ ] `UncheckedZones::with_stopped` and `UncheckedZones::with_zones` keep a set unchecked while
-      the stops and the replays go in, and only the consuming `check` gives the set to serve.
-      `with_zones` runs the rules of the names again. Tests: each keeps the rules of the names, and
-      the set after `check` equals the one that `Zones::new` builds from the same zones.
 - [ ] The rules of a set of zones run only on the zones as the generation or the start serves
       them. `validate` builds the zones through `zones::assemble_unchecked`. It keeps the budget
       on the files, which bounds the memory of the compile. The check of a generation, the
