@@ -382,6 +382,10 @@ Review was right that the layout and the first version of this file disagreed.
 - [x] The mark names its archive, so a different one cannot finish the restore and
       clear it. A backup is refused while it is there, and the removals a restore
       makes are flushed before it is cleared.
+- [ ] `tadoru accounts` takes no lock, so it can write `auth.sqlite` while a restore puts a new
+      one in its place, and the change of a password or a role is lost without a word. The account
+      commands and the restore take one lock while the database is replaced. Review of the backup
+      of journals found it. Test: an account change during a restore is refused or kept.
 - [ ] Refuse to restore onto a cluster node without a new epoch. There is no
       cluster and no epoch until phase 12. The rule belongs here once there is
       something to enforce it against.
