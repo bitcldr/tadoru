@@ -519,7 +519,8 @@ name gives the zone its answer back.
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
 - No secondary zones. `kind` takes `primary` only, so every record is here.
-- No dynamic updates. A record arrives by an edit to the file.
+- No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
+  trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
 - Nothing acts on the serial. This server reads it and sends it in a negative answer, and no
   other behavior depends on the number.

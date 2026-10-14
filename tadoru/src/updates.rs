@@ -5,10 +5,9 @@
 //! the query path sent them, so the updates of one zone apply in the order they came. Each runs on
 //! a blocking thread, because the applier takes its lock, writes the ledger and syncs the journal.
 //!
-//! The applier publishes the new zones to the live snapshot. The query path reloads them through
-//! the zones hook of the manager, which a later task hands in. Until then a query keeps the zones
-//! of the last configuration change, and an applied update is served after the next change of the
-//! configuration or the next start, which both replay the journal.
+//! The applier publishes the new zones to the live snapshot, and its zones hook puts them in force
+//! on the query path (`Reload::commit_zones`). So a query that comes after the answer of an update
+//! reads the zones with it.
 
 use std::sync::Arc;
 

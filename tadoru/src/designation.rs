@@ -25,7 +25,15 @@ pub(crate) fn of(snapshot: &config::Snapshot) -> Option<Designation> {
 /// record, an address with no set, and a stopped zone each give no designation. The report names
 /// each of them, each set the local answer leaves out, and a path that gives no DoH record.
 pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, DiscoveryReport) {
-    let node = &snapshot.node;
+    built_of(&snapshot.node, &snapshot.zones)
+}
+
+/// [`built`] from the node and the zones alone, for the zones that an update publishes, where
+/// the rest of the revision stays.
+pub(crate) fn built_of(
+    node: &config::Node,
+    zones: &zone::Zones,
+) -> (Option<Designation>, DiscoveryReport) {
     let Some(target) = node
         .tls_server_name()
         .filter(|_| node.advertise_encrypted())
@@ -35,7 +43,7 @@ pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, Discov
     let name = target.to_string().trim_end_matches('.').to_owned();
     let listening = listening(node);
     let all = Designation::new(target, &listening, node.http_path());
-    let local_answer = designation::local_answer(&snapshot.zones, target);
+    let local_answer = designation::local_answer(zones, target);
     let mut problems = Vec::new();
     let path = node.http_path();
     let serves_http = listening
@@ -49,7 +57,7 @@ pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, Discov
             designation::LONGEST_PATH
         ));
     }
-    let stopped = snapshot.zones.covering(target).and_then(|zone| {
+    let stopped = zones.covering(target).and_then(|zone| {
         zone.stopped()
             .map(|reason| (zone.id().to_string(), reason.to_owned()))
     });
@@ -180,17 +188,17 @@ fn unscoped(address: &std::net::SocketAddr) -> bool {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The plain and encrypted listeners of the tests: plain on A and B, DoT on both.
-    const BOTH: &str = "listen = [\"192.168.1.2:53\", \"192.168.1.3:53\"]\n\
+    pub(crate) const BOTH: &str = "listen = [\"192.168.1.2:53\", \"192.168.1.3:53\"]\n\
                         tls_listen = [\"192.168.1.2:853\", \"192.168.1.3:853\"]\n\
                         tls_server_name = \"dns.home.arpa\"";
 
     /// A revision of the node `text`, with the two certificate files every encrypted listener
     /// needs, and a zone of `home.arpa` that holds `lines`.
-    fn snapshot(text: &str, lines: &str) -> config::Snapshot {
+    pub(crate) fn snapshot(text: &str, lines: &str) -> config::Snapshot {
         let text = format!(
             "{text}\ntls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
              tls_private_key_file = \"/etc/tadoru/key.pem\"\n"

@@ -1569,9 +1569,10 @@ the limit while the file looks small.
 
 ### Updates: `[[update.allow]]`
 
-This build reads and checks these rules, and does not change a zone yet. It refuses an update
-that the rules do not cover, and answers one that they cover with NOTIMP. A later version applies
-it.
+The server applies an update that these rules cover, and refuses one that they do not. It reads
+the rules again when the update reaches its zone, so a rule that you narrow or remove while an
+update waits refuses that update. NOERROR means that the change is in the journal of the zone on
+the disk, and the next query reads it.
 
 A zone takes no update until its `zone.toml` names who can send one. An update is a DNS message
 that adds or removes records, such as the one a DHCP server sends for the name of a laptop. Each
