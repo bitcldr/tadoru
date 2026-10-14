@@ -39,7 +39,11 @@ truth.
   ([RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 4).
 - A record line is `<owner> [<ttl>] [<class>] <type> <data>`, and the lifetime and the class can
   come in either order.
-- A line that starts with a space or a tab takes the owner of the entry before it.
+- A line that starts with a space or a tab takes the owner of the entry before it. So does an
+  entry whose `(` stands at the start of a line with a blank, a tab, a comment or a CR after it,
+  where its first word is a lifetime, a class or a type. Where that first word names an owner, it
+  is the owner, as BIND reads it. The words of a type are a list frozen in the zone crate, so a
+  type that a later build learns does not change how a file reads.
 - `@` is the origin.
 - `\X` is the character `X`, and `\DDD` is the octet with that decimal value.
 - `\# <length> <hex>` is the data of any type in the generic form
@@ -390,11 +394,15 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
 - [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of `05-dynamic-updates.md`),
       and rule 8, the `;off` entry (needs the `;off` line of `07-zone-types.md`).
-- [ ] The reader decides whether an entry that opens with `(` takes the owner above it by the blank
-      after the `(`, not by the line of its first word. So `( ; note` before `www IN A ...` is refused,
-      and `( www IN A ...` reads `www` as the type. Review of `Document` found it. Decide the rule with
-      a differential test against BIND, and keep each file that reads today read the same way or
-      refused with a message.
+- [x] The reader reads an entry that opens with `(` as BIND does wherever it refused that entry
+      before, and reads every file that it read before the same way. A probe,
+      `differential/layouts.sh`, reads 93 layouts with BIND and with this server: 52 read the same,
+      21 are refused by both, 16 differ, and 4 are refused by BIND alone. The 16 and the 4 keep the
+      reading of this server, because a file that loads must keep its meaning. There, a `(` at the
+      start of a line followed by a blank takes the owner above where its first word is a lifetime,
+      a class or a type, while RFC 1035 section 5.1 and BIND make that word the owner. Tests: a
+      table of all 93 layouts, with the exact message of each refusal, and a guard that fails when
+      the display table of types names a type that the frozen list lacks.
 - [x] `Zone::export`.
 - [ ] `Zone::export` writes the `;off` lines and the `;refreshed=` comments (needs the `;off` line of
       `07-zone-types.md` and the aging of `05-dynamic-updates.md`).
