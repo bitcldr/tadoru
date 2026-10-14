@@ -3,17 +3,21 @@
 //!
 //! The reader builds the records of a zone, and on request a [`Document`] beside them: the text of
 //! [`crate::Files::START`], the span of each entry in it, whether the entry wrote its owner, the
-//! origin in force at it, and what the entry holds. A change to the zone can then be written back into the text with every
-//! other line kept as it was. The reader builds one only when a caller asks, because it holds the
-//! text and a second copy of every record.
+//! origin in force at it, and what the entry holds. [`Document::apply`] writes a change of the
+//! zone back into the text, with every other line kept as it was. The reader builds one only when
+//! a caller asks, because it holds the text and a second copy of every record.
 
+use core::fmt::Write as _;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use dns_proto::{Name, Record};
 
+use crate::Change;
+
 /// A master file as it was written, with each record mapped to the lines that hold it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Document {
+pub struct Document {
     /// The text of [`crate::Files::START`], byte for byte.
     text: String,
     /// The entries of that text that hold a record or an ANAME, in the order of the text.
@@ -21,6 +25,13 @@ pub(crate) struct Document {
     /// Whether the text holds an `$INCLUDE` line. The records of an included file have no entry
     /// here, so a change to such a zone cannot be mapped onto this text alone.
     includes: bool,
+    /// The origin in force at the end of the text, where an added record goes last.
+    end_origin: Option<Name<'static>>,
+    /// Whether an entry takes the last lifetime stated above it, with no `$TTL` in force. A change
+    /// above such an entry moves its lifetime, and rule 7 is not here yet.
+    inherits: bool,
+    /// The line end of the text, CRLF where its first line ends so, which an added line takes.
+    line_end: &'static str,
 }
 
 /// One entry of the text: one record, on one line or on the lines that parentheses join.
@@ -32,7 +43,7 @@ pub(crate) struct Entry {
     pub(crate) span: Range<usize>,
     /// Whether the entry named its owner, or took the owner of the entry before it.
     pub(crate) owner_written: bool,
-    /// The origin in force at the entry, which a relative name written here reads against.
+    /// The origin in force at the entry, which a relative owner written here reads against.
     pub(crate) origin: Name<'static>,
     pub(crate) held: Held,
 }
@@ -46,14 +57,62 @@ pub(crate) enum Held {
     Aname(crate::Aname),
 }
 
+impl Held {
+    fn owner(&self) -> &Name<'static> {
+        match self {
+            Self::Record(record) => &record.name,
+            Self::Aname(aname) => &aname.owner,
+        }
+    }
+}
+
+/// Why [`Document::apply`] gives no text. The caller then writes the zone whole with
+/// [`crate::Zone::export`], and says that the layout of the file was not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rewrite {
+    /// The change does not map onto the text: a removed record that no entry holds, or a zone
+    /// that `$INCLUDE` splits, whose included records the text does not hold.
+    Canonical,
+}
+
+/// A record as [`Change`] counts it: its owner as written, its type, its data and its lifetime.
+type Identity = (Vec<u8>, u16, Vec<u8>, u32);
+
+fn identity(record: &Record<'_>) -> Identity {
+    let mut data = Vec::new();
+    record.rdata.write(&mut data);
+    (
+        record.name.wire().to_vec(),
+        record.record_type().value(),
+        data,
+        record.ttl.seconds(),
+    )
+}
+
+/// An owner as a set compares it, in any case.
+fn owner_key(name: &Name<'_>) -> Vec<u8> {
+    name.wire().to_ascii_lowercase()
+}
+
 impl Document {
     /// A document of `text` with no entry yet.
     pub(crate) fn new(text: &str) -> Self {
+        let crlf = text
+            .split_once('\n')
+            .is_some_and(|(line, _)| line.ends_with('\r'));
         Self {
             text: text.to_owned(),
             entries: Vec::new(),
             includes: false,
+            end_origin: None,
+            inherits: false,
+            line_end: if crlf { "\r\n" } else { "\n" },
         }
+    }
+
+    /// Note an entry that takes the last lifetime stated above it.
+    pub(crate) fn inherit(&mut self) {
+        self.inherits = true;
     }
 
     /// Add the next entry of the text.
@@ -65,12 +124,162 @@ impl Document {
     pub(crate) fn include(&mut self) {
         self.includes = true;
     }
+
+    /// Note the origin in force where the text ends.
+    pub(crate) fn end(&mut self, origin: Name<'static>) {
+        self.end_origin = Some(origin);
+    }
+
+    /// The text with `change` applied, every line that the change does not touch byte for byte.
+    ///
+    /// Rule 1: a removed record loses its entry, the lines of its span. A comment on a line of its
+    /// own above it stays, because it can describe the next entry as well.
+    ///
+    /// Rule 2: an entry that took its owner from a removed entry gets its owner written out,
+    /// relative to the origin in force there. So does an entry that would take its owner from an
+    /// added line of another case. Otherwise a record moves to another owner.
+    ///
+    /// Rule 3: an added record goes after the last entry of its owner and type, or after the last
+    /// entry of its owner, or at the end of the text. Its owner is written relative to the origin
+    /// in force at that place, and its lifetime and class are written. Its data is the text form
+    /// of a type of the text list of the reader and the generic form of any other, as the export
+    /// writes it, with every name inside absolute.
+    ///
+    /// The records go in the order of `change`, and an added line ends as the lines of the text
+    /// end. A change that does not map gives [`Rewrite::Canonical`]: a removed record that no
+    /// entry holds, and any change to a text that it cannot keep the meaning of. That is a zone
+    /// that `$INCLUDE` splits, a text where an entry takes the last lifetime stated above it with
+    /// no `$TTL` in force, which a change above it would move, and a text whose last byte is a
+    /// backslash that escapes nothing, which a line added after it would join.
+    pub fn apply(&self, change: &Change) -> Result<String, Rewrite> {
+        if self.includes || self.inherits || ends_in_escape(&self.text) {
+            return Err(Rewrite::Canonical);
+        }
+        let gone = self.removed(change)?;
+        let added = self.places(change);
+
+        let mut out = String::with_capacity(self.text.len());
+        let mut cursor = 0;
+        // The owner that an entry with none written would take here, as the text so far gives it.
+        let mut last: Option<&Name<'static>> = None;
+        for (at, entry) in self.entries.iter().enumerate() {
+            out.push_str(self.slice(cursor..entry.span.start)?);
+            cursor = entry.span.end;
+            if !gone.get(at).copied().unwrap_or(false) {
+                let owner = entry.held.owner();
+                let inherits = last.is_some_and(|last| last.eq_exact(owner));
+                if !entry.owner_written && !inherits {
+                    write_owner(&mut out, owner, &entry.origin)?;
+                }
+                out.push_str(self.slice(entry.span.clone())?);
+                last = Some(owner);
+            }
+            for record in added.get(&Some(at)).into_iter().flatten() {
+                write_record(&mut out, record, &entry.origin, self.line_end)?;
+                last = Some(&record.name);
+            }
+        }
+        out.push_str(self.slice(cursor..self.text.len())?);
+        let end = self.end_origin.as_ref().ok_or(Rewrite::Canonical)?;
+        for record in added.get(&None).into_iter().flatten() {
+            write_record(&mut out, record, end, self.line_end)?;
+        }
+        Ok(out)
+    }
+
+    /// Which entries the removed records of `change` take out, one entry for each.
+    fn removed(&self, change: &Change) -> Result<Vec<bool>, Rewrite> {
+        let mut holding: HashMap<Identity, Vec<usize>> = HashMap::new();
+        for (at, entry) in self.entries.iter().enumerate().rev() {
+            if let Held::Record(record) = &entry.held {
+                holding.entry(identity(record)).or_default().push(at);
+            }
+        }
+        let mut gone = vec![false; self.entries.len()];
+        for record in &change.removed {
+            let at = holding
+                .get_mut(&identity(record))
+                .and_then(Vec::pop)
+                .ok_or(Rewrite::Canonical)?;
+            if let Some(slot) = gone.get_mut(at) {
+                *slot = true;
+            }
+        }
+        Ok(gone)
+    }
+
+    /// The added records of `change` by the entry they go after, or `None` for the end of the text.
+    fn places<'c>(&self, change: &'c Change) -> HashMap<Option<usize>, Vec<&'c Record<'static>>> {
+        let mut by_type: HashMap<(Vec<u8>, Option<u16>), usize> = HashMap::new();
+        let mut by_owner: HashMap<Vec<u8>, usize> = HashMap::new();
+        for (at, entry) in self.entries.iter().enumerate() {
+            let owner = owner_key(entry.held.owner());
+            let rtype = match &entry.held {
+                Held::Record(record) => Some(record.record_type().value()),
+                Held::Aname(_) => None,
+            };
+            by_type.insert((owner.clone(), rtype), at);
+            by_owner.insert(owner, at);
+        }
+        let mut places: HashMap<Option<usize>, Vec<&'c Record<'static>>> = HashMap::new();
+        for record in &change.added {
+            let owner = owner_key(&record.name);
+            let rtype = Some(record.record_type().value());
+            let at = by_type
+                .get(&(owner.clone(), rtype))
+                .or_else(|| by_owner.get(&owner))
+                .copied();
+            places.entry(at).or_default().push(record);
+        }
+        places
+    }
+
+    /// The text of `span`, which the reader cut out of this text.
+    fn slice(&self, span: Range<usize>) -> Result<&str, Rewrite> {
+        self.text.get(span).ok_or(Rewrite::Canonical)
+    }
+}
+
+/// Write `owner` relative to `origin` in front of an entry that took its owner from the line above,
+/// whose first line starts with a space or a tab.
+fn write_owner(out: &mut String, owner: &Name<'_>, origin: &Name<'_>) -> Result<(), Rewrite> {
+    crate::export::relative(out, owner, origin).map_err(|_| Rewrite::Canonical)
+}
+
+/// Whether `text` ends in a backslash that no backslash before it escapes, with no line end after
+/// it. The reader takes it as the end of a word, and a line end written after it would be escaped.
+fn ends_in_escape(text: &str) -> bool {
+    let escapes = text.bytes().rev().take_while(|byte| *byte == b'\\').count();
+    escapes % 2 == 1
+}
+
+/// One added record on a line of its own, which ends in `line_end`: the owner relative to
+/// `origin`, the lifetime, the class and the type, then the data as the export writes it.
+fn write_record(
+    out: &mut String,
+    record: &Record<'_>,
+    origin: &Name<'_>,
+    line_end: &str,
+) -> Result<(), Rewrite> {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(line_end);
+    }
+    let mut line = || -> core::fmt::Result {
+        crate::export::relative(out, &record.name, origin)?;
+        let (ttl, rtype) = (record.ttl.seconds(), record.record_type());
+        write!(out, " {ttl} IN {rtype} ")?;
+        crate::export::write_data(out, record)?;
+        out.push_str(line_end);
+        Ok(())
+    };
+    line().map_err(|_| Rewrite::Canonical)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::Change;
     use crate::master::{File, Files, read_document};
     use dns_proto::Name;
 
@@ -359,5 +568,257 @@ mod tests {
         assert_eq!(types, ["SOA", "NS"]);
         assert!(document.includes);
         assert_eq!(document.text, start);
+    }
+
+    /// The text of `text` with `change` applied.
+    fn applied(text: &str, change: Change) -> Result<String, Rewrite> {
+        read(text).1.apply(&change)
+    }
+
+    /// The one record of `line`, read in a zone at home.arpa with `$TTL 300`.
+    fn record(line: &str) -> Record<'static> {
+        let (mut file, _) = read(&format!("$TTL 300\n{line}\n"));
+        assert_eq!(file.records.len(), 1, "{line}");
+        file.records.remove(0)
+    }
+
+    fn removing(lines: &[&str]) -> Change {
+        Change {
+            removed: lines.iter().map(|line| record(line)).collect(),
+            added: Vec::new(),
+        }
+    }
+
+    fn adding(lines: &[&str]) -> Change {
+        Change {
+            removed: Vec::new(),
+            added: lines.iter().map(|line| record(line)).collect(),
+        }
+    }
+
+    const HEAD: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n  IN NS ns\n";
+
+    /// A removed record loses the lines of its entry, its comment on the same line included. A
+    /// comment and a blank line of their own stay, and every other byte stays as it was.
+    #[test]
+    fn a_removed_record_leaves_the_rest_of_the_file() {
+        let text = format!(
+            "{HEAD}\n; the printer, on the second floor\nprinter IN A ( 192.0.2.11 ) ; old\n\
+             www IN A 192.0.2.80\n"
+        );
+        let expected = format!("{HEAD}\n; the printer, on the second floor\nwww IN A 192.0.2.80\n");
+        let change = removing(&["printer IN A 192.0.2.11"]);
+        assert_eq!(applied(&text, change), Ok(expected));
+    }
+
+    /// Removing the first record of a name whose next entry starts with a space gives that entry
+    /// the owner, relative to the origin in force there. The entry after it then takes the owner
+    /// from it, and keeps its line. Removing both gives the third the owner.
+    #[test]
+    fn a_removed_owner_line_moves_its_owner_down() {
+        let text = format!(
+            "{HEAD}$ORIGIN lab.home.arpa.\nwww IN A 192.0.2.1\n IN AAAA 2001:db8::1\n\t\tIN TXT \"x\"\n"
+        );
+        let a = "www.lab IN A 192.0.2.1";
+        let aaaa = "www.lab IN AAAA 2001:db8::1";
+        let one =
+            format!("{HEAD}$ORIGIN lab.home.arpa.\nwww IN AAAA 2001:db8::1\n\t\tIN TXT \"x\"\n");
+        assert_eq!(applied(&text, removing(&[a])), Ok(one));
+        let two = format!("{HEAD}$ORIGIN lab.home.arpa.\nwww\t\tIN TXT \"x\"\n");
+        assert_eq!(applied(&text, removing(&[a, aaaa])), Ok(two));
+        // The middle one taken out leaves the owner of the third where it was.
+        let middle =
+            format!("{HEAD}$ORIGIN lab.home.arpa.\nwww IN A 192.0.2.1\n\t\tIN TXT \"x\"\n");
+        assert_eq!(applied(&text, removing(&[aaaa])), Ok(middle));
+    }
+
+    /// An added record goes after the last entry of its owner and type, else after the last entry
+    /// of its owner, else at the end of the text, on a line end of its own. Its owner is relative
+    /// to the origin in force there, or absolute where it is not below it. A type outside the text
+    /// list goes in the generic form. An entry after it that took its owner in another case gets
+    /// that owner written out.
+    #[test]
+    fn an_added_record_lands_beside_its_owner() {
+        let text = format!(
+            "{HEAD}WWW IN A 192.0.2.1\n IN AAAA 2001:db8::1\nmail IN MX 10 www\n\
+             $ORIGIN lab.home.arpa.\nnas IN A 192.0.2.5\nprinter.home.arpa. IN A 192.0.2.11"
+        );
+        let change = adding(&[
+            "www IN A 192.0.2.2",
+            "mail IN TXT \"post\"",
+            "nas.lab IN TYPE65280 \\# 2 ABCD",
+            "printer IN AAAA 2001:db8::11",
+            "new IN A 192.0.2.99",
+        ]);
+        let expected = format!(
+            "{HEAD}WWW IN A 192.0.2.1\nwww 300 IN A 192.0.2.2\nWWW IN AAAA 2001:db8::1\n\
+             mail IN MX 10 www\nmail 300 IN TXT \"post\"\n$ORIGIN lab.home.arpa.\n\
+             nas IN A 192.0.2.5\nnas 300 IN TYPE65280 \\# 2 ABCD\n\
+             printer.home.arpa. IN A 192.0.2.11\nprinter.home.arpa. 300 IN AAAA 2001:db8::11\n\
+             new.home.arpa. 300 IN A 192.0.2.99\n"
+        );
+        assert_eq!(applied(&text, change), Ok(expected));
+    }
+
+    /// A change that does not map onto the text gives the canonical fallback: a removed record
+    /// that no entry holds, and any change to a zone that `$INCLUDE` splits.
+    #[test]
+    fn a_change_that_does_not_map_falls_back_to_the_export() {
+        let text = format!("{HEAD}www IN A 192.0.2.1\n");
+        let change = removing(&["www IN A 192.0.2.2"]);
+        assert_eq!(applied(&text, change), Err(Rewrite::Canonical));
+        let mut files =
+            Files::one("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n$INCLUDE a.zone\n");
+        files.insert("a.zone", "@ IN NS ns\n");
+        let (_, document) = read_document(&files, &apex()).unwrap();
+        let change = adding(&["www IN A 192.0.2.1"]);
+        assert_eq!(document.apply(&change), Err(Rewrite::Canonical));
+    }
+
+    /// The records of `text` as `Change` counts them, sorted.
+    fn identities(text: &str) -> Vec<Identity> {
+        let (file, _) = read(text);
+        let mut all: Vec<Identity> = file.records.iter().map(identity).collect();
+        all.sort();
+        all
+    }
+
+    /// For each text, the removal of each record, an add at the owner of each record, and both at
+    /// once each give a text that reads back as the changed zone: the records of the text, less
+    /// the removed, with the added. The ANAMEs stay. The fuzz target `zone_rewrite` is to hold the
+    /// same rule.
+    #[test]
+    fn the_applied_text_reads_back_as_the_changed_zone() {
+        let texts = [
+            format!(
+                "{HEAD}www IN A 192.0.2.1\n IN AAAA 2001:db8::1\n\n; c\n IN TXT \"x\"\nns IN A 192.0.2.53"
+            ),
+            format!(
+                "{HEAD}$ORIGIN lab.home.arpa.\n@ IN A 192.0.2.1\n IN ANAME lb.example.net.\n\
+                     nas 60 IN A 192.0.2.5\n IN A 192.0.2.6\n$ORIGIN home.arpa.\nx IN TXT \"y\"\n"
+            ),
+            // `$TTL` after a lifetime that a record stated.
+            String::from(
+                "@ 300 IN SOA ns admin ( 1\n 3600 600 604800 300 )\n$TTL 1h\n IN NS ns\n\
+                 IN MX 10 mail\nmail IN A 192.0.2.25\n",
+            ),
+            // No `$TTL`, and every record states its lifetime.
+            String::from(
+                "@ 300 IN SOA ns admin 1 3600 600 604800 300\n 300 IN NS ns\nwww 60 IN A 192.0.2.1\n",
+            ),
+            // No `$TTL`, and records that take the lifetime stated above them, which waits for
+            // rule 7: each change gives the canonical fallback.
+            String::from(
+                "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\nwww 60 IN A 192.0.2.1\n\
+                 \x20IN AAAA 2001:db8::1\nmail IN A 192.0.2.25\n",
+            ),
+        ];
+        let layouts = (0..60).map(layout);
+        let mut fallbacks = 0;
+        for text in texts.iter().cloned().chain(layouts) {
+            let text = &text;
+            let (file, document) = read(text);
+            assert_eq!(document.inherits, text == texts.last().unwrap(), "{text:?}");
+            for record in &file.records {
+                let mut add = self::record("x 60 IN TXT \"added\"");
+                add.name = record.name.clone();
+                let added = vec![add];
+                for change in [
+                    Change {
+                        removed: vec![record.clone()],
+                        added: Vec::new(),
+                    },
+                    Change {
+                        removed: Vec::new(),
+                        added: added.clone(),
+                    },
+                    Change {
+                        removed: vec![record.clone()],
+                        added,
+                    },
+                ] {
+                    let result = match document.apply(&change) {
+                        Ok(result) => result,
+                        Err(Rewrite::Canonical) => {
+                            assert!(document.inherits, "{text:?}\n{change:?}");
+                            fallbacks += 1;
+                            continue;
+                        }
+                    };
+                    let mut expected = identities(text);
+                    for gone in &change.removed {
+                        let at = expected
+                            .iter()
+                            .position(|one| *one == identity(gone))
+                            .unwrap();
+                        expected.remove(at);
+                    }
+                    expected.extend(change.added.iter().map(identity));
+                    expected.sort();
+                    assert_eq!(
+                        identities(&result),
+                        expected,
+                        "{text:?}\n{change:?}\n{result}"
+                    );
+                    assert_eq!(read(&result).0.anames, file.anames, "{result}");
+                }
+            }
+        }
+        // Three changes for each of the five records of the last text.
+        assert_eq!(fallbacks, 15);
+    }
+
+    /// An ANAME written twice at one owner is two entries, and both lines stay where a change
+    /// takes out the record above them. The first then names the owner, and the second still takes
+    /// it. `Change` carries no ANAME, so no change removes one.
+    #[test]
+    fn an_aname_written_twice_is_two_entries() {
+        let text = format!(
+            "{HEAD}www IN TXT \"t\"\n IN ANAME lb.example.net.\n IN ANAME lb.example.net.\n"
+        );
+        let (file, document) = read(&text);
+        let anames = spans(&document)
+            .into_iter()
+            .filter(|(_, _, held)| held == "ANAME");
+        assert_eq!(anames.count(), 2);
+        let result = document.apply(&removing(&["www IN TXT \"t\""]));
+        let expected = format!("{HEAD}www IN ANAME lb.example.net.\n IN ANAME lb.example.net.\n");
+        assert_eq!(result, Ok(expected.clone()));
+        assert_eq!(read(&expected).0.anames, file.anames);
+    }
+
+    /// A text whose last byte is a backslash that escapes nothing reads as it always did, and a
+    /// change to it gives the canonical fallback: a line end written after the backslash would join
+    /// the next line to its word. Two backslashes at the end are one escaped backslash, and an add
+    /// after them reads back.
+    #[test]
+    fn a_backslash_at_the_end_of_the_text_falls_back_to_the_export() {
+        let text = format!("{HEAD}x IN TXT a\\");
+        let (file, document) = read(&text);
+        assert_eq!(file.records.len(), 3);
+        let change = adding(&["y IN A 192.0.2.1"]);
+        assert_eq!(document.apply(&change), Err(Rewrite::Canonical));
+        let text = format!("{HEAD}x IN TXT a\\\\");
+        let added = applied(&text, change).unwrap();
+        assert_eq!(
+            identities(&added).len(),
+            identities(&text).len() + 1,
+            "{added}"
+        );
+    }
+
+    /// An added line ends as the lines of the text end: CRLF where the first line ends so, the line
+    /// end that goes before a line added after a last line with none included.
+    #[test]
+    fn an_added_line_takes_the_line_end_of_the_text() {
+        let text = "$TTL 300\r\n@ IN SOA ns admin 1 3600 600 604800 300\r\n IN NS ns\r\nwww IN A 192.0.2.1";
+        let change = adding(&["@ IN TXT \"t\"", "www IN A 192.0.2.2"]);
+        let result = applied(text, change).unwrap();
+        let bare = result
+            .char_indices()
+            .filter(|(at, letter)| *letter == '\n' && !result[..*at].ends_with('\r'));
+        assert_eq!(bare.count(), 0, "{result:?}");
+        assert_eq!(result.matches("\r\n").count(), 6, "{result:?}");
+        assert_eq!(identities(&result).len(), identities(text).len() + 2);
     }
 }

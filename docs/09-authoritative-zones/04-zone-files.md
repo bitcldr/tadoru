@@ -234,11 +234,14 @@ impl Document {
    come between. The reader refuses an inherited owner there. `apply` writes the owner out on that
    entry whenever it turns a record off, as rule 2 does for a removal.
 
-A change that `apply` cannot map returns `Rewrite::Canonical`. The caller then writes the zone with
-the export writer and logs a warning that the layout of the file was not kept. Duplicates are
-refused, so each record of a checked zone has one entry. An ANAME is the exception: a target written
-twice at one owner is one ANAME of the zone and two entries, so a removal takes every entry of it.
-The fallback is for a file that `$INCLUDE` reaches, and a dynamic zone cannot use `$INCLUDE`.
+A change that `apply` cannot map returns `Rewrite::Canonical`: a removed record with no entry, a
+zone that `$INCLUDE` splits, and a text whose last byte is a lone backslash with no line end, which
+the reader drops. An added line takes the line end of the first line of the text, so a CRLF file
+stays CRLF. The caller then writes the zone with the export writer and logs a warning that the
+layout of the file was not kept. Duplicates are refused, so each record of a checked zone has one
+entry. An ANAME is the exception: a target written twice at one owner is one ANAME of the zone and
+two entries, so a removal takes every entry of it. The fallback is for a file that `$INCLUDE`
+reaches, and a dynamic zone cannot use `$INCLUDE`.
 
 ### The export writer
 
@@ -375,11 +378,11 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       `placement_of` accepts them.
 - [x] The reader builds `Document`: the span of each entry, whether the entry wrote its owner, and
       the record that it holds.
-- [ ] `apply` with rules 1 to 3: a removed record loses its entry, an entry that took its owner
+- [x] `apply` with rules 1 to 3: a removed record loses its entry, an entry that took its owner
       from it gets the owner written out, and an added record goes after its owner and type.
 - [ ] `apply` with rules 4, 6 and 7: the serial in place, a new lifetime of a set, and the
       inherited lifetime written out.
-- [ ] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
+- [x] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
 - [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of `05-dynamic-updates.md`),
       and rule 8, the `;off` entry (needs the `;off` line of `07-zone-types.md`).
 - [ ] The reader decides whether an entry that opens with `(` takes the owner above it by the blank

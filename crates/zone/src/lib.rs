@@ -46,6 +46,7 @@ mod serial;
 mod served;
 mod update;
 
+pub use document::{Document, Rewrite};
 pub use master::{Files, Problem, made_by_a_signer};
 pub use policy::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use replay::ReplayError;
@@ -1299,12 +1300,37 @@ impl Zone {
         apex: Name<'static>,
         files: &Files<'_>,
     ) -> Result<Self, ZoneError> {
-        let file = master::read_files(files, &apex).map_err(|in_file| ZoneError::Line {
+        let file =
+            master::read_files(files, &apex).map_err(|in_file| Self::refused(&id, in_file))?;
+        Self::from_file(id, apex, file)
+    }
+
+    /// [`Zone::read_files`], with the [`Document`] of [`Files::START`] beside the zone: the text as
+    /// it was written, which [`Document::apply`] writes a change back into (`04-zone-files.md`). A
+    /// caller that only serves the zone reads it with `read_files`, because the document holds the
+    /// text and a second copy of every record.
+    pub fn read_document(
+        id: ZoneId,
+        apex: Name<'static>,
+        files: &Files<'_>,
+    ) -> Result<(Self, Document), ZoneError> {
+        let (file, document) =
+            master::read_document(files, &apex).map_err(|in_file| Self::refused(&id, in_file))?;
+        Ok((Self::from_file(id, apex, file)?, document))
+    }
+
+    /// The refusal of a line of a file of the zone `id`.
+    fn refused(id: &ZoneId, in_file: master::InFile) -> ZoneError {
+        ZoneError::Line {
             id: id.clone(),
             file: in_file.file,
             line: in_file.refused.line,
             problem: in_file.refused.problem,
-        })?;
+        }
+    }
+
+    /// The zone of what its files hold, with a warning for each file that no `$INCLUDE` read.
+    fn from_file(id: ZoneId, apex: Name<'static>, file: master::File) -> Result<Self, ZoneError> {
         let mut zone = Self::compile(id, apex, file.records, file.anames)?;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
             id: zone.id.clone(),
