@@ -1,59 +1,388 @@
 //! The binary's end of the channel of RFC 2136 updates (`09-authoritative-zones/05-dynamic-updates.md`).
 //!
-//! The query path sends each update that the policy of its zone lets in. The command applier takes
-//! one as a command of origin `DynamicUpdate`, which is a later task of the feature. Until then this
-//! end answers each update NOTIMP, the answer of a server that takes no update.
+//! The query path sends each update that the policy of its zone lets in. This end hands each one
+//! to the command applier as a command of origin `DynamicUpdate`, one at a time and in the order
+//! the query path sent them, so the updates of one zone apply in the order they came. Each runs on
+//! a blocking thread, because the applier takes its lock, writes the ledger and syncs the journal.
+//!
+//! The applier publishes the new zones to the live snapshot. The query path reloads them through
+//! the zones hook of the manager, which a later task hands in. Until then a query keeps the zones
+//! of the last configuration change, and an applied update is served after the next change of the
+//! configuration or the next start, which both replay the journal.
 
+use std::sync::Arc;
+
+use config::{ConfigManager, UpdateDone, UpdateFailed};
 use dns_proto::Rcode;
 use pipeline::UpdateRequest;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-/// Answer each update until the query path's end of the channel is gone. An update that nobody
-/// waits for any more is dropped: its deadline passed and the query path answered SERVFAIL, or its
-/// query is gone.
-pub(crate) async fn answer(mut requests: mpsc::UnboundedReceiver<UpdateRequest>) {
+/// Apply each update until the query path's end of the channel is gone, and answer its code.
+///
+/// The next request waits until the one before it is answered, so the applier sees the requests
+/// in the order of the channel. A request that nobody waits for any more is dropped before it
+/// writes anything: its deadline passed and the query path answered SERVFAIL, or its query is
+/// gone. The applier decides it at two points: once it holds its lock, and again just before the
+/// row ([`ConfigManager::submit_update_while`]). Past them it is answered even where its deadline
+/// passes meanwhile, because the change happens, so a late SERVFAIL can still come for an update
+/// that applies. A panic of the applier drops its request, which the query path answers
+/// SERVFAIL, and the next request goes on.
+pub(crate) async fn answer(
+    manager: Arc<ConfigManager>,
+    mut requests: mpsc::UnboundedReceiver<UpdateRequest>,
+) {
     while let Some(request) = requests.recv().await {
         if request.is_abandoned() {
             continue;
         }
-        let _ = request.reply.send(Rcode::NOTIMP);
+        let manager = Arc::clone(&manager);
+        let applied = tokio::task::spawn_blocking(move || {
+            apply(&manager, request, crate::unix_time());
+        })
+        .await;
+        if let Err(error) = applied {
+            tracing::error!(%error, "the applier of an update stopped, and the update got no answer");
+        }
     }
+}
+
+/// Whether a client still waits for the code of a request: its query holds `reply` open, and its
+/// `deadline` has not passed. `UpdateRequest::is_abandoned`, on the parts of a request that `apply`
+/// keeps once it moved the update out, for the applier to ask under its lock.
+fn wanted(
+    reply: &oneshot::Sender<Rcode>,
+    deadline: tokio::time::Instant,
+) -> impl Fn() -> bool + '_ {
+    move || !reply.is_closed() && tokio::time::Instant::now() < deadline
+}
+
+/// Apply `request` and answer it, and give the code that it answered, or `None` where nobody
+/// waits for it any more and it is dropped unanswered. It looks at the deadline once more on the
+/// blocking thread, and the applier asks again once it holds its lock
+/// ([`ConfigManager::submit_update_while`]), because the request can wait for both. The request
+/// keeps its place in the queue of its zone until this returns.
+fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Rcode> {
+    if request.is_abandoned() {
+        return None;
+    }
+    let UpdateRequest {
+        zone,
+        update,
+        sender,
+        transport,
+        deadline,
+        reply,
+        ..
+    } = request;
+    let wanted = wanted(&reply, deadline);
+    let command = config::command::update_command(zone.clone(), update, sender, transport);
+    let id = command.id.clone();
+    let rcode = match manager.submit_update_while(command, now, &wanted) {
+        Err(UpdateFailed::Abandoned) => {
+            tracing::debug!(%zone, command = %id, "an update that nobody waits for was dropped");
+            return None;
+        }
+        Ok(done) => {
+            let done = match done {
+                UpdateDone::Applied => "applied",
+                UpdateDone::Unchanged => "unchanged",
+                UpdateDone::Repeated => "repeated",
+            };
+            tracing::debug!(%zone, command = %id, done, "an update was answered NOERROR");
+            Rcode::NOERROR
+        }
+        // A refusal is the answer the zone gives the update: a prerequisite that fails, the
+        // policy, a rule of the zones. A DHCP server meets the first every day.
+        Err(refused @ UpdateFailed::Refused { .. }) => {
+            let rcode = refused.rcode();
+            tracing::debug!(%zone, command = %id, %rcode, reason = %refused, "an update was refused");
+            rcode
+        }
+        Err(failed) => {
+            let rcode = failed.rcode();
+            tracing::warn!(%zone, command = %id, %rcode, reason = %failed, "an update failed");
+            rcode
+        }
+    };
+    // The check borrows the reply, which the answer takes.
+    drop(wanted);
+    let _ = reply.send(rcode);
+    Some(rcode)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use config::{Decided, Live, Roots, Source};
     use dns_proto::Update;
-    use tokio::sync::oneshot;
 
-    /// An update with no record, to `home.arpa`.
-    fn request(deadline: tokio::time::Instant) -> (UpdateRequest, oneshot::Receiver<Rcode>) {
-        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
-        bytes.extend_from_slice(b"\x04home\x04arpa\x00\x00\x06\x00\x01");
+    const APEX: &[u8] = b"\x04home\x04arpa\x00";
+
+    /// A manager over a tempdir that serves `home.arpa`, whose policy lets 192.0.2.1 change the A
+    /// records below it, with its live pointer, as a started server holds them. `hook` is the
+    /// zones hook, where a test needs one.
+    fn served(
+        hook: Option<config::command::ZonesCommitted>,
+    ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let live = Arc::new(Live::starting());
+        let mut manager = ConfigManager::open(&roots)
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        if let Some(hook) = hook {
+            manager = manager.with_zones_commit(hook);
+        }
+        manager.adopt(100).unwrap();
+        let files = |file: &str, content: &str| config::Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/home-arpa/{file}")),
+            content: content.into(),
+        };
+        let zone_toml = "name = \"home.arpa\"\nkind = \"primary\"\n[[update.allow]]\n\
+                         from = [\"192.0.2.1\"]\nnames = [\"*.home.arpa\"]\ntypes = [\"A\"]\n";
+        let records = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                       ns IN A 192.168.1.1\n";
+        let add_zone = config::Command {
+            id: config::CommandId::new("add-zone").unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::Batch(vec![
+                files("zone.toml", zone_toml),
+                files("records.zone", records),
+            ]),
+        };
+        manager.submit(add_zone, 150).unwrap();
+        (dir, Arc::new(manager), live)
+    }
+
+    /// An update of `home.arpa` with these prerequisites and update records, each an owner label
+    /// and the rest of the record from the type on.
+    fn update(prerequisites: &[(&str, &[u8])], updates: &[(&str, &[u8])]) -> Update<'static> {
+        let count = |records: &[(&str, &[u8])]| u16::try_from(records.len()).unwrap().to_be_bytes();
+        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1];
+        bytes.extend_from_slice(&count(prerequisites));
+        bytes.extend_from_slice(&count(updates));
+        bytes.extend_from_slice(&[0, 0]);
+        bytes.extend_from_slice(APEX);
+        bytes.extend_from_slice(&[0, 6, 0, 1]);
+        for (label, rest) in prerequisites.iter().chain(updates) {
+            bytes.push(u8::try_from(label.len()).unwrap());
+            bytes.extend_from_slice(label.as_bytes());
+            bytes.extend_from_slice(APEX);
+            bytes.extend_from_slice(rest);
+        }
+        Update::parse(&bytes).unwrap().into_owned()
+    }
+
+    /// The A record 192.0.2.`last`, from its type on.
+    fn address(last: u8) -> [u8; 14] {
+        [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]
+    }
+
+    /// The prerequisite "the name is in use" (RFC 2136 section 2.4.4).
+    const IN_USE: &[u8] = &[0, 255, 0, 255, 0, 0, 0, 0, 0, 0];
+
+    /// A request from 192.0.2.1 over TCP that its query waits for, with the receiver of its code.
+    fn request(update: Update<'static>) -> (UpdateRequest, oneshot::Receiver<Rcode>) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         UpdateRequest::new(
             zone::ZoneId::new("home-arpa").unwrap(),
-            Update::parse(&bytes).unwrap().into_owned(),
+            update,
             "192.0.2.1".parse().unwrap(),
             pipeline::Transport::Tcp,
             deadline,
         )
     }
 
-    /// Until the command applier takes updates, each one is answered NOTIMP, and one whose
-    /// deadline passed is dropped unanswered.
-    #[tokio::test]
-    async fn an_update_is_answered_notimp_and_a_late_one_dropped() {
-        let (channel, requests) = mpsc::unbounded_channel();
-        let task = tokio::spawn(answer(requests));
-        let now = tokio::time::Instant::now();
-        let (late, late_answer) = request(now);
-        let (timely, timely_answer) = request(now + std::time::Duration::from_secs(5));
-        channel.send(late).unwrap();
-        channel.send(timely).unwrap();
-        assert_eq!(timely_answer.await.unwrap(), Rcode::NOTIMP);
-        assert!(late_answer.await.is_err(), "dropped unanswered");
+    /// Send each request, start the answering end, and give each code, `None` where nothing
+    /// answered. The requests are all in the channel before the answering end reads the first.
+    async fn answered(
+        manager: &Arc<ConfigManager>,
+        requests: Vec<(UpdateRequest, oneshot::Receiver<Rcode>)>,
+    ) -> Vec<Option<Rcode>> {
+        let (channel, receiver) = mpsc::unbounded_channel();
+        let mut answers = Vec::new();
+        for (request, answer) in requests {
+            channel.send(request).unwrap();
+            answers.push(answer);
+        }
         drop(channel);
-        task.await.unwrap();
+        tokio::spawn(answer(Arc::clone(manager), receiver))
+            .await
+            .unwrap();
+        let mut codes = Vec::new();
+        for answer in answers {
+            codes.push(answer.await.ok());
+        }
+        codes
+    }
+
+    /// Whether the live snapshot serves a record at `label.home.arpa`.
+    fn holds(live: &Live, label: &str) -> bool {
+        let name = dns_proto::Name::from_text(&format!("{label}.home.arpa")).unwrap();
+        live.load()
+            .zones
+            .iter()
+            .any(|zone| zone.holds().any(|record| record.name == name))
+    }
+
+    /// The transactions in the journal of `home.arpa`.
+    fn transactions(dir: &tempfile::TempDir) -> usize {
+        let path = dir.path().join("state/zones/home-arpa/updates.jnl");
+        let bytes = std::fs::read(path).unwrap();
+        zone::journal::read(&bytes).unwrap().transactions.len()
+    }
+
+    /// The rows of updates in the ledger.
+    fn update_rows(dir: &tempfile::TempDir) -> i64 {
+        let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let connection = control.lock_for_tests();
+        connection
+            .query_row(
+                "SELECT count(*) FROM commands WHERE origin = 'dynamic-update'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// An update applies, is answered NOERROR, and the live snapshot holds it.
+    #[tokio::test]
+    async fn an_update_applies_and_answers_noerror() {
+        let (dir, manager, live) = served(None);
+        let add = update(&[], &[("a", &address(1))]);
+        let codes = answered(&manager, vec![request(add)]).await;
+        assert_eq!(codes, [Some(Rcode::NOERROR)]);
+        assert!(holds(&live, "a"));
+        assert_eq!(transactions(&dir), 1);
+    }
+
+    /// Two identical requests are two commands: the first applies and the second changes nothing.
+    /// Both answer NOERROR, the journal holds one transaction, and the ledger two rows.
+    #[tokio::test]
+    async fn two_identical_requests_answer_applied_then_unchanged() {
+        let (dir, manager, _live) = served(None);
+        let add = update(&[], &[("a", &address(1))]);
+        let codes = answered(&manager, vec![request(add.clone()), request(add)]).await;
+        assert_eq!(codes, [Some(Rcode::NOERROR), Some(Rcode::NOERROR)]);
+        assert_eq!(transactions(&dir), 1);
+        assert_eq!(update_rows(&dir), 2);
+    }
+
+    /// A prerequisite that fails answers its own code: a name not in use is NXDOMAIN (RFC 2136
+    /// section 3.2.5), and nothing is written to the journal.
+    #[tokio::test]
+    async fn a_failed_prerequisite_answers_its_code() {
+        let (dir, manager, live) = served(None);
+        let conditional = update(&[("b", IN_USE)], &[("a", &address(1))]);
+        let codes = answered(&manager, vec![request(conditional)]).await;
+        assert_eq!(codes, [Some(Rcode::NXDOMAIN)]);
+        assert!(!holds(&live, "a"));
+        assert!(
+            !dir.path()
+                .join("state/zones/home-arpa/updates.jnl")
+                .exists()
+        );
+    }
+
+    /// A request that nobody waits for writes no row: one whose query is gone, and one whose
+    /// deadline passed. The control: a request that its query waits for writes one.
+    #[tokio::test]
+    async fn an_abandoned_update_writes_no_row() {
+        let (dir, manager, live) = served(None);
+        let (gone, gone_answer) = request(update(&[], &[("a", &address(1))]));
+        drop(gone_answer);
+        let (mut late, _late_answer) = request(update(&[], &[("b", &address(2))]));
+        late.deadline = tokio::time::Instant::now();
+        let waited = request(update(&[], &[("c", &address(3))]));
+        let (channel, receiver) = mpsc::unbounded_channel();
+        channel.send(gone).unwrap();
+        channel.send(late).unwrap();
+        channel.send(waited.0).unwrap();
+        drop(channel);
+        tokio::spawn(answer(Arc::clone(&manager), receiver))
+            .await
+            .unwrap();
+        assert_eq!(waited.1.await.unwrap(), Rcode::NOERROR);
+        assert_eq!(update_rows(&dir), 1);
+        assert!(!holds(&live, "a") && !holds(&live, "b") && holds(&live, "c"));
+    }
+
+    /// The check that the applier asks under its lock reads the reply and the deadline of the
+    /// request: an open reply before its deadline is wanted, and a closed reply or a deadline that
+    /// passed is not.
+    #[tokio::test]
+    async fn the_check_of_a_request_reads_its_reply_and_its_deadline() {
+        let later = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (open, _kept) = oneshot::channel::<Rcode>();
+        assert!(wanted(&open, later)());
+        let (closed, gone) = oneshot::channel::<Rcode>();
+        drop(gone);
+        assert!(!wanted(&closed, later)());
+        let (late, _kept) = oneshot::channel::<Rcode>();
+        assert!(!wanted(&late, tokio::time::Instant::now())());
+    }
+
+    /// The second look at a request, on the blocking thread, drops one that nobody waits for any
+    /// more: its query is gone, or its deadline is now. Neither writes a row.
+    #[tokio::test]
+    async fn the_second_look_drops_a_request_that_nobody_waits_for() {
+        let (dir, manager, _live) = served(None);
+        let (gone, answer) = request(update(&[], &[("a", &address(1))]));
+        drop(answer);
+        assert_eq!(apply(&manager, gone, crate::unix_time()), None);
+        let (mut late, _answer) = request(update(&[], &[("b", &address(2))]));
+        late.deadline = tokio::time::Instant::now();
+        assert_eq!(apply(&manager, late, crate::unix_time()), None);
+        assert_eq!(update_rows(&dir), 0);
+    }
+
+    /// The updates of a zone apply in the order the query path sent them. Each one after the
+    /// first needs the name that the one before it adds, so a request taken out of turn fails its
+    /// prerequisite with NXDOMAIN.
+    #[tokio::test]
+    async fn the_updates_of_a_zone_apply_in_order() {
+        let (_dir, manager, live) = served(None);
+        let requests = vec![
+            request(update(&[], &[("o1", &address(1))])),
+            request(update(&[("o1", IN_USE)], &[("o2", &address(2))])),
+            request(update(&[("o2", IN_USE)], &[("o3", &address(3))])),
+        ];
+        let codes = answered(&manager, requests).await;
+        assert_eq!(codes, [Some(Rcode::NOERROR); 3]);
+        assert!(holds(&live, "o3"));
+    }
+
+    /// A zone whose publish did not settle answers SERVFAIL. The zones hook panics once, so the
+    /// first update stops its blocking thread and gets no answer, which the query path answers
+    /// SERVFAIL. The answering end goes on, and the next update finds the zone unsettled.
+    #[tokio::test]
+    async fn an_unsettled_zone_answers_servfail() {
+        let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hook: config::command::ZonesCommitted = {
+            let panicked = Arc::clone(&panicked);
+            Box::new(move |_| {
+                if !panicked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    panic!("a zones hook that fails once");
+                }
+            })
+        };
+        let (_dir, manager, _live) = served(Some(hook));
+        let requests = vec![
+            request(update(&[], &[("a", &address(1))])),
+            request(update(&[], &[("b", &address(2))])),
+        ];
+        let codes = answered(&manager, requests).await;
+        assert_eq!(codes, [None, Some(Rcode::SERVFAIL)]);
     }
 }

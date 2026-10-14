@@ -53,6 +53,11 @@ pub enum UpdateFailed {
     /// a change of the configuration, or a failure of the ledger.
     #[error("{0}")]
     Command(#[from] super::CommandError),
+    /// Nobody waits for the update any more: its query is gone, or its deadline passed while it
+    /// waited for the lock of the applier. It wrote nothing, and nothing answers it
+    /// ([`ConfigManager::submit_update_while`]).
+    #[error("nobody waits for the update any more, so it wrote nothing")]
+    Abandoned,
 }
 
 impl UpdateFailed {
@@ -87,7 +92,9 @@ impl UpdateFailed {
     pub fn rcode(&self) -> Rcode {
         match self {
             Self::Refused { rcode, .. } => *rcode,
-            Self::Failed { .. } | Self::Unsettled { .. } | Self::Command(_) => Rcode::SERVFAIL,
+            Self::Failed { .. } | Self::Unsettled { .. } | Self::Command(_) | Self::Abandoned => {
+                Rcode::SERVFAIL
+            }
         }
     }
 
@@ -808,7 +815,27 @@ impl ConfigManager {
     /// transaction appended and synced; the new zones published; and the outcome recorded with the
     /// place of the transaction.
     pub fn submit_update(&self, command: Command, now: i64) -> Result<UpdateDone, UpdateFailed> {
+        self.submit_update_while(command, now, &|| true)
+    }
+
+    /// [`ConfigManager::submit_update`] for an update that a client waits for: `wanted` says
+    /// whether it still does. It is asked once the lock of the applier is held, before anything
+    /// reads or writes for the update, and again just before the row. Where it says no, the update
+    /// writes nothing and fails as [`UpdateFailed::Abandoned`], which nothing answers. So an update
+    /// whose deadline passed while it waited for the lock leaves no row and no transaction, and its
+    /// client got SERVFAIL for a change that did not happen. Those two are the points where it is
+    /// decided. After them a deadline that passes can still give a late SERVFAIL for an update that
+    /// applies.
+    pub fn submit_update_while(
+        &self,
+        command: Command,
+        now: i64,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<UpdateDone, UpdateFailed> {
         let applying = self.hold_applying();
+        if !wanted() {
+            return Err(UpdateFailed::Abandoned);
+        }
         let Payload::ZoneUpdate {
             zone: id,
             update,
@@ -827,6 +854,12 @@ impl ConfigManager {
         // A held zone whose journal cannot be read fails the update before its row too, so the
         // same identifier can be sent again.
         let held = self.held_replays(&applying, &command, id)?;
+        // Asked again before the row, which costs nothing yet: the two steps above can take long
+        // where they read journals. Past this point a late SERVFAIL can still come for an update
+        // that applies.
+        if !wanted() {
+            return Err(UpdateFailed::Abandoned);
+        }
         match self
             .control
             .record_without_revision(&command.id, &command.origin, &summary, &[id.as_str()], now)
@@ -12904,6 +12937,89 @@ mod tests {
         let row = manager.control.get(&id("x")).unwrap().unwrap();
         let address = stranger().to_string();
         assert!(!row.summary.contains(&address) && !row.summary.contains("192.0.2.1"));
+    }
+
+    /// An update is asked whether it is still wanted under the lock of the applier, before
+    /// anything is read or made for it. The journal of `example.test` is missing and not lost, so
+    /// the next update would make it again (ADR-079). Each ask holds that the lock is held then. An
+    /// update that nobody wants at the first ask leaves no journal made again, no row and no
+    /// transaction. The control: a wanted update makes the journal again and applies.
+    #[test]
+    fn an_update_is_asked_under_the_lock_before_anything_is_made() {
+        for wanted in [false, true] {
+            let (dir, manager, _live) = serving();
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let revision = manager.generations.current().unwrap().unwrap();
+            manager
+                .control
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                .unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            drop(Journal::create(&zones, &header).unwrap());
+            manager.control.record_in_place(header.id.octets()).unwrap();
+            drop(manager);
+            std::fs::remove_file(journal(&dir)).unwrap();
+            let (manager, _live, _replayed) = restarted(&dir);
+            let asked = || {
+                assert!(manager.applying.try_lock().is_err(), "asked under the lock");
+                wanted
+            };
+            let outcome = manager.submit_update_while(command("u1", add("a", 1)), 300, &asked);
+            if wanted {
+                assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+                assert!(journal(&dir).exists(), "made again");
+            } else {
+                assert!(
+                    matches!(outcome, Err(UpdateFailed::Abandoned)),
+                    "{outcome:?}"
+                );
+                assert!(!journal(&dir).exists(), "no journal made again");
+                assert!(manager.control.get(&id("u1")).unwrap().is_none());
+            }
+        }
+    }
+
+    /// The second point where an update is decided is just before its row. A `wanted` that says
+    /// yes once the lock is held and no before the row leaves no row and no journal.
+    #[test]
+    fn an_update_that_nobody_waits_for_before_its_row_writes_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (dir, manager, _live) = serving();
+        let asked = AtomicUsize::new(0);
+        let wanted = || {
+            assert!(manager.applying.try_lock().is_err(), "asked under the lock");
+            asked.fetch_add(1, Ordering::SeqCst) == 0
+        };
+        let outcome = manager.submit_update_while(command("u1", add("a", 1)), 200, &wanted);
+        assert!(
+            matches!(outcome, Err(UpdateFailed::Abandoned)),
+            "{outcome:?}"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert!(manager.control.get(&id("u1")).unwrap().is_none());
+        assert!(!journal(&dir).exists());
+    }
+
+    /// An update that nobody waits for once it holds the lock of the applier writes nothing: no
+    /// row and no journal. The control: one that is still wanted applies.
+    #[test]
+    fn an_update_that_nobody_waits_for_under_the_lock_writes_nothing() {
+        let (dir, manager, _live) = serving();
+        let outcome = manager.submit_update_while(command("u1", add("a", 1)), 200, &|| false);
+        assert!(
+            matches!(outcome, Err(UpdateFailed::Abandoned)),
+            "{outcome:?}"
+        );
+        assert!(manager.control.get(&id("u1")).unwrap().is_none());
+        assert!(!journal(&dir).exists());
+        let outcome = manager.submit_update_while(command("u2", add("a", 1)), 210, &|| true);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     }
 
     /// An identifier names one change: reused for another zone, it is refused.

@@ -507,8 +507,8 @@ mod tests {
         query
     }
 
-    /// An update that the policy covers passes every check, and this build answers it NOTIMP
-    /// until the channel lands. The response is the header and the zone section, with QR and
+    /// An update that the policy covers passes every check. A service with no channel of updates
+    /// answers it NOTIMP. The response is the header and the zone section, with QR and
     /// opcode 5 and no other flag, though the update set the reserved bits of RD and CD.
     #[tokio::test]
     async fn an_update_inside_the_policy_passes_the_branch() {
