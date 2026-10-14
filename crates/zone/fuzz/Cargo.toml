@@ -42,3 +42,10 @@ path = "fuzz_targets/journal_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "zone_rewrite"
+path = "fuzz_targets/zone_rewrite.rs"
+test = false
+doc = false
+bench = false
