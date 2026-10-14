@@ -737,9 +737,18 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   transaction appended and synced, in a journal made where the zone never had one, whose id the
   ledger records with the revision served after its file is written and before it moves into place
   (`ControlStore::record_journal`, ADR-076, ADR-079); the new zones published; and the outcome with
-  its place through `finish_in_journals`. Every rule below reads the revision of the live snapshot,
-  not the one the pointer of the generations names, because the rule is about the zone served. A
-  mark is a journal id, a sequence and a checksum: the base of the header, or a whole transaction.
+  its place through `finish_in_journals`. Where the ledger does not take that outcome, the applier
+  tries once more, and then takes the place alone as the highest sequence of the journal
+  (`ControlStore::record_highest`). With either, the update answers as applied, because it is
+  synced, served and witnessed, as RFC 2136 asks, and it logs a warning. The recovery of the next
+  start normally finishes the row from the journal by the command id. It can leave the row waiting
+  where the scan of the zone is incomplete, refuse the start, or fail the row where another command
+  holds the place. Where neither is written, the update answers SERVFAIL for a change that is on
+  disk and served. That is the one deviation from RFC 2136 here: with no witness, a lost tail after
+  a power cut reads as a torn append, which the start cuts, so the server says it did not apply the
+  update. Every rule below reads the revision of the live snapshot, not the one the pointer of the
+  generations names, because the rule is about the zone served. A mark is a journal id, a sequence
+  and a checksum: the base of the header, or a whole transaction.
   The head this process appended is a digest chained over the whole encoded header and every
   transaction, because the checksum of a frame covers that frame alone. A head of an earlier
   revision still binds the journal: it must hold that head with the same digest. A journal is lost
@@ -1440,12 +1449,14 @@ decides what a bad transaction is:
 - **A torn append.** The last frame is short: its length or its length check is incomplete, or its
   length passes its check and asks for more octets than the file holds. No outcome row of the ledger
   for this journal id records a sequence number past the last whole frame. No generation names such
-  a number either. Rows of an earlier journal of the zone do not count. A short header can lack the
-  command id, so the start reads the sequence numbers of the ledger rather than the id. The append
-  never finished, so the change was never synced or answered. The start cuts the file before it and
-  logs a warning. It cuts a torn append only after the whole frames before it replayed, so it cuts
-  no journal of a zone that it leaves at its files or stops before the replay (ADR-078). The journal
-  of a listed zone is read, not opened.
+  a number either, and the highest sequence of the journal in the ledger (`journal_highest`) is not
+  past it. That witness also holds the place of an update whose outcome row the ledger did not take,
+  so a short frame at or below it is lost, not torn. Rows of an earlier journal of the zone do not
+  count. A short header can lack the command id, so the start reads the sequence numbers of the
+  ledger rather than the id. The append never finished, so the change was never synced or answered.
+  The start cuts the file before it and logs a warning. It cuts a torn append only after the whole
+  frames before it replayed, so it cuts no journal of a zone that it leaves at its files or stops
+  before the replay (ADR-078). The journal of a listed zone is read, not opened.
 - **A transaction that the start writes again.** A short last frame where the active generation
   names a transaction that the start appends: a rollback, a thaw or a base (the sections below). The
   generation is the commit of that change, and `pending.jnl` holds its bytes. The start cuts the
@@ -1489,7 +1500,10 @@ decides the recovery:
 1. The command row is written at `received`, as for every command.
 2. The transaction, with the id of the command, is appended and synced. This is the commit.
 3. The zone is published to the query path.
-4. The outcome row is written: the code, and the sequence number of the transaction.
+4. The outcome row is written: the code, and the sequence number of the transaction. Where the
+   ledger does not take it, the applier tries once more. Where that fails too, it writes the place
+   alone as the highest sequence of the journal (`ControlStore::record_highest`). Where that fails
+   as well, the update answers SERVFAIL, with no witness of the transaction in the ledger.
 
 A start reads the journal before it serves. Where the scans of the zones that a command at
 `received` names are complete, the command gets the outcome `activated` where its id is in a journal
@@ -2216,6 +2230,12 @@ they run one after another in the first lane.
       identical requests answer applied then unchanged, a failed prerequisite answers its code, an
       abandoned update writes no row, the updates of a zone apply in order, and an unsettled zone
       answers SERVFAIL.
+- [x] An update answers NOERROR only where the ledger holds a witness of its frame: its outcome
+      row, a second try of it, or its place alone (`ControlStore::record_highest`). With none, it
+      answers SERVFAIL, the one deviation from RFC 2136 here. Review found a NOERROR with no
+      witness, which a lost tail after a power cut would lose without a trace. Tests: a witness by
+      the place alone, a short frame of a witnessed update that stops the zone, and SERVFAIL with
+      no witness.
 - [ ] The binary hands in `ConfigManager::with_zones_commit`: `Reload::commit_zones` reloads the
       zones and the designation with `DnsService::reload_zones`, and publishes the discovery report,
       because both read the address of `tls_server_name` from a zone. The manual drops NOTIMP, and

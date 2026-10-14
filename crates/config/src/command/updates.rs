@@ -507,7 +507,8 @@ pub(super) fn journaled_commands(
             continue;
         }
         // Damage can hide a whole frame after it, which an operator's cut or repair decides. A
-        // short last frame is a torn append, which no answer depended on.
+        // short last frame is a torn append, which no answer depended on where the ledger holds no
+        // witness of it.
         if let zone::journal::End::Damaged { .. } = reading.end {
             unread(&"the journal is damaged after its header");
             continue;
@@ -1103,9 +1104,46 @@ impl ConfigManager {
                 revision: published.revision,
             },
         );
-        self.control
-            .finish_in_journals(&command.id, CommandState::Activated, None, now, &[place])
-            .map_err(super::CommandError::from)?;
+        // The transaction is synced and the zone is published, so the update is made. It answers
+        // NOERROR, as RFC 2136 asks of a change that happened, only where the ledger witnesses
+        // that an answer depended on it: the outcome with its place, or else the place alone as
+        // the highest sequence of the journal. Without a witness, a power cut that loses the tail
+        // would let the next start cut the transaction as a torn append, and an answered update
+        // would be gone. So that one case answers SERVFAIL for a change that is on disk and
+        // served. Review found NOERROR answered with no witness.
+        let finished = || {
+            self.control.finish_in_journals(
+                &command.id,
+                CommandState::Activated,
+                None,
+                now,
+                &[place],
+            )
+        };
+        if let Err(error) = finished().or_else(|_| finished()) {
+            if let Err(witness) = self.control.record_highest(place) {
+                tracing::error!(
+                    command = %command.id,
+                    zone = %id,
+                    %error,
+                    %witness,
+                    "an update is applied and served, and the ledger holds no witness of it, so \
+                     it answers SERVFAIL"
+                );
+                return Err(super::CommandError::from(error).into());
+            }
+            // The row stays at `received`. The recovery of the next start normally finishes it
+            // from the journal by the command id. It can leave it waiting where the scan of the
+            // zone is incomplete, refuse the start, or fail it where another command holds the
+            // place.
+            tracing::warn!(
+                command = %command.id,
+                zone = %id,
+                %error,
+                "an update is applied and served, and the ledger took its place alone, so the next \
+                 start normally finishes its outcome"
+            );
+        }
         Ok(UpdateDone::Applied)
     }
 
@@ -12937,6 +12975,102 @@ mod tests {
         let row = manager.control.get(&id("x")).unwrap().unwrap();
         let address = stranger().to_string();
         assert!(!row.summary.contains(&address) && !row.summary.contains("192.0.2.1"));
+    }
+
+    /// Abort each insert into `table` of the ledger of `manager`, as a fault of the ledger.
+    fn refuse_inserts(manager: &ConfigManager, table: &str) {
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "CREATE TRIGGER no_{table} BEFORE INSERT ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'no {table}'); END;"
+            ))
+            .unwrap();
+    }
+
+    /// An update whose outcome the ledger does not take is applied, served and answered NOERROR,
+    /// because the ledger takes its place alone, as the highest sequence of the journal. Once the
+    /// ledger takes rows again, a second update of the zone applies at the next place, and the next
+    /// start finishes both rows with their places.
+    #[test]
+    fn an_update_whose_outcome_the_ledger_refuses_is_witnessed_by_its_place() {
+        let (dir, manager, live) = serving();
+        refuse_inserts(&manager, "journal_places");
+        let outcome = manager.submit_update(command("u1", add("a", 1)), 200);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        assert!(serves(&live, "a"));
+        let row = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Received);
+        let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
+            panic!("the update set a head");
+        };
+        let highest = manager.control.highest_sequence(place.journal).unwrap();
+        assert_eq!(highest, Some(place.sequence));
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("DROP TRIGGER no_journal_places")
+            .unwrap();
+        let outcome = manager.submit_update(command("u2", add("b", 2)), 210);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        let next = JournalPlace {
+            journal: place.journal,
+            sequence: place.sequence + 1,
+        };
+        assert_eq!(manager.control.places_of(&id("u2")).unwrap(), [next]);
+        drop(manager);
+        let (manager, live, _replayed) = restarted(&dir);
+        for name in ["u1", "u2"] {
+            let row = manager.control.get(&id(name)).unwrap().unwrap();
+            assert_eq!(row.state, CommandState::Activated, "{name}");
+        }
+        assert_eq!(manager.control.places_of(&id("u1")).unwrap(), [place]);
+        assert!(serves(&live, "a") && serves(&live, "b"));
+    }
+
+    /// The witness keeps an answered update from a cut as a torn append. The ledger takes the place
+    /// of the update alone, and then the frame of the update ends short on the disk, as a power cut
+    /// can leave it. The next start stops the zone, because the journal is lost, rather than cut
+    /// the frame and serve the files.
+    #[test]
+    fn a_short_frame_of_a_witnessed_update_stops_the_zone() {
+        let (dir, manager, _live) = serving();
+        refuse_inserts(&manager, "journal_places");
+        let outcome = manager.submit_update(command("u1", add("a", 1)), 200);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("DROP TRIGGER no_journal_places")
+            .unwrap();
+        drop(manager);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        std::fs::write(journal(&dir), &bytes[..bytes.len() - 10]).unwrap();
+        let (_manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(
+            replayed.stopped[0].1.contains("lost"),
+            "{:?}",
+            replayed.stopped
+        );
+        assert!(!serves(&live, "a"));
+    }
+
+    /// An update whose outcome and witness the ledger both refuse answers SERVFAIL, though it is on
+    /// the disk and served: nothing records that an answer depended on it.
+    #[test]
+    fn an_update_with_no_witness_answers_servfail() {
+        let (_dir, manager, live) = serving();
+        refuse_inserts(&manager, "journal_places");
+        refuse_inserts(&manager, "journal_highest");
+        let error = manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .expect_err("no witness");
+        assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
+        assert!(serves(&live, "a"));
+        let row = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Received);
     }
 
     /// An update is asked whether it is still wanted under the lock of the applier, before
