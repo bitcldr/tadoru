@@ -879,9 +879,13 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   onto it, and syncs the directory. No earlier file moved aside is replaced. `journal::marks`
   records nothing for such a header where the parent neither marks nor lists the journal, so a
   reconcile before the replay does not list it as unmarked. Each cut is logged as a warning and
-  named in `Replayed::cut`. The replayed zones go into the set together, through
-  `Zones::with_zones`, which runs the checks of a set once: a check after each zone could refuse a
-  mixture of replayed zones and zones still at their files. The checks of the zones across the files
+  named in `Replayed::cut`. The zones of `snapshot_of` are unchecked (`config::Unserved`). The stops
+  for a journal go into that set, then the replayed zones together (`UncheckedZones::with_zones`),
+  and the rules of a set run once, through `UncheckedZones::check`. A check after each zone could
+  refuse a mixture of replayed zones and zones still at their files. Where no zone replays, the set
+  at its files with its stops is checked the same way. So a set at its files that breaks a rule
+  refuses the start, where the zone that breaks it does not replay. A zone that replays and breaks
+  it is stopped by the passes instead. The checks of the zones across the files
   (`cross_file::check_zones`) then run on that set, as an update runs them. Each zone stopped for
   its journal counts by its name alone there. So does each replayed zone that the set does not keep,
   because the start stops it. Its files can lack a cut that a forward needs. The check of the
@@ -1225,18 +1229,27 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     `finish_journal`. After step 4 the start serves the cut. The ledger records it out of place
     until the next writer.
 - `ConfigManager::replay_for_generation` replays the journal of each zone of a new generation onto
-  its files. In the write path it runs after the preflight, which binds what the generation needs,
-  and before the generation is staged. The recovery calls it on a generation already staged, before
-  its own preflight, and drops what it gives. It reads each journal through `replay_one` under the
+  its files, and gives the snapshot that the generation serves. In the write path it runs before the
+  preflight, which binds what the generation needs, and before the generation is staged. The
+  recovery calls it on a generation already staged, before its own preflight, and drops what it
+  gives. Both preflights read the set that the generation serves. The plan ran the preflight of the
+  write path first, on the zones at their files. It moved after the check when the rules of a set
+  moved out of `validate`. It reads each journal through `replay_one` under the
   marks of the new generation, as the next start does. With `ReadFor::Generation` it opens the
   journal for writing, and each directory that the start syncs, as the start does. So a file or a
   directory that the start cannot open fails here too. It writes nothing, syncs nothing, cuts no
   torn append and moves no header aside. So it gives none of the start's failed writes or syncs: the
-  cut of a torn append, a move aside, or the sync of a directory. The replayed zones go through
-  `Zones::with_zones`. `cross_file::check_zones` then runs on the set as the next start serves it,
-  whether a zone replayed or none. Each zone stopped for its journal counts by its name. A refusal
-  of either refuses the generation. `validate` runs only `cross_file::check_groups`, because the
-  files alone refuse a `[[forward]]` at a cut that an update added.
+  cut of a torn append, a move aside, or the sync of a directory. `validate` gives the zones
+  unchecked. It spends the budget on the files as they compile, which bounds the memory of the
+  compile, and runs the rules of their names (`zones::assemble_unchecked`). Here the stops for a
+  journal go into that set, then the replays. Then `UncheckedZones::check` runs the rules of a set
+  once, on the set as the next start serves it. So an MX at a host that an update turned from an
+  alias into an address passes. `cross_file::check_zones` then runs on that set, whether a zone
+  replayed or none. Each zone stopped for its journal counts by its name. A refusal of either
+  refuses the generation. A rollback and a restore list each zone that they put back. Each such zone
+  stays at its files in that set, and is checked at its files. Where its journal does not read, it
+  is stopped there and counts by its name alone. `validate` runs only `cross_file::check_groups`,
+  because the files alone refuse a `[[forward]]` at a cut that an update added.
   - A zone stays at its files where the generation lists it or where it has no anchor. A zone
     that this process holds stopped is read too. Where it replays, it joins the set, as the next
     start reads it, and it stays stopped. So a set that breaks a rule with the replay of a zone
@@ -1986,21 +1999,22 @@ they run one after another in the first lane.
       `pending.jnl` supplies as lost. This task also says how a lost journal takes `pending.jnl`,
       and lifts the refusal of the remake while the file exists (ADR-079).
 - [x] The command applier checks a generation against each zone as its file with its journal
-      replayed (ADR-070). The replay runs from the new base to the new head, and writes nothing.
-      The replayed zones go through `Zones::with_zones` and `cross_file::check`, and a refusal of
-      either refuses the generation. A zone that the generation lists, or that has no anchor, stays
-      at its files. A zone that the start would stop for its journal is published stopped. A zone
-      that the generation marks and changes, and that the start would then stop, refuses the
-      generation. A reading that says nothing of the journal refuses it too. The generation
-      publishes the replayed zones and sets their heads, so a zone takes updates after a
+      replayed (ADR-070). The replay runs from the new base to the new head, and writes nothing. The
+      stops for a journal and then the replayed zones go into the unchecked set.
+      `UncheckedZones::check` runs the rules of a set once on it, and `cross_file::check_zones` runs
+      after it. A refusal of either refuses the generation. A zone that the generation lists, or
+      that has no anchor, stays at its files. A zone that the start would stop for its journal is
+      published stopped. A zone that the generation marks and changes, and that the start would then
+      stop, refuses the generation. A reading that says nothing of the journal refuses it too. The
+      generation publishes the replayed zones and sets their heads, so a zone takes updates after a
       generation. Tests: a forward added after an update removed its cut is refused, and the next
       change of `server.toml` still passes. A generation after an update serves the replayed zone
-      and takes the next update. A damaged zone that the change does not touch refuses nothing,
-      and is stopped. A change that makes the journal not replay is refused, for a zone held
-      stopped too. A zone held stopped whose replay breaks a rule refuses an unrelated change. A
-      replayed set that breaks a rule of zones is refused. A ledger, a journal file or a directory
-      of it that cannot be read refuses the generation, and the zone keeps serving. The check
-      writes nothing: a torn tail and a header cut short stay, and the start handles them.
+      and takes the next update. A damaged zone that the change does not touch refuses nothing, and
+      is stopped. A change that makes the journal not replay is refused, for a zone held stopped
+      too. A zone held stopped whose replay breaks a rule refuses an unrelated change. A replayed
+      set that breaks a rule of zones is refused. A ledger, a journal file or a directory of it that
+      cannot be read refuses the generation, and the zone keeps serving. The check writes nothing: a
+      torn tail and a header cut short stay, and the start handles them.
 - [x] `Zones::exit` ends a chain that enters a stopped zone, as the query path does, because that
       zone answers SERVFAIL for every name in it. So the target of an ANAME that leads into a
       stopped zone needs no route. Tests: chains by a CNAME, a DNAME and a cut into a stopped zone,
@@ -2015,11 +2029,12 @@ they run one after another in the first lane.
       a refusal.
 - [x] The start runs the checks of the zones across the files on the set that it publishes, after
       the replay. Each stopped zone counts by its name. Its passes count each replayed zone not yet
-      kept as stopped. It refuses a set that breaks a check with every replayed zone stopped, as
-      `snapshot_of` refuses the files. `validate` still checks the files too, so no start refuses
-      what it took before. Tests: a forward inside a zone with no journal and no cut there refuses
-      the start. The start passes where the journal is damaged and the zone stopped. Two zones
-      whose forwards need their own replays keep them, beside two zones whose replays break a check.
+      kept as stopped. It refuses a set that breaks a check with every replayed zone stopped. The
+      rules of a set run on the same set. `snapshot_of` and `validate` run only the rules of the
+      names on the files, so no start refuses what it took before. Tests: a forward inside a zone
+      with no journal and no cut there refuses the start. The start passes where the journal is
+      damaged and the zone stopped. Two zones whose forwards need their own replays keep them,
+      beside two zones whose replays break a check.
 - [x] The check across the files runs only on the zones as the generation or the start serves
       them. `validate` runs the checks of the groups alone, for a generation and for a start. The
       check of a generation runs the checks of the zones on the set that it publishes. Each zone
@@ -2146,9 +2161,7 @@ they run one after another in the first lane.
       outside that holds a CNAME, a DNAME, an SVCB or an HTTPS record, as it leaves for the client.
       A change of the zones moves no generation of the cache, so an answer from the cache or a
       joined question kept a decision made from zones that changed. Review found it. Tests: a
-      cached HTTPS record and a cached CNAME into a name that a change makes private are refused,
-      and answer again once the change is undone. The cache keeps the entry: a drop raced with a
-      resolution in flight, so review found it unsafe.
+      cached HTTPS record and a cached CNAME into a name that a change makes private are refused.
 - [x] `DnsService::reload_zones` puts a new set of zones and a designation in force. It keeps the
       revision, the forwarders, the questions in flight, the cache generation and the flattened
       sets. Tests: a query answers from the new zone, the forwarder and the questions in flight
@@ -2166,15 +2179,22 @@ they run one after another in the first lane.
       says what NOERROR and a late SERVFAIL mean. Tests: the query path serves an update, the
       discovery report follows an update of the TLS name, and an update on the wire is served and
       survives a restart.
-- [ ] The rules of a set of zones run only on the set that a generation, the recovery or the start
+- [x] The rules of a set of zones run only on the set that a generation, the recovery or the start
       serves: the stops for a journal, then the replays, then `check`. A rollback and a restore
-      check each zone that they list at its files. The write path runs its preflight after the
-      check, as the recovery does. It keeps the budget on the files, which bounds the memory of
-      the compile.
+      check each zone that they list at its files, or by its name where its journal does not read.
+      The write path runs its preflight after the check, as the recovery does. It keeps the budget
+      on the files, which bounds the memory of the compile.
 - [ ] Tests of that task: an MX that names a host that an update turned from an alias into an
       address passes, and the next start serves it. A set at its files that breaks a rule is
       refused by a generation, the recovery and the start. A rollback to the MX is refused while
       it lists the zone.
+- [ ] A remake and a cut check the set that the next start serves after them: the zone at its
+      files, or replayed to the point of the cut, and each other zone as the start reads it. This
+      replaces the check of the set at its files in their shared preparation, which refuses a
+      command where another zone breaks a rule that its journal mends. Review found that a remake
+      can drop the journal that mends a rule, so the next start refuses. Tests: a remake of a zone
+      whose journal mends a rule, and of a stopped zone, are refused with the rule. So is a cut
+      that drops the mending frame. A remake that breaks nothing passes.
 - [ ] `tadoru config validate <zone-dir>` replays the journal of the zone in `STATE_ROOT` where
       the running revision marks it. It reads without a write, and checks the targets of the
       result. `manual/cli.md` says so. Tests: a target that a journal record breaks is refused.
