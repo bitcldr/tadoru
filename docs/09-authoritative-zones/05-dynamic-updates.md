@@ -1984,9 +1984,16 @@ they run one after another in the first lane.
       answers the second as unchanged, never as repeated.
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
-- [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of
-      a lost journal, the replay at the start and in the checks, and the test of a dynamic zone.
-      Each reads a mark through the chain of the zone (ADR-079).
+- [x] Each reader of the marks that exists says what a zone in `unmarked` means (ADR-074), and reads
+      a mark through the chain of the zone (ADR-079): the recovery scan, the replay at the start and
+      in the checks, the health report, `bound`, and the readers of a remake and a cut. Tests:
+      `a_listed_journal_short_of_the_ledger_stops_the_zone`,
+      `a_listed_journal_is_not_cut_and_must_be_its_own`,
+      `a_journal_against_its_marks_or_listed_is_not_replayed`,
+      `a_listed_zone_is_refused_whatever_its_journal_holds`,
+      `a_remake_of_a_listed_zone_is_marked_from_its_floor` and
+      `a_missing_journal_of_a_listed_zone_keeps_the_command_waiting`. The prune and the test of a
+      dynamic zone read it in their own tasks below.
 - [ ] The checkpoint through `Document::apply`, with its two triggers. A checkpoint moves the base
       of the zone to its head, and `journal::marks` then gives the current journal its floor as the
       base. It clears the zone's entry in `unmarked`. A test holds the lost reading of a remade
@@ -2011,19 +2018,20 @@ they run one after another in the first lane.
       checksum in the ledger. The prune runs under the lock of the applier, and it moves the
       `Head::At` of each journal it rewrites to the history of the pruned journal, or drops it and
       keeps a missing journal of the zone lost another way, because the head binds the header that
-      it rewrites. The recovery finds a command by the digest of its id alone, so once the ledger
-      drops old rows and an id can come back, the prune decides how a stale frame in a journal that
-      no prune reaches is told from the new command: the time of the transaction against the time of
-      the row, or places kept for pruned rows. The ledger records the new base of a journal before
-      the file with that base takes its place, because the start stops a journal whose file does
-      not hold the floor that the ledger records.
+      it rewrites. A listed zone without an anchor is not pruned. The ledger records the new base of
+      a journal before the file with that base takes its place, because the start stops a journal
+      whose file does not hold the floor that the ledger records.
 - [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
       sweep goes through `submit_update`, or moves the head of the applier, because a head of the
       live revision reads any other append as a lost journal.
 - [ ] The ledger keeps a row of origin `DynamicUpdate` or `Acme` while the journal holds its
       transaction, and the highest sequence of each journal id, which the start reads. Older rows
       go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,
-      every DHCP renewal adds two rows to `control.sqlite` for ever.
+      every DHCP renewal adds two rows to `control.sqlite` for ever. The recovery finds a command by
+      the digest of its id alone, so once the ledger drops old rows and an id can come back, this
+      task decides how a stale frame in a journal that no prune reaches is told from the new
+      command: the time of the transaction against the time of the row, or places kept for pruned
+      rows.
 - [ ] The restore replaces and removes journals, with the note in
       `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
       generation, which clears the zones it lists. Until then, a journal from after the backup
