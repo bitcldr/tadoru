@@ -192,6 +192,33 @@ pub(super) fn command_digest(id: &tadoru_core::CommandId) -> [u8; 16] {
     first
 }
 
+/// The command of an RFC 2136 update of zone `zone`, as the binary submits it
+/// ([`ConfigManager::submit_update`]).
+///
+/// Its id is `update:` and 128 random bits in hex, so every update that arrives is its own command.
+/// A derived id (`command_id`) would give two updates of the same change at one revision the same
+/// id, because an update makes no revision. The second would then be answered as a repeat without
+/// being applied, and the two would share the digest that the journal and the recovery read. An
+/// update has no key of its own to retry with: a sender that sends it again sends a new update, and
+/// the zone decides what it changes.
+pub fn update_command(zone: zone::ZoneId, update: dns_proto::Update<'static>) -> Command {
+    let random: [u8; 16] = rand::random();
+    let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let id = tadoru_core::CommandId::new(format!("update:{hex}")).unwrap_or_else(|| {
+        // Thirty-nine characters, never empty and under the limit, so this cannot run. It is here
+        // because the workspace lints deny `expect` outside tests.
+        unreachable!("the id of an update is 39 characters")
+    });
+    Command {
+        id,
+        origin: tadoru_core::ChangeOrigin::DynamicUpdate {
+            zone: zone.as_str().to_string(),
+        },
+        revision: None,
+        payload: Payload::ZoneUpdate { zone, update },
+    }
+}
+
 /// What a scan of the journals of the zones found for the commands that wait at `received`.
 #[derive(Debug, Default)]
 pub(super) struct Scan {
@@ -12081,6 +12108,39 @@ mod tests {
             .unwrap();
         assert_eq!(commits.load(Ordering::SeqCst), 1, "the generation hook ran");
         assert_eq!(zone_commits.load(Ordering::SeqCst), 1);
+    }
+
+    /// Two commands of one update get two ids of 128 random bits each, so their digests in the
+    /// journal differ too. Each names the zone as its origin.
+    #[test]
+    fn two_commands_of_one_update_get_two_ids() {
+        let one = update_command(example_test(), add("a", 1));
+        let two = update_command(example_test(), add("a", 1));
+        assert_ne!(one.id, two.id);
+        assert_ne!(command_digest(&one.id), command_digest(&two.id));
+        for command in [&one, &two] {
+            let hex = command.id.as_str().strip_prefix("update:");
+            let hex = hex.expect("the prefix of an update");
+            assert_eq!(hex.len(), 32, "{}", command.id);
+            assert!(hex.bytes().all(|octet| octet.is_ascii_hexdigit()), "{hex}");
+            assert_eq!(command.origin, origin());
+            assert_eq!(command.revision, None);
+        }
+    }
+
+    /// The same add sent twice applies once and answers the second as unchanged, because each is
+    /// its own command. The control: one command sent twice is answered as a repeat.
+    #[test]
+    fn the_same_add_sent_twice_applies_once_and_is_never_repeated() {
+        let (_dir, manager, _live) = serving();
+        let first = update_command(example_test(), add("a", 1));
+        let outcome = manager.submit_update(first.clone(), 200);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        let second = update_command(example_test(), add("a", 1));
+        let outcome = manager.submit_update(second, 210);
+        assert_eq!(outcome.unwrap(), UpdateDone::Unchanged);
+        let outcome = manager.submit_update(first, 220);
+        assert_eq!(outcome.unwrap(), UpdateDone::Repeated);
     }
 
     /// An identifier names one change: reused for another zone, it is refused.

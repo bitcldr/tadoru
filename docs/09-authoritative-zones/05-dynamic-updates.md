@@ -780,14 +780,17 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   and every update restarting the probes of the negative trust anchors. So an ANAME owner whose
   target an update changes follows at the end of its lifetime, not at once as after a change of the
   configuration. `hash_payload` hashes the whole update, so two different updates of one zone get
-  two identifiers. Two requests with the same content get one, and the random part of the identifier
-  of each update (a later task) tells them apart. The serial scheme is the default until the zone
-  defaults carry one. Each transaction holds its added records with no refresh time and its removed
-  records as deleted, until the aging task. Before it decides, each update, one that changes nothing
-  included, decodes the record of the live revision, and where the journal exists opens it with
-  three syncs of directories and reads the whole of it. An update that changes the zone also copies
-  the snapshot when it publishes. The benchmark task measures both. The policy check under the lock
-  and the channel of the binary are later tasks.
+  two identifiers. The binary builds each command with `command::update_command`, whose identifier
+  has a random 128-bit part. So two requests with the same content get two identifiers, and two
+  transactions never share a digest in the journal. The match in the ledger serves a resubmission of
+  one command. A client that sends an update again sends a new update, which the zone decides again,
+  its prerequisites included. RFC 2136 allows that, as an update is not idempotent. The serial
+  scheme is the default until the zone defaults carry one. Each transaction holds its added records
+  with no refresh time and its removed records as deleted, until the aging task. Before it decides,
+  each update, one that changes nothing included, decodes the record of the live revision, and where
+  the journal exists opens it with three syncs of directories and reads the whole of it. An update
+  that changes the zone also copies the snapshot when it publishes. The benchmark task measures
+  both. The policy check under the lock and the channel of the binary are later tasks.
 - `ConfigManager::recover` finishes a command without a revision that the last run left at
   `received` where its transaction is in a journal: the append is the commit of an update, so a
   crash after it and before the outcome, or a publish that did not return, leaves a change that was
@@ -1436,11 +1439,13 @@ way. A retry through the API carries the same `Idempotency-Key`, and it gets the
 
 The ledger, not the journal, is where a retry is matched. The journal holds the id for the recovery
 alone. A row of origin `DynamicUpdate` or `Acme` stays in the ledger while the journal holds its
-transaction. A retry within that time gets its outcome. The ledger also keeps the highest sequence
-of each journal id, which the rules of a torn append and of a lost journal read. Older rows of those
-two origins go, so the DHCP renewals of a year do not fill `control.sqlite`. Rows of the other origins
-are the history of the configuration, and they stay. The prune of the journal never drops a transaction whose command is still
-at `received`, and the recovery runs before the first prune.
+transaction. A resubmission of one command within that time gets its outcome. A DNS client that
+sends an update again gets a new identifier, so the zone decides it again. The ledger also keeps the
+highest sequence of each journal id, which the rules of a torn append and of a lost journal read.
+Older rows of those two origins go, so the DHCP renewals of a year do not fill `control.sqlite`.
+Rows of the other origins are the history of the configuration, and they stay. The prune of the
+journal never drops a transaction whose command is still at `received`, and the recovery runs before
+the first prune.
 
 ### Marks, checkpoints and rollbacks (ADR-070)
 
@@ -1885,16 +1890,10 @@ they run one after another in the first lane.
       head of this process knows a sequence past the base, or the ledger cannot be read, the journal
       takes the rules of a journal with history, which list its zone unless it was made under the
       parent onto the same records (ADR-077).
-- [ ] The binary sends each `UpdateRequest` to the command applier, drops one that nobody waits for,
-      and answers its code. It hands in `ConfigManager::with_zones_commit`, a reload of the zones in
-      `DnsService` that keeps the forwarders, the questions in flight and the flattened sets, and
-      that builds the designation again from the new zones and publishes the discovery report,
-      because both read the address of `tls_server_name` from a zone. It starts the channel after
-      `ConfigManager::replay_and_publish` returns. Needs the start and every generation to replay
-      the journal (the tasks of the start and of the checks of a generation), or a restart and the
-      next configuration change lose the update. A lost journal keeps undecided the updates of its
-      zone that a crash left at `received` (ADR-079). So the binary task waited for the cut and the
-      remake commands, which have landed. The reconcile of the start serves each zone replayed too.
+- [x] Each command that the binary makes for an update gets an id with a random 128-bit part
+      (`command::update_command`), so two updates never share an id or the digest in the journal.
+      Tests: two commands of one update get two ids, and the same add sent twice applies once and
+      answers the second as unchanged, never as repeated.
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
 - [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of
@@ -1917,7 +1916,6 @@ they run one after another in the first lane.
 - [ ] The journal of a deleted zone kept while a kept generation holds the zone. A zone made again
       over a kept journal has history that no parent marked, which `journal::marks` lists as
       `unmarked`.
-- [ ] The policy checked again under the lock of the zone, against the current configuration.
 - [ ] A rollback of a frozen zone refused, and the freeze state never changed by a rollback.
 - [ ] The prune of the journal behind the kept generations. It keeps each frame past the floor of
       the current journal (ADR-079). It also keeps each frame that a mark of a kept generation
@@ -2080,18 +2078,10 @@ they run one after another in the first lane.
       bit of the client, and the SERVFAIL keeps the source of the answer. Review found the upstream
       data reaching the client with the check off. Tests: fresh, cached, a chase, a held chain, and
       the DO bit, each with the zone served as the control.
-- [ ] That guard also reads the name that a DNAME makes of a walked name, and the target of an SVCB
-      or HTTPS record in AliasMode. Review found both passing with the check off. Tests: a bare
-      DNAME, a DNAME with its CNAME, HTTPS and SVCB, fresh and cached.
 - [ ] Each rule of a set has a test with a stopped zone beside the same zone served: the budget,
       the DNAME rules, the chains, the alias targets and the ANAMEs. `cross_file` reads ANAME owners
       under `resolver.arpa` as the query path does. Tests: each rule, and an ANAME under
       `resolver.arpa` in a zone at `arpa`.
-- [ ] The flattening task reads its ANAME owners as the query path does, through
-      `Zones::covering_query`. So an owner under `resolver.arpa`, in a zone of the operator at
-      `arpa`, is not flattened, because the built-in zone answers it. Review found the check of the
-      route and the task reading the owners two ways. Tests: an owner at `resolver.arpa` and one
-      under it are left out, and `www.other.arpa` is kept.
 - [ ] A stop never adds a refusal of a set. A loop over sets stops each subset of their zones, and
       a set that passes passes with more zones stopped. The fuzz target `zone_read` holds a zone
       stopped in a set of one. Tests: the loop and the fuzz case.
@@ -2100,6 +2090,36 @@ they run one after another in the first lane.
       the set as it is. `Zones::new`, `with_zone` and `with_zones` run both, as before. No behavior
       changes. Tests: `check` gives each refusal that `Zones::new` gives, and `unchecked` keeps
       each refusal of names. The fuzz target `zone_read` holds the two equal.
+- [ ] The flattening task reads its ANAME owners as the query path does, through
+      `Zones::covering_query`. So an owner under `resolver.arpa`, in a zone of the operator at
+      `arpa`, is not flattened, because the built-in zone answers it. Review found the check of the
+      route and the task reading the owners two ways. Tests: an owner at `resolver.arpa` and one
+      under it are left out, and `www.other.arpa` is kept.
+- [ ] That guard also reads the name that a DNAME makes of a walked name, and the target of an SVCB
+      or HTTPS record in AliasMode. Review found both passing with the check off. Tests: a bare
+      DNAME, a DNAME with its CNAME, HTTPS and SVCB, fresh and cached.
+- [ ] The policy is checked again under the lock of the applier, against the zone served.
+      `Payload::ZoneUpdate` carries the sender and the transport, so a rule that a generation
+      narrowed or removed while the update waited refuses it. Tests: a rule removed while an
+      update waits refuses it, a rule kept lets it pass, and UDP without `udp = true` is refused
+      under the lock.
+- [ ] `DnsService::reload_zones` puts a new set of zones and a designation in force. It keeps the
+      revision, the forwarders, the questions in flight, the cache generation and the flattened
+      sets. Tests: a query answers from the new zone, the forwarder and the questions in flight
+      are the same, and the revision does not move.
+- [ ] The binary sends each `UpdateRequest` to the command applier, one at a time and in order, on a
+      blocking thread. It drops one that nobody waits for before it writes anything, and answers its
+      code. It builds each command with `command::update_command`. It starts the channel after
+      `ConfigManager::replay_and_publish` returns. Tests: an update applies and answers NOERROR, two
+      identical requests answer applied then unchanged, a failed prerequisite answers its code, an
+      abandoned update writes no row, the updates of a zone apply in order, and an unsettled zone
+      answers SERVFAIL.
+- [ ] The binary hands in `ConfigManager::with_zones_commit`: `Reload::commit_zones` reloads the
+      zones and the designation with `DnsService::reload_zones`, and publishes the discovery report,
+      because both read the address of `tls_server_name` from a zone. The manual drops NOTIMP, and
+      says what NOERROR and a late SERVFAIL mean. Tests: the query path serves an update, the
+      discovery report follows an update of the TLS name, and an update on the wire is served and
+      survives a restart.
 - [ ] The rules of a set of zones run only on the zones as the generation or the start serves
       them. `validate` builds the zones through `zones::assemble_unchecked`. It keeps the budget
       on the files, which bounds the memory of the compile. The check of a generation, the
@@ -2155,8 +2175,9 @@ they run one after another in the first lane.
       prints what it drops. `manual/cli.md` and `manual/troubleshooting.md` follow. Tests: a cut
       with `--at` and one audit row, a second run refused, a zone that is not held, a point past
       the good frames, and a root that another process holds.
-- [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
-      random 128-bit part, so two of them never share the digest in the journal.
+- [ ] Each command that a sweep and an ACME record make gets an id with a random 128-bit part, as
+      an update does, so two of them never share the digest in the journal. (Needs the sweep of
+      aging and the ACME records, `09-acme-dns01.md`.)
 - [x] NOTAUTH and code 18 only for a sender that a rule of the zone names: the `from` half. A
       stranger, a zone without a policy and a name of no zone get the same REFUSED, with no code.
       Done with the pipeline branch (`a_stranger_learns_no_zone`,
