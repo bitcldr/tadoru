@@ -159,8 +159,8 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   update came over it, are the rules of the update. A sender outside every rule is refused, for an
   update of no record too. Each record is covered by one of these rules, and two records can be
   covered by two rules. A deletion of every set reads the types at the name from the zone that
-  `allows` is asked of. The pipeline branch will ask the live zone, and `config` the zone under
-  the lock, in tasks below. Each of those types can be covered by a different rule of the name,
+  `allows` is asked of. The pipeline asks the live zone before the queue, and `config` asks the
+  zone served under the lock. Each of those types can be covered by a different rule of the name,
   because two deletions of a set get the same result that way. Review found the first version
   asking for one rule of every type. A sender in the IPv4-mapped form counts as its IPv4 address.
   The fuzz target `zone_update` holds `Zone::allows` to a second reading of two policies, and the
@@ -320,7 +320,12 @@ comment `;refreshed=<time>` after the record (ADR-069).
 3. The binary submits a command: origin `DynamicUpdate`, payload `ZoneUpdate`. The command applier of
    `config` takes the lock of the zone. It checks the policy again, against the configuration that is
    current under the lock. An operator can narrow or remove a rule while the update waits in the
-   queue. The check of step 1 only saves the queue from updates that cannot pass. Then it checks
+   queue. The check of step 1 only saves the queue from updates that cannot pass. The payload
+   carries the sender and the transport for it. DNS over HTTPS is refused first, then the rules
+   (`Zone::allows`), and then a stopped zone, in the order of step 1. A refusal answers REFUSED, and
+   its row records it. The answer carries no code 18, because the channel brings back the code
+   alone. The steps before the row, the remake of a missing journal and the read of the held zones,
+   do nothing for an update that the policy refuses. Then it checks
    the prerequisites against the zone at its head, applies
    the update, and compiles the result. It then builds the whole set of zones with the new zone in it. `Zones` holds each zone as an
    `Arc<Zone>`, so the new set shares every unchanged zone of an operator with the live one. A
@@ -716,8 +721,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
 - `ConfigManager::submit_update` (`crates/config/src/command/updates.rs`) applies a
   `Payload::ZoneUpdate` under the lock of the applier. It is the one way in: `submit` refuses the
   payload, alone or in a batch, before it spends a revision. The steps: the ledger row without a
-  revision, whose summary names the zone and a digest of the update; the operator's zone as the live
-  pointer holds it; the zone held to its journal, before anything is decided against it;
+  revision, whose summary names the zone and one digest of the update and the transport, with no
+  sender, as text or in the digest, because an IPv4 address in a digest is found by trying each of
+  them; the operator's zone as the live
+  pointer holds it; the policy of that zone, checked again under the lock with the sender and the
+  transport of the payload; the zone held to its journal, before anything is decided against it;
   `Zone::update`; `Zones::with_zone` for the checks of a zone set and `cross_file::check` for the
   checks across the files, because an update makes no generation and nothing else runs them; one
   transaction appended and synced, in a journal made where the zone never had one, whose id the
@@ -768,7 +776,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   failure of the ledger itself, whose row stays where it was. A refusal and a failure are written to
   the ledger as `failed`, with the code first in the reason, so a retry gets the same code. That
   holds for a failure of the server that would pass a moment later too, so a retry of it needs a new
-  identifier. An identifier reused for another update, zone or origin is refused. An append whose
+  identifier. An identifier reused for another update, zone, origin or transport is refused. An
+  append whose
   write to the disk fails is `Unsettled`: the disk can hold the transaction or not, so the row stays
   at `received` for the recovery by the command id at the next start, and the zone takes no further
   update in this process. A publish that does not return, such as a zones hook that panics, leaves
@@ -779,18 +788,19 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   an update that ran the commit of a generation emptying the served certificate of an ACME source,
   and every update restarting the probes of the negative trust anchors. So an ANAME owner whose
   target an update changes follows at the end of its lifetime, not at once as after a change of the
-  configuration. `hash_payload` hashes the whole update, so two different updates of one zone get
-  two identifiers. The binary builds each command with `command::update_command`, whose identifier
-  has a random 128-bit part. So two requests with the same content get two identifiers, and two
-  transactions never share a digest in the journal. The match in the ledger serves a resubmission of
-  one command. A client that sends an update again sends a new update, which the zone decides again,
-  its prerequisites included. RFC 2136 allows that, as an update is not idempotent. The serial
-  scheme is the default until the zone defaults carry one. Each transaction holds its added records
-  with no refresh time and its removed records as deleted, until the aging task. Before it decides,
-  each update, one that changes nothing included, decodes the record of the live revision, and where
-  the journal exists opens it with three syncs of directories and reads the whole of it. An update
-  that changes the zone also copies the snapshot when it publishes. The benchmark task measures
-  both. The policy check under the lock and the channel of the binary are later tasks.
+  configuration. `hash_payload` hashes the whole update, the sender and the transport, so two
+  different updates of one zone get two identifiers. The binary builds each command with
+  `command::update_command`, whose identifier has a random 128-bit part. So two requests with the
+  same content get two identifiers, and two transactions never share a digest in the journal. The
+  match in the ledger serves a resubmission of one command. A client that sends an update again
+  sends a new update, which the zone decides again, its prerequisites included. RFC 2136 allows
+  that, as an update is not idempotent. The serial scheme is the default until the zone defaults
+  carry one. Each transaction holds its added records with no refresh time and its removed records
+  as deleted, until the aging task. Before it decides, each update, one that changes nothing
+  included, decodes the record of the live revision, and where the journal exists opens it with
+  three syncs of directories and reads the whole of it. An update that changes the zone also copies
+  the snapshot when it publishes. The benchmark task measures both. The channel of the binary is a
+  later task.
 - `ConfigManager::recover` finishes a command without a revision that the last run left at
   `received` where its transaction is in a journal: the append is the commit of an update, so a
   crash after it and before the outcome, or a publish that did not return, leaves a change that was
@@ -948,7 +958,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   chose this. A second conflict that the update adds can hide behind the first refusal. It shows
   later, as a refused generation that names it, once the first is fixed. Nothing is read while no
   zone is held. Nothing is read either for an update that the applier refuses before its check. That
-  is an update of a zone that this server does not hold, or of a zone that is held itself. While a
+  is an update of a zone that this server does not hold, one that its policy refuses, or one of a
+  zone that is held itself. While a
   zone is held, each update reads the files of the revision and compiles each held zone. It replays
   the journal of each, and runs the rules of a set on up to three sets. The first set holds the
   replays and the stops in place of the zones served. The second adds the update to it. The third
@@ -1059,7 +1070,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   an earlier writer left comes first (`finish_journal`), so a remake that failed or stopped after
   step 1 or 2 is finished or moved aside by the next update. The finish runs for every update of a
   held zone, and a finish that fails answers SERVFAIL with no row. Then a check that writes nothing:
-  the zone is held, published, not stopped and settled; no `pending.jnl` is there, and no name that
+  the zone is held, published, not stopped and settled, and its policy lets the update in, a
+  condition that this design adds to the list of ADR-079; no `pending.jnl` is there, and no
+  name that
   is not a directory, a link to nothing included, stands in place of the directory of the zone or of
   `zones/`; the ledger holds no row of the update; the zone has an anchor under the live revision,
   and its current journal is missing, in place or marked or listed, and not lost by the lost rule
@@ -2072,6 +2085,15 @@ they run one after another in the first lane.
       says the reconcile publishes the files alone. The replay of the start keeps what it decides
       and publishes again. Tests: a reconcile that publishes serves an update of the journal, and a
       stopped zone, before the replay of the start.
+- [x] The policy is checked again under the lock of the applier, against the zone served.
+      `Payload::ZoneUpdate` carries the sender and the transport, so a rule that a generation
+      narrowed or removed while the update waited refuses it. Tests: a rule removed while an
+      update waits refuses it, a rule kept lets it pass, and UDP without `udp = true` is refused
+      under the lock.
+- [ ] Tests of the policy under the lock that need a crafted state: a refused update still
+      finishes what an earlier writer left, and a delete reads the types that the name holds under
+      the lock. The check of the policy takes the lock guard as an argument, so no test of a race
+      is needed.
 - [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
       whether the check of rebinding is on or off, for a fresh answer, a cached one, and the chain
       that a failure of validation holds for a client with CD set. Each name is routed with the DO
@@ -2098,11 +2120,6 @@ they run one after another in the first lane.
 - [ ] That guard also reads the name that a DNAME makes of a walked name, and the target of an SVCB
       or HTTPS record in AliasMode. Review found both passing with the check off. Tests: a bare
       DNAME, a DNAME with its CNAME, HTTPS and SVCB, fresh and cached.
-- [ ] The policy is checked again under the lock of the applier, against the zone served.
-      `Payload::ZoneUpdate` carries the sender and the transport, so a rule that a generation
-      narrowed or removed while the update waited refuses it. Tests: a rule removed while an
-      update waits refuses it, a rule kept lets it pass, and UDP without `udp = true` is refused
-      under the lock.
 - [ ] `DnsService::reload_zones` puts a new set of zones and a designation in force. It keeps the
       revision, the forwarders, the questions in flight, the cache generation and the flattened
       sets. Tests: a query answers from the new zone, the forwarder and the questions in flight
@@ -2120,6 +2137,10 @@ they run one after another in the first lane.
       says what NOERROR and a late SERVFAIL mean. Tests: the query path serves an update, the
       discovery report follows an update of the TLS name, and an update on the wire is served and
       survives a restart.
+- [ ] `UncheckedZones::with_stopped` and `UncheckedZones::with_zones` keep a set unchecked while
+      the stops and the replays go in, and only the consuming `check` gives the set to serve.
+      `with_zones` runs the rules of the names again. Tests: each keeps the rules of the names, and
+      the set after `check` equals the one that `Zones::new` builds from the same zones.
 - [ ] The rules of a set of zones run only on the zones as the generation or the start serves
       them. `validate` builds the zones through `zones::assemble_unchecked`. It keeps the budget
       on the files, which bounds the memory of the compile. The check of a generation, the

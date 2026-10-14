@@ -192,8 +192,8 @@ pub(super) fn command_digest(id: &tadoru_core::CommandId) -> [u8; 16] {
     first
 }
 
-/// The command of an RFC 2136 update of zone `zone`, as the binary submits it
-/// ([`ConfigManager::submit_update`]).
+/// The command of an RFC 2136 update of zone `zone` from `sender` over `transport`, as the binary
+/// submits it ([`ConfigManager::submit_update`]).
 ///
 /// Its id is `update:` and 128 random bits in hex, so every update that arrives is its own command.
 /// A derived id (`command_id`) would give two updates of the same change at one revision the same
@@ -201,7 +201,12 @@ pub(super) fn command_digest(id: &tadoru_core::CommandId) -> [u8; 16] {
 /// being applied, and the two would share the digest that the journal and the recovery read. An
 /// update has no key of its own to retry with: a sender that sends it again sends a new update, and
 /// the zone decides what it changes.
-pub fn update_command(zone: zone::ZoneId, update: dns_proto::Update<'static>) -> Command {
+pub fn update_command(
+    zone: zone::ZoneId,
+    update: dns_proto::Update<'static>,
+    sender: std::net::IpAddr,
+    transport: tadoru_core::Transport,
+) -> Command {
     let random: [u8; 16] = rand::random();
     let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let id = tadoru_core::CommandId::new(format!("update:{hex}")).unwrap_or_else(|| {
@@ -215,7 +220,74 @@ pub fn update_command(zone: zone::ZoneId, update: dns_proto::Update<'static>) ->
             zone: zone.as_str().to_string(),
         },
         revision: None,
-        payload: Payload::ZoneUpdate { zone, update },
+        payload: Payload::ZoneUpdate {
+            zone,
+            update,
+            sender,
+            transport,
+        },
+    }
+}
+
+/// The lock of the command applier, held. A check that must run under the lock takes it as its
+/// first argument, and only [`ConfigManager::hold_applying`] makes one, from the lock of that
+/// manager. So the compiler holds the check of the policy under the lock. Review found a test that
+/// could not tell a check under the lock from one just before it.
+pub(super) struct Applying<'a> {
+    _guard: std::sync::MutexGuard<'a, ()>,
+}
+
+impl ConfigManager {
+    /// Take the lock of the command applier, as every command does, as the proof of [`Applying`].
+    fn hold_applying(&self) -> Applying<'_> {
+        Applying {
+            _guard: self
+                .applying
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        }
+    }
+}
+
+/// Why the policy of `zone` refuses `update` from `sender` over `transport`, or `None` where it
+/// lets the update in (ADR-071). DNS over HTTPS first, because the address of its sender can come
+/// from a header of a proxy, and then the rules ([`zone::Zone::allows`]). The query path asks the
+/// same before the queue. The command applier asks again under its lock, which `_applying` proves,
+/// against the zone served then, because a generation can narrow or remove a rule while the update
+/// waits. The reason names no address, because the row of the command keeps it, and a backup
+/// keeps the row.
+fn policy_refusal(
+    _applying: &Applying<'_>,
+    zone: &zone::Zone,
+    update: &dns_proto::Update<'_>,
+    sender: std::net::IpAddr,
+    transport: tadoru_core::Transport,
+) -> Option<String> {
+    let id = zone.id();
+    if transport == tadoru_core::Transport::Https {
+        return Some(format!(
+            "zone {id} takes no update over DNS over HTTPS, whose sender a proxy can name"
+        ));
+    }
+    let over = transport.label();
+    (!zone.allows(update, sender, transport == tadoru_core::Transport::Udp)).then(|| {
+        format!(
+            "the update policy of zone {id} does not let this sender make this update over {over}"
+        )
+    })
+}
+
+/// Whether `apply_update` refuses `command` by the policy of `zone`, so the steps before its row
+/// read and write nothing for it. A command that carries no update is no update to admit.
+fn refused_by_policy(applying: &Applying<'_>, zone: &zone::Zone, command: &Command) -> bool {
+    match &command.payload {
+        Payload::ZoneUpdate {
+            update,
+            sender,
+            transport,
+            ..
+        } => policy_refusal(applying, zone, update, *sender, *transport).is_some(),
+        _ => true,
     }
 }
 
@@ -736,11 +808,14 @@ impl ConfigManager {
     /// transaction appended and synced; the new zones published; and the outcome recorded with the
     /// place of the transaction.
     pub fn submit_update(&self, command: Command, now: i64) -> Result<UpdateDone, UpdateFailed> {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Payload::ZoneUpdate { zone: id, update } = &command.payload else {
+        let applying = self.hold_applying();
+        let Payload::ZoneUpdate {
+            zone: id,
+            update,
+            sender,
+            transport,
+        } = &command.payload
+        else {
             return Err(UpdateFailed::failed(
                 "submit_update takes a ZoneUpdate and no other payload",
             ));
@@ -748,10 +823,10 @@ impl ConfigManager {
         let summary = super::summarize(&command.payload);
         // A missing journal that is not lost is made again before the row (ADR-079), so a remake
         // that fails writes no row.
-        self.remake_missing(&command, id)?;
+        self.remake_missing(&applying, &command, id)?;
         // A held zone whose journal cannot be read fails the update before its row too, so the
         // same identifier can be sent again.
-        let held = self.held_replays(&command, id)?;
+        let held = self.held_replays(&applying, &command, id)?;
         match self
             .control
             .record_without_revision(&command.id, &command.origin, &summary, &[id.as_str()], now)
@@ -796,7 +871,14 @@ impl ConfigManager {
             }
         }
 
-        let outcome = self.apply_update(&command, id, update, held, now);
+        let outcome = self.apply_update(
+            &applying,
+            &command,
+            (id, update),
+            (*sender, *transport),
+            held,
+            now,
+        );
         if let Err(failure @ (UpdateFailed::Refused { .. } | UpdateFailed::Failed { .. })) =
             &outcome
         {
@@ -816,9 +898,10 @@ impl ConfigManager {
     /// [`ConfigManager::held_replays`] read before the row.
     fn apply_update(
         &self,
+        applying: &Applying<'_>,
         command: &Command,
-        id: &zone::ZoneId,
-        update: &dns_proto::Update<'static>,
+        (id, update): (&zone::ZoneId, &dns_proto::Update<'static>),
+        (sender, transport): (std::net::IpAddr, tadoru_core::Transport),
         held: Held,
         now: i64,
     ) -> Result<UpdateDone, UpdateFailed> {
@@ -849,6 +932,12 @@ impl ConfigManager {
                 format!("zone {id} is not one this server holds"),
             ));
         };
+        // The policy again, under the lock, on the zone served now: a generation can narrow or
+        // remove a rule while the update waits in the queue. Before the stop, in the order of the
+        // query path, so a refusal stays the refusal it is for the zone served.
+        if let Some(reason) = policy_refusal(applying, before, update, sender, transport) {
+            return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
+        }
         // A stopped zone takes no update, whatever its journal looks like now: its files are known
         // to be behind its journal. Review found an update accepted onto the files of a stopped
         // zone once its journal was moved aside.
@@ -1001,6 +1090,7 @@ impl ConfigManager {
     /// check. A read that says nothing of a journal fails the update with SERVFAIL, before its row.
     fn held_replays(
         &self,
+        applying: &Applying<'_>,
         command: &Command,
         updated: &zone::ZoneId,
     ) -> Result<Held, UpdateFailed> {
@@ -1010,7 +1100,8 @@ impl ConfigManager {
         let published = live.snapshot();
         let revision = published.revision;
         // An update that `apply_update` refuses before its check reads nothing, so it gets its own
-        // answer: a zone this server does not hold, and a zone that is itself held.
+        // answer: a zone this server does not hold, an update that its policy refuses, and a zone
+        // that is itself held.
         let Some(served) = published
             .zones
             .iter()
@@ -1018,7 +1109,9 @@ impl ConfigManager {
         else {
             return Ok(Held::default());
         };
-        if served.stopped().is_some() || matches!(self.head(updated), Some(Head::Unsettled { .. }))
+        if refused_by_policy(applying, served, command)
+            || served.stopped().is_some()
+            || matches!(self.head(updated), Some(Head::Unsettled { .. }))
         {
             return Ok(Held::default());
         }
@@ -2673,7 +2766,12 @@ impl ConfigManager {
     /// files with the reason, which [`ConfigManager::zone_states`] gives the health report. The
     /// entry ends at the next update that passes the check, where `bound` accepts the zone, or at
     /// the next start.
-    fn remake_missing(&self, command: &Command, id: &zone::ZoneId) -> Result<(), UpdateFailed> {
+    fn remake_missing(
+        &self,
+        applying: &Applying<'_>,
+        command: &Command,
+        id: &zone::ZoneId,
+    ) -> Result<(), UpdateFailed> {
         let Some(live) = &self.live else {
             return Ok(());
         };
@@ -2697,7 +2795,10 @@ impl ConfigManager {
                 format!("a journal that an earlier writer left cannot be finished: {failure}"),
             );
         })?;
-        if held.stopped().is_some() || matches!(self.head(id), Some(Head::Unsettled { .. })) {
+        if refused_by_policy(applying, held, command)
+            || held.stopped().is_some()
+            || matches!(self.head(id), Some(Head::Unsettled { .. }))
+        {
             return Ok(());
         }
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
@@ -3213,7 +3314,7 @@ mod tests {
     use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
     use crate::live::Live;
     use dns_proto::Update;
-    use tadoru_core::ChangeOrigin;
+    use tadoru_core::{ChangeOrigin, Transport};
 
     /// An update to `example.test` that adds `new.example.test A 192.0.2.9`.
     fn add_host() -> Update<'static> {
@@ -3231,6 +3332,37 @@ mod tests {
         Update::parse(&bytes).unwrap().into_owned()
     }
 
+    /// The `zone.toml` of a zone at `apex`, whose policy lets [`sender`] change every type at every
+    /// name of the zone.
+    fn meta(apex: &str) -> String {
+        format!(
+            "name = \"{apex}\"\nkind = \"primary\"\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+             names = [\"{apex}\", \"*.{apex}\"]\ntypes = [\"*\"]\n"
+        )
+    }
+
+    /// A sender that no rule of a test zone names.
+    fn stranger() -> std::net::IpAddr {
+        std::net::IpAddr::from([198, 51, 100, 1])
+    }
+
+    /// `command` as sent by `address` over `over`.
+    fn sent_by(mut command: Command, address: std::net::IpAddr, over: Transport) -> Command {
+        if let Payload::ZoneUpdate {
+            sender, transport, ..
+        } = &mut command.payload
+        {
+            *sender = address;
+            *transport = over;
+        }
+        command
+    }
+
+    /// The sender of every update of these tests, which the policy of each test zone names.
+    fn sender() -> std::net::IpAddr {
+        std::net::IpAddr::from([192, 0, 2, 1])
+    }
+
     fn command(name: &str, update: Update<'static>) -> Command {
         Command {
             id: id(name),
@@ -3241,6 +3373,8 @@ mod tests {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new("example-test").unwrap(),
                 update,
+                sender: sender(),
+                transport: Transport::Tcp,
             },
         }
     }
@@ -3397,6 +3531,8 @@ mod tests {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new("nothing-here").unwrap(),
                 update: add_host(),
+                sender: sender(),
+                transport: Transport::Tcp,
             },
             ..command("u2", add_host())
         };
@@ -6143,7 +6279,7 @@ mod tests {
     /// in place of the directory of the zone or of `zones/` make no remake. A remake whose ledger
     /// write fails answers SERVFAIL and writes no row of the update, and the next update finishes
     /// what it left and applies. A retry of an update that the ledger holds as activated makes no
-    /// remake, and is answered from the ledger.
+    /// remake, and is answered from the ledger. An update that the policy refuses makes no remake.
     #[test]
     fn a_remake_comes_only_after_its_check() {
         for case in [
@@ -6158,6 +6294,7 @@ mod tests {
             #[cfg(unix)]
             "zones a link to nothing",
             "not a directory",
+            "refused",
         ] {
             let (dir, manager, _live) = serving();
             let header = Header {
@@ -6188,6 +6325,8 @@ mod tests {
             let payload = Payload::ZoneUpdate {
                 zone: example_test(),
                 update: add("a", 1),
+                sender: sender(),
+                transport: Transport::Tcp,
             };
             match case {
                 "unsettled" => manager.set_head(
@@ -6253,7 +6392,11 @@ mod tests {
                 }
                 _ => {}
             }
-            let result = manager.submit_update(command("u1", add("a", 1)), 300);
+            let sent = match case {
+                "refused" => sent_by(command("u1", add("a", 1)), stranger(), Transport::Tcp),
+                _ => command("u1", add("a", 1)),
+            };
+            let result = manager.submit_update(sent, 300);
             let made = journal(&dir).exists();
             match case {
                 "remade" => {
@@ -9025,6 +9168,8 @@ mod tests {
             payload: Payload::ZoneUpdate {
                 zone: other_test(),
                 update,
+                sender: sender(),
+                transport: Transport::Tcp,
             },
         }
     }
@@ -9039,7 +9184,7 @@ mod tests {
             manager,
             "add-other",
             Payload::Batch(vec![
-                files("zone.toml", "name = \"other.test\"\nkind = \"primary\"\n"),
+                files("zone.toml", &meta("other.test")),
                 files(
                     "records.zone",
                     "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 300)\n\
@@ -9380,7 +9525,8 @@ mod tests {
 
     /// A held zone whose journal cannot be read fails the update with SERVFAIL, before its row.
     /// The same identifier then applies once the journal reads again. An update of a zone that
-    /// this server does not hold reads nothing, and gets NOTAUTH.
+    /// this server does not hold reads nothing, and gets NOTAUTH. One that the policy refuses reads
+    /// nothing either, and gets REFUSED.
     #[cfg(unix)]
     #[test]
     fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
@@ -9403,13 +9549,19 @@ mod tests {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new("nowhere-test").unwrap(),
                 update: add("a", 1),
+                sender: sender(),
+                transport: Transport::Tcp,
             },
             ..command("n1", add("a", 1))
         };
         let nowhere = manager.submit_update(nowhere, 300);
+        let refused = sent_by(command("s1", add("a", 1)), stranger(), Transport::Tcp);
+        let refused = manager.submit_update(refused, 300);
         std::fs::set_permissions(&directory, mode(0o755)).unwrap();
         let error = nowhere.expect_err("a zone that this server does not hold");
         assert_eq!(error.rcode(), Rcode::NOTAUTH, "{error}");
+        let error = refused.expect_err("a sender that no rule names");
+        assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
         let error = outcome.expect_err("nothing says whether the journal replays");
         assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
         assert_eq!(error.rcode(), Rcode::SERVFAIL);
@@ -9441,7 +9593,7 @@ mod tests {
                              604800 300)\n@ IN NS ns.third.test.\nns IN A 192.0.2.3\n";
         let batch = vec![
             super::super::tests::replace("zones/example-test/records.zone", &records),
-            files("zone.toml", "name = \"third.test\"\nkind = \"primary\"\n"),
+            files("zone.toml", &meta("third.test")),
             files("records.zone", third_records),
         ];
         generation_of_files(&manager, "edit", Payload::Batch(batch), 300);
@@ -9471,6 +9623,8 @@ mod tests {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new("third-test").unwrap(),
                 update: update_in(b"\x05third\x04test\x00", &mx, b"\x02mx"),
+                sender: sender(),
+                transport: Transport::Tcp,
             },
             ..command("t1", add("a", 1))
         };
@@ -9496,7 +9650,7 @@ mod tests {
         let records = "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 \
                        300)\n@ IN NS ns.other.test.\nns IN A 192.0.2.2\n\
                        iot IN NS ns.iot.other.test.\nns.iot IN A 192.0.2.53\n";
-        let zone_toml = "name = \"other.test\"\nkind = \"primary\"\n";
+        let zone_toml = &meta("other.test");
         let batch = vec![
             files("zone.toml", zone_toml),
             files("records.zone", records),
@@ -9535,7 +9689,7 @@ mod tests {
                        300)\n\
                        @ IN NS ns.other.test.\nns IN A 192.0.2.2\nmail IN CNAME ns.other.test.\n\
                        iot IN NS ns.iot.other.test.\nns.iot IN A 192.0.2.53\n";
-        let zone_toml = "name = \"other.test\"\nkind = \"primary\"\n";
+        let zone_toml = &meta("other.test");
         let batch = vec![
             files("zone.toml", zone_toml),
             files("records.zone", records),
@@ -9628,10 +9782,7 @@ mod tests {
             manager,
             &format!("add-{label}"),
             Payload::Batch(vec![
-                files(
-                    "zone.toml",
-                    format!("name = \"{label}.test\"\nkind = \"primary\"\n"),
-                ),
+                files("zone.toml", meta(&format!("{label}.test"))),
                 files(
                     "records.zone",
                     format!(
@@ -9667,6 +9818,8 @@ mod tests {
                 payload: Payload::ZoneUpdate {
                     zone: zone::ZoneId::new(&zone).unwrap(),
                     update: update_in(&apex, &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot"),
+                    sender: sender(),
+                    transport: Transport::Tcp,
                 },
             };
             let now = 230 + i64::try_from(at).unwrap();
@@ -9946,7 +10099,7 @@ mod tests {
         }
     }
 
-    /// `zone.toml` of `example.test` with an update policy, and the same apex.
+    /// `zone.toml` of `example.test` with a second update rule, and the same apex.
     fn policy_meta() -> String {
         format!(
             "{ZONE_META}[[update.allow]]\nfrom = [\"192.0.2.0/24\"]\nnames = [\"*.example.test\"]\n\
@@ -10471,6 +10624,8 @@ mod tests {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new(&zone).unwrap(),
                 update,
+                sender: sender(),
+                transport: Transport::Tcp,
             },
         }
     }
@@ -10746,7 +10901,7 @@ mod tests {
                 &manager,
                 "add-other",
                 Payload::Batch(vec![
-                    other("zone.toml", "name = \"other.test\"\nkind = \"primary\"\n"),
+                    other("zone.toml", &meta("other.test")),
                     other(
                         "records.zone",
                         "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 \
@@ -12114,8 +12269,8 @@ mod tests {
     /// journal differ too. Each names the zone as its origin.
     #[test]
     fn two_commands_of_one_update_get_two_ids() {
-        let one = update_command(example_test(), add("a", 1));
-        let two = update_command(example_test(), add("a", 1));
+        let one = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
+        let two = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
         assert_ne!(one.id, two.id);
         assert_ne!(command_digest(&one.id), command_digest(&two.id));
         for command in [&one, &two] {
@@ -12133,14 +12288,137 @@ mod tests {
     #[test]
     fn the_same_add_sent_twice_applies_once_and_is_never_repeated() {
         let (_dir, manager, _live) = serving();
-        let first = update_command(example_test(), add("a", 1));
+        let first = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
         let outcome = manager.submit_update(first.clone(), 200);
         assert_eq!(outcome.unwrap(), UpdateDone::Applied);
-        let second = update_command(example_test(), add("a", 1));
+        let second = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
         let outcome = manager.submit_update(second, 210);
         assert_eq!(outcome.unwrap(), UpdateDone::Unchanged);
         let outcome = manager.submit_update(first, 220);
         assert_eq!(outcome.unwrap(), UpdateDone::Repeated);
+    }
+
+    /// The policy is read again under the lock of the applier, on the zone served then. A
+    /// generation changes the rules of `example.test` before the update reaches the applier, as a
+    /// generation that runs while the update waits in the queue does. A rule that still covers the
+    /// update lets it pass. A rule narrowed to another name, and a policy removed, refuse it with
+    /// REFUSED, its row records that refusal, and no journal is made.
+    #[test]
+    fn a_rule_removed_while_an_update_waits_refuses_it() {
+        let plain = "name = \"example.test\"\nkind = \"primary\"\n";
+        let rule = |names: &str| {
+            format!(
+                "{plain}[[update.allow]]\nfrom = [\"192.0.2.0/24\"]\nnames = [{names}]\n\
+                 types = [\"A\"]\n"
+            )
+        };
+        for (case, zone_toml, applies) in [
+            ("kept", rule("\"*.example.test\""), true),
+            ("narrowed", rule("\"b.example.test\""), false),
+            ("removed", plain.to_string(), false),
+        ] {
+            let (dir, manager, _live) = serving();
+            let edit = super::super::tests::replace("zones/example-test/zone.toml", &zone_toml);
+            generation(&manager, "rules", edit, 150);
+            let outcome = manager.submit_update(command("u1", add("a", 1)), 200);
+            if applies {
+                assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{case}");
+                continue;
+            }
+            let error = outcome.expect_err(case);
+            assert!(
+                matches!(&error, UpdateFailed::Refused { rcode: Rcode::REFUSED, reason }
+                    if reason.contains("update policy")),
+                "{case}: {error}"
+            );
+            let row = manager.control.get(&id("u1")).unwrap().unwrap();
+            assert_eq!(row.state, CommandState::Failed, "{case}");
+            let problem = row.problem.unwrap_or_default();
+            assert!(problem.starts_with("rcode 5: "), "{case}: {problem}");
+            assert!(!journal(&dir).exists(), "{case}");
+        }
+    }
+
+    /// The transport is read again under the lock too. The rule of `example.test` takes no UDP, so
+    /// an update over UDP is refused, and one over DNS over HTTPS is refused whatever the rules say.
+    /// Once a generation sets `udp = true`, the same update over UDP applies, and over HTTPS it is
+    /// still refused.
+    #[test]
+    fn udp_without_its_rule_is_refused_under_the_lock() {
+        let (_dir, manager, _live) = serving();
+        let over = |name, transport| sent_by(command(name, add("a", 1)), sender(), transport);
+        let refused = |outcome: Result<UpdateDone, UpdateFailed>| {
+            matches!(
+                outcome,
+                Err(UpdateFailed::Refused {
+                    rcode: Rcode::REFUSED,
+                    ..
+                })
+            )
+        };
+        assert!(refused(
+            manager.submit_update(over("u1", Transport::Udp), 200)
+        ));
+        assert!(refused(
+            manager.submit_update(over("h1", Transport::Https), 200)
+        ));
+        let udp = format!("{ZONE_META}udp = true\n");
+        let edit = super::super::tests::replace("zones/example-test/zone.toml", &udp);
+        generation(&manager, "udp", edit, 250);
+        let outcome = manager.submit_update(over("u2", Transport::Udp), 300);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        assert!(refused(
+            manager.submit_update(over("h2", Transport::Https), 300)
+        ));
+    }
+
+    /// The policy comes before the stop, as on the query path. In a zone that the start stopped, an
+    /// update that the policy refuses answers REFUSED, and one that it lets in answers SERVFAIL
+    /// with the stop.
+    #[test]
+    fn the_policy_refuses_before_the_stop() {
+        let dir = damaged_journal();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1);
+        let stranger = sent_by(command("s1", add("c", 3)), stranger(), Transport::Tcp);
+        let error = manager
+            .submit_update(stranger, 300)
+            .expect_err("no rule names it");
+        assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
+        let error = manager
+            .submit_update(command("s2", add("c", 3)), 300)
+            .expect_err("a stopped zone");
+        assert!(
+            matches!(&error, UpdateFailed::Failed { reason } if reason.contains("stopped")),
+            "{error}"
+        );
+    }
+
+    /// The transport tells a reused id apart, and the sender does not. The derived ids of one
+    /// update from two senders, or over two transports, differ, because `hash_payload` reads both.
+    /// The row keeps no sender, not even in its digest, so an id reused over another transport is
+    /// another change, and one reused by another sender over the same transport is answered as the
+    /// repeat it reads as. An update id is random and made by the server, so no sender reuses one.
+    #[test]
+    fn a_reused_id_is_told_apart_by_its_transport_not_its_sender() {
+        let base = command("x", add("a", 1));
+        let derived = |command: &Command| super::super::command_id("api", &command.payload, 3);
+        let other = sent_by(base.clone(), stranger(), Transport::Tcp);
+        let tls = sent_by(base.clone(), sender(), Transport::Tls);
+        assert_ne!(derived(&base), derived(&other));
+        assert_ne!(derived(&base), derived(&tls));
+        let (_dir, manager, _live) = serving();
+        assert_eq!(
+            manager.submit_update(base, 200).unwrap(),
+            UpdateDone::Applied
+        );
+        let error = manager.submit_update(tls, 210).expect_err("another change");
+        assert!(error.to_string().contains("another change"), "{error}");
+        let outcome = manager.submit_update(other, 220);
+        assert_eq!(outcome.unwrap(), UpdateDone::Repeated);
+        let row = manager.control.get(&id("x")).unwrap().unwrap();
+        let address = stranger().to_string();
+        assert!(!row.summary.contains(&address) && !row.summary.contains("192.0.2.1"));
     }
 
     /// An identifier names one change: reused for another zone, it is refused.
@@ -12154,6 +12432,8 @@ mod tests {
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new("other-zone").unwrap(),
                 update: add("a", 1),
+                sender: sender(),
+                transport: Transport::Tcp,
             },
             ..command("u1", add("a", 1))
         };
