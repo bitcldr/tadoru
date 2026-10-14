@@ -2149,7 +2149,7 @@ they run one after another in the first lane.
       cached HTTPS record and a cached CNAME into a name that a change makes private are refused,
       and answer again once the change is undone. The cache keeps the entry: a drop raced with a
       resolution in flight, so review found it unsafe.
-- [ ] `DnsService::reload_zones` puts a new set of zones and a designation in force. It keeps the
+- [x] `DnsService::reload_zones` puts a new set of zones and a designation in force. It keeps the
       revision, the forwarders, the questions in flight, the cache generation and the flattened
       sets. Tests: a query answers from the new zone, the forwarder and the questions in flight
       are the same, and the revision does not move.

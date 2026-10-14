@@ -175,12 +175,17 @@ is written while it is live, or inside the stale window that the running `StaleL
   the switch was off reaches the disk. A start with the switch on has no such moment, because the
   file it loaded was written with the switch on.
 
-  The moment comes from the life of the policies that ran with the switch off. `reload` keeps a
-  weak pointer to each one it replaces. A fetch task holds the policy it started under until it
-  ends. It can store its answer long after the query that started it gave up. So while one of
-  those policies lives, no snapshot is written, because an answer can arrive during the walk. The first snapshot that finds
-  them all gone sets the moment to now, which is after the last of their answers arrived. That
-  costs the answers of the first minutes after the switch came on, until each one is fetched again.
+  The moment comes from the life of the policies that run with the switch off. `reload` and each
+  builder of the service keep a weak token of each such policy: the one they put in force, and the
+  one they replace. A builder splits a clone that shares the cache, so the policy of either clone
+  counts. `reload_zones` keeps the settings, and its policy shares the token of the one before.
+  Review found a builder and a clone with the switch off each passing unseen.
+
+  A fetch task holds the policy it started under until it ends. It can store its answer long after
+  the query that started it gave up. So while one of those policies lives, no snapshot is written,
+  because an answer can arrive during the walk. The first snapshot that finds them all gone sets the
+  moment to now, which is after the last of their answers arrived. That costs the answers of the
+  first minutes after the switch came on, until each one is fetched again.
 
   The pipeline keeps the moment, and not the snapshot task, for two reasons found by review. The
   swap of the policy is the moment the switch takes effect, and the task wakes later. And

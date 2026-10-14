@@ -316,11 +316,17 @@ pub struct DnsService {
 /// Which answers a cache snapshot may hold, as `store_names` goes off and on.
 #[derive(Debug, Default)]
 struct NamesKept {
-    /// Each replaced policy that ran with `store_names` off, while something still holds it. A
-    /// fetch task holds the policy it started under until it ends, and it can store its answer
-    /// long after the query that started it gave up. So while one of these lives, an answer to a
-    /// name asked with the switch off can still arrive.
-    off: Vec<Weak<Policy>>,
+    /// The token of each policy that runs or ran with `store_names` off, while something still
+    /// holds it: the one in force where the switch is off, the one in force of a clone that a
+    /// builder split off, and each one replaced since. A fetch task holds the policy it started
+    /// under until it ends, and it can store its answer long after the query that started it gave
+    /// up. The clones of a builder share the cache. So while one of these lives, an answer to a
+    /// name asked with the switch off can still arrive, and no snapshot is written. A token rather
+    /// than the policy, because `reload_zones` replaces the policy and keeps its settings: the
+    /// policy it makes shares the token, so a fetch under the one before still holds it. Review
+    /// found the policy itself recorded, which let such a fetch go unseen, and then only replaced
+    /// policies recorded, which let a clone with the switch off go unseen.
+    off: Vec<Weak<()>>,
     /// The first moment a snapshot may hold an answer from. Set by the first snapshot that finds
     /// `off` empty, which is after the last of those answers arrived.
     since: Option<Instant>,
@@ -340,6 +346,23 @@ enum Kept {
 }
 
 impl NamesKept {
+    /// Note that `running` gives way to a policy of `settings` whose token is `epoch`: keep the
+    /// token of each of the two in view where it runs with `store_names` off, and count a change
+    /// that turns the switch off. [`DnsService::reload`] and every builder call it, under the lock
+    /// of this value. A service that runs with the switch off loses nothing by it, because
+    /// [`DnsService::cache_snapshot`] writes nothing while the switch is off.
+    fn replaced(&mut self, running: &Policy, settings: &Settings, epoch: &Arc<()>, now: Instant) {
+        self.settle(now);
+        if !running.settings.store_names {
+            self.off.push(Arc::downgrade(&running.names_epoch));
+        } else if !settings.store_names {
+            self.turned_off += 1;
+        }
+        if !settings.store_names {
+            self.off.push(Arc::downgrade(epoch));
+        }
+    }
+
     /// Drop each policy nobody holds any more, and move `since` to now where that empties `off`.
     /// Then say what a snapshot taken now may hold.
     fn settle(&mut self, now: Instant) -> Kept {
@@ -768,6 +791,10 @@ struct Policy {
     /// the old one and be answered from the upstream the operator had just
     /// replaced.
     asking: Arc<InFlight<Arc<Answer<'static>>>>,
+    /// What [`NamesKept`] watches: one token for each policy that [`DnsService::reload`] or a
+    /// builder makes, and the same one for each policy that [`DnsService::reload_zones`] makes from
+    /// it.
+    names_epoch: Arc<()>,
 }
 
 impl Policy {
@@ -1760,6 +1787,7 @@ impl DnsService {
                 forwarder: None,
                 by_suffix: Vec::new(),
                 asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+                names_epoch: Arc::new(()),
             })),
             queries: None,
             sources: Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty())),
@@ -2546,6 +2574,15 @@ impl DnsService {
     #[must_use]
     fn built_with(mut self, settings: Settings) -> Self {
         let running = self.policy.load();
+        // The cache and the names it may keep are shared with the clone, and a fetch under the
+        // policy replaced here can still store an answer asked with `store_names` off. So a builder
+        // keeps that policy in view as a reload does. Review found a builder between such a fetch
+        // and a reload, which let the fetch go unseen.
+        let names_epoch = Arc::new(());
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replaced(&running, &settings, &names_epoch, Instant::now());
         let cache_generation = Policy::cache_generation_after(&running, &settings);
         // A map of sets of its own, as it has a policy of its own: a set read under the zones of
         // the clone is no answer under these (`09-authoritative-zones/03-aname.md`).
@@ -2561,6 +2598,7 @@ impl DnsService {
             ),
             by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+            names_epoch,
             settings,
         }));
         self
@@ -2590,12 +2628,8 @@ impl DnsService {
     pub fn reload(&self, revision: u64, settings: Settings) {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let running = self.policy.load_full();
-        names.settle(Instant::now());
-        if !running.settings.store_names {
-            names.off.push(Arc::downgrade(&running));
-        } else if !settings.store_names {
-            names.turned_off += 1;
-        }
+        let names_epoch = Arc::new(());
+        names.replaced(&running, &settings, &names_epoch, Instant::now());
 
         // Kept when nothing it was measured against changed. The upstream list
         // and the alpha are two of those. So is the timeout: a sample of an
@@ -2642,6 +2676,7 @@ impl DnsService {
             // that a reload stops the questions in flight being shared with the
             // ones that arrive next, which lasts as long as those questions do.
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+            names_epoch,
         }));
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
@@ -2656,6 +2691,45 @@ impl DnsService {
         if !aggressive {
             self.cache.clear_spans();
         }
+    }
+
+    /// Put a new set of zones and a designation in force, and keep the rest of the policy that
+    /// runs: the revision, the forwarders, the questions in flight, the cache generation and the
+    /// token of its names. The flattened sets keep their revision, so none is dropped
+    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    ///
+    /// For the publish of a dynamic update, which changes the records of a zone and makes no
+    /// revision (ADR-075). An answer from a zone of this server never enters the cache, which takes
+    /// what a resolution brings back alone. The decisions that the check of rebinding made from the
+    /// zones are read again as each answer from outside leaves ([`DnsService::guarded`]), so an
+    /// answer from the cache or from a question in flight meets the zones in force, and nothing is
+    /// flushed. An update also adds and removes no ANAME owner, so the flattening task has nothing
+    /// to take over.
+    ///
+    /// One pointer swap, as [`DnsService::reload`] is, so a query in flight finishes under the
+    /// zones it started with. It takes no lock, blocks on nothing and allocates one policy, so the
+    /// binary can call it while it holds its own locks. The caller keeps it in series with
+    /// `reload`: a `reload` that ran between the load and the store here would be lost. The binary
+    /// runs both under `Live::hold()`.
+    pub fn reload_zones(
+        &self,
+        zones: Arc<zone::Zones>,
+        designation: Option<designation::Designation>,
+    ) {
+        let running = self.policy.load();
+        self.policy.store(Arc::new(Policy {
+            revision: running.revision,
+            settings: Settings {
+                zones,
+                designation,
+                ..running.settings.clone()
+            },
+            forwarder: running.forwarder.clone(),
+            by_suffix: running.by_suffix.clone(),
+            cache_generation: running.cache_generation,
+            asking: Arc::clone(&running.asking),
+            names_epoch: Arc::clone(&running.names_epoch),
+        }));
     }
 
     /// Forward to these upstreams, with the defaults for everything else.
@@ -3831,10 +3905,11 @@ impl DnsService {
     /// rebinding, read again with `policy`.
     ///
     /// The check of rebinding reads the zones of this server, and `fetch` runs it before the cache
-    /// takes an answer. An answer from the cache carries the decision of the zones of that moment,
-    /// and a change of the zones moves no cache generation. So an alias that led nowhere then can
-    /// lead into this network now: a change can add the private address that a cached CNAME,
-    /// DNAME, SVCB or HTTPS record names. The alias check runs again here for an answer that holds
+    /// takes an answer. An answer from the cache, or from a question in flight that this one
+    /// joined, carries the decision of the zones of that moment. A change of the zones moves no
+    /// cache generation, and [`DnsService::reload_zones`] keeps the questions in flight too. So an
+    /// alias that led nowhere then can lead into this network now: a change can add the private
+    /// address that a cached CNAME, DNAME, SVCB or HTTPS record names. The alias check runs again here for an answer that holds
     /// such a record, with the held chain for a client with CD set. A question of a type that the
     /// check does not read, and an answer with no such record, are read no further. The check of
     /// addresses reads no zone, so its decision stands.
@@ -10565,6 +10640,72 @@ mod tests {
         assert_eq!(answered.answers.len(), 1);
     }
 
+    /// An upstream that answers every query with `records`, and holds each reply until `gate` lets
+    /// one go, with the count of the asking.
+    async fn gated_upstream(
+        records: Vec<Record<'static>>,
+    ) -> (Upstream, Arc<AtomicUsize>, Arc<tokio::sync::Notify>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (counter, held) = (Arc::clone(&asked), Arc::clone(&gate));
+        tokio::spawn(async move {
+            let socket = Arc::new(socket);
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let (records, socket, held) =
+                    (records.clone(), Arc::clone(&socket), Arc::clone(&held));
+                tokio::spawn(async move {
+                    held.notified().await;
+                    let mut reply = Message::response_to(&query, 4096).into_owned();
+                    reply.answers = records;
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                });
+            }
+        });
+        (Upstream::udp([local]), asked, gate)
+    }
+
+    /// Wait, with a bound, until `asked` reaches `count`.
+    async fn asked_reaches(asked: &AtomicUsize, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while asked.load(Ordering::Relaxed) < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the upstream was asked");
+    }
+
+    /// Let a spawned query run up to the point where it waits, on the runtime of one thread.
+    async fn settle() {
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The answers of spawned queries, with a bound on the wait.
+    async fn joined<const N: usize>(
+        tasks: [tokio::task::JoinHandle<Message<'static>>; N],
+    ) -> [Message<'static>; N] {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut answers = Vec::with_capacity(N);
+            for task in tasks {
+                answers.push(task.await.expect("the query ran"));
+            }
+            answers
+        })
+        .await
+        .expect("each query answered")
+        .try_into()
+        .expect("one answer per query")
+    }
+
     /// `example.test` with `host` at `address`, `printer` at a private address where it is given,
     /// and `www` and `svc`, local aliases to the names of the same label in `example.com`.
     fn example_with(address: &str, printer: Option<&str>) -> Arc<zone::Zones> {
@@ -10602,6 +10743,141 @@ mod tests {
             }
         });
         Upstream::udp([local])
+    }
+
+    /// `reload_zones` puts a new set of zones and a designation in force, and keeps the rest. A
+    /// query answers from the new zone, and every other setting is the one before. The revision
+    /// does not move, and the forwarder, the forwards, the questions in flight and the cache
+    /// generation are the ones before. A question in flight before the swap is the one that a
+    /// question after it joins, so the upstream is asked once. An answer that the cache took before
+    /// it is still found, a name of the forward still goes there, and the flattened sets stay, with
+    /// their revision.
+    #[tokio::test]
+    async fn reload_zones_puts_the_zones_in_force_and_keeps_the_rest() {
+        let host = query_for(&wire_of("host.example.test"), RecordType::A);
+        let address = |message: Message<'static>| {
+            message
+                .answers
+                .into_iter()
+                .next()
+                .map(|record| record.rdata)
+        };
+        let records = vec![
+            address_of("www.example.com", [203, 0, 113, 9]),
+            address_of("cached.example.com", [203, 0, 113, 10]),
+        ];
+        let (upstream, asked, gate) = gated_upstream(records).await;
+        let (router, routed) =
+            answering_upstream(vec![address_of("x.lab.example", [203, 0, 113, 11])]).await;
+        let service = service();
+        service.reload(
+            5,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                forwards: tadoru_core::Forwards::of(vec![forward_to(
+                    "lab.example",
+                    router.addresses()[0].socket(),
+                )]),
+                zones: example_with("192.0.2.1", None),
+                ..settings()
+            },
+        );
+        flatten(
+            &service,
+            "owner.example.test",
+            &["203.0.113.80"],
+            &[],
+            Duration::from_secs(120),
+        );
+        gate.notify_one();
+        let cached = query_for(&wire_of("cached.example.com"), RecordType::A);
+        answer_from(&service, &cached).await;
+        let before = service.policy.load_full();
+        let blank = |settings: Settings| {
+            format!(
+                "{:?}",
+                Settings {
+                    zones: Arc::default(),
+                    designation: None,
+                    ..settings
+                }
+            )
+        };
+        let unchanged = blank(service.settings());
+        assert_eq!(
+            address(answer_from(&service, &host).await),
+            Some(RData::A([192, 0, 2, 1].into()))
+        );
+        let www = query_for(&wire_of("www.example.com"), RecordType::A);
+        let first = tokio::spawn({
+            let (service, www) = (service.clone(), www.clone());
+            async move { answer_from(&service, &www).await }
+        });
+        asked_reaches(&asked, 2).await;
+
+        let listening = designation::Listening {
+            address: "192.0.2.53".parse().unwrap(),
+            dot: vec![853],
+            https: Vec::new(),
+            doq: Vec::new(),
+            http3: Vec::new(),
+        };
+        let target = name_of("dns.example.net");
+        let designated = designation::Designation::new(&target, &[listening], "/dns-query");
+        service.reload_zones(example_with("192.0.2.2", None), Some(designated.clone()));
+        let second = tokio::spawn({
+            let (service, www) = (service.clone(), www.clone());
+            async move { answer_from(&service, &www).await }
+        });
+        settle().await;
+        gate.notify_one();
+        let [first, second] = joined([first, second]).await;
+        assert_eq!((first.answers.len(), first.answers), (1, second.answers));
+        assert_eq!(
+            address(answer_from(&service, &host).await),
+            Some(RData::A([192, 0, 2, 2].into()))
+        );
+        answer_from(&service, &cached).await;
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "the cache and the flight held"
+        );
+        let lab = query_for(&wire_of("x.lab.example"), RecordType::A);
+        answer_from(&service, &lab).await;
+        assert_eq!(routed.load(Ordering::Relaxed), 1, "the forward");
+
+        let after = service.policy.load_full();
+        assert_eq!(
+            (service.revision(), after.cache_generation),
+            (5, before.cache_generation)
+        );
+        let same = |old: &Option<Arc<Forwarder>>, new: &Option<Arc<Forwarder>>| matches!((old, new), (Some(old), Some(new)) if Arc::ptr_eq(old, new));
+        assert!(same(&before.forwarder, &after.forwarder), "the forwarder");
+        assert!(
+            Arc::ptr_eq(&before.by_suffix[0].1, &after.by_suffix[0].1),
+            "the forward"
+        );
+        assert!(Arc::ptr_eq(&before.asking, &after.asking), "the flights");
+        assert_eq!(service.settings().designation, Some(designated));
+        assert_eq!(blank(service.settings()), unchanged, "every other setting");
+
+        let key = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            name_of("owner.example.test"),
+        );
+        assert!(service.flattened().get(&key).is_some(), "the set");
+        let now = Instant::now();
+        let set = flattened::FlatSet::new(
+            vec!["203.0.113.81".parse().expect("an address")],
+            Vec::new(),
+            now + Duration::from_secs(60),
+            now + Duration::from_secs(600),
+        );
+        assert!(
+            service.flattened().insert(&key, 5, set),
+            "a set of the revision"
+        );
     }
 
     /// The alias check of rebinding reads the zones in force as an answer from outside leaves.
@@ -10831,6 +11107,43 @@ mod tests {
                 assert_eq!(sized(&back), (Rcode::NOERROR, 1));
             });
         });
+    }
+
+    /// A question that joins one in flight from before `reload_zones` meets the zones in force:
+    /// the update gave the target of its CNAME a private address, so it is refused. The question
+    /// that started before the swap gets the answer, and the upstream is asked once.
+    #[tokio::test]
+    async fn a_joined_flight_meets_the_zones_in_force() {
+        let (upstream, asked, gate) = gated_upstream(vec![
+            alias("www.example.com", "printer.example.test"),
+            address_of("printer.example.test", [203, 0, 113, 9]),
+        ])
+        .await;
+        let service = service();
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                zones: example_with("192.0.2.1", None),
+                rebinding: tadoru_core::Rebinding::new(true, Vec::new(), Vec::new(), Vec::new()),
+                ..settings()
+            },
+        );
+        let www = query_for(&wire_of("www.example.com"), RecordType::A);
+        let ask = || {
+            let (service, www) = (service.clone(), www.clone());
+            tokio::spawn(async move { answer_from(&service, &www).await })
+        };
+        let first = ask();
+        asked_reaches(&asked, 1).await;
+        service.reload_zones(example_with("192.0.2.1", Some("192.168.1.20")), None);
+        let second = ask();
+        settle().await;
+        gate.notify_one();
+        let [first, second] = joined([first, second]).await;
+        assert_eq!(sized(&first), (Rcode::NOERROR, 2));
+        assert_eq!(sized(&second), (Rcode::SERVFAIL, 0));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
     }
 
     /// The owners of a stopped zone are not flattened: the zone answers no query.
@@ -27204,6 +27517,121 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 1, "answered from the cache");
         }
 
+        /// A fetch that started with `store_names` off holds the token of its policy, and
+        /// `reload_zones` hands that token to the policy it makes. So after a reload turns the
+        /// switch on, no snapshot is written while the fetch runs, though the policy that
+        /// `reload_zones` made is gone.
+        #[tokio::test]
+        async fn a_fetch_from_while_names_were_off_outlives_reload_zones() {
+            let (upstream, asked) =
+                super::slow_upstream(Duration::from_millis(600), [192, 0, 2, 1]).await;
+            let on = forwarding_to(upstream);
+            let off = Settings {
+                store_names: false,
+                deadline: Duration::from_millis(100),
+                ..on.clone()
+            };
+            let service = DnsService::new().built_with(on.clone());
+            service.reload(1, off);
+            let query = query_for(b"\x04late\x07example\x03com\x00", RecordType::A);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            service.reload_zones(service.settings().zones, None);
+            service.reload(2, on);
+            assert!(
+                service.cache_snapshot().is_none(),
+                "a snapshot while the fetch runs"
+            );
+        }
+
+        /// A builder between a fetch that started with `store_names` off and a reload that turns the
+        /// switch on keeps that fetch in view: no snapshot is written while it runs, though the
+        /// policy the builder made is gone.
+        #[tokio::test]
+        async fn a_fetch_from_while_names_were_off_outlives_a_builder() {
+            let (upstream, asked) =
+                super::slow_upstream(Duration::from_millis(600), [192, 0, 2, 1]).await;
+            let on = forwarding_to(upstream);
+            let off = Settings {
+                store_names: false,
+                deadline: Duration::from_millis(100),
+                ..on.clone()
+            };
+            let service = DnsService::new().built_with(on.clone());
+            service.reload(1, off);
+            let query = query_for(b"\x04late\x07example\x03com\x00", RecordType::A);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let zones = service.settings().zones;
+            let built = service.with_zones(zones);
+            built.reload(2, on);
+            assert!(
+                built.cache_snapshot().is_none(),
+                "a snapshot while the fetch runs"
+            );
+        }
+
+        /// Two clones that a builder split share the cache. While one of them runs with
+        /// `store_names` off, a snapshot from the other is not written, and after it turns the
+        /// switch on, the snapshot holds no answer from before. A name asked after that reaches it.
+        #[tokio::test]
+        async fn a_clone_with_names_off_keeps_the_other_from_a_snapshot() {
+            let (upstream, _) = prefetching::counting(usize::MAX).await;
+            let on = forwarding_to(upstream);
+            let first = DnsService::new().built_with(on.clone());
+            let second = first.clone().with_zones(first.settings().zones);
+            second.reload(
+                1,
+                Settings {
+                    store_names: false,
+                    ..on.clone()
+                },
+            );
+            let ask = |service: &DnsService, name: &'static [u8]| {
+                let service = service.clone();
+                async move {
+                    let mut out = Vec::new();
+                    service
+                        .handle(
+                            &query_for(name, RecordType::A),
+                            context(Transport::Udp),
+                            &mut out,
+                        )
+                        .await;
+                    assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+                }
+            };
+            ask(&second, b"\x03www\x07example\x03com\x00").await;
+            assert!(
+                first.cache_snapshot().is_none(),
+                "a snapshot while the clone runs with names off"
+            );
+            second.reload(2, on);
+            let bytes = first
+                .cache_snapshot()
+                .expect("no policy runs with names off");
+            let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+            assert!(read.blocks.is_empty(), "{} names", read.blocks.len());
+
+            ask(&first, b"\x05later\x07example\x03com\x00").await;
+            let bytes = first
+                .cache_snapshot()
+                .expect("no policy runs with names off");
+            let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+            let names: Vec<String> = read
+                .blocks
+                .iter()
+                .map(|block| block.name.to_string())
+                .collect();
+            assert_eq!(names, ["later.example.com."], "{names:?}");
+        }
+
         /// While a policy that ran with `store_names` off is still held, as a fetch task holds the
         /// one it started under, no snapshot is written. The first snapshot after the last holder
         /// lets go starts the moment from there.
@@ -27212,7 +27640,7 @@ mod tests {
             let service = DnsService::new();
             let off = service.policy.load_full();
             let mut names = NamesKept::default();
-            names.off.push(Arc::downgrade(&off));
+            names.off.push(Arc::downgrade(&off.names_epoch));
             let first = Instant::now();
             assert_eq!(names.settle(first), Kept::Waiting);
             assert_eq!(names.since, None);
