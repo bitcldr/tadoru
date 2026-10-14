@@ -22,7 +22,7 @@ pub mod scoped;
 pub mod telemetry;
 mod update;
 
-pub use update::{Reply, UPDATES_PER_ZONE, UpdateRequest};
+pub use update::{Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateRequest, UpdateResult};
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -2927,6 +2927,9 @@ impl DnsService {
         if update::is_update(query) {
             let sender = ctx.client_ip();
             let zones = &policy.settings.zones;
+            // Whether the command applier counts the update, which it does where the deadline
+            // passed while it held the request (`update::Pending`).
+            let mut counted_later = false;
             let (read, verdict) = match dns_proto::Update::parse(query) {
                 Ok(read) => {
                     counter!(
@@ -2948,22 +2951,26 @@ impl DnsService {
                             zones.covering_in(&read.zone().name, zone::Origin::Operator)
                     {
                         let request = read.clone().into_owned();
-                        // The row for the case where this future drops while it waits, and the
-                        // update still applies (`update::Pending`).
-                        let pending = self.queries.as_ref().map(|log| {
-                            update::Pending::new(log.clone(), &read, &ctx, &policy.settings)
-                        });
-                        let rcode = updates
+                        // The row and the count for the case where this future drops while it
+                        // waits, and the update still applies (`update::Pending`).
+                        let pending = update::Pending::new(
+                            self.queries.clone(),
+                            &read,
+                            &ctx,
+                            &policy.settings,
+                        );
+                        let asked = updates
                             .ask(
                                 zone.id().clone(),
                                 request,
                                 sender,
                                 ctx.transport,
                                 deadline,
-                                pending,
+                                Some(pending),
                             )
                             .await;
-                        verdict = update::Verdict::Applied(rcode);
+                        verdict = update::Verdict::Applied(asked.answer);
+                        counted_later = asked.counted_later;
                     }
                     (Some(read), verdict)
                 }
@@ -2977,6 +2984,14 @@ impl DnsService {
             // keeps one for each question (`09-authoritative-zones/05-dynamic-updates.md`).
             if let Some(log) = &self.queries {
                 log.record(update::row(read.as_ref(), out, &ctx, &policy.settings));
+            }
+            // Every update, one that did not read included, by what the server did with it.
+            if !counted_later {
+                counter!(
+                    telemetry::UPDATES,
+                    "result" => update::result_of(verdict, rcode).label(),
+                )
+                .increment(1);
             }
             counter!(
                 telemetry::RESPONSES,
@@ -22538,6 +22553,122 @@ mod tests {
         let telemetry = state::TelemetryStore::open(state_root, retention).expect("a query log");
         telemetry.store.reload(retention, true, true);
         telemetry
+    }
+
+    /// `dns_updates_total` counts each update by what became of it: a stranger is `refused`, a
+    /// server that takes no update `failed`, and an update that the applier answers counts as the
+    /// applier says, `applied` and then `unchanged`. An update whose query went counts once too,
+    /// with no query log to write its row. An update that the applier applies after the deadline
+    /// of its query counts `applied`, with the query log on and off, and its row says SERVFAIL,
+    /// which is what the client was told.
+    #[test]
+    fn each_update_counts_by_its_result() {
+        let tally = browsing::Tally::default();
+        // A clock that stands still until every task waits, so a deadline passes at once.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        let dir = tempfile::tempdir().expect("a directory");
+        let telemetry = query_log(dir.path());
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.example.test.\n\
+                    ns IN A   192.0.2.53\n";
+        let rule = zone::UpdateRule::new(
+            vec![dns_proto::IpNet::parse("192.0.2.1").expect("a network")],
+            vec![zone::NamePattern::parse("*.example.test").expect("a pattern")],
+            zone::UpdateTypes::Only(vec![RecordType::A]),
+            true,
+        )
+        .expect("a rule");
+        let zone = zone::Zone::read(
+            zone::ZoneId::new("example-test").expect("an id"),
+            name_of("example.test"),
+            text,
+        )
+        .expect("a zone")
+        .with_policy(zone::UpdatePolicy::new(vec![rule]));
+        let zones = Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).expect("zones"));
+        // An add of `laptop.example.test A 192.0.2.77`.
+        let mut add = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+        add.extend_from_slice(&wire_of("example.test"));
+        add.extend_from_slice(&[0, 6, 0, 1]);
+        add.extend_from_slice(&wire_of("laptop.example.test"));
+        add.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 77]);
+        let ask = |service: &DnsService, client: &'static str| {
+            let (service, add) = (service.clone(), add.clone());
+            async move {
+                let mut out = Vec::new();
+                let mut ctx = context(Transport::Udp);
+                ctx.client = format!("{client}:53535").parse().expect("an address");
+                service.handle(&add, ctx, &mut out).await;
+            }
+        };
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let idle = DnsService::new().with_zones(Arc::clone(&zones));
+                ask(&idle, "198.51.100.7").await;
+                ask(&idle, "192.0.2.1").await;
+                let (channel, mut requests) = tokio::sync::mpsc::unbounded_channel();
+                let applying = DnsService::new()
+                    .with_zones(Arc::clone(&zones))
+                    .with_updates(channel);
+                let applied = |result| UpdateAnswer {
+                    rcode: Rcode::NOERROR,
+                    result,
+                };
+                for result in [UpdateResult::Applied, UpdateResult::Unchanged] {
+                    let task = tokio::spawn(ask(&applying, "192.0.2.1"));
+                    let request: UpdateRequest = requests.recv().await.expect("a request");
+                    request.reply.send(applied(result));
+                    task.await.expect("the query");
+                }
+                // A query that goes while it waits, as the futures of a closed TCP connection
+                // go: its update counts as the applier answers it after, and as `failed` where
+                // the applier drops it unanswered.
+                for answers in [true, false] {
+                    let task = tokio::spawn(ask(&applying, "192.0.2.1"));
+                    let request: UpdateRequest = requests.recv().await.expect("a request");
+                    task.abort();
+                    assert!(task.await.expect_err("aborted").is_cancelled());
+                    match answers {
+                        true => request.reply.send(applied(UpdateResult::Applied)),
+                        false => drop(request),
+                    }
+                }
+                // An update that the applier still holds when the deadline passes, and applies
+                // after: the client gets SERVFAIL, and the update counts as the applier did it.
+                let (channel, mut logged_requests) = tokio::sync::mpsc::unbounded_channel();
+                let logged = DnsService::new()
+                    .with_zones(Arc::clone(&zones))
+                    .with_query_log(telemetry.log.clone())
+                    .with_updates(channel);
+                for (service, requests) in
+                    [(&applying, &mut requests), (&logged, &mut logged_requests)]
+                {
+                    let task = tokio::spawn(ask(service, "192.0.2.1"));
+                    let held: UpdateRequest = requests.recv().await.expect("a request");
+                    task.await.expect("the query, answered at its deadline");
+                    held.reply.send(applied(UpdateResult::Applied));
+                }
+                // And one that the applier drops after the deadline, which counts `failed`.
+                let task = tokio::spawn(ask(&applying, "192.0.2.1"));
+                let held: UpdateRequest = requests.recv().await.expect("a request");
+                task.await.expect("the query, answered at its deadline");
+                drop(held);
+            });
+        });
+        let counted = |result: &str| tally.of(telemetry::UPDATES, Some(("result", result)));
+        let counts: Vec<u64> = ["applied", "unchanged", "refused", "failed"]
+            .into_iter()
+            .map(counted)
+            .collect();
+        assert_eq!(counts, [4, 1, 1, 3]);
+        let rows = wait_for_rows(&telemetry.store, 1);
+        let codes: Vec<u16> = rows.iter().map(|row| row.rcode).collect();
+        assert_eq!(codes, [Rcode::SERVFAIL.value()], "{rows:?}");
     }
 
     /// A blocked query becomes a row that names the list and the rule, all the way to the

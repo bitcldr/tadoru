@@ -25,6 +25,16 @@ pub const RESPONSES: &str = "dns_responses_total";
 /// serialized. Labelled by transport.
 pub const QUERY_DURATION: &str = "dns_query_duration_seconds";
 
+/// Dynamic updates, one that did not read included, labelled by `result`: `applied`, `unchanged`,
+/// `refused` or `failed` (`09-authoritative-zones/05-dynamic-updates.md`).
+///
+/// The label says what the server did with the update, and the query log says what the client
+/// was told. An update that the applier applies after the deadline of its query counts `applied`
+/// beside a row of SERVFAIL. An update whose query went while it waited counts too, as the
+/// applier answered it, or `failed`. An update that the rate limit stops counts in
+/// `dns_rate_limited_total` alone, because the limit answers before anything reads the message.
+pub const UPDATES: &str = "dns_updates_total";
+
 /// Packets we cannot read, which get no answer, and updates that do not read, which get the
 /// header alone (`09-authoritative-zones/05-dynamic-updates.md`). Labelled by transport.
 pub const MALFORMED: &str = "dns_malformed_packets_total";
@@ -271,6 +281,7 @@ mod tests {
         QUERIES,
         RESPONSES,
         QUERY_DURATION,
+        UPDATES,
         MALFORMED,
         TRUNCATED,
         PADDED,
@@ -314,6 +325,7 @@ mod tests {
     const COUNTERS: &[&str] = &[
         QUERIES,
         RESPONSES,
+        UPDATES,
         MALFORMED,
         TRUNCATED,
         PADDED,
