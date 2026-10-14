@@ -1556,14 +1556,17 @@ change of a zone against the parent that the generation names, with the test of 
 command whose revision already runs is finished without the check, because the pointer moved. A
 rollback lists each zone that its parent marked, and checks it at its files. So a rollback to a
 generation whose forward needs a cut that only a journal holds is refused. The rollback task lifts
-that. `tadoru config validate` of a zone is to read the journal the same way, in its own task below.
-The check of a restore reads no journal while the archive carries none. The generation of the
-restore lists each zone that the parent marked or listed, and each zone whose journal under the
-parent is lost. It serves such a zone from its files, or stops it where the start would. For any
-other zone that the parent holds, a journal with nothing past its header base is marked at that
-base, where nothing knows a transaction past it, and replays nothing. A missing journal, and a
-header cut short, record nothing. Any other journal lists the zone. The backup task that copies the
-journals replays them there.
+that. `tadoru config validate` of a zone checks its files alone and reads no journal. Review found
+that a read from another process cannot answer what a generation answers beside a running server:
+the server holds heads in memory that no file has, the ledger can change under the read, and a
+read-only open of SQLite can still leave a side file owned by the caller. So the change itself is
+the check with the journals, and a change that it refuses writes nothing. The check of a restore
+reads no journal while the archive carries none. The generation of the restore lists each zone that
+the parent marked or listed, and each zone whose journal under the parent is lost. It serves such a
+zone from its files, or stops it where the start would. For any other zone that the parent holds, a
+journal with nothing past its header base is marked at that base, where nothing knows a transaction
+past it, and replays nothing. A missing journal, and a header cut short, record nothing. Any other
+journal lists the zone. The backup task that copies the journals replays them there.
 
 A checkpoint makes a generation whose `records.zone` is the zone at the head. It uses
 `Document::apply` of `04-zone-files.md`, so the file keeps its comments. It runs where more than
@@ -1721,7 +1724,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 
 Three lanes of these tasks can run at once, because they edit different files (AGENTS.md, step 2).
 The core of the command applier is in `crates/config/src/command/`. Its lane takes the check of an
-update, the reconcile, `config validate`, the binary and the move of the rules of a set out of
+update, the reconcile, the binary and the move of the rules of a set out of
 `validate`. The pipeline is in `crates/pipeline/`: the readers of a stopped zone, the client path,
 and NOTAUTH with code 18. The zone is in `crates/zone/`: the tests of the rules with a stopped zone,
 the loop and `Zones::unchecked`. Most other tasks edit `crates/config/src/command/updates.rs`, so
@@ -2268,9 +2271,6 @@ they run one after another in the first lane.
       another journal breaks. So are a remake that drops a cut that a forward needs, and a cut that
       keeps a breaking frame and drops its mend. A remake whose own record another zone's journal
       mends passes. A retry of an interrupted cut finishes. A remake that breaks nothing passes.
-- [ ] `tadoru config validate <zone-dir>` replays the journal of the zone in `STATE_ROOT` where
-      the running revision marks it. It reads without a write, and checks the targets of the
-      result. `manual/cli.md` says so. Tests: a target that a journal record breaks is refused.
 - [ ] The check of a restore reads no journal while the archive carries none. The restore lists
       each zone that has one, and the start serves its files (ADR-079). The backup task that
       copies the journals replays them here.
