@@ -418,7 +418,9 @@ struct Entry {
     /// last, the line end included.
     span: Range<usize>,
     /// True when the line began with a space or a tab, which means the owner is the one the
-    /// entry above it used.
+    /// entry above it used. A blank after a `(` that opens the entry counts too, unless the `(`
+    /// stands at the start of its line and the first word can be no lifetime, class or type
+    /// ([`names_an_owner`]).
     indented: bool,
     words: Vec<Word>,
     /// The bytes of each word in its text, a quoted word with its quotes.
@@ -1043,6 +1045,8 @@ struct Cut<'a> {
     /// The entry being built, handed over the moment its line ends.
     current: Option<Entry>,
     indented: bool,
+    /// Whether a blank came before the `(` of `opened_at` on its line.
+    blank_before_paren: bool,
 }
 
 impl<'a> Cut<'a> {
@@ -1056,6 +1060,7 @@ impl<'a> Cut<'a> {
             opened_at: None,
             current: None,
             indented: false,
+            blank_before_paren: false,
         }
     }
 
@@ -1091,6 +1096,7 @@ impl<'a> Cut<'a> {
                 b'(' => {
                     if self.current.is_none() && self.opened_at.is_none() {
                         self.opened_at = Some(self.line_start);
+                        self.blank_before_paren = self.indented;
                     }
                     self.open += 1;
                     self.pos += 1;
@@ -1107,7 +1113,8 @@ impl<'a> Cut<'a> {
                     let word = word_of(bytes, self.line, |text| Word::new(text, true))?;
                     let at = self.at();
                     let place = self.pos..next;
-                    push_word(&mut self.current, at, self.indented, (word, place))?;
+                    let indent = self.indent();
+                    push_word(&mut self.current, at, indent, (word, place))?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
@@ -1131,7 +1138,8 @@ impl<'a> Cut<'a> {
                     })?;
                     let at = self.at();
                     let place = self.pos..next;
-                    push_word(&mut self.current, at, self.indented, (word, place))?;
+                    let indent = self.indent();
+                    push_word(&mut self.current, at, indent, (word, place))?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
@@ -1156,6 +1164,119 @@ impl<'a> Cut<'a> {
     fn at(&self) -> (usize, usize) {
         (self.line, self.opened_at.unwrap_or(self.line_start))
     }
+
+    /// Whether the entry that a word would start takes the owner above, and whether that comes from
+    /// a blank after a `(` at the start of its line alone, which a first word that names an owner
+    /// overrides.
+    fn indent(&self) -> Indent {
+        match (
+            self.indented,
+            self.opened_at.is_some() && !self.blank_before_paren,
+        ) {
+            (false, _) => Indent::None,
+            (true, true) => Indent::AfterParen,
+            (true, false) => Indent::Line,
+        }
+    }
+}
+
+/// Whether an entry takes the owner of the entry above it, as the blanks before its first word
+/// say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Indent {
+    /// No blank before the first word: the first word is the owner.
+    None,
+    /// A blank at the start of the line of the entry, or of the line of its `(`.
+    Line,
+    /// A blank only after a `(` that stands at the start of its line. BIND reads the first word
+    /// as the owner there, so a first word that can be no lifetime, class or type is the owner.
+    /// Before, such an entry was refused. Every other first word takes the owner above, as it
+    /// always did, so no file that read before reads in another way (`04-zone-files.md`).
+    AfterParen,
+}
+
+/// Whether `word`, the first word of an entry, can be no lifetime, class or type, and so names an
+/// owner. A quoted word, a key with a value and a directive name none. A word that starts with a
+/// digit and reads as no lifetime, such as `1host`, names an owner, as BIND reads it.
+///
+/// The type words are [`TYPE_WORDS`], frozen, rather than what `dns-proto` reads today. A type that
+/// `dns-proto` learns to name later must not turn an owner of a file that loads into a type.
+fn names_an_owner(word: &Word) -> bool {
+    let text = word.text();
+    let lifetime = text::seconds_of(word).ok().and_then(Ttl::new).is_some();
+    !word.quoted()
+        && !word.paired()
+        && !text.starts_with('$')
+        && !lifetime
+        && !is_class(text)
+        && !is_type_word(text)
+}
+
+/// The type words that `RecordType::parse` read when the rule of [`names_an_owner`] came in, at
+/// 9d9f03d, in any case, and ANAME, which this server reads as a type. Frozen, so that a name that
+/// `dns-proto` adds later stays an owner where this reader read it as one.
+/// `the_type_words_are_frozen` fails where `dns-proto` names a type that this list lacks.
+const TYPE_WORDS: [&str; 42] = [
+    "A",
+    "NS",
+    "MD",
+    "MF",
+    "CNAME",
+    "MB",
+    "MG",
+    "MR",
+    "HINFO",
+    "MINFO",
+    "SOA",
+    "PTR",
+    "MX",
+    "TXT",
+    "RP",
+    "AAAA",
+    "SRV",
+    "NAPTR",
+    "DNAME",
+    "OPT",
+    "APL",
+    "DS",
+    "SSHFP",
+    "RRSIG",
+    "NSEC",
+    "DNSKEY",
+    "DHCID",
+    "NSEC3",
+    "NSEC3PARAM",
+    "TLSA",
+    "SVCB",
+    "HTTPS",
+    "TKEY",
+    "TSIG",
+    "IXFR",
+    "AXFR",
+    "MAILB",
+    "MAILA",
+    "ANY",
+    "URI",
+    "CAA",
+    "ANAME",
+];
+
+/// Whether `text` is a word of [`TYPE_WORDS`] in any case, or `TYPE` and a number of 16 bits, the
+/// form of RFC 3597 section 5, as `RecordType::parse` read it at 9d9f03d.
+fn is_type_word(text: &str) -> bool {
+    if TYPE_WORDS
+        .iter()
+        .any(|name| text.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    let Some((head, digits)) = text.split_at_checked(4) else {
+        return false;
+    };
+    head.eq_ignore_ascii_case("TYPE")
+        && !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && digits.parse::<u16>().is_ok()
 }
 
 /// The bytes of a word as text, which `make` turns into the word.
@@ -1188,13 +1309,17 @@ fn ends_in_equals(bytes: &[u8]) -> bool {
 fn push_word(
     current: &mut Option<Entry>,
     (line, start): (usize, usize),
-    indented: bool,
+    indent: Indent,
     (word, place): (Word, Range<usize>),
 ) -> Result<(), Refused> {
     let entry = current.get_or_insert_with(|| Entry {
         line,
         span: start..start,
-        indented,
+        indented: match indent {
+            Indent::None => false,
+            Indent::Line => true,
+            Indent::AfterParen => !names_an_owner(&word),
+        },
         words: Vec::new(),
         places: Vec::new(),
     });
@@ -1467,6 +1592,349 @@ mod tests {
         let read = records("$TTL 300\nnas IN A 192.168.1.10\n\tIN AAAA 2001:db8::10\n").unwrap();
         assert_eq!(read.len(), 2);
         assert_eq!(read[1].name, name("nas.home.arpa"));
+    }
+
+    /// The cases of `differential/layouts/cases.py`, by name and in its order: one AAAA record in
+    /// an entry that opens with `(`, after the head and the record `above`.
+    fn paren_cases() -> Vec<(String, String)> {
+        let after = [
+            ("none", ""),
+            ("blank", " "),
+            ("tab", "\t"),
+            ("comment", " ; c"),
+            ("tight-comment", "; c"),
+        ];
+        let next = [
+            ("indent", " IN AAAA 2001:db8::2 )"),
+            ("owner", "www IN AAAA 2001:db8::2 )"),
+            ("class", "IN AAAA 2001:db8::2 )"),
+            ("lifetime", "60 IN AAAA 2001:db8::2 )"),
+            ("type", "AAAA 2001:db8::2 )"),
+            ("indented-owner", " www IN AAAA 2001:db8::2 )"),
+            ("digit-owner", "1host IN AAAA 2001:db8::2 )"),
+        ];
+        let inline = [
+            ("inline-owner", "( www IN AAAA 2001:db8::2 )"),
+            ("inline-tight-owner", "(www IN AAAA 2001:db8::2 )"),
+            ("inline-class", "( IN AAAA 2001:db8::2 )"),
+            ("inline-lifetime", "( 60 IN AAAA 2001:db8::2 )"),
+            ("indented-inline-owner", " ( www IN AAAA 2001:db8::2 )"),
+            ("inline-digit-owner", "( 1host IN AAAA 2001:db8::2 )"),
+        ];
+        let extra = [
+            ("extra-spf", "spf IN AAAA 2001:db8::2 )"),
+            ("extra-afsdb", "afsdb IN AAAA 2001:db8::2 )"),
+            ("extra-big-number", "4294967296 IN AAAA 2001:db8::2 )"),
+        ];
+        let head = [
+            "$TTL 300",
+            "@ IN SOA ns admin 1 3600 600 604800 300",
+            "@ IN NS ns.example.org.",
+            "above IN A 192.0.2.1",
+        ];
+        let file = |lines: &[&str], eol: &str| {
+            let all: Vec<&str> = head.iter().copied().chain(lines.iter().copied()).collect();
+            all.join(eol) + eol
+        };
+        let mut cases = Vec::new();
+        for (place, paren) in [("alone", "("), ("indented", " (")] {
+            for (name, rest) in after {
+                for (start, line) in next {
+                    let opening = format!("{paren}{rest}");
+                    let text = file(&[&opening, line], "\n");
+                    cases.push((format!("{place}-{name}-{start}"), text));
+                }
+            }
+        }
+        for (name, line) in inline {
+            cases.push((String::from(name), file(&[line], "\n")));
+        }
+        for (name, line) in extra {
+            cases.push((String::from(name), file(&["( ", line], "\n")));
+        }
+        for (place, paren) in [("alone", "("), ("indented", " (")] {
+            for (start, line) in next {
+                cases.push((
+                    format!("crlf-{place}-{start}"),
+                    file(&[paren, line], "\r\n"),
+                ));
+            }
+        }
+        cases
+    }
+
+    /// What a case of the probe reads into: the owner of its AAAA record, or the refusal.
+    #[derive(Debug, Clone, Copy)]
+    enum Decided {
+        Owner(&'static str),
+        Refusal(&'static str),
+    }
+    use Decided::{Owner, Refusal};
+
+    /// Every case of the probe of a `(` that opens an entry reads as the table says. The table is
+    /// written from two runs of `differential/layouts.sh` against BIND 9.20, on the reader of
+    /// 9d9f03d and on this one.
+    ///
+    /// A read row is the owner that the reader of 9d9f03d gave the AAAA record, where it read the
+    /// case. It is BIND's owner where that reader refused the case and BIND read it: a written
+    /// owner after a `(` at the start of its line with a blank after it or an indent before the
+    /// owner, a first word that starts with a digit and is no lifetime, and a type name of other
+    /// servers. And `above` keeps its A record. A refused row is a case that both refuse, with the
+    /// message that the reader of 9d9f03d gave.
+    #[test]
+    fn a_paren_that_opens_an_entry_reads_as_the_probe_decided() {
+        let decided: [(&str, Decided); 93] = [
+            ("alone-none-indent", Owner("above")),
+            ("alone-none-owner", Owner("www")),
+            ("alone-none-class", Owner("in")),
+            ("alone-none-lifetime", Owner("60")),
+            (
+                "alone-none-type",
+                Refusal(
+                    "line 6: 2001:db8::2 is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+            ("alone-none-indented-owner", Owner("www")),
+            ("alone-none-digit-owner", Owner("1host")),
+            ("alone-blank-indent", Owner("above")),
+            ("alone-blank-owner", Owner("www")),
+            ("alone-blank-class", Owner("above")),
+            ("alone-blank-lifetime", Owner("above")),
+            ("alone-blank-type", Owner("above")),
+            ("alone-blank-indented-owner", Owner("www")),
+            ("alone-blank-digit-owner", Owner("1host")),
+            ("alone-tab-indent", Owner("above")),
+            ("alone-tab-owner", Owner("www")),
+            ("alone-tab-class", Owner("above")),
+            ("alone-tab-lifetime", Owner("above")),
+            ("alone-tab-type", Owner("above")),
+            ("alone-tab-indented-owner", Owner("www")),
+            ("alone-tab-digit-owner", Owner("1host")),
+            ("alone-comment-indent", Owner("above")),
+            ("alone-comment-owner", Owner("www")),
+            ("alone-comment-class", Owner("above")),
+            ("alone-comment-lifetime", Owner("above")),
+            ("alone-comment-type", Owner("above")),
+            ("alone-comment-indented-owner", Owner("www")),
+            ("alone-comment-digit-owner", Owner("1host")),
+            ("alone-tight-comment-indent", Owner("above")),
+            ("alone-tight-comment-owner", Owner("www")),
+            ("alone-tight-comment-class", Owner("in")),
+            ("alone-tight-comment-lifetime", Owner("60")),
+            (
+                "alone-tight-comment-type",
+                Refusal(
+                    "line 6: 2001:db8::2 is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+            ("alone-tight-comment-indented-owner", Owner("www")),
+            ("alone-tight-comment-digit-owner", Owner("1host")),
+            ("indented-none-indent", Owner("above")),
+            (
+                "indented-none-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            ("indented-none-class", Owner("above")),
+            ("indented-none-lifetime", Owner("above")),
+            ("indented-none-type", Owner("above")),
+            (
+                "indented-none-indented-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            (
+                "indented-none-digit-owner",
+                Refusal(
+                    "line 6: 1host is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+            ("indented-blank-indent", Owner("above")),
+            (
+                "indented-blank-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            ("indented-blank-class", Owner("above")),
+            ("indented-blank-lifetime", Owner("above")),
+            ("indented-blank-type", Owner("above")),
+            (
+                "indented-blank-indented-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            (
+                "indented-blank-digit-owner",
+                Refusal(
+                    "line 6: 1host is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+            ("indented-tab-indent", Owner("above")),
+            (
+                "indented-tab-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            ("indented-tab-class", Owner("above")),
+            ("indented-tab-lifetime", Owner("above")),
+            ("indented-tab-type", Owner("above")),
+            (
+                "indented-tab-indented-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            (
+                "indented-tab-digit-owner",
+                Refusal(
+                    "line 6: 1host is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+            ("indented-comment-indent", Owner("above")),
+            (
+                "indented-comment-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            ("indented-comment-class", Owner("above")),
+            ("indented-comment-lifetime", Owner("above")),
+            ("indented-comment-type", Owner("above")),
+            (
+                "indented-comment-indented-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            (
+                "indented-comment-digit-owner",
+                Refusal(
+                    "line 6: 1host is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+            ("indented-tight-comment-indent", Owner("above")),
+            (
+                "indented-tight-comment-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            ("indented-tight-comment-class", Owner("above")),
+            ("indented-tight-comment-lifetime", Owner("above")),
+            ("indented-tight-comment-type", Owner("above")),
+            (
+                "indented-tight-comment-indented-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            (
+                "indented-tight-comment-digit-owner",
+                Refusal(
+                    "line 6: 1host is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+            ("inline-owner", Owner("www")),
+            ("inline-tight-owner", Owner("www")),
+            ("inline-class", Owner("above")),
+            ("inline-lifetime", Owner("above")),
+            (
+                "indented-inline-owner",
+                Refusal("line 5: www is not a record type"),
+            ),
+            ("inline-digit-owner", Owner("1host")),
+            ("extra-spf", Owner("spf")),
+            ("extra-afsdb", Owner("afsdb")),
+            ("extra-big-number", Owner("4294967296")),
+            ("crlf-alone-indent", Owner("above")),
+            ("crlf-alone-owner", Owner("www")),
+            ("crlf-alone-class", Owner("above")),
+            ("crlf-alone-lifetime", Owner("above")),
+            ("crlf-alone-type", Owner("above")),
+            ("crlf-alone-indented-owner", Owner("www")),
+            ("crlf-alone-digit-owner", Owner("1host")),
+            ("crlf-indented-indent", Owner("above")),
+            (
+                "crlf-indented-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            ("crlf-indented-class", Owner("above")),
+            ("crlf-indented-lifetime", Owner("above")),
+            ("crlf-indented-type", Owner("above")),
+            (
+                "crlf-indented-indented-owner",
+                Refusal("line 6: www is not a record type"),
+            ),
+            (
+                "crlf-indented-digit-owner",
+                Refusal(
+                    "line 6: 1host is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 seconds",
+                ),
+            ),
+        ];
+        let cases = paren_cases();
+        assert_eq!(cases.len(), decided.len());
+        let above = format!("{:?}", one("above IN A 192.0.2.1"));
+        for ((name, text), (named, want)) in cases.iter().zip(decided) {
+            assert_eq!(name, named, "the table follows the cases");
+            match (records(text), want) {
+                (Ok(read), Owner(owner)) => {
+                    let aaaa = read
+                        .iter()
+                        .find(|record| record.record_type() == RecordType::AAAA)
+                        .map(|record| record.name.to_string().to_ascii_lowercase());
+                    assert_eq!(
+                        aaaa,
+                        Some(format!("{owner}.home.arpa.")),
+                        "{name}: {text:?}"
+                    );
+                    let kept = read.iter().any(|record| format!("{record:?}") == above);
+                    assert!(kept, "{name}: above lost its A record: {read:?}");
+                }
+                (Err(refused), Refusal(message)) => {
+                    assert_eq!(refused.to_string(), message, "{name}: {text:?}");
+                }
+                (got, want) => panic!("{name}: {got:?}, and the table says {want:?}"),
+            }
+        }
+    }
+
+    /// A first word names an owner after a `(` at the start of its line only where it can be no
+    /// lifetime, class or type. A word that starts with a digit and reads as no lifetime names one,
+    /// and so does a type name of other servers that the frozen list lacks. A quoted word, a
+    /// directive and ANAME name none.
+    #[test]
+    fn a_first_word_names_an_owner_where_it_can_be_nothing_else() {
+        for (text, owner) in [
+            ("www", true),
+            ("\\#", true),
+            ("1host", true),
+            ("4294967296", true),
+            ("spf", true),
+            ("afsdb", true),
+            ("TYPE65536", true),
+            ("in", false),
+            ("CLASS1", false),
+            ("60", false),
+            ("1h", false),
+            ("2147483647", false),
+            ("aaaa", false),
+            ("TYPE65280", false),
+            ("MB", false),
+            ("aname", false),
+            ("$TTL", false),
+        ] {
+            let word = Word::new(String::from(text), false);
+            assert_eq!(names_an_owner(&word), owner, "{text}");
+        }
+        assert!(!names_an_owner(&Word::new(String::from("www"), true)));
+    }
+
+    /// The type words of the rule are the names that `RecordType::parse` read at 9d9f03d, and
+    /// ANAME. Every name that `dns-proto` prints for a type is one of them, so a name that it learns
+    /// later fails here until the list takes it on purpose: a new type word turns an owner of a file
+    /// that loads into a type. Each word but ANAME still reads as a type.
+    #[test]
+    fn the_type_words_are_frozen() {
+        for value in 0..=u16::MAX {
+            let printed = RecordType::new(value).to_string();
+            if printed != format!("TYPE{value}") {
+                assert!(
+                    TYPE_WORDS.contains(&printed.as_str()),
+                    "{printed} is not frozen"
+                );
+            }
+        }
+        for word in TYPE_WORDS.iter().filter(|word| **word != "ANAME") {
+            assert!(RecordType::parse(word).is_some(), "{word}");
+            assert!(is_type_word(&word.to_ascii_lowercase()), "{word}");
+        }
+        assert!(is_type_word("type65535") && !is_type_word("TYPE+1") && !is_type_word("TYPE"));
     }
 
     #[test]

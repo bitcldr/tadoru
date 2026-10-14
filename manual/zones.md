@@ -58,6 +58,12 @@ A name with a trailing dot is whole, so `ns.home.arpa.` means exactly that. `@` 
 origin, which is the zone's own name until an `$ORIGIN` line moves it. A line that starts with
 a space or a tab takes the owner of the line above it.
 
+A record can open with `(` on the line before its owner. Where a blank or a comment follows the
+`(`, and the next word is a lifetime, a class or a type, the record takes the owner of the line
+above, as this server has always read it. BIND reads that word as the owner. Any other word is
+the owner, as in BIND. So start such a record with its owner on the line of the `(`, or indent
+that line.
+
 ```
 nas  IN A    192.168.1.10
      IN AAAA 2001:db8::10
