@@ -2106,7 +2106,7 @@ they run one after another in the first lane.
       the set as it is. `Zones::new`, `with_zone` and `with_zones` run both, as before. No behavior
       changes. Tests: `check` gives each refusal that `Zones::new` gives, and `unchecked` keeps
       each refusal of names. The fuzz target `zone_read` holds the two equal.
-- [ ] `UncheckedZones::with_stopped` and `UncheckedZones::with_zones` keep a set unchecked while
+- [x] `UncheckedZones::with_stopped` and `UncheckedZones::with_zones` keep a set unchecked while
       the stops and the replays go in, and only the consuming `check` gives the set to serve.
       `with_zones` runs the rules of the names again. Tests: each keeps the rules of the names, and
       the set after `check` equals the one that `Zones::new` builds from the same zones.
