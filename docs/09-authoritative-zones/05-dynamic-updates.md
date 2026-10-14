@@ -2114,7 +2114,7 @@ they run one after another in the first lane.
       the rules of their names alone. `assemble` is it and its check, for `check_set` and `load`.
       Test: an MX at an alias of another zone passes `assemble_unchecked` and its check refuses
       it, and two zones at one apex are refused at once.
-- [ ] `UncheckedZones::iter` gives the zones of the set, as `Zones::iter` does, so a replay reads
+- [x] `UncheckedZones::iter` gives the zones of the set, as `Zones::iter` does, so a replay reads
       each zone at its files without a second compile. It reads single zones and no lookup of the
       set. Test: it lists each zone of the operator and each zone this build serves.
 - [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
