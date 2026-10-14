@@ -3456,10 +3456,12 @@ impl Zones {
 
 /// A set of zones that the rules of its names alone have passed ([`Zones::unchecked`]).
 ///
-/// It serves nothing, and no lookup reads it. [`UncheckedZones::check`] runs the rules of the
-/// records and gives the [`Zones`] that a lookup reads. So a set that no check ran on cannot reach
-/// the query path, which is how ADR-011 makes the state unrepresentable. `Debug` shows its zones,
-/// for a test or a log. It does not stand in for a set:
+/// It serves nothing, and no lookup of the set reads it. [`UncheckedZones::check`] runs the rules
+/// of the records and gives the [`Zones`] that a lookup reads. So a set that no check ran on
+/// cannot reach the query path, which is how ADR-011 makes the state unrepresentable.
+/// [`UncheckedZones::iter`] gives its zones one by one, which a caller reads at their files but
+/// cannot serve as a set. `Debug` shows its zones, for a test or a log. It does not stand in for
+/// a set:
 ///
 /// ```compile_fail
 /// let unchecked = zone::Zones::unchecked(Vec::new(), zone::Served::Upstream).unwrap();
@@ -3469,6 +3471,13 @@ impl Zones {
 pub struct UncheckedZones(Zones);
 
 impl UncheckedZones {
+    /// The zones of the set, as [`Zones::iter`] gives them: the zones of an operator in their
+    /// order, then the zones this build serves. A replay reads each zone at its files here,
+    /// without a second compile. Each is a single zone. No lookup of the set runs through this.
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Zone> + ExactSizeIterator {
+        self.0.iter()
+    }
+
     /// This set with each operator's zone that `stops` names stopped with its reason, as
     /// [`Zones::with_stopped`] does, and still unchecked. A stop keeps the name of a zone, so no
     /// rule of the names runs again, and it drops its records, which [`UncheckedZones::check`]
@@ -7265,6 +7274,30 @@ ns.iot     IN A  192.168.6.2
             panic!("{refused:?}");
         };
         assert_eq!(blamed.as_str(), "example-test");
+    }
+
+    /// An unchecked set lists each zone of an operator and each zone this build serves, in the
+    /// order that the set gives after its check. The zones of an operator come first, in the
+    /// order of the input, and they are the zones that went in.
+    #[test]
+    fn an_unchecked_set_lists_its_zones_as_the_checked_set_does() {
+        let files = set_of(&[SERVED_PAIR[1], SERVED_PAIR[0]]);
+        let unchecked = Zones::unchecked(files.clone(), Served::Locally).unwrap();
+        let listed: Vec<Zone> = unchecked.iter().cloned().collect();
+        assert_eq!(listed.get(..2), Some(&files[..]));
+        let built_in = listed.iter().skip(2);
+        assert!(
+            built_in
+                .clone()
+                .all(|zone| zone.origin() == Origin::BuiltIn)
+        );
+        assert!(
+            built_in.count() > 2,
+            "the zones this build serves, the reverse ones included"
+        );
+        let checked = unchecked.clone().check().unwrap();
+        assert!(listed.iter().eq(checked.iter()));
+        assert_eq!(unchecked.iter().len(), checked.len());
     }
 
     /// An unchecked set stops its zones before the check, as the start stops a zone for its
