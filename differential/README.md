@@ -82,3 +82,24 @@ Add the records to a zone under `zones/`, and the questions to `questions.txt` b
 belong to. Both servers must read the zone. Run the test, and read every new `DIFFER`. A difference
 is a defect of this server, a defect of the fixture, or a choice of the design. A choice belongs in
 the design file and in this file before `compare.py` allows it.
+
+## The probe of a `(` that opens an entry
+
+`layouts.sh` asks a narrower question than `run.sh`: how each reader reads a file, rather than how
+each server answers. It decides the rule of an entry that opens with `(` on a line before its
+first word (`docs/09-authoritative-zones/04-zone-files.md`). Some of those files are refused by one
+reader, so they cannot be zones of `run.sh`, which needs both servers to read every zone.
+
+```bash
+./differential/layouts.sh
+```
+
+`layouts/cases.py` writes 93 small zones. Each holds the record `above`, then one AAAA record in an
+entry that opens with `(`. The cases cross what follows the `(`, where it stands, what the next line
+starts with, and LF or CRLF. The example `master_dump` of the zone crate prints what this server
+reads, and `named-checkzone -D` in the image of `bind/` prints what BIND reads. `layouts/compare.py`
+prints one line per case: where the AAAA record lands on each side, or which side refuses the file.
+The probe decides nothing, and its exit status is 0 where both readers ran on every case. A status
+other than a reading or a refusal stops it. `--keep` leaves the cases and the readings in the
+scratch directory. BIND runs with no network. `paren_cases` in `crates/zone/src/master.rs` builds
+the same cases in the same order, for the table test that holds the reading decided for each.
