@@ -2110,6 +2110,13 @@ they run one after another in the first lane.
       the stops and the replays go in, and only the consuming `check` gives the set to serve.
       `with_zones` runs the rules of the names again. Tests: each keeps the rules of the names, and
       the set after `check` equals the one that `Zones::new` builds from the same zones.
+- [x] `zones::assemble_unchecked` builds the zones of a revision with the budget on the files and
+      the rules of their names alone. `assemble` is it and its check, for `check_set` and `load`.
+      Test: an MX at an alias of another zone passes `assemble_unchecked` and its check refuses
+      it, and two zones at one apex are refused at once.
+- [ ] `UncheckedZones::iter` gives the zones of the set, as `Zones::iter` does, so a replay reads
+      each zone at its files without a second compile. It reads single zones and no lookup of the
+      set. Test: it lists each zone of the operator and each zone this build serves.
 - [ ] A forwarded or recursive answer whose chain enters a stopped zone answers SERVFAIL. This holds
       whether the check of rebinding is on or off, for a fresh answer, a cached one, and the chain
       that a failure of validation holds for a client with CD set. Each name is routed with the DO
@@ -2141,14 +2148,18 @@ they run one after another in the first lane.
       says what NOERROR and a late SERVFAIL mean. Tests: the query path serves an update, the
       discovery report follows an update of the TLS name, and an update on the wire is served and
       survives a restart.
-- [ ] The rules of a set of zones run only on the zones as the generation or the start serves
-      them. `validate` builds the zones through `zones::assemble_unchecked`. It keeps the budget
-      on the files, which bounds the memory of the compile. The check of a generation, the
-      recovery and the start run `Zones::check` on the set they publish. A rollback and a restore
-      check each zone that they list at its files. So an MX that names a host that an update
-      turned from an alias into an address passes. Tests: that MX passes, and the next start
-      serves it. A set at its files that breaks a rule is refused by a generation, the recovery
-      and the start. A rollback to the MX is refused while it lists the zone.
+- [ ] `command::validate` gives an `Unserved` revision that holds an `UncheckedZones`.
+      `snapshot_of`, the write path, the recovery and the start take it, and each checks the set
+      where it built one before. No behavior changes.
+- [ ] The rules of a set of zones run only on the set that a generation, the recovery or the start
+      serves: the stops for a journal, then the replays, then `check`. A rollback and a restore
+      check each zone that they list at its files. The write path runs its preflight after the
+      check, as the recovery does. It keeps the budget on the files, which bounds the memory of
+      the compile.
+- [ ] Tests of that task: an MX that names a host that an update turned from an alias into an
+      address passes, and the next start serves it. A set at its files that breaks a rule is
+      refused by a generation, the recovery and the start. A rollback to the MX is refused while
+      it lists the zone.
 - [ ] `tadoru config validate <zone-dir>` replays the journal of the zone in `STATE_ROOT` where
       the running revision marks it. It reads without a write, and checks the targets of the
       result. `manual/cli.md` says so. Tests: a target that a journal record breaks is refused.
