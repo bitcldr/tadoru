@@ -1135,6 +1135,7 @@ curl -s --unix-socket $S -H "$A" \
       "client": "192.0.2.10",
       "elapsed_us": 14213,
       "extended_errors": [],
+      "kind": "query",
       "name": "example.com.",
       "policy": "applied",
       "qtype": 1,
@@ -2280,6 +2281,7 @@ One row of the query log, as the API answers it.
 | `client_name` | string | no | What `clients.toml` calls the client that asked, or `default` when it names none. Absent for a row written with `store_clients` off, and for a row an older build wrote. |
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |
 | `extended_errors` | array of integer | no | The Extended DNS Error codes the client received, as numbers in the order they went out: 6 is DNSSEC Bogus, 15 is Blocked, 20 is Not Authoritative. Empty for an answer that carried none, and for a query with no OPT record. Absent for a row a build before this field wrote, because that build did not record the codes it sent. The text of each code is not kept. Neither privacy setting clears the numbers. |
+| `kind` | string | yes | What kind of request the row records: `query` for a question, `update` for a dynamic update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build before this field wrote is a `query`. Neither privacy setting clears it. |
 | `name` | string | no | Absent for a row written with `store_names` off. |
 | `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` is the switch that turns blocking off for a while. `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from a query no rule matched, from an operator's own entry, or from a privacy setting. `block_origin` is absent only for a query no rule matched, and for a row a build before this column wrote. |
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |

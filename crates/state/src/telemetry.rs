@@ -431,6 +431,9 @@ pub struct QueryRow {
     /// other columns hold those under the privacy switches. A number is neither a machine nor a
     /// name, so neither switch covers it (`07-dnssec-validation/06-extended-dns-errors.md`).
     pub extended_errors: Option<Vec<u16>>,
+    /// Whether the row records a question or a dynamic update. Under neither privacy switch: it
+    /// names a kind of request, and neither a machine nor a name.
+    pub kind: Kind,
 }
 
 impl QueryRow {
@@ -458,6 +461,44 @@ impl QueryRow {
             block_name: None,
             chain: None,
             extended_errors: None,
+            kind: Kind::Query,
+        }
+    }
+}
+
+/// What kind of request a row records: a question, or a dynamic update (opcode 5,
+/// `09-authoritative-zones/05-dynamic-updates.md`).
+///
+/// One column, so a later kind, such as a transfer or a NOTIFY, is one more word rather than one
+/// more column. Every row before migration 9 recorded a question, so that is what such a row reads.
+///
+/// A new word comes with a migration of its own, even one that changes no table. The migration
+/// raises the schema version, so an older build refuses the file at open, naming both versions,
+/// rather than opening it and failing on each row of the new kind. A row with a word this build
+/// does not know still reads as unreadable, for a file that a build wrote without the migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    /// A question, which is every row before migration 9.
+    #[default]
+    Query,
+    /// A dynamic update. The row names the zone of its zone section in `name`, with type SOA,
+    /// and the code of its answer. An update that did not read has no name.
+    Update,
+}
+
+impl Kind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Update => "update",
+        }
+    }
+
+    fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "query" => Some(Self::Query),
+            "update" => Some(Self::Update),
+            _ => None,
         }
     }
 }
@@ -670,6 +711,15 @@ const MIGRATIONS: &[Migration] = &[
         -- Nullable, because a query that came from its client has no relay, and because every
         -- row written before this migration has none to give.
         ALTER TABLE queries ADD COLUMN via TEXT;
+    ",
+    },
+    Migration {
+        version: 9,
+        statements: "
+        -- What kind of request the row records: `query`, or `update` for a dynamic update
+        -- (`09-authoritative-zones/05-dynamic-updates.md`). `query` by default, which is what
+        -- every row before this migration recorded: no older build wrote a row for an update.
+        ALTER TABLE queries ADD COLUMN kind TEXT NOT NULL DEFAULT 'query';
     ",
     },
 ];
@@ -1251,7 +1301,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via
+                                extended_errors, via, kind
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, rowid DESC LIMIT ?4",
@@ -1276,7 +1326,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via
+                                extended_errors, via, kind
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, rowid DESC LIMIT ?3",
@@ -1662,9 +1712,9 @@ fn write_batch(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
-                  policy, client_name, block_origin, extended_errors, via)
+                  policy, client_name, block_origin, extended_errors, via, kind)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20)",
+                     ?17, ?18, ?19, ?20, ?21)",
         )?;
         for row in rows {
             // One read for the whole row rather than one per column. A switch covers
@@ -1722,6 +1772,8 @@ fn write_batch(
                 row.via
                     .filter(|_| clients)
                     .map(|address| address.to_string()),
+                // Under neither switch: a kind of request, and neither a machine nor a name.
+                row.kind.label(),
             ])?;
         }
         Ok(())
@@ -1941,6 +1993,16 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
             format!("a source this build does not know: {label}"),
         )));
     };
+    // A word this build does not know is refused as an unknown source is, because a row that
+    // reads it as a question says a question where a newer build wrote another kind.
+    let kind_label: String = row.get(20)?;
+    let Some(kind) = Kind::from_label(&kind_label) else {
+        return Ok(Err(StoreError::unreadable(
+            "queries",
+            at.to_string(),
+            format!("a kind of request this build does not know: {kind_label}"),
+        )));
+    };
     let policy_label: String = row.get(15)?;
     let Some(policy) = Policy::from_label(&policy_label) else {
         return Ok(Err(StoreError::unreadable(
@@ -2007,6 +2069,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         block_name: row.get(13)?,
         chain: row.get(14)?,
         extended_errors,
+        kind,
     }))
 }
 
@@ -2514,6 +2577,59 @@ mod tests {
             .execute("DELETE FROM queries", [])
             .expect_err("a read-only connection cannot write");
         assert!(refused.to_string().contains("read"), "{refused}");
+    }
+
+    /// A row from before the column reads as a question, and a row of an update beside it reads as
+    /// one, through the reader.
+    #[test]
+    fn a_database_from_before_the_kind_column_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            // Migration 9 is the one that adds `kind`.
+            let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..8]).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, client, qtype, rcode, answers, elapsed_us, source)
+                     VALUES (1000, '192.0.2.10', 1, 0, 0, 0, 'forwarded')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.log.record(QueryRow {
+            kind: Kind::Update,
+            ..QueryRow::new(1_500, 6, 5, Source::Local)
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 2);
+        let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
+        let kinds: Vec<Kind> = rows.iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [Kind::Update, Kind::Query], "newest first");
+    }
+
+    /// A kind of request this build does not know is a refusal, as an unknown source is.
+    #[test]
+    fn a_kind_this_build_does_not_know_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        {
+            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, kind)
+                     VALUES (1000, 1, 0, 0, 0, 'forwarded', 'transfer')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let reader = telemetry.store.reader().unwrap();
+        let error = reader
+            .between(0, 2_000, None, 10)
+            .expect_err("the kind is unknown");
+        assert!(error.to_string().contains("transfer"), "{error}");
     }
 
     /// A source this build does not know is a refusal rather than a guess.
@@ -3476,10 +3592,85 @@ mod tests {
             elapsed_us: 7,
             ..QueryRow::new(hour + HOUR_MS + 10, 1, 0, Source::Forwarded)
         });
+        // And a dynamic update in the first hour, the fastest of it and failed, from a client and
+        // for a zone of its own. It counts in no bucket, in no percentile and in no top list, so
+        // every count below holds without it.
+        telemetry.log.record(QueryRow {
+            client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
+            name: Some(String::from("update.example.")),
+            elapsed_us: 1,
+            kind: Kind::Update,
+            ..QueryRow::new(hour + 50, 6, 2, Source::Local)
+        });
 
         let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!(folded.hours, 2);
         (dir, telemetry)
+    }
+
+    /// An update counts in no top list: neither its zone nor its client is ranked, and the lists
+    /// sum to the five questions of the fixture.
+    #[test]
+    fn an_update_stays_out_of_the_top_lists() {
+        let (_dir, telemetry) = folded();
+        let reader = telemetry.store.reader().unwrap();
+        for (which, key) in [
+            (Top::Domains, "update.example."),
+            (Top::Clients, "192.0.2.9"),
+        ] {
+            let ranked = reader.top(which, 0, i64::MAX, 10).unwrap();
+            assert!(ranked.iter().all(|row| row.key != key), "{ranked:?}");
+            let total: u64 = ranked.iter().map(|row| row.queries).sum();
+            assert_eq!(total, 5, "{ranked:?}");
+        }
+    }
+
+    /// An hour that holds only a dynamic update has no bucket and no top list, and a bucket that
+    /// was there for it goes. The watermark still moves past the update, so no pass reads it again.
+    #[test]
+    fn an_hour_of_updates_alone_has_no_bucket() {
+        let (_dir, telemetry) = folded();
+        let lonely = 400 * 24 * HOUR_MS + 2 * HOUR_MS;
+        // A bucket and top lists left for that hour, as a pass of an older build wrote them.
+        let raw = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        raw.execute_batch(&format!(
+            "INSERT INTO stats_hourly (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+                 VALUES ({lonely}, 1, 0, 0, 0, 3, 3, 3);
+             INSERT INTO stats_domains (hour, name, queries, blocked)
+                 VALUES ({lonely}, 'old.example.', 1, 0);
+             INSERT INTO stats_clients (hour, client, queries, blocked)
+                 VALUES ({lonely}, '192.0.2.3', 1, 0);"
+        ))
+        .unwrap();
+        telemetry.log.record(QueryRow {
+            client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
+            name: Some(String::from("update.example.")),
+            kind: Kind::Update,
+            ..QueryRow::new(lonely + 10, 6, 0, Source::Local)
+        });
+
+        let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert_eq!(folded.hours, 1, "the hour of the update is read once");
+        let newest: i64 = raw
+            .query_row("SELECT MAX(rowid) FROM queries", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(folded.folded_to, newest, "the watermark passes the update");
+        let reader = telemetry.store.reader().unwrap();
+        let hours = reader.hourly(0, i64::MAX).unwrap();
+        assert_eq!(hours.len(), 2, "{hours:?}");
+        assert!(
+            hours.iter().all(|bucket| bucket.hour != lonely),
+            "{hours:?}"
+        );
+        for which in [Top::Domains, Top::Clients] {
+            assert!(
+                reader
+                    .top(which, lonely, lonely + HOUR_MS, 10)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(telemetry.store.fold_now(&telemetry.log).unwrap().hours, 0);
     }
 
     /// The buckets carry the counts of their hour, and the percentiles come from the
@@ -3716,6 +3907,43 @@ mod tests {
         assert_eq!(hours[0].p99_us, 2_000_000);
     }
 
+    /// A pass stops at a run of rows that holds 24 hours, so it never passes a row whose hour it
+    /// did not read. One question in each of 25 hours, then an update written late into the
+    /// first hour: the first pass reads the first 24 hours and stops before the 25th, and the
+    /// next pass reads the 25th and the late update. Every question is in a bucket.
+    #[test]
+    fn a_pass_never_passes_a_row_it_did_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let start = 400 * 24 * HOUR_MS;
+        for hour in 0..25 {
+            telemetry.log.record(QueryRow::new(
+                start + hour * HOUR_MS + 10,
+                1,
+                0,
+                Source::Forwarded,
+            ));
+        }
+        telemetry.log.record(QueryRow {
+            kind: Kind::Update,
+            ..QueryRow::new(start + 20, 6, 0, Source::Local)
+        });
+
+        let first = telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert_eq!((first.hours, first.more), (24, true), "{first:?}");
+        let second = telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert_eq!((second.hours, second.more), (2, false), "{second:?}");
+        assert_eq!(telemetry.store.fold_now(&telemetry.log).unwrap().hours, 0);
+        let hours = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .hourly(0, i64::MAX)
+            .unwrap();
+        assert_eq!(hours.len(), 25, "{hours:?}");
+        assert!(hours.iter().all(|bucket| bucket.queries == 1), "{hours:?}");
+    }
+
     /// Two rows in one hour give the smaller value as the median, which is the
     /// nearest-rank convention.
     #[test]
@@ -3890,7 +4118,8 @@ pub struct Ranked {
 /// What a folding pass did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Folded {
-    /// How many hourly buckets were written.
+    /// How many hours the pass rebuilt from their rows. An hour that holds dynamic updates alone
+    /// counts too, though it gets no bucket.
     pub hours: usize,
     /// The row the folding reached, by insertion order.
     pub folded_to: i64,
@@ -4123,13 +4352,21 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
     // Bounded, because one transaction over every hour of a month is a transaction
     // the queue waits behind: the writer takes nothing off the queue while it folds.
     // What is left goes to the next pass, which follows at once.
+    //
+    // The pass reads a run of rows past the watermark in insertion order, and the hours of
+    // those rows, so the watermark never passes a row whose hour it did not rebuild. Each
+    // hour comes in by its first new row. The 25th hour to come in ends the run just before
+    // its first row, because every row before that one is in one of the first 24 hours. The
+    // first version took the first 24 hours by time and moved the watermark to their
+    // largest row: a row written late into an early hour, such as an update, carried it past
+    // the questions of a later hour, which no pass read again. Review found it.
     let mut hours = Vec::new();
-    let mut newest = watermark;
+    let mut stop = None;
     {
         let mut statement = connection
             .prepare(
-                "SELECT at / ?1 * ?1 AS hour, MAX(rowid) FROM queries
-                 WHERE rowid > ?2 GROUP BY hour ORDER BY hour LIMIT ?3",
+                "SELECT at / ?1 * ?1 AS hour, MIN(rowid) AS first FROM queries
+                 WHERE rowid > ?2 GROUP BY hour ORDER BY first LIMIT ?3",
             )
             .map_err(|error| StoreError::failed("looking for hours to fold", &error))?;
         let found = statement
@@ -4137,16 +4374,18 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
                 params![
                     HOUR_MS,
                     watermark,
-                    i64::try_from(HOURS_PER_PASS).unwrap_or(24)
+                    i64::try_from(HOURS_PER_PASS + 1).unwrap_or(25)
                 ],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
             .map_err(|error| StoreError::failed("looking for hours to fold", &error))?;
         for row in found {
-            let (hour, last) =
+            let (hour, first) =
                 row.map_err(|error| StoreError::failed("reading an hour", &error))?;
-            hours.push(hour);
-            newest = newest.max(last);
+            match hours.len() < HOURS_PER_PASS {
+                true => hours.push(hour),
+                false => stop = Some(first),
+            }
         }
     }
     if hours.is_empty() {
@@ -4156,6 +4395,16 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
             more: false,
         });
     }
+    // The last row of the run: every row past the watermark, or every row before the first
+    // row of the hour that ended it.
+    let newest: i64 = connection
+        .query_row(
+            "SELECT MAX(rowid) FROM queries WHERE rowid > ?1 AND rowid < ?2",
+            params![watermark, stop.unwrap_or(i64::MAX)],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .map_err(|error| StoreError::failed("looking for the end of a pass", &error))?
+        .unwrap_or(watermark);
 
     // One transaction for the whole pass, so a reader never sees half a bucket and
     // the watermark can never be ahead of the buckets it stands for.
@@ -4172,8 +4421,8 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
             Ok(Folded {
                 hours: hours.len(),
                 folded_to: newest,
-                // A full pass means there may be more hours behind it.
-                more: hours.len() >= HOURS_PER_PASS,
+                // A pass that a 25th hour ended has rows behind it.
+                more: stop.is_some(),
             })
         }
         Err(error) => {
@@ -4198,7 +4447,7 @@ fn fold_hours(
                         SUM(source = 'blocked'),
                         SUM(source = 'cache'),
                         SUM(rcode = 2)
-                 FROM queries WHERE at >= ?1 AND at < ?2",
+                 FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
                 params![hour, ends],
                 |row| {
                     Ok((
@@ -4211,6 +4460,22 @@ fn fold_hours(
             )
             .map_err(|error| StoreError::failed("counting an hour", &error))?;
         let (queries, blocked, cached, failed) = totals;
+
+        // An hour with no question, only dynamic updates, has no bucket: a bucket of no queries
+        // would draw an hour of 0 µs on the latency chart. One that is there goes, and so do the top
+        // lists of the hour, so a bucket always stands for the questions of its hour. The hour is
+        // still in the list, so the watermark below moves past its updates.
+        if queries == 0 {
+            for table in ["stats_hourly", "stats_domains", "stats_clients"] {
+                connection
+                    .execute(
+                        &format!("DELETE FROM {table} WHERE hour = ?1"),
+                        params![hour],
+                    )
+                    .map_err(|error| StoreError::failed("clearing an empty hour", &error))?;
+            }
+            continue;
+        }
 
         let percentile = |share: i64| -> Result<i64, StoreError> {
             if queries == 0 {
@@ -4235,7 +4500,7 @@ fn fold_hours(
             let offset = rank - 1;
             connection
                 .query_row(
-                    "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2
+                    "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'
                      ORDER BY elapsed_us LIMIT 1 OFFSET ?3",
                     params![hour, ends, offset],
                     |row| row.get(0),
@@ -4312,7 +4577,7 @@ fn fold_top(connection: &Connection, hour: i64, ends: i64, which: Top) -> Result
                 "INSERT INTO {table} (hour, {column}, queries, blocked)
                  SELECT ?1, {column}, COUNT(*), COALESCE(SUM(source = 'blocked'), 0)
                  FROM queries
-                 WHERE at >= ?2 AND at < ?3 AND {column} IS NOT NULL
+                 WHERE at >= ?2 AND at < ?3 AND kind = 'query' AND {column} IS NOT NULL
                  GROUP BY {column}
                  ORDER BY COUNT(*) DESC, {column}
                  LIMIT ?4"
@@ -4335,7 +4600,7 @@ fn fold_top(connection: &Connection, hour: i64, ends: i64, which: Top) -> Result
                  SELECT ?1, ?2, rest.queries, rest.blocked FROM (
                      SELECT COUNT(*) AS queries, COALESCE(SUM(source = 'blocked'), 0) AS blocked
                      FROM queries
-                     WHERE at >= ?3 AND at < ?4
+                     WHERE at >= ?3 AND at < ?4 AND kind = 'query'
                        AND ({column} IS NULL OR {column} NOT IN (
                            SELECT {column} FROM {table} WHERE hour = ?1 AND {column} <> ?2
                        ))

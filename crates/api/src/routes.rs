@@ -3399,6 +3399,11 @@ pub struct Query {
     /// is not kept. Neither privacy setting clears the numbers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extended_errors: Option<Vec<u16>>,
+    /// What kind of request the row records: `query` for a question, `update` for a dynamic
+    /// update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its
+    /// answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build
+    /// before this field wrote is a `query`. Neither privacy setting clears it.
+    pub kind: String,
 }
 
 /// What a range query answered, and whether it is the whole answer.
@@ -3431,7 +3436,7 @@ pub const MAX_QUERY_ROWS: usize = 1000;
     tag = "query log",
     params(Range),
     responses(
-        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": []}], "dropped_in_range": 0})),
+        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
@@ -3513,6 +3518,7 @@ async fn queries(
                         .chain
                         .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
                     extended_errors: row.extended_errors,
+                    kind: row.kind.label().to_string(),
                 })
                 .collect(),
             dropped_in_range: answered.dropped_in_range,
@@ -8466,6 +8472,7 @@ mod tests {
         assert_eq!(rows[0]["at"], 2000);
         assert_eq!(rows[0]["name"], "two.example.");
         assert_eq!(rows[0]["source"], "forwarded");
+        assert_eq!(rows[0]["kind"], "query");
         assert_eq!(answered["dropped_in_range"], 0);
 
         // The blocking columns of the blocked row, which the older of the two is. The origin
