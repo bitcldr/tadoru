@@ -1646,7 +1646,10 @@ fn background_places(settings: &Settings) -> usize {
 
 /// The ANAME owners of `zones` that this server answers for, each with the zone that holds it. An
 /// owner that a deeper zone covers is left out, because that zone answers its name, and so is an
-/// owner of a stopped zone, which answers SERVFAIL.
+/// owner of a stopped zone, which answers SERVFAIL. The zone of a name is read as the query path
+/// reads it ([`zone::Zones::covering_query`]), so an owner at or under `resolver.arpa` in a zone at
+/// `arpa` is left out too: the built-in zone answers it. Review found the plain covering zone
+/// read here, which sent such an owner to the flattening task.
 fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)> {
     zones
         .iter()
@@ -1657,7 +1660,7 @@ fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)>
                 .into_iter()
                 .filter(|owner| {
                     zones
-                        .covering(owner.name())
+                        .covering_query(owner.name())
                         .is_some_and(|answering| answering.apex() == zone.apex())
                 })
                 .map(|owner| (zone.id().clone(), owner.clone()))
@@ -11159,6 +11162,45 @@ mod tests {
         let id = zone::ZoneId::new("example-test").expect("an id this test wrote");
         let stopped = zones.with_stopped(&[(id, Arc::from("damaged"))]);
         assert!(aname_owners_of(&stopped).is_empty());
+    }
+
+    /// The flattening task reads its owners as the query path answers them. An owner at
+    /// `resolver.arpa` and one under it, in a zone at `arpa`, are left out, because the built-in
+    /// zone answers them. An owner elsewhere in that zone is kept. The sets that a revision drops
+    /// read the owners the same way.
+    #[test]
+    fn an_owner_under_resolver_arpa_is_not_flattened() {
+        let text = "$TTL 300\n\
+                    @          IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @          IN NS  ns.example.test.\n\
+                    resolver   IN ANAME router.example.org.\n\
+                    x.resolver IN ANAME router.example.org.\n\
+                    www.other  IN ANAME router.example.org.\n";
+        let zones = zones_from(&[("arpa", "arpa.", text)]);
+        let owners: Vec<String> = aname_owners_of(&zones)
+            .iter()
+            .map(|(_, owner)| owner.name().to_string())
+            .collect();
+        assert_eq!(owners, ["www.other.arpa."]);
+
+        // A revision that adds owners under `resolver.arpa` alone drops no set, because the
+        // flattening task reads none of them.
+        let bare = "$TTL 300\n\
+                    @          IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @          IN NS  ns.example.test.\n\
+                    www.other  IN ANAME router.example.org.\n";
+        let before = Settings {
+            zones: zones_from(&[("arpa", "arpa.", bare)]),
+            ..settings()
+        };
+        let after = Settings {
+            zones,
+            ..settings()
+        };
+        assert_eq!(
+            dropped_after(&before, &after),
+            flattened::Dropped::These(Vec::new())
+        );
     }
 
     /// A DS question at the apex of a zone whose parent is stopped goes to the parent, which
