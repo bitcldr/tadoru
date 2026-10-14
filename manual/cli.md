@@ -123,6 +123,12 @@ A zone is two files, so `validate` takes the zone's directory and reads both:
 `tadoru config validate zones/home-arpa`. Either file alone is refused, because the records
 cannot be read without the name that `zone.toml` declares.
 
+`validate` checks the files alone. A zone can also hold dynamic updates in its journal in the
+state root, and `validate` does not read that journal. The server checks each zone with the updates
+of its journal when you apply the change, and a change that it refuses writes nothing. So an edit
+that `validate` passes can still be refused by `config apply`, for example an MX record at a name
+that an update made an alias.
+
 The name decides how a file is read, so a copy has to keep it. `server.toml` works, and
 `server.toml.new` is refused with a message naming the files this build checks. A refusal
 rather than a pass, because a pipeline reading "valid" from a file nothing looked at is
