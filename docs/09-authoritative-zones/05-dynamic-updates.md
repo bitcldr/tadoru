@@ -2025,6 +2025,10 @@ they run one after another in the first lane.
       it rewrites. A listed zone without an anchor is not pruned. The ledger records the new base of
       a journal before the file with that base takes its place, because the start stops a journal
       whose file does not hold the floor that the ledger records.
+      (Needs the checkpoint above: until it moves a base past a header base, the prune has nothing
+      to drop. A first cut of its decision was reviewed and put aside. It needs a gate for waiting
+      commands and for a stopped or lost zone, and a cut must still work after a crash between the
+      ledger write and the file.)
 - [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
       sweep goes through `submit_update`, or moves the head of the applier, because a head of the
       live revision reads any other append as a lost journal.
@@ -2041,6 +2045,10 @@ they run one after another in the first lane.
       generation, which clears the zones it lists. Until then, a journal from after the backup
       stays, and `journal::marks` lists its zone as `unmarked`, because a restore puts back files
       and takes no first marking.
+      (Needs a design of its own: three drafts of an ADR were refused in review. A backup beside a
+      running server has no point where the ledger, the generations and the journals hold still.
+      A backup with the server stopped has one, but its restore needs a trial run that holds off
+      every writer of the state root and keeps a way out after the replace.)
 - [x] `JournalMark` holds the journal id.
 - [ ] The records of a name age as one group, and a delete and an add of the same record is a
       refresh.
@@ -2049,6 +2057,10 @@ they run one after another in the first lane.
 - [ ] The backup copies `control.sqlite`, then the generation, then the journals, and a start sends a
       journal that ends short of its marks to the path of a lost journal. A note in
       `03-config-store-and-api/14-backup-restore.md`.
+      (Needs a design of its own: three drafts of an ADR were refused in review. A backup beside a
+      running server has no point where the ledger, the generations and the journals hold still.
+      A backup with the server stopped has one, but its restore needs a trial run that holds off
+      every writer of the state root and keeps a way out after the replace.)
 - [ ] A benchmark of `Zone::update` on zones of 1,000 and 100,000 records, and of the whole of step 3
       with a set of one million records, in `benchmarks.md`. Step 3 counts what `submit_update`
       does before it decides: the decode of the record of the live revision, and the open of an
@@ -2292,6 +2304,10 @@ they run one after another in the first lane.
 - [ ] The check of a restore reads no journal while the archive carries none. The restore lists
       each zone that has one, and the start serves its files (ADR-079). The backup task that
       copies the journals replays them here.
+      (Needs a design of its own: three drafts of an ADR were refused in review. A backup beside a
+      running server has no point where the ledger, the generations and the journals hold still.
+      A backup with the server stopped has one, but its restore needs a trial run that holds off
+      every writer of the state root and keeps a way out after the replace.)
 - [x] The two journal commands share their reading (`prepare_journal_command`): the finish of what
       an earlier writer left, the answer that the work is done, the refusals of a zone that the
       revision does not hold, a command with a revision that a start has not settled, a name that
