@@ -180,7 +180,10 @@ impl fmt::Display for Export<'_> {
                     rdata if crate::master::HELD.contains(&record.record_type()) => {
                         writeln!(out, "{rdata}")?;
                     }
-                    rdata => write_generic(out, rdata)?,
+                    rdata => {
+                        write_generic(out, rdata)?;
+                        writeln!(out)?;
+                    }
                 },
                 Data::Aname(target) => writeln!(out, "{target}")?,
             }
@@ -206,9 +209,18 @@ fn write_soa(out: &mut fmt::Formatter<'_>, soa: &Soa<'_>, indent: usize) -> fmt:
     writeln!(out, "{:indent$})", "")
 }
 
+/// The data of `record` as the export writes it on one line: the text form of a type in the text
+/// list of the reader, and the generic form of every other type. A SOA comes out on one line here.
+pub(crate) fn write_data(out: &mut impl fmt::Write, record: &Record<'_>) -> fmt::Result {
+    match crate::master::HELD.contains(&record.record_type()) {
+        true => write!(out, "{}", record.rdata),
+        false => write_generic(out, &record.rdata),
+    }
+}
+
 /// The generic form of RFC 3597 section 5: `\#`, the length of the data, and its bytes in hex, with
 /// every name inside written in full and in the case it has.
-fn write_generic(out: &mut fmt::Formatter<'_>, rdata: &RData<'_>) -> fmt::Result {
+fn write_generic(out: &mut impl fmt::Write, rdata: &RData<'_>) -> fmt::Result {
     let mut wire = Vec::new();
     rdata.write(&mut wire);
     write!(out, "\\# {}", wire.len())?;
@@ -218,7 +230,7 @@ fn write_generic(out: &mut fmt::Formatter<'_>, rdata: &RData<'_>) -> fmt::Result
             write!(out, "{byte:02X}")?;
         }
     }
-    writeln!(out)
+    Ok(())
 }
 
 /// `owner` as the reader reads it against `$ORIGIN` the apex: `@` for the apex, the labels above the
@@ -228,7 +240,7 @@ fn write_generic(out: &mut fmt::Formatter<'_>, rdata: &RData<'_>) -> fmt::Result
 /// The labels of the apex in the owner must match the apex byte for byte, case included. A
 /// relative owner reads back with the case of `$ORIGIN`, so `www.example.com.` under the apex
 /// `Example.COM.` is written whole. Review found the case of such an owner lost.
-fn relative(out: &mut String, owner: &Name<'_>, apex: &Name<'_>) -> fmt::Result {
+pub(crate) fn relative(out: &mut String, owner: &Name<'_>, apex: &Name<'_>) -> fmt::Result {
     if owner.eq_exact(apex) {
         out.push('@');
         return Ok(());
