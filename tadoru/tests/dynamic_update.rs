@@ -1,0 +1,198 @@
+//! An RFC 2136 update through the built binary: it is answered over TCP, the query path serves it
+//! at once, and the next start serves it again from the journal
+//! (`09-authoritative-zones/05-dynamic-updates.md`).
+
+// A test panics where a program would answer, and that is the point of `expect` here: the message
+// says which step of the setup failed.
+#![allow(clippy::expect_used)]
+
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The binary this test built.
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// The apex of the zone of this test, as it goes on the wire.
+const APEX: &[u8] = b"\x03lab\x04test\x00";
+
+/// A server this test started, killed when the test ends if it still runs.
+struct Server {
+    process: Child,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// A port that nothing in this run uses for UDP or for TCP, which the server binds both of.
+fn port() -> u16 {
+    loop {
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
+        let port = socket.local_addr().expect("an address").port();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+/// Start the server on these roots, and wait for its socket to answer. Gives `None` where the
+/// server ended first, such as where another program took its port after `port` chose it. What it
+/// wrote to stderr is in `stderr.log` in `dir`.
+fn start(dir: &Path, runtime: &Path) -> Option<Server> {
+    let log = std::fs::File::create(dir.join("stderr.log")).expect("the log can be made");
+    let process = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(runtime)
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .expect("the server starts");
+    let mut server = Server { process };
+    let socket = runtime.join("api.sock");
+    for _ in 0..200 {
+        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            return Some(server);
+        }
+        if server.process.try_wait().expect("a status").is_some() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let logged = std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default();
+    panic!(
+        "the server did not answer on {}:\n{logged}",
+        socket.display()
+    );
+}
+
+/// Write `node.toml` with a free port and start the server, with a fresh port where a start ended
+/// because its port was taken. Gives the server and the address that it listens on.
+fn started(dir: &Path, runtime: &Path) -> (Server, String) {
+    for _ in 0..3 {
+        let listen = format!("127.0.0.1:{}", port());
+        std::fs::write(
+            dir.join("config").join("node.toml"),
+            format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
+        )
+        .expect("node.toml can be written");
+        if let Some(server) = start(dir, runtime) {
+            return (server, listen);
+        }
+    }
+    let logged = std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default();
+    panic!("the server ended at each of three starts:\n{logged}");
+}
+
+/// Stop the server the way a supervisor does, and wait for it to end.
+fn stop(mut server: Server) {
+    let sent = Command::new("kill")
+        .arg("-TERM")
+        .arg(server.process.id().to_string())
+        .status()
+        .expect("kill runs");
+    assert!(sent.success(), "SIGTERM was not sent");
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(15) {
+        if server.process.try_wait().expect("a status").is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the server did not stop after SIGTERM");
+}
+
+/// Send an update that adds `a.lab.test A 192.0.2.9` over TCP, and give the code of the answer.
+fn update(listen: &str) -> u8 {
+    let mut message = vec![0x51, 0x52, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+    message.extend_from_slice(APEX);
+    message.extend_from_slice(&[0, 6, 0, 1]);
+    message.extend_from_slice(b"\x01a");
+    message.extend_from_slice(APEX);
+    message.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 9]);
+    let mut stream = TcpStream::connect(listen).expect("the server takes a connection");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    let length = u16::try_from(message.len()).expect("a short message");
+    stream
+        .write_all(&length.to_be_bytes())
+        .expect("the length goes out");
+    stream.write_all(&message).expect("the update goes out");
+    let mut prefix = [0u8; 2];
+    stream
+        .read_exact(&mut prefix)
+        .expect("an answer comes back");
+    let mut answer = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+    stream.read_exact(&mut answer).expect("the whole answer");
+    assert_eq!(answer[..2], [0x51, 0x52], "the answer of the update");
+    answer[3] & 0x0f
+}
+
+/// Whether the server answers `a.lab.test A` with 192.0.2.9.
+fn serves(listen: &str, id: u16) -> bool {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("a read timeout");
+    let mut query = id.to_be_bytes().to_vec();
+    query.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
+    query.extend_from_slice(b"\x01a");
+    query.extend_from_slice(APEX);
+    query.extend_from_slice(&[0, 1, 0, 1]);
+    socket.send_to(&query, listen).expect("the query goes out");
+    let mut reply = [0u8; 512];
+    let Ok((read, _)) = socket.recv_from(&mut reply) else {
+        return false;
+    };
+    read >= 16
+        && u16::from_be_bytes([reply[0], reply[1]]) == id
+        && reply[3] & 0x0f == 0
+        && u16::from_be_bytes([reply[6], reply[7]]) == 1
+        && reply[read - 4..read] == [192, 0, 2, 9]
+}
+
+/// An update on the wire answers NOERROR, the next query serves it, and so does the next start.
+/// Before the update the name is not served.
+#[test]
+fn an_update_on_the_wire_is_served_and_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("tadoru-dynamic-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = dir.join("config");
+    let runtime = dir.join("run");
+    let zone = config.join("zones").join("lab-test");
+    std::fs::create_dir_all(&zone).expect("the zone directory can be made");
+    std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
+    std::fs::write(
+        zone.join("zone.toml"),
+        "name = \"lab.test\"\nkind = \"primary\"\n[[update.allow]]\nfrom = [\"127.0.0.1\"]\n\
+         names = [\"*.lab.test\"]\ntypes = [\"A\"]\n",
+    )
+    .expect("zone.toml can be written");
+    std::fs::write(
+        zone.join("records.zone"),
+        "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nns IN A 192.0.2.1\n",
+    )
+    .expect("records.zone can be written");
+
+    let (server, listen) = started(&dir, &runtime);
+    assert!(
+        !serves(&listen, 1),
+        "the name is not there before the update"
+    );
+    assert_eq!(update(&listen), 0, "the update answers NOERROR");
+    assert!(serves(&listen, 2), "the query path serves the update");
+    stop(server);
+
+    let server = start(&dir, &runtime).expect("the next start on the same port");
+    assert!(serves(&listen, 3), "the next start serves the update");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

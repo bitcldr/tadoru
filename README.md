@@ -32,13 +32,14 @@ Tadoru is early. There is no release binary and no package yet. You build it fro
   same question at once.
 - Blocking with published lists, allow entries, pattern rules and per-client groups.
 - Local zones that this server answers itself, from a master file.
+- Dynamic updates of those zones (RFC 2136) from the networks that a rule names, kept in a journal on the disk.
 - A query log in SQLite, with hourly aggregates and redaction decided at write time.
 - Configuration that changes while the server runs, with no restart.
 - Accounts with three roles, API tokens and session cookies.
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
 - A container image and a systemd unit.
 
-Not built yet: zone transfers, dynamic updates, DHCP, and a management API on a network address.
+Not built yet: zone transfers, TSIG, DHCP, and a management API on a network address.
 
 ## Supported RFCs
 

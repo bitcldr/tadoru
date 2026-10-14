@@ -228,21 +228,26 @@ tadoru: ./data/config/zones/home/zone.toml, setting names: "laptop.example.net" 
 
 ## An update that is refused
 
-A client such as `nsupdate` or a DHCP server reads the answer code. This build changes no zone
-yet, so an update that the rules cover gets NOTIMP. The other answers:
+A client such as `nsupdate` or a DHCP server reads the answer code. NOERROR means that the server
+applied the update: the change is in the journal of the zone on the disk, and the next query reads
+it. An update that changes nothing gets NOERROR too. The other answers:
 
-| Answer                | Why                                                                                   |
-| --------------------- | ------------------------------------------------------------------------------------- |
-| REFUSED, with code 18 | A rule names you, and the update needs a name, type or transport it lacks             |
-| REFUSED, with no code | No rule names you, or the zone section names no zone here, or the case above over UDP |
-| NOTAUTH               | A rule names you, and the zone section names a name below the apex                    |
-| FORMERR               | The zone section is not one SOA entry, or a rule names you and a record is broken     |
+| Answer                               | Why                                                                                   |
+| ------------------------------------ | ------------------------------------------------------------------------------------- |
+| REFUSED, with code 18                | A rule names you, and the update needs a name, type or transport it lacks             |
+| REFUSED, with no code                | No rule names you, or the zone section names no zone here, or the case above over UDP |
+| NOTAUTH                              | A rule names you, and the zone section names a name below the apex                    |
+| FORMERR                              | The zone section is not one SOA entry, or a rule names you and a record is broken     |
+| NXDOMAIN, YXDOMAIN, NXRRSET, YXRRSET | A prerequisite of the update does not hold, and nothing changed                       |
 
-SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already,
-or the update reached the deadline of its query, half a second past `resolution_deadline_ms`. Send
-it again later. A zone that is stopped also answers SERVFAIL to every update that its rules allow,
-and the update writes no command row. The zone stays stopped until its journal is fixed, so a
-retry does not help. See "A zone that answers SERVFAIL, or takes no update".
+SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already, or
+the update reached the deadline of its query, half a second past `resolution_deadline_ms`. The
+server can take an update just as its deadline passes, so a late SERVFAIL can come for an update
+that it applied. Before you send it again, make it safe to repeat: add a prerequisite, or ask the
+zone first. An add of a record that is already there changes nothing. A zone that is stopped also
+answers SERVFAIL to every update that its rules allow, and the update writes no command row. The
+zone stays stopped until its journal is fixed, so a retry does not help. See "A zone that answers
+SERVFAIL, or takes no update".
 
 An update is also refused, with no code, where it breaks a rule of the zones. An MX at a name that
 is an alias is one such case. A zone can hold updates that it does not serve: it is stopped, or the
@@ -316,8 +321,7 @@ names a rule with the rest of the configuration, change that configuration and s
 again. A change of the configuration reads each journal as a start does, so it can stop a zone for
 the same reasons. Otherwise keep the journal as it is, because it holds the updates that the zone
 answered. Where it cannot come back, `tadoru zone journal cut` keeps the readable frames, and
-`tadoru zone journal remake` makes a new, empty one. This build takes no dynamic update yet, so a
-journal comes only from another build.
+`tadoru zone journal remake` makes a new, empty one.
 
 ### A lost journal
 

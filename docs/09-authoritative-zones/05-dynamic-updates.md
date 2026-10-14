@@ -194,7 +194,10 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   or its query is gone. The applier decides it again at two points: once it holds its lock, and just
   before the row (`ConfigManager::submit_update_while`). So a request that waited for the lock past
   its deadline writes no row and no transaction. Past those points, a late SERVFAIL can still come
-  for an update that applies. It starts once `replay_and_publish` returns.
+  for an update that applies. It starts once `replay_and_publish` returns. The zones that an update
+  publishes reach the query path through `ConfigManager::with_zones_commit`. `Reload::commit_zones`
+  puts them and the designation in force with `DnsService::reload_zones`, and publishes the
+  discovery report.
 - Each request holds a place in the queue of its zone until it is dropped, wherever that happens,
   and a zone holds 64 places (`UPDATES_PER_ZONE`). The 65th update gets SERVFAIL at once. So the
   channel needs no bound of its own, and a send never waits. Review found a channel of 64 that one
@@ -2236,7 +2239,7 @@ they run one after another in the first lane.
       witness, which a lost tail after a power cut would lose without a trace. Tests: a witness by
       the place alone, a short frame of a witnessed update that stops the zone, and SERVFAIL with
       no witness.
-- [ ] The binary hands in `ConfigManager::with_zones_commit`: `Reload::commit_zones` reloads the
+- [x] The binary hands in `ConfigManager::with_zones_commit`: `Reload::commit_zones` reloads the
       zones and the designation with `DnsService::reload_zones`, and publishes the discovery report,
       because both read the address of `tls_server_name` from a zone. The manual drops NOTIMP, and
       says what NOERROR and a late SERVFAIL mean. Tests: the query path serves an update, the

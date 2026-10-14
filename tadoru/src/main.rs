@@ -683,6 +683,13 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             let reload = Arc::clone(&reload);
             Box::new(move |snapshot: &config::Snapshot| reload.commit(snapshot))
         })
+        // The zones that an update publishes, which reach the query path without a commit of a
+        // generation.
+        .with_zones_commit({
+            let reload = Arc::clone(&reload);
+            let live = Arc::clone(&live);
+            Box::new(move |zones: &Arc<zone::Zones>| reload.commit_zones(&live, zones))
+        })
         .with_clock(Arc::clone(&clock));
 
     // Only when there is no configuration yet. Afterwards the generation is
@@ -1752,6 +1759,25 @@ impl Reload {
         self.metrics.get().is_some()
     }
 
+    /// Put in force the zones that an update published, and keep every other part of the revision
+    /// (`09-authoritative-zones/05-dynamic-updates.md`). The query path takes the zones and the
+    /// designation through [`DnsService::reload_zones`], which keeps the forwarders, the questions
+    /// in flight and the flattened sets. The discovery part of the health report follows too. Both
+    /// read the address of `tls_server_name` from a zone, so an update of that name moves them.
+    ///
+    /// The zones hook of the manager runs this inside `Live::publish_zones`, under `Live::hold()`
+    /// and the lock of the applier, so no `commit` of a generation runs between the load and the
+    /// store of `reload_zones`. `publish_discovery` takes the certificate lock of the listener set
+    /// last. So the order is the lock of the applier, then `Live::hold()`, then the certificate
+    /// lock, as in `Reload::commit`. It fails at nothing: a panic here would leave the zone of the
+    /// update unsettled.
+    fn commit_zones(&self, live: &config::Live, zones: &Arc<zone::Zones>) {
+        let running = live.load();
+        let (designation, report) = designation::built_of(&running.node, zones);
+        self.service.reload_zones(Arc::clone(zones), designation);
+        self.listeners.publish_discovery(report);
+    }
+
     /// Make this generation the one being served.
     ///
     /// Nothing here fails. The sockets are bound, the settings are checked, and
@@ -2783,6 +2809,102 @@ mod tests {
             runtime: runtime.handle().clone(),
             renewal: renewal::Renewal::new(config_root),
         }
+    }
+
+    /// The A records that `service` answers for `name`, asked over UDP from the loopback.
+    async fn addresses_of(service: &DnsService, name: &str) -> Vec<dns_proto::RData<'static>> {
+        let question = dns_proto::Question {
+            name: dns_proto::Name::from_text(name).unwrap(),
+            qtype: dns_proto::RecordType::A,
+            qclass: dns_proto::Class::IN,
+        };
+        let mut bytes = Vec::new();
+        dns_proto::Message::query(0x1234, dns_proto::Opcode::QUERY, question)
+            .write(&mut bytes)
+            .unwrap();
+        let context = pipeline::QueryContext {
+            client: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 5353)),
+            arrived_on: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
+            transport: pipeline::Transport::Udp,
+            max_udp_payload: 1232,
+            received_at: std::time::Instant::now(),
+            client_address: None,
+            relays: pipeline::Relays::Ip {
+                proxy_header: false,
+                http: None,
+            },
+            gate: None,
+        };
+        let mut out = Vec::new();
+        service.handle(&bytes, context, &mut out).await;
+        let answer = dns_proto::Message::parse(&out).unwrap().into_owned();
+        answer
+            .answers
+            .into_iter()
+            .map(|record| record.rdata)
+            .collect()
+    }
+
+    /// The zones that an update publishes reach the query path: `commit_zones` puts the zone with
+    /// the new record in force, and the service answers it. Before, it does not.
+    #[test]
+    fn the_query_path_serves_an_update() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let live = config::Live::starting();
+        live.publish(designation::tests::snapshot("", ""));
+        let updated = designation::tests::snapshot("", "a IN A 192.0.2.9\n").zones;
+        let before = runtime.block_on(addresses_of(&reload.service, "a.home.arpa"));
+        assert!(before.is_empty(), "{before:?}");
+        reload.commit_zones(&live, &updated);
+        let after = runtime.block_on(addresses_of(&reload.service, "a.home.arpa"));
+        let address = dns_proto::RData::A("192.0.2.9".parse().unwrap());
+        assert_eq!(after, [address]);
+    }
+
+    /// The discovery report and the designation follow an update of the TLS name. The local
+    /// answer of `dns.home.arpa` moves from 192.168.1.2 to 192.168.1.3.
+    #[test]
+    fn the_discovery_report_follows_an_update_of_the_tls_name() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let live = config::Live::starting();
+        let first =
+            designation::tests::snapshot(designation::tests::BOTH, "dns IN A 192.168.1.2\n");
+        reload
+            .listeners
+            .publish_discovery(designation::built(&first).1);
+        live.publish(first);
+        let local = |reload: &Reload| {
+            reload
+                .listeners
+                .discovery_report()
+                .load()
+                .local_answer
+                .clone()
+        };
+        let two: std::net::IpAddr = "192.168.1.2".parse().unwrap();
+        let three: std::net::IpAddr = "192.168.1.3".parse().unwrap();
+        assert_eq!(local(&reload), [two]);
+        let moved =
+            designation::tests::snapshot(designation::tests::BOTH, "dns IN A 192.168.1.3\n");
+        reload.commit_zones(&live, &moved.zones);
+        assert_eq!(local(&reload), [three]);
+        let designation = reload
+            .service
+            .settings()
+            .designation
+            .expect("a designation");
+        let sets: Vec<_> = designation.sets().iter().map(|set| set.address()).collect();
+        assert_eq!(sets, [three]);
     }
 
     /// A key file other users can read is refused at the bind, before any socket, and the same
