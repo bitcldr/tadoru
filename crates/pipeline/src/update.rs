@@ -15,6 +15,7 @@ use dns_proto::{
     Class, ExtendedError, Flags, Header, InfoCode, Message, MessageKind, Opcode, ProtoError,
     Question, Rcode, RecordType, Update,
 };
+use metrics::counter;
 use tadoru_core::Transport;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -25,6 +26,54 @@ use zone::{Origin, ZoneId, Zones};
 /// than this. The command applier runs one command at a time for the whole server, so an update of
 /// another zone still waits behind the ones that came first.
 pub const UPDATES_PER_ZONE: usize = 64;
+
+/// What the server did with an update, as `dns_updates_total` counts it.
+///
+/// The count says what the server did, and the row of the query log says what the client was
+/// told. The two differ for an update that the applier applies after the deadline of its query:
+/// the client got SERVFAIL, the row says SERVFAIL, and the count says `applied`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateResult {
+    /// The update changed the zone, and its transaction is in the journal.
+    Applied,
+    /// The update changed nothing, or it was the same command again.
+    Unchanged,
+    /// The update was refused for what it asks: a prerequisite that fails, the policy, a rule of
+    /// the zones.
+    Refused,
+    /// The update could not be applied: a stopped or unsettled zone, a journal that cannot be
+    /// written, a full queue or a deadline.
+    Failed,
+}
+
+impl UpdateResult {
+    /// The value of the `result` label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Unchanged => "unchanged",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// The answer of the command applier to an update: the code of the response, and what it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateAnswer {
+    pub rcode: Rcode,
+    pub result: UpdateResult,
+}
+
+impl UpdateAnswer {
+    /// The SERVFAIL of an update that got no answer from the applier.
+    const fn failed() -> Self {
+        Self {
+            rcode: Rcode::SERVFAIL,
+            result: UpdateResult::Failed,
+        }
+    }
+}
 
 /// One update that the policy let in, on its way to the command applier.
 ///
@@ -40,7 +89,7 @@ pub struct UpdateRequest {
     pub sender: IpAddr,
     pub transport: Transport,
     pub deadline: Instant,
-    /// Where the code of the answer goes.
+    /// Where the answer goes: its code, and what the applier did, for `dns_updates_total`.
     pub reply: Reply,
     /// The place of this request in the queue of its zone, given back when the request is dropped.
     /// `None` for a request made by [`UpdateRequest::new`], which no queue counts.
@@ -56,7 +105,7 @@ impl UpdateRequest {
         sender: IpAddr,
         transport: Transport,
         deadline: Instant,
-    ) -> (Self, oneshot::Receiver<Rcode>) {
+    ) -> (Self, oneshot::Receiver<UpdateAnswer>) {
         let (reply, answer) = oneshot::channel();
         let request = Self {
             zone,
@@ -79,14 +128,15 @@ impl UpdateRequest {
     }
 }
 
-/// The row of the query log for an update in the queue, kept for the case where its query goes
-/// away before the answer, and written once, by the side that ends last.
+/// The row of the query log and the count of `dns_updates_total` for an update in the queue, kept
+/// for the case where its query goes away before the answer, and written once, by the side that
+/// ends last.
 ///
 /// A query can go while it waits: its TCP connection closes, and the transport drops the futures
 /// of its queries; a DoH request is cancelled; a drain at shutdown ends the tasks of its
 /// connections. The query path then writes no row, and the update can still apply. So
 /// [`Waiting`], the query path's end, and [`Reply`], the applier's end, share the row. The two
-/// decide under one lock, so exactly one of these writes it:
+/// decide under one lock, so exactly one of these writes the row and counts the update:
 ///
 /// - the query path, at the end of its wait, with the answer it writes, as for every update;
 /// - the query path, as its future drops, with the code that the applier sent, where one is there;
@@ -96,37 +146,51 @@ impl UpdateRequest {
 /// A query that goes before the applier reads its request is the last case: the applier finds the
 /// reply closed and drops the request before it writes anything. A row of a query that went holds
 /// the code that the update came to, no Extended DNS Error, and the time from the arrival to the
-/// end. The client received none of it.
+/// end. The client received none of it. The count is the result that the applier gave, and
+/// `failed` where it gave none.
+///
+/// The row and the count part where the deadline passes with the request still at the applier.
+/// The query path writes the row then, with the SERVFAIL that the client is told, and leaves the
+/// count. The applier counts what it does with the update: [`Reply::send`] the result it sends,
+/// and the drop of [`Reply`] `failed`.
 #[derive(Debug)]
 pub(crate) struct Pending {
-    log: state::QueryLog,
-    row: state::QueryRow,
+    /// The query log and the row, where the server keeps a log. `None` once the row is written.
+    row: Option<(state::QueryLog, state::QueryRow)>,
+    /// Whether the update is still to be counted.
+    count: bool,
     received_at: std::time::Instant,
 }
 
 impl Pending {
     /// What the row of `update` holds before its answer, from the query that sent it.
     pub(crate) fn new(
-        log: state::QueryLog,
+        log: Option<state::QueryLog>,
         update: &Update<'_>,
         ctx: &crate::QueryContext,
         settings: &crate::Settings,
     ) -> Self {
         Self {
-            log,
-            row: unanswered(Some(update), ctx, settings),
+            row: log.map(|log| (log, unanswered(Some(update), ctx, settings))),
+            count: true,
             received_at: ctx.received_at,
         }
     }
 
-    /// Write the row, with the code that the update came to.
-    fn record(self, rcode: Rcode) {
-        let Self {
-            log,
-            row,
-            received_at,
-        } = self;
-        log.record(answered(row, received_at, rcode.value(), Vec::new()));
+    /// Count the update, and write its row, with the answer that it came to: each where it is
+    /// still to be done.
+    fn record(self, answer: UpdateAnswer) {
+        if self.count {
+            counter!(crate::telemetry::UPDATES, "result" => answer.result.label()).increment(1);
+        }
+        if let Some((log, row)) = self.row {
+            log.record(answered(
+                row,
+                self.received_at,
+                answer.rcode.value(),
+                Vec::new(),
+            ));
+        }
     }
 }
 
@@ -140,11 +204,11 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Option<Pending>> {
 
 /// The command applier's end of one request: where the code of its answer goes.
 ///
-/// It writes the row of the update where the query is gone ([`Pending`]): on [`Reply::send`] with
-/// the code it sends, and as it drops unanswered with SERVFAIL.
+/// It writes the row of the update and counts it where the query is gone ([`Pending`]): on
+/// [`Reply::send`] with the answer it sends, and as it drops unanswered with a failed SERVFAIL.
 pub struct Reply {
     /// `None` once [`Reply::send`] took it.
-    sender: Option<oneshot::Sender<Rcode>>,
+    sender: Option<oneshot::Sender<UpdateAnswer>>,
     pending: Shared,
 }
 
@@ -162,26 +226,29 @@ impl Reply {
         self.sender.as_ref().is_none_or(oneshot::Sender::is_closed)
     }
 
-    /// Answer the update with `rcode`. Where the query is gone, this writes the row of the update
-    /// with that code, because the change it reports happened all the same.
-    pub fn send(mut self, rcode: Rcode) {
+    /// Give the update `answer`. Where the query is gone, this writes the row of the update with
+    /// that answer and counts it, because the change it reports happened all the same. Where the
+    /// query stopped waiting at its deadline, its row is written, and this counts the update.
+    pub fn send(mut self, answer: UpdateAnswer) {
         let Some(sender) = self.sender.take() else {
             return;
         };
         let mut pending = lock(&self.pending);
-        if sender.send(rcode).is_err()
+        if sender.send(answer).is_err()
             && let Some(row) = pending.take()
         {
-            row.record(rcode);
+            row.record(answer);
         }
     }
 }
 
 impl Drop for Reply {
     /// A request dropped unanswered: abandoned, or its applier panicked. Where the query is still
-    /// there, it reads the drop as SERVFAIL and writes the row itself. Where it is gone, the row
-    /// is written here with SERVFAIL. The sender goes under the lock, so the query sees either
-    /// this end gone or its own close first.
+    /// there, it reads the drop as SERVFAIL, writes the row and counts the update itself. Where it
+    /// is gone, the row is written here with SERVFAIL, and the update counts `failed`. Where it
+    /// stopped waiting at its deadline, its row is written, and the update counts `failed` here.
+    /// The sender goes under the lock, so the query sees either this end gone or its own close
+    /// first.
     fn drop(&mut self) {
         let Some(sender) = self.sender.take() else {
             return;
@@ -190,32 +257,79 @@ impl Drop for Reply {
         if sender.is_closed()
             && let Some(row) = pending.take()
         {
-            row.record(Rcode::SERVFAIL);
+            row.record(UpdateAnswer::failed());
         }
         drop(sender);
         drop(pending);
     }
 }
 
+/// What [`Updates::ask`] came to: the answer for the client, and who counts the update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub(crate) answer: UpdateAnswer,
+    /// Whether the applier counts the update, because the deadline passed while it held the
+    /// request. The caller counts it otherwise.
+    pub(crate) counted_later: bool,
+}
+
+impl Asked {
+    /// An answer that the caller counts.
+    const fn now(answer: UpdateAnswer) -> Self {
+        Self {
+            answer,
+            counted_later: false,
+        }
+    }
+}
+
 /// The query path's end of one request, while it waits for the code.
 struct Waiting {
-    answer: oneshot::Receiver<Rcode>,
+    answer: oneshot::Receiver<UpdateAnswer>,
     pending: Shared,
+    /// Set by [`Waiting::finish`], after which the drop leaves what is shared alone.
+    finished: bool,
 }
 
 impl Waiting {
-    /// The code of the answer, where the wait ended: `got`, or one that came since. The query path
-    /// writes the row then, with the answer it writes, so the applier writes none. Nobody reads a
-    /// code that comes after this.
-    fn finish(mut self, got: Option<Rcode>) -> Rcode {
+    /// The answer, where the wait ended: `got`, or one that came since. The query path writes the
+    /// row and counts the update then, so the applier does neither. Where the applier still holds
+    /// the request, the query path writes the row alone, and the applier counts the update
+    /// ([`Pending`]). Nobody reads an answer that comes after this.
+    fn finish(mut self, got: Option<UpdateAnswer>) -> Asked {
         let mut pending = lock(&self.pending);
-        pending.take();
-        let rcode = got
-            .or_else(|| self.answer.try_recv().ok())
-            .unwrap_or(Rcode::SERVFAIL);
+        let late = match got {
+            Some(answer) => Ok(answer),
+            None => self.answer.try_recv(),
+        };
+        let asked = match late {
+            Ok(answer) => {
+                pending.take();
+                Asked::now(answer)
+            }
+            // The applier dropped the request unanswered, or the channel gave it back.
+            Err(oneshot::error::TryRecvError::Closed) => {
+                pending.take();
+                Asked::now(UpdateAnswer::failed())
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {
+                let counted_later = match pending.as_mut() {
+                    Some(owed) => {
+                        owed.row = None;
+                        owed.count
+                    }
+                    None => false,
+                };
+                Asked {
+                    answer: UpdateAnswer::failed(),
+                    counted_later,
+                }
+            }
+        };
         self.answer.close();
+        self.finished = true;
         drop(pending);
-        rcode
+        asked
     }
 }
 
@@ -226,18 +340,18 @@ impl Drop for Waiting {
     /// the row as it answers or drops the request.
     fn drop(&mut self) {
         let mut pending = lock(&self.pending);
-        if pending.is_none() {
+        if self.finished || pending.is_none() {
             return;
         }
-        let rcode = match self.answer.try_recv() {
-            Ok(rcode) => Some(rcode),
-            Err(oneshot::error::TryRecvError::Closed) => Some(Rcode::SERVFAIL),
+        let answer = match self.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(oneshot::error::TryRecvError::Closed) => Some(UpdateAnswer::failed()),
             Err(oneshot::error::TryRecvError::Empty) => None,
         };
-        if let Some(rcode) = rcode
+        if let Some(answer) = answer
             && let Some(row) = pending.take()
         {
-            row.record(rcode);
+            row.record(answer);
         }
         self.answer.close();
         drop(pending);
@@ -263,14 +377,14 @@ impl Updates {
         }
     }
 
-    /// Send `update` to the command applier and wait for its code until `deadline`. SERVFAIL where
-    /// the queue of the zone is full, where nothing receives the channel, and where the deadline
-    /// passes first. A code that is there when this wakes is the answer, even where the deadline
-    /// passed meanwhile, because the change it reports happened.
+    /// Send `update` to the command applier and wait for its answer until `deadline`. A failed
+    /// SERVFAIL where the queue of the zone is full, where nothing receives the channel, and where
+    /// the deadline passes first. An answer that is there when this wakes is the answer, even where
+    /// the deadline passed meanwhile, because the change it reports happened.
     ///
-    /// `pending` is the row of the update, for the query log where it has one. The caller writes
-    /// the row once this returns. Where the future of this call drops first, the row is written by
-    /// the end that ends last ([`Pending`]).
+    /// `pending` is the row and the count of the update. The caller writes the row once this
+    /// returns, and counts the update unless the answer says that the applier does. Where the
+    /// future of this call drops first, the end that ends last does both ([`Pending`]).
     pub(crate) async fn ask(
         &self,
         zone: ZoneId,
@@ -279,19 +393,23 @@ impl Updates {
         transport: Transport,
         deadline: Instant,
         pending: Option<Pending>,
-    ) -> Rcode {
+    ) -> Asked {
         if deadline <= Instant::now() {
-            return Rcode::SERVFAIL;
+            return Asked::now(UpdateAnswer::failed());
         }
         let Some(place) = Place::take(&self.waiting, &zone) else {
             tracing::debug!(%zone, "an update found the queue of its zone full");
-            return Rcode::SERVFAIL;
+            return Asked::now(UpdateAnswer::failed());
         };
         let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
         request.place = Some(place);
         let pending = Arc::new(Mutex::new(pending));
         request.reply.pending = Arc::clone(&pending);
-        let mut waiting = Waiting { answer, pending };
+        let mut waiting = Waiting {
+            answer,
+            pending,
+            finished: false,
+        };
         // A request that the channel gives back drops with the query still waiting, so its
         // `Reply` writes no row, and `finish` reads the drop as SERVFAIL.
         if self.channel.send(request).is_err() {
@@ -299,7 +417,7 @@ impl Updates {
         }
         // The one point where the future of this call can drop with the request in the queue.
         let got = match tokio::time::timeout_at(deadline, &mut waiting.answer).await {
-            Ok(Ok(rcode)) => Some(rcode),
+            Ok(Ok(answer)) => Some(answer),
             _ => None,
         };
         waiting.finish(got)
@@ -360,9 +478,9 @@ pub(crate) enum Verdict {
     /// The policy lets the update in, and no channel takes it. With a channel, an update of an OPT
     /// record of an unknown version stays here too, and its answer is BADVERS.
     Allowed,
-    /// The command applier answered the update with this code, or the queue of its zone, the
-    /// channel or the deadline did with SERVFAIL.
-    Applied(Rcode),
+    /// The command applier answered the update with this, or the queue of its zone, the channel
+    /// or the deadline did with a failed SERVFAIL.
+    Applied(UpdateAnswer),
 }
 
 impl Verdict {
@@ -375,7 +493,7 @@ impl Verdict {
             Self::Stopped => Rcode::SERVFAIL,
             // A server whose binary set no channel takes no update.
             Self::Allowed => Rcode::NOTIMP,
-            Self::Applied(rcode) => rcode,
+            Self::Applied(answer) => answer.rcode,
         }
     }
 }
@@ -472,6 +590,24 @@ pub(crate) fn judge(
                 None => Verdict::Allowed,
             }
         }
+    }
+}
+
+/// What `dns_updates_total` counts for an update with `verdict`, answered `rcode`: what the command
+/// applier did where it answered, and otherwise what the code says. REFUSED, NOTAUTH, FORMERR and
+/// BADVERS refuse the update for what it is. SERVFAIL, from a stopped zone, and NOTIMP, from a
+/// server that takes no update, are failures to apply it.
+pub(crate) fn result_of(verdict: Verdict, rcode: Rcode) -> UpdateResult {
+    match verdict {
+        Verdict::Applied(answer) => answer.result,
+        _ if matches!(
+            rcode,
+            Rcode::REFUSED | Rcode::NOTAUTH | Rcode::FORMERR | Rcode::BADVERS
+        ) =>
+        {
+            UpdateResult::Refused
+        }
+        _ => UpdateResult::Failed,
     }
 }
 
@@ -1017,6 +1153,14 @@ mod tests {
         assert_eq!(service.handle(&query, ctx, &mut out).await, Response::Drop);
     }
 
+    /// The answer of an applier that applied the update, with `rcode`.
+    fn reply_of(rcode: Rcode) -> UpdateAnswer {
+        UpdateAnswer {
+            rcode,
+            result: UpdateResult::Applied,
+        }
+    }
+
     /// A service of [`zones`] whose updates go to the returned receiver.
     fn served() -> (DnsService, mpsc::UnboundedReceiver<UpdateRequest>) {
         let (channel, requests) = mpsc::unbounded_channel();
@@ -1054,7 +1198,7 @@ mod tests {
         assert_eq!(request.transport, Transport::Tcp);
         assert_eq!(request.update.updates().len(), 1);
         assert!(!request.is_abandoned());
-        request.reply.send(Rcode::YXRRSET);
+        request.reply.send(reply_of(Rcode::YXRRSET));
         assert_eq!(task.await.unwrap(), Rcode::YXRRSET);
 
         let mut out = Vec::new();
@@ -1130,7 +1274,7 @@ mod tests {
         let other = spawn(&service, inside("two.test"));
         let request = requests.recv().await.unwrap();
         assert_eq!(request.zone, ZoneId::new("two-test").unwrap());
-        request.reply.send(Rcode::NOERROR);
+        request.reply.send(reply_of(Rcode::NOERROR));
         assert_eq!(
             other.await.unwrap(),
             Rcode::NOERROR,
@@ -1140,7 +1284,7 @@ mod tests {
         drop(held.pop());
         let next = spawn(&service, inside("example.test"));
         let request = requests.recv().await.unwrap();
-        request.reply.send(Rcode::NOERROR);
+        request.reply.send(reply_of(Rcode::NOERROR));
         assert_eq!(next.await.unwrap(), Rcode::NOERROR, "the place came back");
     }
 
@@ -1460,7 +1604,7 @@ mod tests {
         rcode: Rcode,
     ) {
         let task = spawn(service, inside("example.test"));
-        requests.recv().await.unwrap().reply.send(rcode);
+        requests.recv().await.unwrap().reply.send(reply_of(rcode));
         assert_eq!(task.await.unwrap(), rcode);
     }
 
@@ -1476,7 +1620,7 @@ mod tests {
         let request = requests.recv().await.unwrap();
         let request = match sent {
             Some(rcode) => {
-                request.reply.send(rcode);
+                request.reply.send(reply_of(rcode));
                 None
             }
             None => Some(request),
@@ -1507,7 +1651,7 @@ mod tests {
         let held = requests.recv().await.unwrap();
         assert_eq!(late.await.unwrap(), Rcode::SERVFAIL);
         // A code that no other update here gets, so a row that it wrote would show.
-        held.reply.send(Rcode::NXRRSET);
+        held.reply.send(reply_of(Rcode::NXRRSET));
         // The last row, behind any that the late answer could write.
         applied(&service, &mut requests, SENTINEL).await;
         let (_, codes) = rows_to_sentinel(&telemetry.store);
@@ -1530,7 +1674,7 @@ mod tests {
             },
         );
         let answered_after = gone(&service, &mut requests, None).await.unwrap();
-        answered_after.reply.send(Rcode::NXRRSET);
+        answered_after.reply.send(reply_of(Rcode::NXRRSET));
         drop(gone(&service, &mut requests, None).await);
         assert!(
             gone(&service, &mut requests, Some(Rcode::YXRRSET))
@@ -1594,7 +1738,7 @@ mod tests {
                 None,
             )
             .await;
-        assert_eq!(rcode, Rcode::SERVFAIL);
+        assert_eq!(rcode, Asked::now(UpdateAnswer::failed()));
         assert!(requests.try_recv().is_err());
         assert!(updates.waiting.lock().unwrap().is_empty(), "no place taken");
     }
