@@ -163,8 +163,14 @@ beside `records.zone`.
 
 ### The document keeps the text
 
-The reader builds the records, and beside them a `Document`: the source text of `records.zone`, with
-the span of each entry and the record that each entry made.
+The reader can build, beside the records, a `Document`: the source text of `records.zone`, with the
+span of each entry and the record that each entry made. It builds one only on request
+(`master::read_document`), because a document holds the text and a second copy of every record.
+`Zone::read_files`, which every generation runs, builds none. Only the entries of `records.zone` are
+entries of it, and it notes whether the text has an `$INCLUDE` line. The span of an entry starts at
+the line of its first word, or at the line of a `(` that opens the entry before its owner. The
+types stay inside the crate until `apply` uses them. `Held::Off` comes with rule 8, because no
+`;off` line exists yet, and an ANAME is held as the `Aname` the reader makes.
 
 ```rust
 /// A master file as it was written, with each record mapped to the lines that hold it.
@@ -229,9 +235,10 @@ impl Document {
    entry whenever it turns a record off, as rule 2 does for a removal.
 
 A change that `apply` cannot map returns `Rewrite::Canonical`. The caller then writes the zone with
-the export writer and logs a warning that the layout of the file was not kept. Duplicates are refused, so each
-record of a checked zone has one entry. The fallback is for a file that `$INCLUDE` reaches, and a
-dynamic zone cannot use `$INCLUDE`.
+the export writer and logs a warning that the layout of the file was not kept. Duplicates are
+refused, so each record of a checked zone has one entry. An ANAME is the exception: a target written
+twice at one owner is one ANAME of the zone and two entries, so a removal takes every entry of it.
+The fallback is for a file that `$INCLUDE` reaches, and a dynamic zone cannot use `$INCLUDE`.
 
 ### The export writer
 
@@ -366,7 +373,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       all files together.
 - [x] `config` reads every `*.zone` file of a zone directory without following a link, and
       `placement_of` accepts them.
-- [ ] The reader builds `Document`: the span of each entry, whether the entry wrote its owner, and
+- [x] The reader builds `Document`: the span of each entry, whether the entry wrote its owner, and
       the record that it holds.
 - [ ] `apply` with rules 1 to 3: a removed record loses its entry, an entry that took its owner
       from it gets the owner written out, and an added record goes after its owner and type.
@@ -375,6 +382,11 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [ ] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
 - [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of `05-dynamic-updates.md`),
       and rule 8, the `;off` entry (needs the `;off` line of `07-zone-types.md`).
+- [ ] The reader decides whether an entry that opens with `(` takes the owner above it by the blank
+      after the `(`, not by the line of its first word. So `( ; note` before `www IN A ...` is refused,
+      and `( www IN A ...` reads `www` as the type. Review of `Document` found it. Decide the rule with
+      a differential test against BIND, and keep each file that reads today read the same way or
+      refused with a message.
 - [x] `Zone::export`.
 - [ ] `Zone::export` writes the `;off` lines and the `;refreshed=` comments (needs the `;off` line of
       `07-zone-types.md` and the aging of `05-dynamic-updates.md`).
