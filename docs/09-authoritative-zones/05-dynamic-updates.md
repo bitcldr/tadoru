@@ -183,12 +183,18 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   where it has one, which carries the upper bits of a code such as BADVERS. The flags are QR and
   opcode 5, and the Z field of the update goes back clear (RFC 2136 section 2.2). An update that
   passes every check goes to the command applier (below).
-- An update that passes every check goes to the command applier as a `pipeline::UpdateRequest`:
-  the zone id, the update as `Update<'static>` (`Update::into_owned`), the sender, the transport,
-  the deadline of the query, and a `oneshot` for the code. `DnsService::with_updates` takes the
-  query path's end of the channel, and `tadoru/src/updates.rs` holds the other end. Until the
-  command applier takes `Payload::ZoneUpdate`, that end answers NOTIMP. It drops a request that
-  nobody waits for: its deadline passed, or its query is gone.
+- An update that passes every check goes to the command applier as a `pipeline::UpdateRequest`: the
+  zone id, the update as `Update<'static>` (`Update::into_owned`), the sender, the transport, the
+  deadline of the query, and a `oneshot` for the code. `DnsService::with_updates` takes the query
+  path's end of the channel, and `tadoru/src/updates.rs` holds the other end. That end sends each
+  request to the command applier, one at a time and in order, on a blocking thread
+  (`spawn_blocking`). It builds the command with `command::update_command` and answers its code.
+  Applied, unchanged and repeated answer NOERROR. A refusal answers its own code, and a failure
+  SERVFAIL. It drops a request that nobody waits for before it writes anything: its deadline passed,
+  or its query is gone. The applier decides it again at two points: once it holds its lock, and just
+  before the row (`ConfigManager::submit_update_while`). So a request that waited for the lock past
+  its deadline writes no row and no transaction. Past those points, a late SERVFAIL can still come
+  for an update that applies. It starts once `replay_and_publish` returns.
 - Each request holds a place in the queue of its zone until it is dropped, wherever that happens,
   and a zone holds 64 places (`UPDATES_PER_ZONE`). The 65th update gets SERVFAIL at once. So the
   channel needs no bound of its own, and a send never waits. Review found a channel of 64 that one
@@ -719,13 +725,13 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   generation reads every journal. The heads that the applier holds since the task of
   `Payload::ZoneUpdate` can replace that read, which no task does yet.
 - `ConfigManager::submit_update` (`crates/config/src/command/updates.rs`) applies a
-  `Payload::ZoneUpdate` under the lock of the applier. It is the one way in: `submit` refuses the
-  payload, alone or in a batch, before it spends a revision. The steps: the ledger row without a
-  revision, whose summary names the zone and one digest of the update and the transport, with no
-  sender, as text or in the digest, because an IPv4 address in a digest is found by trying each of
-  them; the operator's zone as the live
-  pointer holds it; the policy of that zone, checked again under the lock with the sender and the
-  transport of the payload; the zone held to its journal, before anything is decided against it;
+  `Payload::ZoneUpdate` under the lock of the applier, and `submit_update_while` applies one that a
+  client still waits for. It is the one way in: `submit` refuses the payload, alone or in a batch,
+  before it spends a revision. The steps: the ledger row without a revision, whose summary names the
+  zone and one digest of the update and the transport, with no sender, as text or in the digest,
+  because an IPv4 address in a digest is found by trying each of them; the operator's zone as the
+  live pointer holds it; the policy of that zone, checked again under the lock with the sender and
+  the transport of the payload; the zone held to its journal, before anything is decided against it;
   `Zone::update`; `Zones::with_zone` for the checks of a zone set and `cross_file::check` for the
   checks across the files, because an update makes no generation and nothing else runs them; one
   transaction appended and synced, in a journal made where the zone never had one, whose id the
@@ -771,7 +777,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   edit that moved the serial by one, a deletion answered NOERROR against a zone that lacked the add
   it deleted, and a journal made again with the same id and another frame passing. The answer is
   `Applied`, `Unchanged` (no transaction, no publish) or `Repeated`, or a failure: `Refused` with
-  the code of the answer; `Failed`, SERVFAIL with nothing written; `Unsettled`; or `Command`, an
+  the code of the answer; `Failed`, SERVFAIL with nothing written; `Unsettled`; `Abandoned`, an
+  update that nobody waits for any more, which writes nothing and gets no answer; or `Command`, an
   identifier that names a change of the configuration or a command that has not settled, or a
   failure of the ledger itself, whose row stays where it was. A refusal and a failure are written to
   the ledger as `failed`, with the code first in the reason, so a retry gets the same code. That
@@ -799,8 +806,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   as deleted, until the aging task. Before it decides, each update, one that changes nothing
   included, decodes the record of the live revision, and where the journal exists opens it with
   three syncs of directories and reads the whole of it. An update that changes the zone also copies
-  the snapshot when it publishes. The benchmark task measures both. The channel of the binary is a
-  later task.
+  the snapshot when it publishes. The benchmark task measures both. The channel of the binary
+  hands each update to this method (`tadoru/src/updates.rs`).
 - `ConfigManager::recover` finishes a command without a revision that the last run left at
   `received` where its transaction is in a journal: the append is the commit of an update, so a
   crash after it and before the outcome, or a publish that did not return, leaves a change that was
@@ -2202,7 +2209,7 @@ they run one after another in the first lane.
       revision, the forwarders, the questions in flight, the cache generation and the flattened
       sets. Tests: a query answers from the new zone, the forwarder and the questions in flight
       are the same, and the revision does not move.
-- [ ] The binary sends each `UpdateRequest` to the command applier, one at a time and in order, on a
+- [x] The binary sends each `UpdateRequest` to the command applier, one at a time and in order, on a
       blocking thread. It drops one that nobody waits for before it writes anything, and answers its
       code. It builds each command with `command::update_command`. It starts the channel after
       `ConfigManager::replay_and_publish` returns. Tests: an update applies and answers NOERROR, two

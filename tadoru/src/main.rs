@@ -936,10 +936,14 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         api::setup::Setup::NotNeeded => {}
     }
 
+    // The command applier's end of the channel of updates. After `replay_and_publish` above, so no
+    // update applies before the zones it reads hold their journals. Updates that arrived since the
+    // listeners started wait in the channel with their deadlines, and one whose deadline passed is
+    // dropped unanswered.
+    runtime.spawn(updates::answer(Arc::clone(&manager), update_requests));
+
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the
     // file, so it goes through that task's handle (`06-advanced-cache/04-cache-api.md`).
-    runtime.spawn(updates::answer(update_requests));
-
     let (cache_control, cache_asks) = api::cache::CacheControl::channel();
     runtime.spawn(cache_routes::answer(
         service.clone(),
