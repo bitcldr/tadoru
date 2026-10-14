@@ -1180,10 +1180,13 @@ impl Policy {
     /// A stopped zone answers SERVFAIL for every name in it, an alias into it included
     /// (`09-authoritative-zones/05-dynamic-updates.md`). An answer from outside that leads into it
     /// carries data for a name that this server says it cannot answer, or sends the client there,
-    /// so the caller answers SERVFAIL too. The names read are the owner of each record, the target
-    /// of each CNAME and of each SVCB or HTTPS record, and each name that the DNAMEs make of the
-    /// question and of those targets, as a client derives it (RFC 6672 section 3.3, and
-    /// [`dname_rewrites`]). After `without_volunteered` these are the names of the chain, and a
+    /// so the caller answers SERVFAIL too. For a question of any type but CNAME, the names read are
+    /// the owner of each record, the target of each CNAME and of each SVCB or HTTPS record, and
+    /// each name that the DNAMEs make of the question and of those targets, as a client derives it
+    /// (RFC 6672 section 3.3, and [`dname_rewrites`]). For a question of type CNAME they are the
+    /// owner of each record, the target of the CNAME at the queried name, and the owner of each SOA
+    /// of the authority sections, and nothing else. After `without_volunteered` these are the
+    /// names of the chain, and a
     /// chain past the bound of a walk, or with two aliases at one name, keeps every record as it
     /// arrived. SVCB and HTTPS count where the question asks for them or for every type, in
     /// AliasMode and in ServiceMode, as `alias_inside` reads them (RFC 9460 sections 2.4.2 and
@@ -1192,16 +1195,27 @@ impl Policy {
     /// A question for every type is answered with the alias, whose chain is not followed (RFC 1034
     /// section 4.3.2), so no CNAME target is read for it. A DNAME still rewrites the question,
     /// because the server that answers makes the CNAME for any type (RFC 6672 section 3.2), so the
-    /// DNAMEs are walked from the question and the other targets. A question for the alias itself
-    /// is caught by the SOA rule alone: `without_volunteered` keeps only the records of the queried
-    /// name for it, so no DNAME and no target is left to walk, and only the alias and the code
-    /// reach the client. The zone that gives that code and the SOA of the authority section can be
-    /// the stopped one, where an upstream followed a DNAME anyway, so the owner of that SOA is read.
+    /// DNAMEs are walked from the question and the other targets.
+    ///
+    /// A question for the alias itself reads only the owner of each record, the target of the CNAME
+    /// at the queried name, and the owner of an SOA in the authority sections. `without_volunteered`
+    /// keeps only the records of the queried name for it, so no DNAME is left to walk, and the cache
+    /// keeps no DNAME either: a CNAME it gives back, fresh, stale or asked for by an earlier question
+    /// of another type, can be the one a DNAME into a stopped zone made. So a CNAME whose target is
+    /// in a stopped zone answers SERVFAIL. That is stricter than the query path, which answers a
+    /// question for a local alias into a stopped zone with the alias, because that alias is this
+    /// server's own data. The zone that gives the code and the SOA of the authority section can be
+    /// the stopped one, where an upstream followed a DNAME anyway, so the owner of that SOA is read
+    /// too. The owner of each record counts for a question in every class, which the scrub leaves as
+    /// it arrived. In class IN the scrub leaves only the queried name, so that refuses nothing more
+    /// there. Review found a CNAME made into a stopped zone reaching the client, fresh and from the
+    /// cache, and then a record of a stopped zone in an answer in every class.
+    ///
     /// Nothing is copied before the answer is known to name an alias and a zone to be stopped, and
-    /// a name is copied only as a DNAME makes it. Review found ANY passed over the
-    /// DNAMEs and the SVCB and HTTPS records, the SOA of a stopped zone under a question for a
-    /// CNAME, and the names copied before the bound. An answer with no alias, and a set with no
-    /// stopped zone, are read without a route, which is nearly every answer.
+    /// a name is copied only as a DNAME makes it. Review found ANY passed over the DNAMEs and the
+    /// SVCB and HTTPS records, the SOA of a stopped zone under a question for a CNAME, and the names
+    /// copied before the bound. An answer with no alias, and a set with no stopped zone, are read
+    /// without a route, which is nearly every answer.
     fn leads_into_stopped(
         &self,
         question: &Question<'_>,
@@ -1230,8 +1244,15 @@ impl Policy {
                 .flat_map(|section| section.iter())
                 .filter(|record| record.record_type() == RecordType::SOA)
         };
+        // The CNAME at the queried name, which is the answer to a question for the alias itself.
+        let alias = || {
+            all().filter_map(|record| match &record.rdata {
+                RData::Cname(target) if record.name == question.name => Some(target),
+                _ => None,
+            })
+        };
         let reads = match cname {
-            true => soas().next().is_some(),
+            true => soas().next().is_some() || all().next().is_some(),
             false => all().any(aliases),
         };
         if !reads
@@ -1255,7 +1276,9 @@ impl Policy {
             }
         };
         if cname {
-            return soas().any(|record| stopped(&record.name));
+            return soas().any(|record| stopped(&record.name))
+                || all().any(|record| stopped(&record.name))
+                || alias().any(&stopped);
         }
         let targets = || all().filter_map(|record| alias_target(record, cnames, bindings));
         if all().any(|record| stopped(&record.name)) || targets().any(&stopped) {
@@ -11621,6 +11644,13 @@ mod tests {
         let target = "host.example.test";
         vec![
             (www, "www.example.com", RecordType::A, 2),
+            // A question for the alias itself reads its target, stricter than the query path.
+            (
+                vec![alias("www.example.com", "h.example.test")],
+                "www.example.com",
+                RecordType::CNAME,
+                1,
+            ),
             (
                 vec![dname("old.example.com", "example.test")],
                 host,
@@ -11687,10 +11717,11 @@ mod tests {
     /// A forwarded answer that leads into a stopped zone answers SERVFAIL, with no record of the
     /// upstream in it, whether the check of rebinding is on or off: each row of
     /// [`into_stopped_answers`], with the zone served as the control. A chain under `resolver.arpa`
-    /// enters the built-in zone rather than the stopped `arpa`, and a question for the alias itself
-    /// follows no chain, so both pass. So do many DNAMEs that rewrite no name of the walk. A
-    /// question of type ANY reads no CNAME target, so it passes with the check of rebinding off,
-    /// which reads ANY as a question for an address and refuses it on its own.
+    /// enters the built-in zone rather than the stopped `arpa`, so it passes, for a question of
+    /// type A and for one of type CNAME, and so does a CNAME into the served `home.test`. So do
+    /// many DNAMEs that rewrite no name of the walk. A question of type ANY reads no CNAME target,
+    /// so it passes with the check of rebinding off, which reads ANY as a question for an address
+    /// and refuses it on its own.
     #[tokio::test]
     async fn a_fresh_answer_into_a_stopped_zone_answers_servfail() {
         let passing = [
@@ -11699,8 +11730,15 @@ mod tests {
                 "discovery.example.com",
                 RecordType::A,
             ),
+            // A question for the alias itself, whose target the built-in zone answers.
             (
-                vec![alias("www.example.com", "h.example.test")],
+                vec![alias("www.example.com", "foo.resolver.arpa")],
+                "www.example.com",
+                RecordType::CNAME,
+            ),
+            // And one whose target is in `home.test`, which stays served.
+            (
+                vec![alias("www.example.com", "x.home.test")],
                 "www.example.com",
                 RecordType::CNAME,
             ),
@@ -11820,11 +11858,12 @@ mod tests {
     }
 
     /// Answers that lead into the stopped zone by a record that is no alias it can follow. A
-    /// question for the CNAME of a name below `old.example.com DNAME example.test`, where the
-    /// upstream followed the DNAME and gives the SOA of `example.test`. And an opaque DNAME, whose payload holds a name and a byte
-    /// more, above the name asked for: this server cannot say where it leads. Each answers SERVFAIL
-    /// where the zone is stopped, with the check of rebinding on or off, and passes where it is
-    /// served.
+    /// question for the CNAME of a name below `old.example.com DNAME example.test`: the scrub takes
+    /// the DNAME out, and the target of the CNAME it made is read, with the SOA of `example.test`
+    /// where the upstream followed it and without. An opaque DNAME, whose payload holds a name and
+    /// a byte more, above the name asked for: this server cannot say where it leads. Each answers
+    /// SERVFAIL where the zone is stopped, with the check of rebinding on or off, and passes where
+    /// it is served.
     #[tokio::test]
     async fn an_answer_that_names_a_stopped_zone_without_an_alias_answers_servfail() {
         let soa = Record::new(
@@ -11858,6 +11897,13 @@ mod tests {
                         RecordType::CNAME,
                         1,
                     ),
+                    (
+                        vec![dname("old.example.com", "example.test"), made.clone()],
+                        Vec::new(),
+                        Vec::new(),
+                        RecordType::CNAME,
+                        1,
+                    ),
                     (Vec::new(), Vec::new(), opaque.clone(), RecordType::A, 1),
                 ] {
                     let upstream = answering_wire(answers, authorities, raw).await;
@@ -11885,6 +11931,107 @@ mod tests {
                     assert_eq!(sized(&message), expected, "{qtype} {check} {stopped}");
                 }
             }
+        }
+    }
+
+    /// A question of another type caches the CNAME that a DNAME makes, and the cache keeps no
+    /// DNAME. A later question for that CNAME, once the zone of its target stopped, answers
+    /// SERVFAIL from the cache, with RD clear too, and with the check of rebinding on or off. The
+    /// zone served is the control, and the cache answers each time.
+    #[tokio::test]
+    async fn a_cached_cname_made_by_a_dname_meets_the_zones_in_force() {
+        let records = vec![
+            dname("old.example.com", "example.test"),
+            alias("host.old.example.com", "host.example.test"),
+            address_of("host.example.test", [203, 0, 113, 9]),
+        ];
+        let address = query_for(&wire_of("host.old.example.com"), RecordType::A);
+        let cname = query_for(&wire_of("host.old.example.com"), RecordType::CNAME);
+        let mut quiet = cname.clone();
+        quiet[2] &= !0x01;
+        for check in [false, true] {
+            for (stopped, expected) in [(false, (Rcode::NOERROR, 1)), (true, (Rcode::SERVFAIL, 0))]
+            {
+                let (service, asked) = forwarding_into(records.clone(), false, check).await;
+                let first = answer_from(&service, &address).await;
+                assert_eq!(sized(&first), (Rcode::NOERROR, 3), "{check} {stopped}");
+                let zones = stopping(stopped);
+                let settings = service.settings();
+                service.reload(2, Settings { zones, ..settings });
+                for query in [&cname, &quiet] {
+                    let message = answer_from(&service, query).await;
+                    assert_eq!(sized(&message), expected, "{check} {stopped}");
+                }
+                assert_eq!(
+                    asked.load(Ordering::Relaxed),
+                    1,
+                    "{check} {stopped}: the cache"
+                );
+            }
+        }
+    }
+
+    /// The same from a stale entry: the upstream is gone, the CNAME that a DNAME made is served
+    /// stale where the zone of its target is served, and refused where it stopped.
+    #[tokio::test]
+    async fn a_stale_cname_made_by_a_dname_meets_the_zones_in_force() {
+        let ttl = Ttl::new(1).expect("a lifetime");
+        let records = vec![
+            Record::new(
+                name_of("old.example.com"),
+                Class::IN,
+                ttl,
+                RData::Dname(name_of("example.test")),
+            ),
+            Record::new(
+                name_of("host.old.example.com"),
+                Class::IN,
+                ttl,
+                RData::Cname(name_of("host.example.test")),
+            ),
+            Record::new(
+                name_of("host.example.test"),
+                Class::IN,
+                ttl,
+                RData::A([203, 0, 113, 9].into()),
+            ),
+        ];
+        let address = query_for(&wire_of("host.old.example.com"), RecordType::A);
+        let cname = query_for(&wire_of("host.old.example.com"), RecordType::CNAME);
+        let mut services = Vec::new();
+        for (stopped, expected) in [(false, (Rcode::NOERROR, 1)), (true, (Rcode::SERVFAIL, 0))] {
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let service = stale::serving_stale(answering_once(records.clone()).await, true)
+                .with_query_log(telemetry.log.clone());
+            let settings = service.settings();
+            service.reload(
+                1,
+                Settings {
+                    zones: stopping(false),
+                    ..settings
+                },
+            );
+            assert_eq!(
+                sized(&answer_from(&service, &address).await),
+                (Rcode::NOERROR, 3)
+            );
+            services.push((service, stopped, expected, telemetry, dir));
+        }
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        for (service, stopped, expected, telemetry, _dir) in services {
+            let zones = stopping(stopped);
+            let settings = service.settings();
+            service.reload(2, Settings { zones, ..settings });
+            let message = answer_from(&service, &cname).await;
+            assert_eq!(sized(&message), expected, "stopped {stopped}");
+            if let Some(record) = message.answers.first() {
+                assert_eq!(record.ttl.seconds(), 30, "the lifetime of a stale answer");
+            }
+            let rows = wait_for_rows(&telemetry.store, 2);
+            let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
+            use state::telemetry::Source::{Forwarded, Stale};
+            assert_eq!(sources, [Stale, Forwarded], "stopped {stopped}");
         }
     }
 
@@ -12053,9 +12200,44 @@ mod tests {
         }
     }
 
-    /// The SOA of a failure of validation that a client with CD set reads is read for a question
-    /// for the CNAME of a name: where it is the SOA of the stopped zone, that client gets SERVFAIL.
-    /// The zone served is the control, and the held chain stays for the client.
+    /// A question for the CNAME of a name in class ANY, which the scrub leaves as it arrived: an
+    /// address owned in the stopped zone beside the CNAME out of it answers SERVFAIL. The zone
+    /// served is the control. The query path answers such a question NOTIMP before it asks anybody,
+    /// so this calls the guard itself.
+    #[test]
+    fn a_record_of_a_stopped_zone_beside_a_cname_in_class_any_answers_servfail() {
+        let question = Question {
+            name: name_of("host.old.example.com"),
+            qtype: RecordType::CNAME,
+            qclass: Class::ANY,
+        };
+        let plain = Asked {
+            dnssec_ok: false,
+            checking_disabled: false,
+            authentic_data: false,
+        };
+        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+            let service = DnsService::new().built_with(Settings {
+                zones: stopping(stopped),
+                ..settings()
+            });
+            let policy = service.policy.load_full();
+            let answer = Answer {
+                source: Source::Forwarded,
+                ..Answer::authoritative(vec![
+                    alias("host.old.example.com", "x.example.org"),
+                    address_of("h.example.test", [203, 0, 113, 9]),
+                ])
+            };
+            let guarded = held_to_stops(&policy, &question, plain, answer);
+            assert_eq!(guarded.rcode, rcode, "stopped {stopped}");
+        }
+    }
+
+    /// The chain of a failure of validation that a client with CD set reads is read for a question
+    /// for the CNAME of a name: where its SOA is the SOA of the stopped zone, or where its CNAME
+    /// leads into that zone with no SOA, that client gets SERVFAIL. The zone served is the control,
+    /// and the held chain stays for the client.
     #[test]
     fn a_held_soa_of_a_stopped_zone_answers_servfail() {
         let soa = Record::new(
@@ -12082,24 +12264,37 @@ mod tests {
             checking_disabled: true,
             authentic_data: false,
         };
-        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
-            let service = DnsService::new().built_with(Settings {
-                zones: stopping(stopped),
-                ..settings()
-            });
-            let policy = service.policy.load_full();
-            let answer = Answer {
-                held: Some(Box::new(tadoru_core::BadAnswer {
-                    rcode: Rcode::NOERROR,
-                    answers: vec![alias("host.old.example.com", "host.other.example")],
-                    authorities: vec![soa.clone()],
-                })),
-                source: Source::Cache,
-                ..Answer::code(Rcode::SERVFAIL)
-            };
-            let guarded = held_to_stops(&policy, &question, checking_disabled, answer);
-            let read = with_held(guarded, checking_disabled);
-            assert_eq!(read.rcode, rcode, "stopped {stopped}");
+        // The SOA of the stopped zone beside a CNAME out of it, and a CNAME into it with no SOA.
+        let held = [
+            (
+                alias("host.old.example.com", "host.other.example"),
+                vec![soa.clone()],
+            ),
+            (
+                alias("host.old.example.com", "host.example.test"),
+                Vec::new(),
+            ),
+        ];
+        for (cname, authorities) in held {
+            for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+                let service = DnsService::new().built_with(Settings {
+                    zones: stopping(stopped),
+                    ..settings()
+                });
+                let policy = service.policy.load_full();
+                let answer = Answer {
+                    held: Some(Box::new(tadoru_core::BadAnswer {
+                        rcode: Rcode::NOERROR,
+                        answers: vec![cname.clone()],
+                        authorities: authorities.clone(),
+                    })),
+                    source: Source::Cache,
+                    ..Answer::code(Rcode::SERVFAIL)
+                };
+                let guarded = held_to_stops(&policy, &question, checking_disabled, answer);
+                let read = with_held(guarded, checking_disabled);
+                assert_eq!(read.rcode, rcode, "{cname:?} stopped {stopped}");
+            }
         }
     }
 
