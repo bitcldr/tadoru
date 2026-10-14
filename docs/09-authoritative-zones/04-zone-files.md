@@ -366,7 +366,15 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       all files together.
 - [x] `config` reads every `*.zone` file of a zone directory without following a link, and
       `placement_of` accepts them.
-- [ ] `Document` and `apply`, with the eight rules and the canonical fallback.
+- [ ] The reader builds `Document`: the span of each entry, whether the entry wrote its owner, and
+      the record that it holds.
+- [ ] `apply` with rules 1 to 3: a removed record loses its entry, an entry that took its owner
+      from it gets the owner written out, and an added record goes after its owner and type.
+- [ ] `apply` with rules 4, 6 and 7: the serial in place, a new lifetime of a set, and the
+      inherited lifetime written out.
+- [ ] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
+- [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of `05-dynamic-updates.md`),
+      and rule 8, the `;off` entry (needs the `;off` line of `07-zone-types.md`).
 - [x] `Zone::export`.
 - [ ] `Zone::export` writes the `;off` lines and the `;refreshed=` comments (needs the `;off` line of
       `07-zone-types.md` and the aging of `05-dynamic-updates.md`).
