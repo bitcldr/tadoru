@@ -979,8 +979,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   generation and the start read a zone stopped for its journal that way. They read it so for the
   rules of a set and the budget too, on the set with its stops applied. So an update that names a
   host of such a zone holds at the next generation and the next start. A later cut or remake of the
-  stopped zone can then make the next start stop the updated zone. A zone held stopped whose journal
-  replays is read with its replay in the check of a generation and in the check of an update. So is
+  stopped zone is refused where the next start would then stop the updated zone. A zone held
+  stopped whose journal replays is read with its replay in the check of a generation and in the
+  check of an update. So is
   a zone whose head is `Unsettled`. Its journal can hold a whole transaction that the zone served
   lacks. An append that failed with an I/O error leaves that, and so does a publish that did not
   return. The set published keeps the zone that it serves of each. For the check of an update,
@@ -2250,10 +2251,11 @@ they run one after another in the first lane.
       check each zone that they list at its files, or by its name where its journal does not read.
       The write path runs its preflight after the check, as the recovery does. It keeps the budget
       on the files, which bounds the memory of the compile.
-- [ ] Tests of that task: an MX that names a host that an update turned from an alias into an
-      address passes, and the next start serves it. A set at its files that breaks a rule is
-      refused by a generation, the recovery and the start. A rollback to the MX is refused while
-      it lists the zone.
+- [x] Tests of that task: an MX that names a host that an update turned from an alias into an
+      address passes a generation, and the next start serves it. A set at its files that breaks a
+      rule, which no journal mends, is refused by a generation, by the recovery of a staged
+      generation, and by a start where no zone replays. A rollback to the MX is refused while it
+      lists the zone, because the listed zone counts at its files.
 - [x] A remake and a cut check the set that the next start serves after them: the zone at its
       files, or replayed to the point of the cut, and each other zone as the start reads it, with
       its stops. The rules of a set and the checks across the files run on it. A set that the start

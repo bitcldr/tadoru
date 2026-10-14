@@ -10632,6 +10632,107 @@ mod tests {
         }
     }
 
+    /// The recovery refuses a staged set that breaks a rule at its files, where no journal mends
+    /// it. The staged files give `example.test` an MX at `mail.other.test`, which the files of
+    /// `other.test` hold as an alias, and no journal changes it. The parent stays current. The
+    /// control: an MX at the address `ns.other.test` is activated.
+    #[test]
+    fn the_recovery_refuses_a_staged_set_that_breaks_a_rule_at_its_files() {
+        for (target, refused) in [("mail", true), ("ns", false)] {
+            let (dir, manager, _live) = serving();
+            add_other(&manager);
+            let running = manager.generations.current().unwrap().unwrap();
+            let mut files = manager.current_files(Some(running)).unwrap();
+            let records = format!("{ZONE_RECORDS}mx IN MX 10 {target}.other.test.\n");
+            files.insert(
+                std::path::PathBuf::from("zones/example-test/records.zone"),
+                (records.into_bytes(), crate::generation::Scope::Shared),
+            );
+            let revision = left_staged(&manager, running, &files, marks_of(&manager, running));
+            drop(manager);
+            let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+            let recovered = manager.recover(310).unwrap();
+            let current = manager.generations.current().unwrap();
+            if refused {
+                assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
+                let reason = &recovered.unfinishable[0].1;
+                assert!(reason.contains("is an alias"), "{reason}");
+                assert_eq!(current, Some(running));
+            } else {
+                assert_eq!(recovered.finished, [id("staged")], "{recovered:?}");
+                assert_eq!(current, Some(revision));
+            }
+        }
+    }
+
+    /// The start refuses a set at its files that breaks a rule, where no zone replays. The set
+    /// stands for a generation that an earlier build checked otherwise: `example.test` holds an
+    /// MX at `mail.other.test`, which the files of `other.test` hold as an alias. Nothing is
+    /// published. The control: the set of the revision as it is starts.
+    #[test]
+    fn the_start_refuses_a_set_at_its_files_that_breaks_a_rule() {
+        for broken in [true, false] {
+            let (dir, manager, _live) = serving();
+            add_other(&manager);
+            drop(manager);
+            let live = Arc::new(Live::starting());
+            let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
+                .unwrap()
+                .with_live(Arc::clone(&live));
+            manager.recover(250).unwrap();
+            let running = manager.generations.current().unwrap().unwrap();
+            let mut unserved = manager.snapshot_of(running).unwrap();
+            if broken {
+                let text = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+                let apex = dns_proto::Name::from_text("example.test").unwrap();
+                let zone = zone::Zone::read(example_test(), apex, &text).unwrap();
+                unserved.zones = unserved.zones.with_zones(vec![zone]).unwrap();
+            }
+            let outcome = manager.replay_and_publish(unserved, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), super::super::CommandError>(())
+            });
+            if broken {
+                let error = outcome.expect_err("the files break a rule");
+                assert!(error.to_string().contains("is an alias"), "{error}");
+                assert_eq!(live.revision(), Live::NOTHING_PUBLISHED);
+            } else {
+                outcome.unwrap();
+                assert_eq!(live.revision(), running);
+            }
+        }
+    }
+
+    /// A rollback to the MX is refused while it lists the zone. The MX of `example.test` at
+    /// `mail.other.test` passed, because the journal of `other.test` turns `mail` into an address.
+    /// A rollback to that revision lists `other.test`, which then counts at its files, where
+    /// `mail` is an alias. So the rollback is refused, and the revision before it stays.
+    #[test]
+    fn a_rollback_to_the_mx_is_refused_while_it_lists_the_zone() {
+        let (_dir, manager, _live) = serving();
+        add_other(&manager);
+        let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
+        manager
+            .submit_update(command_other("o1", delete), 200)
+            .unwrap();
+        let address = update_in(OTHER, &address_record(25), b"\x04mail");
+        manager
+            .submit_update(command_other("o2", address), 201)
+            .unwrap();
+        let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+        generation(&manager, "mx", edit, 300);
+        let with_mx = manager.generations.current().unwrap().unwrap();
+        generation(&manager, "note", note(), 310);
+        let before = manager.generations.current().unwrap().unwrap();
+        let rollback = super::super::tests::command("back", Payload::Rollback { to: with_mx });
+        let error = manager
+            .submit(rollback, 320)
+            .expect_err("the rollback lists other.test");
+        assert!(error.to_string().contains("is an alias"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), Some(before));
+    }
+
     /// A crash before the flip leaves a generation staged, and then the journal of `example.test`
     /// is damaged on the disk. Where the generation changes the records of that zone, the recovery
     /// refuses it as the write path does, and the parent stays current. Where it changes only
