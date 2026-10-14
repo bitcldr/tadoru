@@ -579,10 +579,18 @@ came out.
 
 `Rebinding::refuses` returns the offending record and the address it carries, so the log line names
 the address rather than saying an answer was refused. The caller refuses such an answer unless
-`rebind_allow` covers the question, which is why the allow list is not read there. The check sits in `fetch`. That is the one
-place an upstream answer enters this server, and the check is above both the cache write and the
-`bypass` return. So one test covers the leader, every waiter behind it, the cache, and a query
-with CD or DO set.
+`rebind_allow` covers the question, which is why the allow list is not read there. The check sits in
+`fetch`, where an upstream answer enters this server. It is above both the cache write and the
+`bypass` return, so a refused answer is never stored.
+
+Its alias check reads the zones of this server, and those can change while the cache holds an
+answer, or while a question waits on one in flight. So the alias check runs again as each answer
+from outside leaves for the client, with the zones in force (`DnsService::guarded`). That holds for
+the cache, a stale answer, a joined question, and the chain that a failure of validation holds for a
+client with CD set. The check of addresses reads no zone and runs once. A refused answer stays in
+the cache with the data of the upstream, and the check decides again each time the answer leaves, so
+no refusal is stored. Nothing drops the entry, because a drop races with a resolution in flight that
+writes it again.
 The chain is walked only where the check can refuse something. The setting off returns before the
 walk rather than after it.
 

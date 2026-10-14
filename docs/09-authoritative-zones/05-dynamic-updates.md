@@ -2142,6 +2142,13 @@ they run one after another in the first lane.
 - [ ] That guard also reads the name that a DNAME makes of a walked name, and the target of an SVCB
       or HTTPS record in AliasMode. Review found both passing with the check off. Tests: a bare
       DNAME, a DNAME with its CNAME, HTTPS and SVCB, fresh and cached.
+- [x] The alias check of rebinding runs again, with the zones in force, on every answer from
+      outside that holds a CNAME, a DNAME, an SVCB or an HTTPS record, as it leaves for the client.
+      A change of the zones moves no generation of the cache, so an answer from the cache or a
+      joined question kept a decision made from zones that changed. Review found it. Tests: a
+      cached HTTPS record and a cached CNAME into a name that a change makes private are refused,
+      and answer again once the change is undone. The cache keeps the entry: a drop raced with a
+      resolution in flight, so review found it unsafe.
 - [ ] `DnsService::reload_zones` puts a new set of zones and a designation in force. It keeps the
       revision, the forwarders, the questions in flight, the cache generation and the flattened
       sets. Tests: a query answers from the new zone, the forwarder and the questions in flight
