@@ -61,6 +61,12 @@ answers finished. A row's time is when its query arrived. So a slow query is wri
 after rows with a later time, and a watermark on the time skipped that row for ever.
 Found by review.
 
+A pass reads the rows past the watermark in the order they were written, and the hours of those
+rows, up to 24 hours. The 25th hour ends the pass just before its first row, so the watermark never
+passes a row whose hour the pass did not rebuild. A pass that took its 24 hours by time could move
+the watermark past a question of a later hour, where an update row was written late into an early
+hour. Found by review.
+
 A pass rebuilds a day of hours at most, and a pass that reaches that bound is
 followed by another at once. The writer takes nothing off its queue while it folds.
 One transaction over a month of hours is a stall the query path pays for in dropped

@@ -51,6 +51,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `block_name`  | The name that matched, when it is not the one asked   |
 | `chain`       | The alias chain the answer followed, as JSON          |
 | `extended_errors` | The Extended DNS Error codes sent, from phase 07  |
+| `kind`        | `query`, or `update` for a dynamic update, from phase 09 |
 
 `elapsed_us` runs from the moment the transport handed the query over to the
 moment the answer was written. That is what this server can see. The time on
@@ -78,6 +79,21 @@ Phase 08 adds `via`, migration 8: the peer that relayed the query, where a PROXY
 HTTP header named the client in `client` (`08-encrypted-transports/07-proxy-protocol.md`).
 `store_clients` covers it as it covers `client`. It is empty for a query that came from its client,
 and in every row an older build wrote.
+
+Phase 09 adds `kind`, migration 9: `query` for a question, `update` for a dynamic update
+(`09-authoritative-zones/05-dynamic-updates.md`). The default is `query`, because every row an older
+build wrote is one. An update names the zone of its zone section in `name`, with `qtype` 6 and the
+code of its answer, and an update that did not read has no name. `source` is `local`, and `policy`
+is `applied`, which means nothing for an update. A kind this build does not know is refused as an
+unknown `source` is, and a new kind comes with a migration of its own, so that an older build
+refuses the file at open. Neither privacy switch covers the column. Updates stay out of the
+statistics: an hour that holds updates alone has no bucket and no top list, and the fold still reads
+that hour, so the watermark moves past it.
+
+The row of an update is written once, even where its query goes while the update waits: a TCP
+connection that closes, a DoH request that is cancelled, or a drain at shutdown. The end that ends
+last writes it, with the code that the applier gave, or SERVFAIL where the applier dropped the
+update. A query that the rate limit stops writes no row, and an update is no exception.
 
 `policy` holds `applied`, `bypassed`, `disabled` or
 `group-off`.

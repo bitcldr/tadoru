@@ -295,6 +295,78 @@ pub(crate) fn judge(
     }
 }
 
+/// The row of the query log for an update, from the update as it read, or `None` for one that
+/// did not, and `answer`, the response written to it.
+///
+/// The client, as the policy read it, by address and by the name the operator gave it, under
+/// `store_clients`. The zone of the zone section in `name`, under `store_names`, and none for an
+/// update that did not read. Type 6, SOA, which is the type of every zone section that reads, and
+/// the code and the Extended DNS Errors of the answer. `source` is `local`, because this server
+/// answered, and `policy` is `applied`, which means nothing for an update: blocking reads no
+/// update. The redaction happens here, as for a question (`12-privacy-levels.md`).
+pub(crate) fn row(
+    update: Option<&Update<'_>>,
+    answer: &[u8],
+    ctx: &crate::QueryContext,
+    settings: &crate::Settings,
+) -> state::QueryRow {
+    let waited = ctx.received_at.elapsed();
+    let arrived =
+        crate::unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
+    // The answer this server wrote, read back for its code and its codes. A header alone reads
+    // as a message with no question, and a header that does not read keeps the low bits.
+    let (rcode, extended_errors) = match Message::parse(answer) {
+        Ok(message) => (
+            message.rcode().value(),
+            message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                edns.extended_errors()
+                    .filter_map(Result::ok)
+                    .map(|error| error.code().value())
+                    .collect()
+            }),
+        ),
+        Err(_) => (
+            answer.get(3).map_or(0, |byte| u16::from(byte & 0x0f)),
+            Vec::new(),
+        ),
+    };
+    let client = settings.store_clients.then(|| {
+        let mut delegated = tadoru_core::Delegated::default();
+        if let Some(address) = ctx.claimed_address() {
+            delegated = delegated.with_client_address(address);
+        }
+        let identity =
+            tadoru_core::Identity::from_observed(ctx.observed()).with_delegated(delegated);
+        settings.clients.of_identity(&identity)
+    });
+    state::QueryRow {
+        client: settings.store_clients.then(|| ctx.client_ip()),
+        client_name: client.map(|client| {
+            settings.clients.name(client).map_or_else(
+                || String::from(tadoru_core::ClientName::FALLBACK),
+                ToString::to_string,
+            )
+        }),
+        via: ctx
+            .claimed_address()
+            .filter(|_| settings.store_clients)
+            .filter(|_| !matches!(ctx.relays, crate::Relays::UnixSocket { .. }))
+            .map(|_| ctx.client.ip()),
+        name: update
+            .filter(|_| settings.store_names)
+            .map(|update| update.zone().name.to_string()),
+        elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
+        extended_errors: Some(extended_errors),
+        kind: state::telemetry::Kind::Update,
+        ..state::QueryRow::new(
+            arrived,
+            RecordType::SOA.value(),
+            rcode,
+            state::telemetry::Source::Local,
+        )
+    }
+}
+
 /// Whether `query` is an update: a request whose header reads and carries opcode 5. A response
 /// is no request, and the query path drops it.
 pub(crate) fn is_update(query: &[u8]) -> bool {
@@ -961,6 +1033,190 @@ mod tests {
                 requests.try_recv().is_err(),
                 "nothing reached the channel, {client} over {transport:?}"
             );
+        }
+    }
+
+    /// The rows of the query log that `service` wrote, newest first, once there are `want`.
+    fn rows_of(store: &state::TelemetryStore, want: usize) -> Vec<state::QueryRow> {
+        for _ in 0..40 {
+            let rows = store
+                .reader()
+                .unwrap()
+                .between(0, i64::MAX, None, 100)
+                .unwrap()
+                .rows;
+            if rows.len() >= want {
+                return rows;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the query log never held {want} rows");
+    }
+
+    /// Each update is a row of the query log, of the kind `update`: the client, the zone, type
+    /// SOA, the code and the Extended DNS Errors of the answer. An update that did not read has a
+    /// row too, with no name. With `store_names` off the zone goes, and the rest stays.
+    #[tokio::test]
+    async fn each_update_is_a_row_of_the_query_log() {
+        use state::telemetry::{Kind, Retention, Source};
+        for names in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = state::TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+            telemetry.store.reload(Retention::default(), true, true);
+            let service = DnsService::new()
+                .built_with(crate::Settings {
+                    zones: zones(),
+                    store_names: names,
+                    ..crate::Settings::default()
+                })
+                .with_query_log(telemetry.log.clone());
+            let text = add(
+                "laptop.example.test",
+                RData::Txt(dns_proto::TxtData::new(b"\x01x").unwrap()),
+            );
+            let outside = update("example.test", RecordType::SOA, &[text], true);
+            for (query, transport) in [
+                (inside("example.test"), Transport::Udp),
+                (outside, Transport::Tcp),
+                (broken("example.test"), Transport::Udp),
+            ] {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context("192.0.2.1", transport), &mut out)
+                    .await;
+            }
+            let rows = rows_of(&telemetry.store, 3);
+            let zone = names.then(|| String::from("example.test."));
+            let seen: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.kind,
+                        row.qtype,
+                        row.rcode,
+                        row.name.clone(),
+                        row.extended_errors.clone(),
+                        row.source,
+                    )
+                })
+                .collect();
+            let update = |rcode: Rcode, name: Option<String>, codes: Vec<u16>| {
+                (
+                    Kind::Update,
+                    6,
+                    rcode.value(),
+                    name,
+                    Some(codes),
+                    Source::Local,
+                )
+            };
+            assert_eq!(
+                seen,
+                [
+                    update(Rcode::FORMERR, None, vec![]),
+                    update(Rcode::REFUSED, zone.clone(), vec![18]),
+                    update(Rcode::NOTIMP, zone, vec![]),
+                ],
+                "names {names}"
+            );
+            assert!(
+                rows.iter()
+                    .all(|row| row.client == Some("192.0.2.1".parse().unwrap())),
+                "{rows:?}"
+            );
+        }
+    }
+
+    /// A query log in `dir`, with both privacy switches on, and a service of `settings` that writes
+    /// to it and sends its updates to the returned receiver.
+    fn logged(
+        dir: &std::path::Path,
+        settings: crate::Settings,
+    ) -> (
+        state::telemetry::Telemetry,
+        DnsService,
+        mpsc::UnboundedReceiver<UpdateRequest>,
+    ) {
+        let telemetry =
+            state::TelemetryStore::open(dir, state::telemetry::Retention::default()).unwrap();
+        telemetry
+            .store
+            .reload(state::telemetry::Retention::default(), true, true);
+        let (channel, requests) = mpsc::unbounded_channel();
+        let service = DnsService::new()
+            .built_with(settings)
+            .with_query_log(telemetry.log.clone())
+            .with_updates(channel);
+        (telemetry, service, requests)
+    }
+
+    /// The row of an update names its client the way the row of a question does: the address
+    /// that a trusted proxy claimed, the name that the client table gives it, and the proxy in
+    /// `via`. With `store_clients` off, the row holds none of the three. A BADVERS answer, whose
+    /// upper bits are in the OPT record, is code 16 in the row.
+    #[tokio::test]
+    async fn the_row_of_an_update_names_its_client() {
+        let mut clients = tadoru_core::Clients::default();
+        let id = clients
+            .add(
+                tadoru_core::ClientName::new("laptop").unwrap(),
+                tadoru_core::GroupId::DEFAULT,
+            )
+            .unwrap();
+        clients
+            .claim_address("192.0.2.1".parse().unwrap(), id)
+            .unwrap();
+        let clients = Arc::new(clients);
+        let proxy: IpAddr = "192.0.2.200".parse().unwrap();
+        let claimed = || {
+            QueryContext {
+                client: std::net::SocketAddr::new(proxy, 40000),
+                ..context("192.0.2.1", Transport::Tcp)
+            }
+            .with_client_address("192.0.2.1".parse().unwrap())
+            .unwrap()
+        };
+        let owner = "laptop.example.test";
+        let mut badvers = update(
+            "example.test",
+            RecordType::SOA,
+            &[add(owner, address())],
+            true,
+        );
+        let version = badvers.len() - 5;
+        badvers[version] = 1;
+        for stored in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (telemetry, service, mut requests) = logged(
+                dir.path(),
+                crate::Settings {
+                    zones: zones(),
+                    clients: Arc::clone(&clients),
+                    store_clients: stored,
+                    ..crate::Settings::default()
+                },
+            );
+            let mut out = Vec::new();
+            service.handle(&badvers, claimed(), &mut out).await;
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::BADVERS);
+            assert!(requests.try_recv().is_err(), "a BADVERS is never sent");
+            let rows = rows_of(&telemetry.store, 1);
+            let seen = (
+                rows[0].rcode,
+                rows[0].client,
+                rows[0].client_name.as_deref(),
+                rows[0].via,
+            );
+            let want = match stored {
+                true => (
+                    16,
+                    Some("192.0.2.1".parse().unwrap()),
+                    Some("laptop"),
+                    Some(proxy),
+                ),
+                false => (16, None, None, None),
+            };
+            assert_eq!(seen, want, "store_clients {stored}");
         }
     }
 
