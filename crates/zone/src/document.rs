@@ -1189,4 +1189,43 @@ mod tests {
         let expected = format!("{head}www 90 IN A 192.0.2.1\n 60 IN AAAA 2001:db8::1\n{tail}");
         assert_eq!(applied(text, retimed), Ok(expected));
     }
+
+    /// The seeds of the `zone_rewrite` fuzz target: each text of the property, and a text that
+    /// ends in a backslash that escapes nothing, and then the steps of a change after a NUL byte,
+    /// three bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a
+    /// set, and a new serial. Written with
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
+    #[test]
+    fn seeds_for_the_zone_rewrite_target() {
+        let steps = [0u8, 3, 0, 1, 2, 60, 2, 4, 76, 3, 0, 1];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_rewrite");
+        // The hand texts, and every tenth layout of the generator with and without `$TTL`.
+        let texts = rewrite_texts();
+        let (hand, layouts) = texts.split_at(texts.len() - 120);
+        let escape = format!("{HEAD}x IN TXT a\\");
+        let chosen = hand
+            .iter()
+            .enumerate()
+            .map(|(at, text)| (format!("text-{at}"), text))
+            .chain([(String::from("escape"), &escape)])
+            .chain(
+                layouts
+                    .iter()
+                    .enumerate()
+                    .step_by(10)
+                    .map(|(at, text)| (format!("layout-{at}"), text)),
+            );
+        for (label, text) in chosen {
+            let bytes = [text.as_bytes(), &[0], &steps].concat();
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(&label), &bytes).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(dir.join(&label)).unwrap(),
+                bytes,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+            );
+        }
+    }
 }
