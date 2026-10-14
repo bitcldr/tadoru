@@ -601,18 +601,20 @@ mod tests {
     }
 
     /// One text of the generator, and each record it holds as a line of its own with its owner
-    /// absolute and its lifetime stated, as the reader of 6184ce7 reads the text.
+    /// absolute and its lifetime stated, as the reader of 6184ce7 reads the text, or as BIND
+    /// reads it where that reader refused it.
     ///
     /// The SOA stands on one line, over three with the serial on a line of its own, or after an NS
     /// line whose owner it takes. Each record writes its owner or takes the one above, states its
     /// lifetime or not, and holds an address, a quoted string with `;` and `(` inside, or an MX. A
-    /// `(` stands before the owner, after the class, or nowhere, with a comment inside it or not,
-    /// or alone on an indented line before the rest of an entry that takes the owner above. The
-    /// lines end in LF or CRLF, and the last one has a line end or not.
+    /// `(` stands before the owner, on its own line or on the line of the owner, after the class,
+    /// or nowhere, with a comment inside it or not, or alone on an indented line before the rest of
+    /// an entry that takes the owner above. The lines end in LF or CRLF, and the last one has a
+    /// line end or not.
     ///
-    /// The reader marks an entry indented where a blank or a CR follows a `(` that opens it, and
-    /// reads such an entry with a written owner as another one (`04-zone-files.md`). So such a `(`
-    /// comes before an indented line alone.
+    /// A blank or a CR after a `(` at the start of its line marks the entry indented, apart from a
+    /// first word that can be no lifetime, class or type, which is the owner, as BIND reads it
+    /// (`04-zone-files.md`). The reader of 6184ce7 refused such an entry with a written owner.
     fn layout_of(seed: u64) -> (String, Vec<String>) {
         let mut state = seed;
         let mut pick = |count: usize| next(&mut state) % count;
@@ -644,8 +646,8 @@ mod tests {
                 _ => format!("MX 10 mail{at}"),
             };
             let note = ["", "; note", " ; note"][pick(3)];
-            let place = pick(4);
-            if place == 3 || place == 0 && (note.starts_with(' ') || eol == "\r\n") {
+            let place = pick(5);
+            if place == 3 {
                 owner.clear();
             }
             if !owner.is_empty() {
@@ -660,6 +662,7 @@ mod tests {
                 1 => format!("{written}{ttl}IN ({note}{eol} {data} ){eol}"),
                 // An indented `(` marks the entry indented, whatever the next line starts with.
                 3 => format!(" ({note}{eol}{ttl}IN {data} ){eol}"),
+                4 => format!("( {written}{ttl}IN {data} ){eol}"),
                 _ => format!("{written}{ttl}IN {data}{eol}"),
             };
             text.push_str(&entry);
@@ -693,6 +696,10 @@ mod tests {
             " IN SOA",
             " (\nIN ",
             " (; note\r\n",
+            "( ; note\nwww ",
+            "(\r\nh",
+            "( www ",
+            "(  IN ",
         ];
         for part in parts {
             assert!(made(part), "no layout holds {part:?}");
@@ -701,7 +708,9 @@ mod tests {
     }
 
     /// The reader of the records gives each layout the records that the generator wrote, as the
-    /// reader of 6184ce7 read them. The document changes nothing of what it reads.
+    /// reader of 6184ce7 read them, and as BIND reads the layouts that reader refused: a written
+    /// owner after a `(` at the start of its line and a blank. The document changes nothing of
+    /// what it reads.
     #[test]
     fn each_layout_reads_as_it_did_before() {
         for seed in 0..300 {
