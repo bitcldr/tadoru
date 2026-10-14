@@ -7051,7 +7051,11 @@ mod tests {
                     payload: config::Payload::Batch(vec![
                         files(
                             "zone.toml",
-                            &format!("name = \"{name}\"\nkind = \"primary\"\n"),
+                            // A policy that lets the sender of the updates below change the zone.
+                            &format!(
+                                "name = \"{name}\"\nkind = \"primary\"\n[[update.allow]]\n\
+                                 from = [\"192.0.2.1\"]\nnames = [\"*.{name}\"]\ntypes = [\"A\"]\n"
+                            ),
                         ),
                         files("records.zone", ZONE),
                     ]),
@@ -7082,6 +7086,8 @@ mod tests {
                         payload: config::Payload::ZoneUpdate {
                             zone: zone::ZoneId::new(id).unwrap(),
                             update,
+                            sender: std::net::IpAddr::from([192, 0, 2, 1]),
+                            transport: tadoru_core::Transport::Tcp,
                         },
                     },
                     200,

@@ -101,6 +101,12 @@ pub enum Payload {
     ZoneUpdate {
         zone: zone::ZoneId,
         update: dns_proto::Update<'static>,
+        /// The client of the query, as the policy of the query path read it. The command applier
+        /// holds the update to the policy again, under its lock, with this sender.
+        sender: std::net::IpAddr,
+        /// The transport the update came over, which the policy reads too: UDP needs a rule that
+        /// takes it, and DNS over HTTPS is refused (ADR-071).
+        transport: tadoru_core::Transport,
     },
 }
 
@@ -2449,10 +2455,17 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
         // Every part of the update, so two different updates of one zone never share an
         // identifier. Review found the zone alone hashed, and a second update answered as the
         // first. An update makes no revision, so the salt of a revision does not tell them apart.
-        Payload::ZoneUpdate { zone, update } => {
+        Payload::ZoneUpdate {
+            zone,
+            update,
+            sender,
+            transport,
+        } => {
             hasher.update(b"zone-update");
             field(zone.as_str().as_bytes(), hasher);
             hash_update(update, hasher);
+            field(sender.to_canonical().to_string().as_bytes(), hasher);
+            field(transport.label().as_bytes(), hasher);
         }
     }
 }
@@ -2593,11 +2606,22 @@ fn summarize(payload: &Payload) -> String {
         }
         Payload::Rollback { to } => format!("roll back to revision {to}"),
         Payload::Adopt => "adopt the configuration files as they are".to_string(),
-        // With a digest of the update, so the row of a command says which change it was, and a
-        // repeated identifier with other content is told apart (`command/updates.rs`).
-        Payload::ZoneUpdate { zone, update } => {
+        // With one digest of the update and the transport, so the row of a command says which
+        // change it was, and a repeated identifier with other content or another transport is
+        // told apart (`command/updates.rs`). The sender stays out, even of the digest: the row is
+        // kept, backed up and listed by the audit, and an IPv4 address in a digest is found by
+        // trying each of the 2^32, which would reach a backup where `store_clients` is off
+        // (`manual/query-log.md`). An update id is random and made by the server, so no sender
+        // reuses one. Nothing reads the summary back but that comparison.
+        Payload::ZoneUpdate {
+            zone,
+            update,
+            transport,
+            ..
+        } => {
             let mut hasher = sha2::Sha256::new();
             hash_update(update, &mut hasher);
+            field(transport.label().as_bytes(), &mut hasher);
             let digest: String = hasher.finalize()[..8]
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
@@ -3260,7 +3284,12 @@ mod tests {
 
     /// A zone that reads, as the two files of it. The write path builds a zone out of the
     /// pair, so a test about a zone needs both halves to be real.
-    pub(super) const ZONE_META: &str = "name = \"example.test\"\nkind = \"primary\"\n";
+    /// The `zone.toml` of `example.test`, whose policy lets 192.0.2.1 change every type at every
+    /// name of the zone, so the updates of the tests pass the policy under the lock.
+    pub(super) const ZONE_META: &str = "name = \"example.test\"\nkind = \"primary\"\n\
+                                        [[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+                                        names = [\"example.test\", \"*.example.test\"]\n\
+                                        types = [\"*\"]\n";
     pub(super) const ZONE_RECORDS: &str = "$TTL 300\n\
          @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
          @  IN NS  ns.example.test.\n\
