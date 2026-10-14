@@ -31,6 +31,8 @@
 //! - A zone that a set of one takes, the set takes stopped too, and the zone in it is stopped. A set
 //!   reads a stopped zone by its name alone, so a stop never adds a refusal
 //!   (`09-authoritative-zones/05-dynamic-updates.md`).
+//! - `Zones::unchecked` and then `UncheckedZones::check` give a set of one what `Zones::new` gives:
+//!   the same set, or the same refusal (`09-authoritative-zones/01-zone-lookup.md`).
 //!
 //! `docs/04-blocking-and-first-deploy/10-local-zone-lite.md` has the format and the limits.
 
@@ -556,6 +558,18 @@ fuzz_target!(|data: &[u8]| {
         if !elsewhere.is_subdomain_of(&apex) {
             assert_eq!(zone.look_up(&elsewhere, RecordType::A), Found::Missing);
         }
+    }
+
+    // The rules of the names and then the rules of the records give what a set built at once
+    // gives: the same set, or the same refusal.
+    for served in [Served::Upstream, Served::Locally] {
+        let unchecked = Zones::unchecked(vec![zone.clone()], served);
+        let split = unchecked.and_then(|set| set.check());
+        assert_eq!(
+            split,
+            Zones::new(vec![zone.clone()], served),
+            "the two halves and a whole set differ"
+        );
     }
 
     // A zone at the root is refused by the set rather than by the reader. It holds every name,
