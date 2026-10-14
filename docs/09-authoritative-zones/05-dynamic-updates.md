@@ -2168,7 +2168,7 @@ they run one after another in the first lane.
 - [x] `command::validate` gives an `Unserved` revision that holds an `UncheckedZones`.
       `snapshot_of`, the write path, the recovery and the start take it, and each checks the set
       where it built one before. No behavior changes.
-- [ ] The flattening task reads its ANAME owners as the query path does, through
+- [x] The flattening task reads its ANAME owners as the query path does, through
       `Zones::covering_query`. So an owner under `resolver.arpa`, in a zone of the operator at
       `arpa`, is not flattened, because the built-in zone answers it. Review found the check of the
       route and the task reading the owners two ways. Tests: an owner at `resolver.arpa` and one

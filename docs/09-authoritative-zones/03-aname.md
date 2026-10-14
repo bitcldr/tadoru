@@ -286,6 +286,9 @@ questions in flight, asks nothing, and the lookup answers `Lookup::Skipped`. A l
 cache hit need no place, so a target in a local zone refreshes under any load. With sixteen lookups
 running, a due owner waits for one to end.
 `DnsService::aname_owners` names the owners of the running revision that this server answers for.
+It reads the zone of each owner through `Zones::covering_query`, as the query path answers it. So an
+owner at or under `resolver.arpa`, in a zone of the operator at `arpa`, is not flattened, because the
+built-in zone answers that name. The sets that a revision drops read the owners the same way.
 
 The lookups of the owners run beside one another, sixteen owners at most, so a slow owner holds up
 no other one. The targets of one owner are asked in turn, so an owner takes one place at a time. A
