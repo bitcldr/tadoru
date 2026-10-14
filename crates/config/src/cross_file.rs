@@ -366,9 +366,10 @@ fn every_aname_target_has_a_route(
     for zone in zones.iter().filter(|zone| zone.stopped().is_none()) {
         for owner in zone.anames() {
             // A deeper zone that answers for the owner answers its address questions too, so this
-            // zone never flattens it.
+            // zone never flattens it. The check reads the owner as the query path does, so an
+            // owner under `resolver.arpa` in an operator's zone at `arpa` needs no route.
             if zones
-                .covering(owner.name())
+                .covering_query(owner.name())
                 .is_some_and(|answering| answering.apex() != zone.apex())
             {
                 continue;
@@ -385,7 +386,7 @@ fn every_aname_target_has_a_route(
                     true => format!("whose target {target}"),
                     false => format!("whose target {target} leads to {exit}, which"),
                 };
-                let place = match zones.covering(&exit) {
+                let place = match zones.covering_query(&exit) {
                     Some(holder) => format!("is at or below a cut of the zone {}", holder.id()),
                     None => String::from("is in no zone of this server"),
                 };
@@ -1401,6 +1402,37 @@ mod tests {
         );
         let checked = zones_with("", &stopped(&zones, "example-test"));
         assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    /// An ANAME under `resolver.arpa` in an operator's zone at `arpa` needs no route. The built-in
+    /// zone answers every name there, so the server never flattens it. The same ANAME under
+    /// another name of `arpa` does need one.
+    #[test]
+    fn an_aname_under_resolver_arpa_needs_no_route() {
+        let arpa = |owner: &str| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n\
+                 {owner} IN ANAME lb.example.net.\n"
+            );
+            let zone = zone::Zone::read(
+                zone::ZoneId::new("arpa").expect("an id"),
+                dns_proto::Name::from_text("arpa").expect("a name"),
+                &text,
+            )
+            .expect("the zone this test wrote");
+            Zones::new(vec![zone], zone::Served::Locally).expect("one zone and the built-in ones")
+        };
+        for owner in ["resolver", "www.resolver"] {
+            let checked = zones_with("", &arpa(owner));
+            assert!(checked.is_ok(), "{owner}: {checked:?}");
+        }
+        let error = zones_with("", &arpa("www.other")).expect_err("no route reaches the target");
+        assert!(
+            error
+                .problem
+                .contains("holds an ANAME at www.other.arpa. whose target lb.example.net."),
+            "{error}"
+        );
     }
 
     /// Stopping a zone never adds a refusal, so a start that stops a zone never refuses a set that

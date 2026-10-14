@@ -300,6 +300,12 @@ operator's zone under `resolver.arpa` is not read either. A built-in zone below 
 operator answers nothing, so the check of `BelowDname` passes over its apex. Before, an operator's
 `in-addr.arpa` with a DNAME at `192` refused the built-in `168.192.in-addr.arpa`.
 
+A stopped zone keeps its name alone (`05-dynamic-updates.md`), so the checks across the set read no
+DNAME, alias, target or ANAME of it. A chain or a target that enters it ends there. It still covers
+the names at and below its apex. So a DNAME that it hides stays hidden, and an owner of an outer
+zone under it is not read. Its apex still counts, so a stopped zone below a DNAME of another zone is
+refused. Each rule has a test with a stopped zone, beside a control.
+
 `check_chains` counts a DNAME as a link of a chain, and the bound of eight links stays. A DNAME loop
 needs a mapping from one owner into a name below another owner and back. The check walks the graph of
 owners whose targets sit below an owner, and refuses a cycle. Each owner leads to one owner at most,

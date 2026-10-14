@@ -3286,8 +3286,15 @@ impl Zones {
     /// The zone that the query path answers this name from: [`Zones::covering`], apart from a name
     /// under `resolver.arpa`. The built-in zone answers that ahead of any zone of an operator, as
     /// RFC 9462 section 6.4 asks ([`under_resolver_arpa`]). The rules of a set read the zones this
-    /// way, so they read no data that the server never serves.
-    fn covering_query(&self, name: &Name<'_>) -> Option<&Zone> {
+    /// way, so they read no data that the server never serves. Public because the checks across
+    /// the files read the owners of ANAMEs the same way (`03-aname.md`).
+    ///
+    /// It reads the zones alone, not the forwards. The query path asks the zones of an operator,
+    /// then the suffix forwards, then the built-in zones (`12-reverse-forwarding.md`). Only under
+    /// `resolver.arpa` does the built-in zone answer ahead of the forwards. So where a
+    /// `[[forward]]` covers another name that a built-in zone holds, this gives the built-in zone,
+    /// and the query path takes the forward.
+    pub fn covering_query(&self, name: &Name<'_>) -> Option<&Zone> {
         if under_resolver_arpa(name)
             && let Some(zone) = self.covering_in(name, Origin::BuiltIn)
         {
@@ -4746,12 +4753,15 @@ ns.iot     IN A  192.168.6.2
         )
         .expect("the other half and one more");
         assert_eq!(
-            Zones::new(vec![first.clone(), second], Served::Upstream),
+            Zones::new(vec![first.clone(), second.clone()], Served::Upstream),
             Err(ZoneError::TooManyAnameOwners {
                 owners: MAX_ANAME_OWNERS + 1,
                 limit: MAX_ANAME_OWNERS,
             })
         );
+        // The owners of a stopped zone do not count, because it flattens nothing.
+        let stopped = second.with_stopped(Arc::from("damaged"));
+        assert!(Zones::new(vec![first.clone(), stopped], Served::Upstream).is_ok());
         let fits = Zone::read(
             id("example-test"),
             name("example.test"),
@@ -4898,6 +4908,50 @@ ns.iot     IN A  192.168.6.2
     /// A DNAME of `home.arpa` that `iot.home.arpa` hides, which leads to that chain.
     const HIDDEN_OWNER: &str = "home-arpa home.arpa\nx.iot IN DNAME t.example.test.\n";
 
+    /// The set of `zones`, with each zone whose id `stops` names stopped, and every rule of a set
+    /// run on it, as the check of an update, of a generation and the start run them.
+    fn stopping(zones: &[Zone], stops: &[&str]) -> Result<Zones, ZoneError> {
+        for stop in stops {
+            assert!(
+                zones.iter().any(|zone| zone.id().as_str() == *stop),
+                "no zone {stop}"
+            );
+        }
+        let stop = |zone: &Zone| match stops.contains(&zone.id().as_str()) {
+            true => zone.clone().with_stopped(Arc::from("damaged")),
+            false => zone.clone(),
+        };
+        Zones::new(zones.iter().map(stop).collect(), Served::Upstream)
+    }
+
+    /// Hold that the set of `files` is refused where every zone is served, with a refusal whose
+    /// `Debug` starts with `kind`, and that it passes once the zones of `stops` stop.
+    fn lifted(files: &[&str], stops: &[&str], kind: &str) {
+        let zones = set_of(files);
+        let refused = stopping(&zones, &[]).expect_err(kind);
+        assert!(format!("{refused:?}").starts_with(kind), "{refused:?}");
+        let stopped = stopping(&zones, stops);
+        assert!(
+            stopped.is_ok(),
+            "{files:?} with {stops:?} stopped: {stopped:?}"
+        );
+    }
+
+    const HOME_FILES: &str = "home-arpa home.arpa\nfiles IN CNAME nas\nnas IN A 192.0.2.1\n";
+    const CHAIN_LOOP: &[&str] = &[
+        "home-arpa home.arpa\na IN CNAME b.example.test.\n",
+        "example-test example.test\nb IN CNAME c.iot.home.arpa.\n",
+        "iot iot.home.arpa\nc IN CNAME a.home.arpa.\n",
+    ];
+    const DNAME_LOOP: &[&str] = &[
+        "home-arpa home.arpa\na IN DNAME b.example.test.\n",
+        "example-test example.test\nb IN DNAME a.home.arpa.\n",
+    ];
+    const BELOW_DNAME: &[&str] = &[
+        "home-arpa home.arpa\nold IN DNAME example.org.\n",
+        "inner x.old.home.arpa",
+    ];
+
     /// A DNAME at or below the apex of a deeper zone is not read. The query path answers every name
     /// there from the deeper zone. Before, such a DNAME refused a chain that no query follows, and
     /// a zone below its owner.
@@ -4967,6 +5021,270 @@ ns.iot     IN A  192.168.6.2
             panic!("{refused}");
         };
         assert_eq!(at, &name("resolver.arpa"));
+    }
+
+    /// An NS, MX, SRV and PTR record, each at `owner` and naming `target`.
+    fn target_forms(owner: &str, target: &str) -> [String; 4] {
+        [
+            format!("{owner} IN MX 10 {target}\n"),
+            format!("_http._tcp.{owner} IN SRV 0 0 80 {target}\n"),
+            format!("{owner} IN PTR {target}\n"),
+            format!("{owner} IN NS {target}\n"),
+        ]
+    }
+
+    /// The targets read `resolver.arpa` and every name under it from the built-in zone, ahead of
+    /// an operator's zone at `arpa`. An NS, MX, SRV or PTR target there is no alias, an ANAME
+    /// target there leads to no owner, and the owners there are not read. The same records under
+    /// another name of `arpa` are read, and refused.
+    #[test]
+    fn the_targets_read_resolver_arpa_from_the_built_in_zone() {
+        for (at, refused) in [
+            ("resolver", false),
+            ("x.resolver", false),
+            ("x.other", true),
+        ] {
+            let mut sets = Vec::new();
+            let alias = format!("arpa arpa\n{at} IN CNAME lb.example.net.\n");
+            for form in target_forms("www", &format!("{at}.arpa.")) {
+                let test = format!("example-test example.test\n{form}");
+                sets.push((alias.clone(), test, "TargetIsAlias"));
+            }
+            for form in target_forms(at, "files") {
+                let arpa = format!("arpa arpa\nfiles IN CNAME lb.example.net.\n{form}");
+                let test = String::from("example-test example.test");
+                sets.push((arpa, test, "TargetIsAlias"));
+            }
+            sets.push((
+                format!("arpa arpa\n{at} IN ANAME lb.example.net.\n"),
+                format!("example-test example.test\n@ IN ANAME {at}.arpa.\n"),
+                "AnameToAname",
+            ));
+            sets.push((
+                format!("arpa arpa\nweb IN ANAME lb.example.net.\n{at} IN ANAME web\n"),
+                String::from("example-test example.test"),
+                "AnameToAname",
+            ));
+            for (arpa, test, kind) in sets {
+                let result = Zones::new(set_of(&[&arpa, &test]), Served::Upstream);
+                match (result, refused) {
+                    (Ok(_), false) => {}
+                    (Err(error), true) => {
+                        assert!(format!("{error:?}").starts_with(kind), "{error:?}")
+                    }
+                    (result, _) => panic!("{arpa:?}, {test:?}: {:?}", result.err()),
+                }
+            }
+        }
+    }
+
+    /// A chain into `resolver.arpa` ends in the built-in zone, which answers every name there.
+    /// The alias of an operator's zone at `arpa` there is not read, and needs no route. Under
+    /// another name of `arpa`, it is read, and the chain leaves at its target.
+    #[test]
+    fn the_exit_reads_resolver_arpa_from_the_built_in_zone() {
+        let files = [
+            "arpa arpa\nresolver IN CNAME lb.example.net.\nx.resolver IN CNAME lb.example.net.\n\
+             x.other IN CNAME lb.example.net.\n",
+            "example-test example.test\na IN CNAME x.resolver.arpa.\nb IN CNAME x.other.arpa.\n",
+        ];
+        let zones = Zones::new(set_of(&files), Served::Upstream).expect("a set");
+        for (asked, exit) in [
+            ("resolver.arpa", None),
+            ("x.resolver.arpa", None),
+            ("a.example.test", None),
+            ("x.other.arpa", Some("lb.example.net")),
+            ("b.example.test", Some("lb.example.net")),
+        ] {
+            assert_eq!(zones.exit(&name(asked)), exit.map(name), "{asked}");
+        }
+    }
+
+    /// An NS, MX, SRV or PTR target that lands in a stopped zone is not checked, for an alias at
+    /// it or a DNAME above it. The zone answers SERVFAIL for the target, whatever its files hold.
+    #[test]
+    fn a_target_in_a_stopped_zone_is_not_checked() {
+        for (target, test, kind) in [
+            ("mail", "mail IN CNAME lb.example.net.\n", "TargetIsAlias"),
+            ("x.old", "old IN DNAME example.org.\n", "TargetBelowDname"),
+        ] {
+            let test = format!("example-test example.test\n{test}");
+            for form in target_forms("www", &format!("{target}.example.test.")) {
+                let home = format!("home-arpa home.arpa\n{form}");
+                lifted(&[&home, &test], &["example-test"], kind);
+            }
+        }
+    }
+
+    /// The NS, MX, SRV and PTR targets of a stopped zone are not checked, because it serves none.
+    #[test]
+    fn the_targets_of_a_stopped_zone_are_not_checked() {
+        for line in [
+            "@ IN MX 10 files.home.arpa.",
+            "_http._tcp IN SRV 0 0 80 files.home.arpa.",
+            "1 IN PTR files.home.arpa.",
+            "lab IN NS files.home.arpa.",
+        ] {
+            let test = format!("example-test example.test\n{line}\n");
+            let kind = r#"TargetIsAlias { id: ZoneId("example-test")"#;
+            lifted(&[HOME_FILES, &test], &["example-test"], kind);
+        }
+    }
+
+    /// No chain starts in a stopped zone, and a chain that enters one ends there. So a loop across
+    /// three zones is gone when any of them stops.
+    #[test]
+    fn a_chain_ends_in_a_stopped_zone() {
+        for stop in ["home-arpa", "example-test", "iot"] {
+            lifted(CHAIN_LOOP, &[stop], "ChainLoops");
+        }
+    }
+
+    /// The DNAMEs of a stopped zone are not read. A loop of mappings across zones, a link before a
+    /// chain in another zone, and a DNAME above the apex of another zone each go.
+    #[test]
+    fn the_dnames_of_a_stopped_zone_are_not_read() {
+        lifted(DNAME_LOOP, &["home-arpa"], "DnameLoops");
+        lifted(DNAME_LOOP, &["example-test"], "DnameLoops");
+        let before_chain = [
+            "home-arpa home.arpa\na IN DNAME t.example.test.\n",
+            CHAIN_BELOW_T,
+        ];
+        lifted(&before_chain, &["home-arpa"], "ChainTooLong");
+        lifted(BELOW_DNAME, &["home-arpa"], "BelowDname");
+    }
+
+    /// A DNAME that a deeper zone hides stays hidden where that zone stops: the stopped zone
+    /// answers SERVFAIL for every name at and below its apex. That holds where the deeper zone
+    /// held a DNAME at the same owner too. Without the deeper zone, the DNAME answers, and the set
+    /// is refused. With it served, its own DNAME answers, and a zone below that is refused.
+    #[test]
+    fn a_dname_that_a_stopped_zone_hides_is_not_read() {
+        let bare = "iot iot.home.arpa";
+        let mapped = "iot iot.home.arpa\nx IN DNAME example.org.\n";
+        let deep = "deep y.x.iot.home.arpa";
+        // The refusal of the set with the deeper zone served, by hand: only the DNAME of the
+        // deeper zone itself answers.
+        for (deeper, last, served) in [
+            (bare, CHAIN_BELOW_T, None),
+            (bare, deep, None),
+            (mapped, CHAIN_BELOW_T, None),
+            (mapped, deep, Some("iot")),
+        ] {
+            let zones = set_of(&[HIDDEN_OWNER, deeper, last]);
+            let refused = stopping(&zones, &[]).err();
+            let refused_by = match &refused {
+                Some(ZoneError::BelowDname { id, .. }) => Some(id.as_str()),
+                Some(other) => panic!("{deeper:?}, {last:?}: {other:?}"),
+                None => None,
+            };
+            assert_eq!(refused_by, served, "{deeper:?}, {last:?}");
+            let stopped = stopping(&zones, &["iot"]).err();
+            assert_eq!(stopped, None, "{deeper:?}, {last:?}");
+        }
+        for (last, kind) in [(CHAIN_BELOW_T, "ChainTooLong"), (deep, "BelowDname")] {
+            let refused = stopping(&set_of(&[HIDDEN_OWNER, last]), &[]).expect_err(kind);
+            assert!(format!("{refused:?}").starts_with(kind), "{refused:?}");
+        }
+    }
+
+    /// A stop does not change the apex of a zone. So a stopped zone below a DNAME of a zone that
+    /// answers is refused as if it answered.
+    #[test]
+    fn a_stopped_zone_below_a_dname_is_still_refused() {
+        let zones = set_of(BELOW_DNAME);
+        let refused = stopping(&zones, &[]).expect_err("an apex below a DNAME");
+        assert!(
+            matches!(refused, ZoneError::BelowDname { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(stopping(&zones, &["inner"]), Err(refused));
+    }
+
+    /// A chain from an ANAME target that enters a stopped zone ends there, and meets no ANAME:
+    /// neither one it reaches through the stopped zone nor an owner of the stopped zone. A stop of
+    /// the zone that holds the ANAME lifts the refusal too. The chain needs no route either: one
+    /// that leaves through a cut of the zone needs one while it is served, and none once it stops.
+    #[test]
+    fn an_aname_that_enters_a_stopped_zone_ends_there() {
+        let through_cut = set_of(&[
+            "home-arpa home.arpa\n@ IN ANAME www.lab.example.test.\n",
+            "example-test example.test\nlab IN NS ns.example.org.\n",
+        ]);
+        let target = name("www.lab.example.test");
+        let served = stopping(&through_cut, &[]).expect("a cut ends no rule");
+        assert_eq!(served.exit(&target), Some(target.clone()));
+        let stopped = stopping(&through_cut, &["example-test"]).expect("a stop adds no refusal");
+        assert_eq!(stopped.exit(&target), None);
+        let through_alias = [
+            "home-arpa home.arpa\n@ IN ANAME web.example.test.\nwww IN ANAME lb.example.net.\n",
+            "example-test example.test\nweb IN CNAME www.home.arpa.\n",
+        ];
+        let to_owner = [
+            "home-arpa home.arpa\n@ IN ANAME www.example.test.\n",
+            "example-test example.test\nwww IN ANAME lb.example.net.\n",
+        ];
+        for (files, target) in [
+            (through_alias, "web.example.test"),
+            (to_owner, "www.example.test"),
+        ] {
+            lifted(&files, &["example-test"], "AnameToAname");
+            lifted(&files, &["home-arpa"], "AnameToAname");
+            let stopped = stopping(&set_of(&files), &["example-test"]).expect(target);
+            assert_eq!(stopped.exit(&name(target)), None, "{target}");
+        }
+    }
+
+    /// An owner that a stopped deeper zone covers is that zone's, which answers SERVFAIL for it.
+    /// The outer zone never serves the records there, so their targets are not checked, as where
+    /// the deeper zone is served. Without the deeper zone, they are read, and refused.
+    #[test]
+    fn an_owner_under_a_stopped_deeper_zone_is_not_checked() {
+        for (lines, kind) in [
+            (
+                "files IN CNAME nas\nnas IN A 192.0.2.1\nx.iot IN MX 10 files\n",
+                "TargetIsAlias",
+            ),
+            (
+                "www IN ANAME lb.example.net.\ny.iot IN ANAME www\n",
+                "AnameToAname",
+            ),
+        ] {
+            let home = format!("home-arpa home.arpa\n{lines}");
+            let refused = stopping(&set_of(&[&home]), &[]).expect_err(kind);
+            assert!(format!("{refused:?}").starts_with(kind), "{refused:?}");
+            let zones = set_of(&[&home, "iot iot.home.arpa"]);
+            for stops in [&[][..], &["iot"]] {
+                assert_eq!(stopping(&zones, stops).err(), None, "{kind} with {stops:?}");
+            }
+        }
+    }
+
+    /// A stopped zone spends nothing of the budget of a set, because the set reads it by its name
+    /// alone. A set one record past the budget fits once a zone stops. The target of an ANAME
+    /// counts as a record, and it is the record past.
+    #[test]
+    fn a_stopped_zone_spends_nothing_of_the_budget() {
+        let home = home();
+        let test = set_of(&["example-test example.test\n@ IN ANAME lb.example.net.\n"])
+            .pop()
+            .expect("one zone");
+        let stopped = test.clone().with_stopped(Arc::from("damaged"));
+        // Room for the records of both zones, and none for the target of the ANAME.
+        let spend = |zones: [&Zone; 2]| {
+            let mut budget = Budget::default();
+            budget.spend(MAX_SET_RECORDS - home.records() - test.records(), 0)?;
+            for zone in zones {
+                budget.add(zone)?;
+            }
+            Ok::<_, ZoneError>(budget.names)
+        };
+        let past = ZoneError::TooManySetRecords {
+            records: MAX_SET_RECORDS + 1,
+            limit: MAX_SET_RECORDS,
+        };
+        assert_eq!(spend([&home, &test]), Err(past));
+        assert_eq!(spend([&home, &stopped]), Ok(home.names()));
     }
 
     /// An NS, MX, SRV or PTR target below a DNAME owner is refused (RFC 6672 section 5.1). The
