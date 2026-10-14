@@ -3241,6 +3241,11 @@ pub(super) struct OneReplay {
 }
 
 impl OneReplay {
+    /// The zone after the replay, where a transaction past the base was replayed.
+    pub(super) fn replayed_zone(self) -> Option<zone::Zone> {
+        self.replayed.map(|(zone, _)| zone)
+    }
+
     /// A zone that serves its files, for `reason`.
     fn at_files(reason: &'static str) -> Self {
         Self {
@@ -9331,16 +9336,313 @@ mod tests {
 
     /// A remake is refused where it would put a zone back at files that break a rule, which its
     /// journal mends. The remake of `other.test` would serve `mail` as an alias again, which the
-    /// MX of `example.test` names, so the next start would refuse the set. The shared preparation
-    /// of a remake and a cut checks the set at its files, and names the rule.
+    /// MX of `example.test` names, so the next start would refuse the set. The check of the set
+    /// after the remake names the rule.
     #[test]
     fn a_remake_is_refused_where_the_files_break_a_rule_that_its_journal_mends() {
         let dir = mended_then_damaged();
         drop(restarted(&dir));
-        let refused = stopped(&dir)
-            .decide_remake(&other_test())
-            .expect_err("the files break a rule");
-        assert!(refused.to_string().contains("is an alias"), "{refused}");
+        refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    }
+
+    /// The refusal of a journal command is `Refused`, and names `rule`.
+    fn refused_with<T: std::fmt::Debug>(outcome: Result<T, JournalCommandError>, rule: &str) {
+        match outcome {
+            Err(JournalCommandError::Refused(reason)) => {
+                assert!(reason.contains(rule), "{reason}");
+            }
+            other => panic!("a refusal that names {rule}: {other:?}"),
+        }
+    }
+
+    /// The journal of `other.test` takes two updates, and its last frame is then damaged, so the
+    /// start stops the zone.
+    fn other_stopped(dir: &tempfile::TempDir, manager: ConfigManager) {
+        for (name, last) in [("m1", 26), ("m2", 27)] {
+            let more = update_in(OTHER, &address_record(last), b"\x04more");
+            manager
+                .submit_update(command_other(name, more), 200)
+                .unwrap();
+        }
+        drop(manager);
+        damage_other(dir);
+    }
+
+    /// A zone stopped when an MX came that its files break. `other.test` is stopped, and a
+    /// generation adds the MX of `example.test` at `mail.other.test`, which counts the stopped
+    /// zone by its name. A remake of `other.test` would serve `mail` as an alias again.
+    #[test]
+    fn a_remake_of_a_zone_stopped_when_the_mx_came_is_refused() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        other_stopped(&dir, manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1);
+        let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+        generation(&manager, "mx", edit, 300);
+        drop(manager);
+        refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    }
+
+    /// `example.test` holds the MX at `mail.other.test`, and the journal of `other.test` turns
+    /// `mail` into an address. Then the journal of `example.test` is damaged, and with `stopped`
+    /// the journal of `other.test` too.
+    fn mx_mended_by_other(stopped: bool) -> tempfile::TempDir {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
+        manager
+            .submit_update(command_other("o1", delete), 200)
+            .unwrap();
+        let address = update_in(OTHER, &address_record(25), b"\x04mail");
+        manager
+            .submit_update(command_other("o2", address), 201)
+            .unwrap();
+        let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+        generation(&manager, "mx", edit, 300);
+        for (name, last) in [("u1", 1), ("u2", 2)] {
+            manager
+                .submit_update(command(name, add("a", last)), 310)
+                .unwrap();
+        }
+        drop(manager);
+        let mut damaged = std::fs::read(journal(&dir)).unwrap();
+        let at = damaged.len() - 40;
+        damaged[at] ^= 0x01;
+        std::fs::write(journal(&dir), &damaged).unwrap();
+        if stopped {
+            damage_other(&dir);
+        }
+        dir
+    }
+
+    /// A remake of a zone whose own record breaks a rule that another zone's journal mends
+    /// passes, and the next start serves the MX. Where the journal of `other.test` is damaged too,
+    /// the remake passes as well, because `other.test` counts by its name, and the next start keeps
+    /// it stopped.
+    #[test]
+    fn a_remake_passes_where_another_zones_journal_mends_its_rule() {
+        for other_stopped in [false, true] {
+            let dir = mx_mended_by_other(other_stopped);
+            drop(restarted(&dir));
+            let decided = remake_lost(&dir, "remake-1", 5);
+            assert!(matches!(decided, RemakeDecision::Remake(_)), "{decided:?}");
+            let (_manager, live, replayed) = restarted(&dir);
+            let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
+            let expected = if other_stopped {
+                vec![other_test()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(stopped, expected, "{other_stopped}");
+            assert!(serves(&live, "mx"), "{other_stopped}");
+        }
+    }
+
+    /// Another zone whose journal cannot be read refuses the remake as unreadable, and names that
+    /// zone. The directory of `other.test` can be passed through and not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_remake_beside_a_journal_that_cannot_be_read_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = mx_mended_by_other(false);
+        drop(restarted(&dir));
+        let directory = dir
+            .path()
+            .join("state")
+            .join(crate::zones::DIR)
+            .join("other-test");
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&directory, mode(0o311)).unwrap();
+        // A user that the mode does not stop, such as root, cannot run this test.
+        if std::fs::File::open(&directory).is_ok() {
+            std::fs::set_permissions(&directory, mode(0o755)).unwrap();
+            return;
+        }
+        let decided = stopped(&dir).decide_remake(&example_test());
+        std::fs::set_permissions(&directory, mode(0o755)).unwrap();
+        match decided {
+            Err(JournalCommandError::Unreadable(reason)) => {
+                assert!(reason.contains("other-test"), "{reason}");
+            }
+            other => panic!("an unreadable journal of another zone: {other:?}"),
+        }
+        let new = journal(&dir).with_file_name(format!("{FILE}.new"));
+        assert!(!new.exists(), "no remake started");
+    }
+
+    /// A remake is refused where a `[[forward]]` needs a cut that only the journal of the zone
+    /// holds. An update of `other.test` delegates `iot`, and a generation forwards
+    /// `iot.other.test`. Once the journal is damaged, the start stops the zone and serves the rest.
+    /// A remake would serve the files of `other.test`, which hold no cut at `iot`.
+    #[test]
+    fn a_remake_is_refused_where_a_forward_needs_a_cut_of_its_journal() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let mut delegation = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
+        delegation.extend_from_slice(b"\x02ns\x07example\x03net\x00");
+        manager
+            .submit_update(
+                command_other("o1", update_in(OTHER, &delegation, b"\x03iot")),
+                200,
+            )
+            .unwrap();
+        let forward = "[[forward]]\nsuffix = \"iot.other.test\"\nto = [\"192.0.2.53\"]\n";
+        generation(
+            &manager,
+            "forward",
+            super::super::tests::replace("server.toml", forward),
+            250,
+        );
+        other_stopped(&dir, manager);
+        let (_manager, _live, replayed) = restarted(&dir);
+        let stopped_zones: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(stopped_zones, [other_test()]);
+        drop(_manager);
+        refused_with(
+            stopped(&dir).decide_remake(&other_test()),
+            "across the files",
+        );
+    }
+
+    /// A remake is refused where another zone's journal breaks a rule with the files of the zone.
+    /// `other.test` is stopped, and an update of `example.test` adds an MX at
+    /// `mail.other.test`, which the files of `other.test` hold as an alias. The next start would
+    /// stop `example.test` for that replay, so the remake of `other.test` is refused.
+    #[test]
+    fn a_remake_is_refused_where_another_zones_journal_breaks_the_rule() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        other_stopped(&dir, manager);
+        let (manager, _live, _replayed) = restarted(&dir);
+        let outcome = manager.submit_update(command("e1", mx_at_other_mail()), 300);
+        assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+        drop(manager);
+        refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    }
+
+    /// A cut is checked at its point. The journal of `other.test` deletes the alias `mail`, adds it
+    /// again, and deletes it again. An MX of `example.test` then names `mail.other.test`, and a
+    /// fourth frame is damaged. A cut at 2 keeps the alias and drops the frame that mends it, so
+    /// it is refused. A cut at 3 passes, and the next start replays its three frames and serves
+    /// the MX.
+    #[test]
+    fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
+        let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
+        alias.extend_from_slice(b"\x02ns\x05other\x04test\x00");
+        let alias = update_in(OTHER, &alias, b"\x04mail");
+        for (name, change) in [("o1", delete.clone()), ("o2", alias), ("o3", delete)] {
+            manager
+                .submit_update(command_other(name, change), 200)
+                .unwrap();
+        }
+        let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+        generation(&manager, "mx", edit, 250);
+        let more = update_in(OTHER, &address_record(26), b"\x04more");
+        manager
+            .submit_update(command_other("o4", more), 260)
+            .unwrap();
+        drop(manager);
+        damage_other(&dir);
+        drop(restarted(&dir));
+        refused_with(
+            stopped(&dir).decide_cut(&other_test(), Some(2)),
+            "is an alias",
+        );
+        let manager = stopped(&dir);
+        let CutDecision::Cut(cut) = manager.decide_cut(&other_test(), Some(3)).unwrap() else {
+            panic!("a cut at 3 to make");
+        };
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let journal_command = state::JournalCommand {
+            id: &id("cut-1"),
+            origin: &origin,
+            summary: "zone journal cut other-test",
+            now: 500,
+        };
+        manager.make_cut(cut, &journal_command).unwrap();
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.replayed, [(other_test(), 3)]);
+        assert!(serves(&live, "mx"));
+    }
+
+    /// The remake of a zone with no anchor runs the check too. A rollback lists `other.test`, and
+    /// its journal is then damaged, so the start stops it. A generation adds the MX of
+    /// `example.test` at `mail.other.test`, which the files of `other.test` hold as an alias. The
+    /// remake of `other.test` would serve those files, so it is refused.
+    #[test]
+    fn a_remake_of_a_zone_with_no_anchor_is_checked_too() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let listed_from = manager.generations.current().unwrap().unwrap();
+        for (name, last) in [("m1", 26), ("m2", 27)] {
+            let more = update_in(OTHER, &address_record(last), b"\x04more");
+            manager
+                .submit_update(command_other(name, more), 200)
+                .unwrap();
+        }
+        generation(&manager, "note", note(), 210);
+        generation(&manager, "back", Payload::Rollback { to: listed_from }, 220);
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert_eq!(record.unmarked, ["other-test"]);
+        drop(manager);
+        damage_other(&dir);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+        generation(&manager, "mx", edit, 300);
+        drop(manager);
+        refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    }
+
+    /// A retry of a cut that a crash stopped after step 2 finishes first, though the files break
+    /// a rule that the journal mends. The check of the set after a command runs only for new work.
+    #[test]
+    fn a_retry_of_an_interrupted_cut_finishes_where_the_files_break_a_rule() {
+        let dir = mended_then_damaged();
+        drop(restarted(&dir));
+        let manager = stopped(&dir);
+        let CutDecision::Cut(cut) = manager.decide_cut(&other_test(), None).unwrap() else {
+            panic!("a cut to decide");
+        };
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let journal_command = state::JournalCommand {
+            id: &id("cut-1"),
+            origin: &origin,
+            summary: "zone journal cut other-test",
+            now: 500,
+        };
+        manager.make_cut_through(&cut, &journal_command, 2).unwrap();
+        drop(manager);
+        let decided = stopped(&dir).decide_cut(&other_test(), None).unwrap();
+        assert!(
+            matches!(decided, CutDecision::Finished { .. }),
+            "{decided:?}"
+        );
+    }
+
+    /// The control of the checks after a journal command: a remake whose result breaks nothing
+    /// passes.
+    #[test]
+    fn a_remake_that_breaks_nothing_passes() {
+        let dir = damaged_journal();
+        drop(restarted(&dir));
+        let decided = stopped(&dir).decide_remake(&example_test()).unwrap();
+        assert!(matches!(decided, RemakeDecision::Remake(_)), "{decided:?}");
     }
 
     /// The A record 192.0.2.`last`, from its type on.

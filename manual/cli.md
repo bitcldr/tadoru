@@ -423,14 +423,16 @@ The export can be larger than the files of the zone, because it writes every nam
 export of more than 16 MiB, which is what one master file holds, does not import.
 
 `zone journal remake` makes the journal of dynamic updates of a zone again, empty. Run it where the
-server stops a zone for its journal, for example a lost or damaged journal, and the file cannot
-come back. It also runs on a zone that serves its files and takes no update, because nothing says
-which updates its files hold. The updates that the old journal held past the files of the zone are
-gone, and the command says how many the server knew of. It names each update that waits for the
-zone, and leaves it to the next start. It moves the old file to `updates.jnl.replaced`, and records
-the remake in the audit. It needs the server stopped. Any other zone is refused, for example one
-whose missing journal the next update makes again on its own. Where a run stops partway, the next
-run finishes it and makes no other.
+server stops a zone for its journal, for example a lost or damaged journal, and the file cannot come
+back. It also runs on a zone that serves its files and takes no update, because nothing says which
+updates its files hold. The updates that the old journal held past the files of the zone are gone,
+and the command says how many the server knew of. It names each update that waits for the zone, and
+leaves it to the next start. It moves the old file to `updates.jnl.replaced`, and records the remake
+in the audit. It needs the server stopped. Any other zone is refused, for example one whose missing
+journal the next update makes again on its own. Where a run stops partway, the next run finishes it
+and makes no other. A new remake is also refused where the zones that the next start serves after it
+break a rule of a set of zones or a check across the files. The refusal names the rule, and "A
+target that is an alias" in `troubleshooting.md` says what to change.
 
 ```bash
 tadoru zone journal remake home-arpa
@@ -449,7 +451,8 @@ It names each update that waits for the zone, and leaves it to the next start.
 It moves the old file to `updates.jnl.replaced`, and records the cut in the audit. It needs the
 server stopped. It refuses a zone whose journal the server can use. For a journal that has no good
 frame, `zone journal remake` makes a new, empty journal. Where a run stops partway, the next run
-finishes it and makes no other.
+finishes it and makes no other. A new cut is also refused where the zones that the next start serves
+after it break a rule of a set of zones or a check across the files, as a remake is.
 
 ```bash
 # Keep up to the last good frame
