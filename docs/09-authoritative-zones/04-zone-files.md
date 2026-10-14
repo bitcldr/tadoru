@@ -215,17 +215,22 @@ impl Document {
    `Display` of `RData`. The data of every other type is written in the generic form, its wire bytes
    in hex, as the export writes it. `Display` has no origin, so the names inside the data are
    absolute. Every reader reads an absolute name the same way.
-4. A changed SOA serial changes the serial word in place, inside its parentheses.
+4. A changed SOA serial changes the serial word in place, inside its parentheses. `apply` reads
+   it from the change as a removed SOA and an added one that differ in the serial alone, compared
+   by their wire bytes, so a change of case in a name is a new SOA. A SOA in the generic form has
+   no serial word, so it is removed and added.
 5. A refresh of a record changes its `;refreshed=` comment in place, or adds one at the end of the
    last line of its entry. `Change` carries a refresh as its own kind, never as an add of a record
    that the zone holds. So rule 3 never writes a second line for it.
 6. A new lifetime of a set changes the lifetime word of each entry of the set. An entry that took
-   its lifetime from `$TTL` or from the line above gets one written after its owner. `Change` carries
-   it as its own kind too.
+   its lifetime from `$TTL` or from the line above gets one written after its owner. `apply` reads
+   it from the change as a removed record and an added one that differ in the lifetime alone, so
+   `Change` needs no kind of its own for it.
 7. A file without `$TTL` gives a record without a lifetime the last lifetime that a record stated
    (RFC 2308 section 4). So an entry that rules 1, 3 or 6 add, remove or change can move the lifetime
    of the entries after it. Before it applies such a change, `apply` writes the inherited lifetime
-   out on each later entry that takes it from the changed place. It stops at the next entry that
+   out on each later entry that takes it from the changed place, where the lifetime before it now
+   differs. It stops at the next entry that
    states one. An added record always states its own lifetime. A line turned off by `;off` follows the same
    rule, because the reader skips it as it counts lifetimes.
 8. An `;off` entry never passes its owner on. BIND reads a line that starts with a space as the owner
@@ -380,7 +385,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       the record that it holds.
 - [x] `apply` with rules 1 to 3: a removed record loses its entry, an entry that took its owner
       from it gets the owner written out, and an added record goes after its owner and type.
-- [ ] `apply` with rules 4, 6 and 7: the serial in place, a new lifetime of a set, and the
+- [x] `apply` with rules 4, 6 and 7: the serial in place, a new lifetime of a set, and the
       inherited lifetime written out.
 - [x] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
 - [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of `05-dynamic-updates.md`),

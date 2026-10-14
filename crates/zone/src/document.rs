@@ -11,7 +11,7 @@ use core::fmt::Write as _;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use dns_proto::{Name, Record};
+use dns_proto::{Name, RData, Record, Soa, Ttl};
 
 use crate::Change;
 
@@ -27,9 +27,6 @@ pub struct Document {
     includes: bool,
     /// The origin in force at the end of the text, where an added record goes last.
     end_origin: Option<Name<'static>>,
-    /// Whether an entry takes the last lifetime stated above it, with no `$TTL` in force. A change
-    /// above such an entry moves its lifetime, and rule 7 is not here yet.
-    inherits: bool,
     /// The line end of the text, CRLF where its first line ends so, which an added line takes.
     line_end: &'static str,
 }
@@ -45,7 +42,46 @@ pub(crate) struct Entry {
     pub(crate) owner_written: bool,
     /// The origin in force at the entry, which a relative owner written here reads against.
     pub(crate) origin: Name<'static>,
+    /// The words of the entry that `apply` changes in place.
+    pub(crate) words: Words,
     pub(crate) held: Held,
+}
+
+/// The words of an entry that [`Document::apply`] changes in place, by their bytes in the text, so
+/// it never cuts the text of an entry again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Words {
+    /// Where the lifetime of the entry comes from.
+    pub(crate) lifetime: Lifetime,
+    /// The byte where the first word after the owner starts: the lifetime, the class or the type.
+    /// A lifetime written out goes in here.
+    pub(crate) after_owner: usize,
+    /// The serial word of a SOA, and `None` for any other entry.
+    pub(crate) serial: Option<Range<usize>>,
+}
+
+/// Where the lifetime of an entry comes from, as the reader finds it (RFC 1035 section 5.1, RFC
+/// 2308 section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Lifetime {
+    /// The entry states its lifetime in the word of these bytes.
+    Stated(Range<usize>),
+    /// The entry takes the lifetime of `$TTL`.
+    Every,
+    /// The entry takes the last lifetime that an entry above it stated, with no `$TTL` before it.
+    Last,
+}
+
+/// What [`Document::apply`] does to each entry, and where each added record goes.
+struct Plan<'c> {
+    /// The entries that a removal takes out.
+    gone: Vec<bool>,
+    /// The entries whose set takes a new lifetime, by their place.
+    retimed: HashMap<usize, Ttl>,
+    /// The SOA entries whose serial alone changes, by their place.
+    serials: HashMap<usize, u32>,
+    /// The added records by the entry they go after, or `None` for the end of the text.
+    added: HashMap<Option<usize>, Vec<&'c Record<'static>>>,
 }
 
 /// What one entry of the file holds.
@@ -105,14 +141,8 @@ impl Document {
             entries: Vec::new(),
             includes: false,
             end_origin: None,
-            inherits: false,
             line_end: if crlf { "\r\n" } else { "\n" },
         }
-    }
-
-    /// Note an entry that takes the last lifetime stated above it.
-    pub(crate) fn inherit(&mut self) {
-        self.inherits = true;
     }
 
     /// Add the next entry of the text.
@@ -145,71 +175,210 @@ impl Document {
     /// of a type of the text list of the reader and the generic form of any other, as the export
     /// writes it, with every name inside absolute.
     ///
+    /// Rule 4: a SOA that `change` removes and adds again with another serial alone keeps its
+    /// entry, and the serial word changes in place. A SOA in the generic form has no serial word,
+    /// so it is removed and added as rules 1 and 3 say.
+    ///
+    /// Rule 6: a record that `change` removes and adds again with another lifetime alone keeps its
+    /// entry, and its lifetime word changes in place. An entry that took its lifetime from `$TTL`
+    /// or from the line above gets one written after its owner.
+    ///
+    /// Rule 7: an entry that takes the last lifetime stated above it, with no `$TTL` in force,
+    /// gets its own lifetime written out wherever the text above it now states another, or none:
+    /// after a removal, an add or a new lifetime above it. So it keeps its lifetime. It stops at
+    /// the next entry that states one.
+    ///
     /// The records go in the order of `change`, and an added line ends as the lines of the text
     /// end. A change that does not map gives [`Rewrite::Canonical`]: a removed record that no
     /// entry holds, and any change to a text that it cannot keep the meaning of. That is a zone
-    /// that `$INCLUDE` splits, a text where an entry takes the last lifetime stated above it with
-    /// no `$TTL` in force, which a change above it would move, and a text whose last byte is a
-    /// backslash that escapes nothing, which a line added after it would join.
+    /// that `$INCLUDE` splits, and a text whose last byte is a backslash that escapes nothing,
+    /// which a line added after it would join.
     pub fn apply(&self, change: &Change) -> Result<String, Rewrite> {
-        if self.includes || self.inherits || ends_in_escape(&self.text) {
+        if self.includes || ends_in_escape(&self.text) {
             return Err(Rewrite::Canonical);
         }
-        let gone = self.removed(change)?;
-        let added = self.places(change);
+        let plan = self.plan(change)?;
 
         let mut out = String::with_capacity(self.text.len());
         let mut cursor = 0;
         // The owner that an entry with none written would take here, as the text so far gives it.
         let mut last: Option<&Name<'static>> = None;
+        // The last lifetime that the text so far states, which an entry of `Lifetime::Last` takes.
+        let mut stated: Option<Ttl> = None;
         for (at, entry) in self.entries.iter().enumerate() {
             out.push_str(self.slice(cursor..entry.span.start)?);
             cursor = entry.span.end;
-            if !gone.get(at).copied().unwrap_or(false) {
+            if !plan.gone.get(at).copied().unwrap_or(false) {
+                let mut edits: Vec<(Range<usize>, String)> = Vec::new();
                 let owner = entry.held.owner();
                 let inherits = last.is_some_and(|last| last.eq_exact(owner));
                 if !entry.owner_written && !inherits {
-                    write_owner(&mut out, owner, &entry.origin)?;
+                    let mut written = String::new();
+                    write_owner(&mut written, owner, &entry.origin)?;
+                    edits.push((entry.span.start..entry.span.start, written));
                 }
-                out.push_str(self.slice(entry.span.clone())?);
                 last = Some(owner);
+                let ttl = match &entry.held {
+                    Held::Record(record) => record.ttl,
+                    Held::Aname(aname) => aname.ttl,
+                };
+                let insert = entry.words.after_owner..entry.words.after_owner;
+                match (plan.retimed.get(&at), &entry.words.lifetime) {
+                    (Some(new), Lifetime::Stated(word)) => {
+                        edits.push((word.clone(), new.seconds().to_string()));
+                        stated = Some(*new);
+                    }
+                    (Some(new), _) => {
+                        edits.push((insert, format!("{} ", new.seconds())));
+                        stated = Some(*new);
+                    }
+                    (None, Lifetime::Stated(_)) => stated = Some(ttl),
+                    (None, Lifetime::Last) if stated != Some(ttl) => {
+                        edits.push((insert, format!("{} ", ttl.seconds())));
+                        stated = Some(ttl);
+                    }
+                    (None, Lifetime::Last | Lifetime::Every) => {}
+                }
+                if let Some(serial) = plan.serials.get(&at) {
+                    let word = entry.words.serial.clone().ok_or(Rewrite::Canonical)?;
+                    edits.push((word, serial.to_string()));
+                }
+                self.write_entry(&mut out, entry, edits)?;
             }
-            for record in added.get(&Some(at)).into_iter().flatten() {
+            for record in plan.added.get(&Some(at)).into_iter().flatten() {
                 write_record(&mut out, record, &entry.origin, self.line_end)?;
                 last = Some(&record.name);
+                stated = Some(record.ttl);
             }
         }
         out.push_str(self.slice(cursor..self.text.len())?);
         let end = self.end_origin.as_ref().ok_or(Rewrite::Canonical)?;
-        for record in added.get(&None).into_iter().flatten() {
+        for record in plan.added.get(&None).into_iter().flatten() {
             write_record(&mut out, record, end, self.line_end)?;
         }
         Ok(out)
     }
 
-    /// Which entries the removed records of `change` take out, one entry for each.
-    fn removed(&self, change: &Change) -> Result<Vec<bool>, Rewrite> {
+    /// The span of `entry` with `edits` made in it, each a range of the text and what replaces it.
+    fn write_entry(
+        &self,
+        out: &mut String,
+        entry: &Entry,
+        mut edits: Vec<(Range<usize>, String)>,
+    ) -> Result<(), Rewrite> {
+        edits.sort_by_key(|(range, _)| range.start);
+        let mut cursor = entry.span.start;
+        for (range, text) in edits {
+            out.push_str(self.slice(cursor..range.start)?);
+            out.push_str(&text);
+            cursor = range.end;
+        }
+        out.push_str(self.slice(cursor..entry.span.end)?);
+        Ok(())
+    }
+
+    /// What `change` does to each entry: the entries it removes, the entries whose lifetime or
+    /// serial alone it changes, and the entry that each added record goes after.
+    fn plan<'c>(&self, change: &'c Change) -> Result<Plan<'c>, Rewrite> {
+        // The added records by their owner as written, their type and their data, so a record
+        // removed and added again with another lifetime is a new lifetime of its entry.
+        let mut adds: HashMap<(Vec<u8>, u16, Vec<u8>), Vec<usize>> = HashMap::new();
+        for (at, record) in change.added.iter().enumerate().rev() {
+            let (owner, rtype, data, _) = identity(record);
+            adds.entry((owner, rtype, data)).or_default().push(at);
+        }
+        let mut taken = vec![false; change.added.len()];
         let mut holding: HashMap<Identity, Vec<usize>> = HashMap::new();
         for (at, entry) in self.entries.iter().enumerate().rev() {
             if let Held::Record(record) = &entry.held {
                 holding.entry(identity(record)).or_default().push(at);
             }
         }
-        let mut gone = vec![false; self.entries.len()];
+        let mut plan = Plan {
+            gone: vec![false; self.entries.len()],
+            retimed: HashMap::new(),
+            serials: HashMap::new(),
+            added: HashMap::new(),
+        };
         for record in &change.removed {
+            let id = identity(record);
             let at = holding
-                .get_mut(&identity(record))
+                .get_mut(&id)
                 .and_then(Vec::pop)
                 .ok_or(Rewrite::Canonical)?;
-            if let Some(slot) = gone.get_mut(at) {
+            let (owner, rtype, data, _) = id;
+            let again = adds.get_mut(&(owner, rtype, data)).and_then(Vec::pop);
+            if let Some(again) = again.and_then(|again| change.added.get(again).map(|a| (again, a)))
+            {
+                let (index, added) = again;
+                plan.retimed.insert(at, added.ttl);
+                if let Some(slot) = taken.get_mut(index) {
+                    *slot = true;
+                }
+                continue;
+            }
+            let has_serial = self
+                .entries
+                .get(at)
+                .is_some_and(|entry| entry.words.serial.is_some());
+            if let Some(index) =
+                Self::serial_of(record, &change.added, &taken).filter(|_| has_serial)
+            {
+                if let Some((slot, RData::Soa(soa))) = taken
+                    .get_mut(index)
+                    .zip(change.added.get(index).map(|a| &a.rdata))
+                {
+                    *slot = true;
+                    plan.serials.insert(at, soa.serial);
+                }
+                continue;
+            }
+            if let Some(slot) = plan.gone.get_mut(at) {
                 *slot = true;
             }
         }
-        Ok(gone)
+        let left = change
+            .added
+            .iter()
+            .zip(&taken)
+            .filter(|(_, taken)| !**taken)
+            .map(|(record, _)| record);
+        plan.added = self.places(left);
+        Ok(plan)
     }
 
-    /// The added records of `change` by the entry they go after, or `None` for the end of the text.
-    fn places<'c>(&self, change: &'c Change) -> HashMap<Option<usize>, Vec<&'c Record<'static>>> {
+    /// The added SOA that `removed` becomes with another serial alone: the same owner as written,
+    /// the same lifetime, and every other field the same in its bytes, the case of a name included.
+    fn serial_of(removed: &Record<'_>, added: &[Record<'static>], taken: &[bool]) -> Option<usize> {
+        let RData::Soa(before) = &removed.rdata else {
+            return None;
+        };
+        added.iter().zip(taken).position(|(record, taken)| {
+            let RData::Soa(after) = &record.rdata else {
+                return false;
+            };
+            let same = RData::Soa(Soa {
+                serial: before.serial,
+                ..after.clone()
+            });
+            let wire = |rdata: &RData<'_>| {
+                let mut bytes = Vec::new();
+                rdata.write(&mut bytes);
+                bytes
+            };
+            !taken
+                && record.name.eq_exact(&removed.name)
+                && record.ttl == removed.ttl
+                && after.serial != before.serial
+                && wire(&same) == wire(&removed.rdata)
+        })
+    }
+
+    /// The added records by the entry they go after, or `None` for the end of the text.
+    fn places<'c>(
+        &self,
+        added: impl Iterator<Item = &'c Record<'static>>,
+    ) -> HashMap<Option<usize>, Vec<&'c Record<'static>>> {
         let mut by_type: HashMap<(Vec<u8>, Option<u16>), usize> = HashMap::new();
         let mut by_owner: HashMap<Vec<u8>, usize> = HashMap::new();
         for (at, entry) in self.entries.iter().enumerate() {
@@ -222,7 +391,7 @@ impl Document {
             by_owner.insert(owner, at);
         }
         let mut places: HashMap<Option<usize>, Vec<&'c Record<'static>>> = HashMap::new();
-        for record in &change.added {
+        for record in added {
             let owner = owner_key(&record.name);
             let rtype = Some(record.record_type().value());
             let at = by_type
@@ -683,19 +852,84 @@ mod tests {
         all
     }
 
-    /// For each text, the removal of each record, an add at the owner of each record, and both at
-    /// once each give a text that reads back as the changed zone: the records of the text, less
-    /// the removed, with the added. The ANAMEs stay. The fuzz target `zone_rewrite` is to hold the
-    /// same rule.
-    #[test]
-    fn the_applied_text_reads_back_as_the_changed_zone() {
-        let texts = [
+    /// The changes that the property runs on the records of `file`: the removal of each record, an
+    /// add at its owner, and both at once; a new lifetime of each set; and a new serial.
+    fn changes_of(file: &File) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for record in &file.records {
+            let mut add = self::record("x 60 IN TXT \"added\"");
+            add.name = record.name.clone();
+            let one = |removed: bool, added: bool| Change {
+                removed: removed.then(|| record.clone()).into_iter().collect(),
+                added: added.then(|| add.clone()).into_iter().collect(),
+            };
+            changes.extend([one(true, false), one(false, true), one(true, true)]);
+        }
+        // Each set by its owner as written and its type, in the order of the file.
+        let mut sets: Vec<Vec<&Record<'static>>> = Vec::new();
+        for record in &file.records {
+            let same = |set: &&mut Vec<&Record<'static>>| {
+                set.first().is_some_and(|first| {
+                    first.name.eq_exact(&record.name) && first.record_type() == record.record_type()
+                })
+            };
+            match sets.iter_mut().find(same) {
+                Some(set) => set.push(record),
+                None => sets.push(vec![record]),
+            }
+        }
+        let retimed = |record: &Record<'static>| {
+            let mut again = record.clone();
+            again.ttl = Ttl::new(77).unwrap();
+            again
+        };
+        for set in sets {
+            changes.push(Change {
+                removed: set.iter().map(|record| (*record).clone()).collect(),
+                added: set.iter().map(|record| retimed(record)).collect(),
+            });
+        }
+        for record in &file.records {
+            if let RData::Soa(soa) = &record.rdata {
+                let mut again = record.clone();
+                again.rdata = RData::Soa(Soa {
+                    serial: soa.serial.wrapping_add(1),
+                    ..soa.clone()
+                });
+                changes.push(Change {
+                    removed: vec![record.clone()],
+                    added: vec![again],
+                });
+            }
+        }
+        changes
+    }
+
+    /// The texts of the property: some by hand, and layouts of the generator with `$TTL` and
+    /// without it, where the SOA states the first lifetime.
+    fn rewrite_texts() -> Vec<String> {
+        // A SOA in the generic form, which has no serial word.
+        let soa = record("@ IN SOA ns admin 7 3600 600 604800 300");
+        let mut wire = Vec::new();
+        soa.rdata.write(&mut wire);
+        let hex: String = wire.iter().map(|byte| format!("{byte:02X}")).collect();
+        let generic = format!(
+            "$TTL 300\n@ IN SOA \\# {} {hex}\n IN NS ns\nwww IN A 192.0.2.1\n",
+            wire.len()
+        );
+        let mut texts = vec![
+            generic,
             format!(
                 "{HEAD}www IN A 192.0.2.1\n IN AAAA 2001:db8::1\n\n; c\n IN TXT \"x\"\nns IN A 192.0.2.53"
             ),
             format!(
                 "{HEAD}$ORIGIN lab.home.arpa.\n@ IN A 192.0.2.1\n IN ANAME lb.example.net.\n\
-                     nas 60 IN A 192.0.2.5\n IN A 192.0.2.6\n$ORIGIN home.arpa.\nx IN TXT \"y\"\n"
+                 nas 60 IN A 192.0.2.5\n IN A 192.0.2.6\n$ORIGIN home.arpa.\nx IN TXT \"y\"\n"
+            ),
+            String::from(
+                "@ 300 IN SOA ns admin ( 1\n 3600 600 604800 300 )\n IN NS ns\n IN MX 10 mail\n\
+                 mail 60 IN A 192.0.2.25\n IN AAAA 2001:db8::25\nnas IN A 192.0.2.5\n\
+                 $TTL 30\nlate IN A 192.0.2.30\n",
             ),
             // `$TTL` after a lifetime that a record stated.
             String::from(
@@ -706,66 +940,92 @@ mod tests {
             String::from(
                 "@ 300 IN SOA ns admin 1 3600 600 604800 300\n 300 IN NS ns\nwww 60 IN A 192.0.2.1\n",
             ),
-            // No `$TTL`, and records that take the lifetime stated above them, which waits for
-            // rule 7: each change gives the canonical fallback.
+            // No `$TTL`, and records that take the lifetime stated above them.
             String::from(
                 "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\nwww 60 IN A 192.0.2.1\n\
                  \x20IN AAAA 2001:db8::1\nmail IN A 192.0.2.25\n",
             ),
         ];
-        let layouts = (0..60).map(layout);
-        let mut fallbacks = 0;
-        for text in texts.iter().cloned().chain(layouts) {
-            let text = &text;
+        for seed in 0..60 {
+            let text = layout(seed);
+            let without = text
+                .replacen("$TTL 300", "", 1)
+                .replacen("@ IN SOA", "@ 300 IN SOA", 1)
+                .replacen("@ IN NS ns", "@ 300 IN NS ns", 1);
+            texts.extend([text, without]);
+        }
+        texts
+    }
+
+    /// For each text and each change of [`changes_of`], the text that `apply` gives reads back as
+    /// the changed zone: the records of the text, less the removed, with the added. The ANAMEs
+    /// stay. The fuzz target `zone_rewrite` is to hold the same rule.
+    #[test]
+    fn the_applied_text_reads_back_as_the_changed_zone() {
+        for text in &rewrite_texts() {
             let (file, document) = read(text);
-            assert_eq!(document.inherits, text == texts.last().unwrap(), "{text:?}");
-            for record in &file.records {
-                let mut add = self::record("x 60 IN TXT \"added\"");
-                add.name = record.name.clone();
-                let added = vec![add];
-                for change in [
-                    Change {
-                        removed: vec![record.clone()],
-                        added: Vec::new(),
-                    },
-                    Change {
-                        removed: Vec::new(),
-                        added: added.clone(),
-                    },
-                    Change {
-                        removed: vec![record.clone()],
-                        added,
-                    },
-                ] {
-                    let result = match document.apply(&change) {
-                        Ok(result) => result,
-                        Err(Rewrite::Canonical) => {
-                            assert!(document.inherits, "{text:?}\n{change:?}");
-                            fallbacks += 1;
-                            continue;
-                        }
-                    };
-                    let mut expected = identities(text);
-                    for gone in &change.removed {
-                        let at = expected
-                            .iter()
-                            .position(|one| *one == identity(gone))
-                            .unwrap();
-                        expected.remove(at);
-                    }
-                    expected.extend(change.added.iter().map(identity));
-                    expected.sort();
-                    assert_eq!(
-                        identities(&result),
-                        expected,
-                        "{text:?}\n{change:?}\n{result}"
-                    );
-                    assert_eq!(read(&result).0.anames, file.anames, "{result}");
+            for change in changes_of(&file) {
+                let result = document.apply(&change).unwrap();
+                let mut expected = identities(text);
+                for gone in &change.removed {
+                    let at = expected
+                        .iter()
+                        .position(|one| *one == identity(gone))
+                        .unwrap();
+                    expected.remove(at);
                 }
+                expected.extend(change.added.iter().map(identity));
+                expected.sort();
+                assert_eq!(
+                    identities(&result),
+                    expected,
+                    "{text:?}\n{change:?}\n{result}"
+                );
+                assert_eq!(read(&result).0.anames, file.anames, "{result}");
+                keeps_the_rest(&document, &change, &result);
             }
         }
-        // Three changes for each of the five records of the last text.
-        assert_eq!(fallbacks, 15);
+    }
+
+    /// Hold that `result`, which `apply` gave for `change`, keeps the rest of the text: every byte
+    /// between entries, and every entry that the plan does not name, in their order. An entry that
+    /// rule 2 or rule 7 can write into keeps its text from the word after its owner. Where the
+    /// change names no entry to remove and no record to add, as a new serial or lifetime, the
+    /// text keeps its number of lines.
+    fn keeps_the_rest(document: &Document, change: &Change, result: &str) {
+        let plan = document.plan(change).unwrap();
+        let text = document.text.as_str();
+        let mut pieces: Vec<&str> = Vec::new();
+        let mut cursor = 0;
+        for (at, entry) in document.entries.iter().enumerate() {
+            pieces.push(text.get(cursor..entry.span.start).unwrap());
+            cursor = entry.span.end;
+            let named = plan.gone.get(at).copied().unwrap_or(false)
+                || plan.retimed.contains_key(&at)
+                || plan.serials.contains_key(&at);
+            if named {
+                continue;
+            }
+            let whole = entry.owner_written && entry.words.lifetime != Lifetime::Last;
+            let from = if whole {
+                entry.span.start
+            } else {
+                entry.words.after_owner
+            };
+            pieces.push(text.get(from..entry.span.end).unwrap());
+        }
+        pieces.push(text.get(cursor..).unwrap());
+        let mut at = 0;
+        for piece in pieces {
+            let found = result.get(at..).and_then(|rest| rest.find(piece));
+            let found = found.unwrap_or_else(|| panic!("{piece:?} is not in order in {result:?}"));
+            at += found + piece.len();
+        }
+        let in_place = plan.gone.iter().all(|gone| !gone) && plan.added.is_empty();
+        if in_place {
+            let lines = |text: &str| text.matches('\n').count();
+            assert_eq!(lines(result), lines(text), "{result:?}");
+        }
     }
 
     /// An ANAME written twice at one owner is two entries, and both lines stay where a change
@@ -820,5 +1080,113 @@ mod tests {
         assert_eq!(bare.count(), 0, "{result:?}");
         assert_eq!(result.matches("\r\n").count(), 6, "{result:?}");
         assert_eq!(identities(&result).len(), identities(text).len() + 2);
+    }
+
+    /// A new serial changes the serial word in place, inside its parentheses, and every other byte
+    /// stays. A SOA with another refresh as well is a new SOA: its entry goes, and a line comes in
+    /// its place, which the NS below still takes its owner from. So is a SOA with a server name in
+    /// another case.
+    #[test]
+    fn a_new_serial_changes_its_word_in_place() {
+        let text = "$TTL 300\n@ IN SOA ns admin ( 2024010101 ; serial\n 3600 600 604800 300 )\n\
+                    \x20 IN NS ns\n";
+        let before = record("@ IN SOA ns admin 2024010101 3600 600 604800 300");
+        let after = record("@ IN SOA ns admin 2024010102 3600 600 604800 300");
+        let change = Change {
+            removed: vec![before.clone()],
+            added: vec![after],
+        };
+        let expected = "$TTL 300\n@ IN SOA ns admin ( 2024010102 ; serial\n 3600 600 604800 300 )\n\
+                        \x20 IN NS ns\n";
+        assert_eq!(applied(text, change), Ok(String::from(expected)));
+        let other = record("@ IN SOA ns admin 2024010102 7200 600 604800 300");
+        let change = Change {
+            removed: vec![before],
+            added: vec![other],
+        };
+        let expected = "$TTL 300\n@ 300 IN SOA ns.home.arpa. admin.home.arpa. 2024010102 7200 600 \
+                        604800 300\n  IN NS ns\n";
+        assert_eq!(applied(text, change), Ok(String::from(expected)));
+        // A server name in another case beside the new serial is a new SOA too, so the case comes
+        // through.
+        let cased = record("@ IN SOA NS admin 2024010102 3600 600 604800 300");
+        let change = Change {
+            removed: vec![record("@ IN SOA ns admin 2024010101 3600 600 604800 300")],
+            added: vec![cased.clone()],
+        };
+        let result = applied(text, change).unwrap();
+        assert!(
+            result.contains("IN SOA NS.home.arpa. admin.home.arpa. 2024010102"),
+            "{result}"
+        );
+        assert!(identities(&result).contains(&identity(&cased)), "{result}");
+    }
+
+    /// A new lifetime of a set changes the lifetime word of each entry of the set in place. An
+    /// entry that took its lifetime from `$TTL` gets one written after its owner, and an entry that
+    /// took its owner as well gets one before its class. The other sets stay.
+    #[test]
+    fn a_new_lifetime_of_a_set_changes_each_entry() {
+        let text = format!(
+            "{HEAD}www 60 IN A 192.0.2.1\n IN A 192.0.2.2\nmail IN A 192.0.2.25\nwww IN AAAA 2001:db8::1\n"
+        );
+        let set = ["www 60 IN A 192.0.2.1", "www IN A 192.0.2.2"];
+        let mail = "mail IN A 192.0.2.25";
+        let retimed = |lines: &[&str]| {
+            let removed: Vec<Record<'static>> = lines.iter().map(|line| record(line)).collect();
+            let added = removed
+                .iter()
+                .map(|one| Record {
+                    ttl: Ttl::new(120).unwrap(),
+                    ..one.clone()
+                })
+                .collect();
+            Change { removed, added }
+        };
+        let expected = format!(
+            "{HEAD}www 120 IN A 192.0.2.1\n 120 IN A 192.0.2.2\nmail IN A 192.0.2.25\n\
+             www IN AAAA 2001:db8::1\n"
+        );
+        assert_eq!(applied(&text, retimed(&set)), Ok(expected));
+        let expected = format!(
+            "{HEAD}www 60 IN A 192.0.2.1\n IN A 192.0.2.2\nmail 120 IN A 192.0.2.25\n\
+             www IN AAAA 2001:db8::1\n"
+        );
+        assert_eq!(applied(&text, retimed(&[mail])), Ok(expected));
+    }
+
+    /// In a file with no `$TTL`, an entry that took the last lifetime stated above it keeps its
+    /// lifetime: the change above it writes the lifetime out on it, and stops at the next entry
+    /// that states one. That holds for a removal, an add and a new lifetime above it.
+    #[test]
+    fn an_inherited_lifetime_is_written_out_before_it_moves() {
+        let text = "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\nwww 60 IN A 192.0.2.1\n\
+                    \x20IN AAAA 2001:db8::1\nmail IN A 192.0.2.25\nnas 30 IN A 192.0.2.5\n IN TXT \"n\"\n";
+        let tail = "mail IN A 192.0.2.25\nnas 30 IN A 192.0.2.5\n IN TXT \"n\"\n";
+        let head = "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\n";
+        let a = record("www 60 IN A 192.0.2.1");
+
+        let removed = Change {
+            removed: vec![a.clone()],
+            added: Vec::new(),
+        };
+        let expected = format!("{head}www 60 IN AAAA 2001:db8::1\n{tail}");
+        assert_eq!(applied(text, removed), Ok(expected));
+
+        let added = adding(&["www IN A 192.0.2.9"]);
+        let expected = format!(
+            "{head}www 60 IN A 192.0.2.1\nwww 300 IN A 192.0.2.9\n 60 IN AAAA 2001:db8::1\n{tail}"
+        );
+        assert_eq!(applied(text, added), Ok(expected));
+
+        let retimed = Change {
+            removed: vec![a.clone()],
+            added: vec![Record {
+                ttl: Ttl::new(90).unwrap(),
+                ..a
+            }],
+        };
+        let expected = format!("{head}www 90 IN A 192.0.2.1\n 60 IN AAAA 2001:db8::1\n{tail}");
+        assert_eq!(applied(text, retimed), Ok(expected));
     }
 }
