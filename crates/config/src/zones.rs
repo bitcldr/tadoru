@@ -284,13 +284,33 @@ pub fn put<'a>(placement: &Placement, text: &'a str, into: &mut BTreeMap<ZoneId,
 /// `served` is `local_zones` from `server.toml`. A set with no zone in it still goes through
 /// here, because the zones this server answers itself are added on this path and a revision
 /// without an operator's zone still holds them (`11-first-deploy-safety.md`).
+///
+/// Every rule of a set runs on the files here, those of the records included
+/// ([`assemble_unchecked`], then [`zone::UncheckedZones::check`]). A check of files that a
+/// journal never changes takes this: `check_set` and `load`.
 pub fn assemble(
     root: &Path,
     parts: BTreeMap<ZoneId, Parts<'_>>,
     served: Served,
 ) -> Result<Zones, ConfigError> {
-    // The budget of the set as each zone compiles, so a set past it stops at the zone that passes
-    // it rather than with every zone in memory. `Zones::new` checks it again.
+    assemble_unchecked(root, parts, served)?
+        .check()
+        .map_err(|error| refused(root, &error))
+}
+
+/// The zones of one revision at their files, after the budget and the rules of their names alone
+/// ([`Zones::unchecked`]).
+///
+/// The budget is spent on the files as each zone compiles, so a set past it stops at the zone that
+/// passes it, rather than with every zone in memory. The rules of the records, such as an MX at a
+/// name that is an alias, wait for the set as a generation or the start serves it, with the
+/// journals replayed (`09-authoritative-zones/05-dynamic-updates.md`). The files alone can break
+/// such a rule where a journal mends it.
+pub fn assemble_unchecked(
+    root: &Path,
+    parts: BTreeMap<ZoneId, Parts<'_>>,
+    served: Served,
+) -> Result<zone::UncheckedZones, ConfigError> {
     let mut zones = Vec::with_capacity(parts.len());
     let mut budget = zone::Budget::default();
     for (id, parts) in parts {
@@ -298,7 +318,7 @@ pub fn assemble(
         budget.add(&zone).map_err(|error| refused(root, &error))?;
         zones.push(zone);
     }
-    Zones::new(zones, served).map_err(|error| refused(root, &error))
+    Zones::unchecked(zones, served).map_err(|error| refused(root, &error))
 }
 
 /// One zone of a file set, compiled alone, or `None` where the set holds no file of it.
@@ -1204,6 +1224,49 @@ mod tests {
             update: None,
         };
         assert!(validate_meta(&raw, Path::new(META)).is_ok());
+    }
+
+    /// The rules of the records of a set wait for its check. An MX of `lab.test` at
+    /// `files.home.arpa`, which `home.arpa` holds as an alias, passes `assemble_unchecked`, and
+    /// the check refuses it, as `assemble` does. The rules of the names run at once: two zones at
+    /// one apex are refused by `assemble_unchecked` itself.
+    #[test]
+    fn an_unchecked_set_leaves_the_rules_of_the_records_to_its_check() {
+        fn parts_of(files: &[(String, String)]) -> BTreeMap<ZoneId, Parts<'_>> {
+            let mut parts = BTreeMap::new();
+            for (path, text) in files {
+                collect(Path::new(path), text, &mut parts).unwrap();
+            }
+            parts
+        }
+        let lab_meta = "name = \"lab.test\"\nkind = \"primary\"\n";
+        let lab = "$TTL 300\n@ IN SOA ns.lab.test. admin.lab.test. ( 1 3600 600 604800 300 )\n\
+                   @ IN NS ns.lab.test.\nns IN A 192.168.1.3\n@ IN MX 10 files.home.arpa.\n";
+        let files = vec![
+            (format!("{DIR}/home-arpa/{META}"), META_TEXT.to_string()),
+            (
+                format!("{DIR}/home-arpa/{RECORDS}"),
+                format!("{RECORDS_TEXT}files IN CNAME nas\n"),
+            ),
+            (format!("{DIR}/lab-test/{META}"), lab_meta.to_string()),
+            (format!("{DIR}/lab-test/{RECORDS}"), lab.to_string()),
+        ];
+        let root = Path::new("");
+        let unchecked = assemble_unchecked(root, parts_of(&files), Served::Upstream)
+            .expect("the rules of the names pass");
+        let refused = unchecked.check().expect_err("an MX at an alias");
+        assert!(refused.to_string().contains("is an alias"), "{refused}");
+        let whole = assemble(root, parts_of(&files), Served::Upstream).expect_err("the same MX");
+        assert!(whole.to_string().contains("is an alias"), "{whole}");
+        let twin = vec![
+            files[0].clone(),
+            files[1].clone(),
+            (format!("{DIR}/twin/{META}"), META_TEXT.to_string()),
+            (format!("{DIR}/twin/{RECORDS}"), RECORDS_TEXT.to_string()),
+        ];
+        let error = assemble_unchecked(root, parts_of(&twin), Served::Upstream)
+            .expect_err("two zones at one apex");
+        assert!(error.to_string().contains("home.arpa"), "{error}");
     }
 
     #[test]
