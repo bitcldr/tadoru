@@ -13,9 +13,12 @@
 //! of the file itself: the words, the directives, the owner, the lifetime and the class.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use dns_proto::text::{self, TextError, Word};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
+
+use crate::document::{self, Document, Held};
 
 /// The record types a zone of this build reads in a text form.
 ///
@@ -411,6 +414,9 @@ impl core::fmt::Display for Refused {
 #[derive(Debug)]
 struct Entry {
     line: usize,
+    /// The bytes of the entry in its text, from the start of its first line to the end of its
+    /// last, the line end included.
+    span: Range<usize>,
     /// True when the line began with a space or a tab, which means the owner is the one the
     /// entry above it used.
     indented: bool,
@@ -499,8 +505,37 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
 /// record stated carry on across files, as BIND reads them. A refusal names the file whose line
 /// it is about.
 pub fn read_files(files: &Files<'_>, apex: &Name<'_>) -> Result<File, InFile> {
-    // [`Files::one`] puts the start in every map, and nothing takes a file out.
-    let start = files.files.get(Files::START).copied().unwrap_or_default();
+    read_into(files, apex, None)
+}
+
+/// [`read_files`], with the [`Document`] of [`Files::START`] beside the records: the span of each
+/// entry, whether it wrote its owner, and what it holds (`04-zone-files.md`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "`Document::apply` reads it, in the next task")
+)]
+pub(crate) fn read_document(
+    files: &Files<'_>,
+    apex: &Name<'_>,
+) -> Result<(File, Document), InFile> {
+    let mut document = Document::new(start_of(files));
+    let file = read_into(files, apex, Some(&mut document))?;
+    Ok((file, document))
+}
+
+/// The text of [`Files::START`]. [`Files::one`] puts the start in every map, and nothing takes a
+/// file out.
+fn start_of<'a>(files: &Files<'a>) -> &'a str {
+    files.files.get(Files::START).copied().unwrap_or_default()
+}
+
+/// The records of the files, with the entries of the start noted in `document` where there is one.
+fn read_into(
+    files: &Files<'_>,
+    apex: &Name<'_>,
+    document: Option<&mut Document>,
+) -> Result<File, InFile> {
+    let start = start_of(files);
     // The start counts against the text of the zone as an include does. `config` bounds one file
     // at 16 MiB, and this holds the bound for every other caller. The refusal is about the whole
     // file, so it names the first line.
@@ -523,6 +558,7 @@ pub fn read_files(files: &Files<'_>, apex: &Name<'_>) -> Result<File, InFile> {
         read: 1,
         bytes: start.len(),
         reached: BTreeSet::from([Files::START]),
+        document,
     };
     let mut chain = vec![Files::START];
     reader.read_file(
@@ -543,7 +579,7 @@ pub fn read_files(files: &Files<'_>, apex: &Name<'_>) -> Result<File, InFile> {
 }
 
 /// What the reader of a zone carries from file to file.
-struct Reader<'f, 'a> {
+struct Reader<'f, 'a, 'd> {
     files: &'f Files<'a>,
     /// The lifetime of `$TTL`, for a record that states none.
     every_ttl: Option<Ttl>,
@@ -557,9 +593,11 @@ struct Reader<'f, 'a> {
     bytes: usize,
     /// The files that the start or an `$INCLUDE` reached.
     reached: BTreeSet<&'a str>,
+    /// The document of the start, where the caller asked for one.
+    document: Option<&'d mut Document>,
 }
 
-impl<'a> Reader<'_, 'a> {
+impl<'a> Reader<'_, 'a, '_> {
     /// Read one file, `name`, against `origin`, with `owner` as the owner of an indented first
     /// line. `chain` holds the files that included it, the start first.
     fn read_file(
@@ -574,14 +612,19 @@ impl<'a> Reader<'_, 'a> {
             file: name.to_owned(),
             refused,
         };
+        // The start is the one file of the document, and no include reads it again.
+        let in_start = name == Files::START;
         let mut cut = Cut::new(text);
         while let Some(entry) = cut.next_entry().map_err(in_file)? {
             let Some(include) = self
-                .entry(&entry, &mut origin, &mut owner)
+                .entry(&entry, &mut origin, &mut owner, in_start)
                 .map_err(in_file)?
             else {
                 continue;
             };
+            if let Some(document) = self.document.as_mut().filter(|_| in_start) {
+                document.include();
+            }
             let (file, text) = self.included(&include, chain).map_err(in_file)?;
             chain.push(file);
             self.read_file(file, text, include.origin, owner.clone(), chain)?;
@@ -643,12 +686,13 @@ impl<'a> Reader<'_, 'a> {
     }
 
     /// Read one entry into the file, or say which file it includes. `origin` and `owner` are those
-    /// of the file the entry is in.
+    /// of the file the entry is in. `in_start` says the entry is one of the document.
     fn entry(
         &mut self,
         entry: &Entry,
         origin: &mut Name<'static>,
         owner: &mut Option<Name<'static>>,
+        in_start: bool,
     ) -> Result<Option<Include>, Refused> {
         let line = entry.line;
         let refuse = |problem: Problem| Refused { line, problem };
@@ -769,11 +813,13 @@ impl<'a> Reader<'_, 'a> {
                     limit: crate::MAX_RECORDS,
                 }));
             }
-            self.file.anames.push(crate::Aname {
+            let aname = crate::Aname {
                 owner: at,
                 ttl,
                 target,
-            });
+            };
+            self.kept(entry, origin, in_start, || Held::Aname(aname.clone()));
+            self.file.anames.push(aname);
             return Ok(None);
         }
         let rtype = RecordType::parse(word.text()).ok_or_else(|| {
@@ -807,10 +853,28 @@ impl<'a> Reader<'_, 'a> {
                 limit: crate::MAX_RECORDS,
             }));
         }
-        self.file
-            .records
-            .push(Record::new(at, Class::IN, ttl, rdata));
+        let record = Record::new(at, Class::IN, ttl, rdata);
+        self.kept(entry, origin, in_start, || Held::Record(record.clone()));
+        self.file.records.push(record);
         Ok(None)
+    }
+
+    /// Note what `entry` holds in the document, where there is one and the entry is of its text.
+    fn kept(
+        &mut self,
+        entry: &Entry,
+        origin: &Name<'static>,
+        in_start: bool,
+        held: impl FnOnce() -> Held,
+    ) {
+        if let Some(document) = self.document.as_mut().filter(|_| in_start) {
+            document.push(document::Entry {
+                span: entry.span.clone(),
+                owner_written: !entry.indented,
+                origin: origin.clone(),
+                held: held(),
+            });
+        }
     }
 }
 
@@ -938,6 +1002,11 @@ struct Cut<'a> {
     /// How many `(` are still waiting for their `)`. Above zero, a newline continues the entry.
     open: usize,
     line: usize,
+    /// The byte that starts the current line.
+    line_start: usize,
+    /// The start of the line of a `(` that came while no entry was open, which starts the span of
+    /// the entry that its first word opens. Review found such a `(` left outside the span.
+    opened_at: Option<usize>,
     /// The entry being built, handed over the moment its line ends.
     current: Option<Entry>,
     indented: bool,
@@ -950,6 +1019,8 @@ impl<'a> Cut<'a> {
             pos: 0,
             open: 0,
             line: 1,
+            line_start: 0,
+            opened_at: None,
             current: None,
             indented: false,
         }
@@ -963,9 +1034,12 @@ impl<'a> Cut<'a> {
                 b'\n' => {
                     self.pos += 1;
                     self.line += 1;
+                    self.line_start = self.pos;
                     if self.open == 0 {
                         self.indented = false;
-                        if let Some(entry) = self.current.take() {
+                        self.opened_at = None;
+                        if let Some(mut entry) = self.current.take() {
+                            entry.span.end = self.pos;
                             return Ok(Some(entry));
                         }
                     }
@@ -982,6 +1056,9 @@ impl<'a> Cut<'a> {
                     }
                 }
                 b'(' => {
+                    if self.current.is_none() && self.opened_at.is_none() {
+                        self.opened_at = Some(self.line_start);
+                    }
                     self.open += 1;
                     self.pos += 1;
                 }
@@ -995,7 +1072,8 @@ impl<'a> Cut<'a> {
                 b'"' => {
                     let (bytes, next) = quoted(self.raw, self.pos, self.line)?;
                     let word = word_of(bytes, self.line, |text| Word::new(text, true))?;
-                    push_word(&mut self.current, self.line, self.indented, word)?;
+                    let at = self.at();
+                    push_word(&mut self.current, at, self.indented, word)?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
@@ -1017,7 +1095,8 @@ impl<'a> Cut<'a> {
                         true => Word::new_paired(text),
                         false => Word::new(text, false),
                     })?;
-                    push_word(&mut self.current, self.line, self.indented, word)?;
+                    let at = self.at();
+                    push_word(&mut self.current, at, self.indented, word)?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
@@ -1030,7 +1109,17 @@ impl<'a> Cut<'a> {
                 problem: Problem::UnmatchedParenthesis,
             });
         }
-        Ok(self.current.take())
+        let end = self.raw.len();
+        Ok(self.current.take().map(|mut entry| {
+            entry.span.end = end;
+            entry
+        }))
+    }
+
+    /// The line where a word that starts an entry is, and the byte that starts the entry: the start
+    /// of its line, or of the line of a `(` before it.
+    fn at(&self) -> (usize, usize) {
+        (self.line, self.opened_at.unwrap_or(self.line_start))
     }
 }
 
@@ -1063,12 +1152,13 @@ fn ends_in_equals(bytes: &[u8]) -> bool {
 /// Add one word to the entry being built, starting the entry where there is none.
 fn push_word(
     current: &mut Option<Entry>,
-    line: usize,
+    (line, start): (usize, usize),
     indented: bool,
     word: Word,
 ) -> Result<(), Refused> {
     let entry = current.get_or_insert_with(|| Entry {
         line,
+        span: start..start,
         indented,
         words: Vec::new(),
     });

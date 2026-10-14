@@ -36,6 +36,7 @@
 //!
 //! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
 
+mod document;
 mod export;
 pub mod journal;
 mod master;
