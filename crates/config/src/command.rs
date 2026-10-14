@@ -190,7 +190,7 @@ mod remake;
 mod updates;
 pub use cut::{Cut, CutDecision};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
-pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState};
+pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 
 /// The one writer of every config file.
 pub struct ConfigManager {
