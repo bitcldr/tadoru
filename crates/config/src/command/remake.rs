@@ -110,6 +110,9 @@ pub(super) struct Read {
     pub(super) anchored: Option<(crate::journal::chain::Chain, Vec<state::ZoneJournal>)>,
     /// The commands that the ledger holds unfinished, none with a revision.
     pub(super) unfinished: Vec<state::Recorded>,
+    /// The running revision with its zones at their files and unchecked, which
+    /// [`ConfigManager::check_after`] builds the set of the next start from.
+    pub(super) unserved: crate::Unserved,
 }
 
 impl ConfigManager {
@@ -136,14 +139,13 @@ impl ConfigManager {
         let Some(revision) = self.verified_current()? else {
             return refused("no revision is running, so no zone is held".to_string());
         };
+        // The zones at their files, unchecked. The files can break a rule that a journal mends, so
+        // the rules of a set run on the set that the next start serves after the command
+        // ([`ConfigManager::check_after`]), and only for new work: a retry of a command that an
+        // earlier run left finishes here first (ADR-079).
         let unserved = self.snapshot_of(revision)?;
-        // The rules of a set on the zones at their files, until a check of the set after the
-        // command replaces it (the next task). A generation now checks the set with its journals
-        // replayed, so the files can break a rule that a journal mends. A remake or a cut can drop
-        // that journal, and the next start would then refuse the set or stop another zone.
-        let zones = crate::zones::check(&self.roots.config.path, unserved.zones)
-            .map_err(super::CommandError::Invalid)?;
-        let Some(served) = zones
+        let Some(served) = unserved
+            .zones
             .iter()
             .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
             .cloned()
@@ -215,6 +217,7 @@ impl ConfigManager {
             bytes,
             anchored,
             unfinished: Vec::new(),
+            unserved,
         };
         // A command whose work is finished this way stops there, before its refusals (ADR-079),
         // where the start does not stop the zone. Work damaged or lost since is made again.
@@ -266,6 +269,86 @@ impl ConfigManager {
         Ok(Prepared::Read(Box::new(Read { unfinished, ..read })))
     }
 
+    /// Refuse a remake or a cut whose result the next start would not serve whole. `after` is the
+    /// zone of `read` as the next start reads it after the command: at its files after a remake,
+    /// or replayed to the point of a cut. Each other zone of an operator is read as the start reads
+    /// it, without a write ([`super::updates::ReadFor::Generation`]), and one stopped for its
+    /// journal counts by its name. The rules of a set run on that set, and then the checks across
+    /// the files.
+    ///
+    /// A refusal names the rule. It also covers a set that the start would serve with another
+    /// zone stopped for its replay, because a command on one zone must not take another down.
+    /// Review found a remake that dropped the journal which mended a rule, and the next start then
+    /// refused the whole set.
+    ///
+    /// It assumes a stopped server, as the journal commands of today run: it reads without the
+    /// lock of the applier, and with no zone held stopped and no `Unsettled` head. A command that
+    /// runs beside a server must hold `applying` across its decision and its making, and read the
+    /// zones held stopped as `replay_for_generation` does.
+    pub(super) fn check_after(
+        &self,
+        read: &Read,
+        after: zone::Zone,
+        work: Work,
+    ) -> Result<(), JournalCommandError> {
+        let record = self.recorded_generation(read.revision)?.ok_or_else(|| {
+            JournalCommandError::Refused(format!("revision {} has no record", read.revision))
+        })?;
+        let id = after.id().clone();
+        let mut replays = vec![after];
+        let mut stops: Vec<(zone::ZoneId, std::sync::Arc<str>)> = Vec::new();
+        let others = read
+            .unserved
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == Origin::Operator && *zone.id() != id);
+        for other in others {
+            let name = other.id().as_str();
+            let marks = record.journals.iter().find(|marks| marks.zone == name);
+            let listed = record.unmarked.iter().any(|zone| zone == name);
+            let reading = self.replay_one(
+                &read.zones_dir,
+                other,
+                marks,
+                listed,
+                read.revision,
+                super::updates::ReadFor::Generation,
+            );
+            match reading {
+                Ok(one) => replays.extend(one.replayed_zone()),
+                Err(super::updates::Stop::Journal(reason)) => {
+                    stops.push((other.id().clone(), std::sync::Arc::from(reason.as_str())));
+                }
+                Err(super::updates::Stop::Failed(reason)) => {
+                    return Err(JournalCommandError::Unreadable(format!(
+                        "the journal of zone {name} cannot be read: {reason}"
+                    )));
+                }
+            }
+        }
+        let what = match work {
+            Work::Remake => "remake",
+            Work::Cut => "cut",
+        };
+        let refused = |problem: String| {
+            JournalCommandError::Refused(format!(
+                "after the {what} of zone {id}, the zones that the next start serves {problem}. \
+                 Change the record or the setting that it names first. A zone stopped for its \
+                 journal takes no change until its own remake or cut, so change the other zone \
+                 that the rule names"
+            ))
+        };
+        let set = read
+            .unserved
+            .zones
+            .with_stopped(&stops)
+            .with_zones(replays)
+            .and_then(zone::UncheckedZones::check)
+            .map_err(|error| refused(format!("break a rule of a set of zones: {error}")))?;
+        crate::cross_file::check_zones(&self.roots.config.path, &read.unserved.server, &set)
+            .map_err(|error| refused(format!("break a check across the files: {error}")))
+    }
+
     /// The reading of the start of the zone of `read`, as `replay_one` gives it.
     pub(super) fn read_of_start(
         &self,
@@ -314,6 +397,10 @@ impl ConfigManager {
     /// with no zone is refused where the file holds it under another zone. With no anchor, a file
     /// whose header or ledger row names another zone names no journal of this zone, and the header
     /// reader refuses a journal with the id of zeros.
+    ///
+    /// Last, for a remake to make, it refuses one whose result the next start would not serve
+    /// whole: the zone at its files with each other zone as the start reads it
+    /// ([`ConfigManager::check_after`]). A remake that an earlier run left is finished before it.
     ///
     /// A read of the ledger, or a write of the reading, that fails inside that reading is no stop
     /// for the journal, and answers [`JournalCommandError::Unreadable`].
@@ -372,6 +459,7 @@ impl ConfigManager {
                 },
                 None => Gone::Nothing,
             };
+            self.check_after(&read, read.served.clone(), Work::Remake)?;
             return Ok(RemakeDecision::Remake(Remake {
                 zone: id.clone(),
                 revision,
@@ -420,6 +508,7 @@ impl ConfigManager {
                 hex(&from)
             ));
         }
+        self.check_after(&read, read.served.clone(), Work::Remake)?;
         Ok(RemakeDecision::Remake(Remake {
             zone: id.clone(),
             revision,

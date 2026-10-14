@@ -354,7 +354,8 @@ tadoru zone journal cut home-arpa
 ```
 
 The cut keeps the whole frames up to the last good one, and says how many updates past it are gone.
-The remake keeps none.
+The remake keeps none. Both are refused where the zones that the next start serves after them break
+a rule. See "A target that is an alias".
 
 Three other reasons stop a zone for the file alone: `the journal does not hold the point that its
 files start from`, `the header of the journal is cut short, and the ledger records the journal in
@@ -465,6 +466,16 @@ target in another of your zones needs both zones, so that refusal comes from any
 Validate reads one zone alone, so it also refuses a target below the zone's name that a deeper zone
 of yours holds as a host. The server reads all your zones, and that deeper zone answers for the
 target, so applying the change works.
+
+`tadoru zone journal remake` and `tadoru zone journal cut` check your zones as the next start serves
+them after the command. After a remake, the zone of the command is at its files. After a cut, it
+keeps its updates up to the point of the cut. Each other zone is as the next start reads it: with
+its updates, at its files, or by its name alone where it is stopped. The command is refused where
+that set breaks a rule, because the next start would then stop a zone or refuse to start. The
+refusal names the rule. Change the record or the setting that it names, such as a `[[forward]]`, and
+run the command again. A zone that is stopped for its journal takes no change until its own remake
+or cut. So where the rule names a record of such a zone, change the other zone or the setting that
+the rule names.
 
 An SVCB or HTTPS record in AliasMode, priority 0, stands alone among the records of its type at a
 name, as a CNAME stands alone at its name:

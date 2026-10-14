@@ -116,6 +116,10 @@ impl ConfigManager {
     /// transaction of a journal that replays. That refusal does not name the remake, because the
     /// remake refuses the zone too.
     ///
+    /// Last, for a cut to make, it refuses one whose result the next start would not serve whole:
+    /// the zone with its kept frames replayed, with each other zone as the start reads it
+    /// ([`ConfigManager::check_after`]). A cut that an earlier run left is finished before it.
+    ///
     /// The count of transactions gone is the highest known pair that counts for the current
     /// journal, less the point. The pairs are those of the lost rule, with the last whole frame of
     /// the file.
@@ -315,6 +319,20 @@ impl ConfigManager {
             .map(|(_, sequence)| sequence)
             .max()
             .unwrap_or(at);
+        // The zone as the next start serves it after the cut: its files with each kept frame past
+        // the floor replayed onto them. `first_bad` replayed each of them already.
+        let mut after = read.served.clone();
+        for (transaction, _) in &reading.transactions {
+            if transaction.sequence > floor.sequence && transaction.sequence <= at {
+                after = after.replay(transaction).map_err(|error| {
+                    JournalCommandError::Refused(format!(
+                        "transaction {} of zone {id} does not replay: {error}",
+                        transaction.sequence
+                    ))
+                })?;
+            }
+        }
+        self.check_after(&read, after, Work::Cut)?;
         Ok(CutDecision::Cut(Cut {
             zone: id.clone(),
             revision: read.revision,

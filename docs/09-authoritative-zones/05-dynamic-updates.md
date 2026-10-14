@@ -1206,6 +1206,25 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     of transactions gone is the highest known pair that counts for the current journal, less the
     point. The pairs are those of the lost rule and the last whole frame. The cut drops the whole
     frames past its point, and the ledger can lack them.
+- After its own refusals, and only for new work, a remake and a cut check the set that the next
+  start serves after them (`ConfigManager::check_after`). The zone is at its files after a remake.
+  After a cut, the kept frames past the floor are replayed onto its files. Each other zone of an
+  operator is read as the start reads it, without a write (`ReadFor::Generation`). One that the
+  reading stops for its journal counts by its name. The rules of a set run on that set, and then the
+  checks across the files. A refusal is `JournalCommandError::Refused`. It names the rule, and asks
+  to change the record or the setting that it names first. A zone stopped for its journal takes no
+  change until its own remake or cut, so the change goes to the other zone that the rule names. It
+  also covers a set that the start would serve with another zone stopped for its replay. A command
+  on one zone must not take another down. A read that says nothing of another journal answers as
+  unreadable. A retry of a command that an earlier run left finishes before this check, so no crash
+  strands a command behind a rule (ADR-079). The files alone are no test, because they can break a
+  rule that a journal mends. Review found a remake that dropped such a journal, and the next start
+  then refused the whole set. A check of the files stood in for this check for one commit. This
+  refusal adds to those that ADR-079 lists for the remake and the cut, and it runs only for new
+  work. It assumes a stopped server: it reads without the lock of the applier, with no zone held
+  stopped and no `Unsettled` head. The API route that runs the two commands beside a server, a later
+  task of ADR-079, must hold `applying` across the decision and the making. It must also read the
+  zones held stopped as `replay_for_generation` does.
 - `ConfigManager::make_cut` makes the cut that `decide_cut` decided, in the order of ADR-079. The
   decision keeps the `blake3` digest of the octets of `updates.jnl` that it read. `make_cut` reads
   the file again first, and compares the digests. Where the file is missing or differs, it refuses
@@ -2161,7 +2180,9 @@ they run one after another in the first lane.
       outside that holds a CNAME, a DNAME, an SVCB or an HTTPS record, as it leaves for the client.
       A change of the zones moves no generation of the cache, so an answer from the cache or a
       joined question kept a decision made from zones that changed. Review found it. Tests: a
-      cached HTTPS record and a cached CNAME into a name that a change makes private are refused.
+      cached HTTPS record and a cached CNAME into a name that a change makes private are refused,
+      and answer again once the change is undone. The cache keeps the entry: a drop raced with a
+      resolution in flight, so review found it unsafe.
 - [x] `DnsService::reload_zones` puts a new set of zones and a designation in force. It keeps the
       revision, the forwarders, the questions in flight, the cache generation and the flattened
       sets. Tests: a query answers from the new zone, the forwarder and the questions in flight
@@ -2188,13 +2209,18 @@ they run one after another in the first lane.
       address passes, and the next start serves it. A set at its files that breaks a rule is
       refused by a generation, the recovery and the start. A rollback to the MX is refused while
       it lists the zone.
-- [ ] A remake and a cut check the set that the next start serves after them: the zone at its
-      files, or replayed to the point of the cut, and each other zone as the start reads it. This
-      replaces the check of the set at its files in their shared preparation, which refuses a
-      command where another zone breaks a rule that its journal mends. Review found that a remake
-      can drop the journal that mends a rule, so the next start refuses. Tests: a remake of a zone
-      whose journal mends a rule, and of a stopped zone, are refused with the rule. So is a cut
-      that drops the mending frame. A remake that breaks nothing passes.
+- [x] A remake and a cut check the set that the next start serves after them: the zone at its
+      files, or replayed to the point of the cut, and each other zone as the start reads it, with
+      its stops. The rules of a set and the checks across the files run on it. A set that the start
+      would serve only with another zone stopped is refused too. The check runs only for new work,
+      after the finish of what an earlier run left. It replaces the check of the set at its files
+      in their shared preparation. That check refuses a command where another zone breaks a rule
+      that its journal mends. Review found that a remake can drop the journal that mends a rule, so
+      the next start refuses. Tests: a remake is refused with the rule where the journal of the
+      zone mends it. So is one of a zone stopped when the MX came, and one of a zone whose files
+      another journal breaks. So are a remake that drops a cut that a forward needs, and a cut that
+      keeps a breaking frame and drops its mend. A remake whose own record another zone's journal
+      mends passes. A retry of an interrupted cut finishes. A remake that breaks nothing passes.
 - [ ] `tadoru config validate <zone-dir>` replays the journal of the zone in `STATE_ROOT` where
       the running revision marks it. It reads without a write, and checks the targets of the
       result. `manual/cli.md` says so. Tests: a target that a journal record breaks is refused.
@@ -2252,6 +2278,10 @@ they run one after another in the first lane.
 - [ ] The `query_from` half: NOTAUTH and code 18 only for a sender that the zone also answers, and
       the same REFUSED for a frozen zone. (Needs `query_from` from `08-zone-defaults.md` and the
       freeze state from `06-freeze-thaw.md`.)
+- [ ] An API route runs `zone journal remake` and `zone journal cut` beside a running server, as
+      ADR-079 plans. It holds the lock of the applier across the decision and the making, and
+      `check_after` reads the zones held stopped and the unsettled ones as `replay_for_generation`
+      does. Tests: a remake beside an update of another zone, and beside a zone held stopped.
 - [x] `Zones` holds `Arc<Zone>`, so a new set shares the zones that did not change.
 - [x] `DnsService::handle` reads the opcode before `Message::parse`, and sends opcode 5 to
       `Update::parse`. Done with the pipeline branch, which needs it.
