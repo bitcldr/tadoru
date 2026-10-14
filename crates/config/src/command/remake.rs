@@ -137,8 +137,10 @@ impl ConfigManager {
             return refused("no revision is running, so no zone is held".to_string());
         };
         let unserved = self.snapshot_of(revision)?;
-        // The zones at their files, checked as `snapshot_of` checked them before. A later task
-        // reads them unchecked (`UncheckedZones::iter`).
+        // The rules of a set on the zones at their files, until a check of the set after the
+        // command replaces it (the next task). A generation now checks the set with its journals
+        // replayed, so the files can break a rule that a journal mends. A remake or a cut can drop
+        // that journal, and the next start would then refuse the set or stop another zone.
         let zones = crate::zones::check(&self.roots.config.path, unserved.zones)
             .map_err(super::CommandError::Invalid)?;
         let Some(served) = zones

@@ -1011,10 +1011,6 @@ impl ConfigManager {
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
         let checked = validate(&files, &self.roots, revision)?;
-        // The rules of the records of the zones at their files, where `validate` ran them before.
-        // A later task runs them on the set that this generation serves, with the journals
-        // replayed.
-        let zones = crate::zones::check(&self.roots.config.path, checked.zones.clone())?;
         // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
         // takes what a start or a restore finds, and a start that refused it takes DNS down. A
         // rollback is the way out of a bad revision. The NTA task publishes no entry while the
@@ -1041,25 +1037,12 @@ impl ConfigManager {
             .map_err(CommandError::Invalid)?;
         }
         // The zones of an operator, whose journals the generation marks.
-        let zone_ids: Vec<zone::ZoneId> = zones
+        let zone_ids: Vec<zone::ZoneId> = checked
+            .zones
             .iter()
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .map(|zone| zone.id().clone())
             .collect();
-        let mut snapshot = checked.serve(Arc::new(zones));
-
-        // What cannot be published, checked before anything moves. A listener
-        // that cannot bind is a fact about the machine, and it fails here rather
-        // than after a snapshot has promised it.
-        if let Some(preflight) = &self.preflight
-            && let Err(problem) = preflight(&snapshot)
-        {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &self.roots.config.path,
-                "configuration",
-                problem,
-            )));
-        }
 
         let mut deletions = deletions_in(&command.payload);
         deletions.extend(rolled_back_deletions);
@@ -1179,7 +1162,23 @@ impl ConfigManager {
         // Each zone as its file with its journal replayed to the head that this generation
         // records, checked as a set, before anything is staged. A check of the files alone lets
         // through a `[[forward]]` at a cut that an update already removed (ADR-070).
-        let replay = self.replay_for_generation(&mut snapshot, &marks, &|zone| !unchanged(zone))?;
+        // The rules of a set run here alone, on the set that this generation serves: a rule that
+        // the files break and a journal mends refuses nothing.
+        let (snapshot, replay) =
+            self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone))?;
+
+        // What cannot be published, checked before anything moves, on the set that the generation
+        // serves, as the recovery runs it. A listener that cannot bind is a fact about the
+        // machine, and it fails here rather than after a snapshot has promised it.
+        if let Some(preflight) = &self.preflight
+            && let Err(problem) = preflight(&snapshot)
+        {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path,
+                "configuration",
+                problem,
+            )));
+        }
         let staged = self
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
@@ -3176,10 +3175,6 @@ impl ConfigManager {
         // refuses. Found by review.
         let files = self.generations.files(generation.revision)?;
         let checked = validate(&files, &self.roots, generation.revision)?;
-        // The rules of the records of the zones at their files, where `validate` ran them before.
-        // A later task runs them on the set that the recovery serves, with the journals replayed.
-        let zones = crate::zones::check(&self.roots.config.path, checked.zones.clone())?;
-        let mut snapshot = checked.serve(Arc::new(zones));
         // The checks of the zones, with the journals replayed to the marks that the generation
         // records, as its own check ran them. The start publishes and sets the heads, so the heads
         // go. A zone that the reading stops is stopped there, where the generation does not change
@@ -3196,14 +3191,15 @@ impl ConfigManager {
         // Review found the recovery activating such a change after the journal was damaged on the
         // disk.
         //
-        // Two differences from `stage_and_flip` are deliberate. A set that breaks a check is
-        // refused here, where the start would stop a zone and serve the rest. And the preflight
-        // runs after the replay, on the replayed snapshot. No preflight of today reads the zones.
+        // It differs from the start on purpose: a set that breaks a check is refused here, where
+        // the start would stop a zone and serve the rest. It differs from `stage_and_flip` in two
+        // ways. A preflight that fails gives `Finished::Unservable` rather than a refusal, and in a
+        // fresh process no zone is held stopped yet.
         let parent = match generation.parent_revision {
             Some(parent) => self.recorded_generation(parent)?,
             None => None,
         };
-        let changed_zones: std::collections::BTreeSet<zone::ZoneId> = snapshot
+        let changed_zones: std::collections::BTreeSet<zone::ZoneId> = checked
             .zones
             .iter()
             .filter(|zone| zone.origin() == zone::Origin::Operator)
@@ -3227,7 +3223,7 @@ impl ConfigManager {
             zones: generation.journals.clone(),
             unmarked: generation.unmarked.clone(),
         };
-        self.replay_for_generation(&mut snapshot, &marks, &changed)?;
+        let (snapshot, _) = self.replay_for_generation(checked, &marks, &changed)?;
         if let Some(preflight) = &self.preflight
             && let Err(problem) = preflight(&snapshot)
         {

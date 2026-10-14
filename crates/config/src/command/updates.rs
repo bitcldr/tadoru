@@ -1195,9 +1195,12 @@ impl ConfigManager {
     /// such witness, but nothing must know a sequence of it past its base (ADR-077). A short last
     /// frame that nothing knows past is a torn append, and a header cut short in a zone that the
     /// revision neither marks nor lists is a torn create: the start cuts the one and moves the
-    /// other aside, and logs a warning. The replayed zones go into the set together
-    /// ([`zone::Zones::with_zones`]). Where a zone replays, the checks across the files run on that
-    /// set, with each stopped zone by its name ([`crate::cross_file::check_zones`]).
+    /// other aside, and logs a warning. Each zone stopped for its journal goes into the unchecked
+    /// set by its name ([`zone::UncheckedZones::with_stopped`]), then the replayed zones together
+    /// ([`zone::UncheckedZones::with_zones`]), and the rules of a set run once on the result
+    /// ([`zone::UncheckedZones::check`]). The checks across the files run on that set too, with
+    /// each stopped zone by its name ([`crate::cross_file::check_zones`]). Where no zone replays,
+    /// the set at its files with its stops is checked the same way.
     /// [`ConfigManager::replay_and_publish`] runs them again on the set it serves, whatever
     /// replayed. Where the set is refused, the zones go in one at a time, in passes, and then with
     /// one zone left out at a time. A replayed zone that a set does not keep counts as stopped.
@@ -1212,9 +1215,9 @@ impl ConfigManager {
     /// sets the heads, so a head never claims a zone that is not served.
     fn replay_journals(
         &self,
-        mut snapshot: crate::live::Snapshot,
+        unserved: crate::Unserved,
     ) -> Result<(crate::live::Snapshot, Replayed), super::CommandError> {
-        let revision = snapshot.revision;
+        let revision = unserved.revision;
         let record = self.recorded_generation(revision)?.ok_or_else(|| {
             super::CommandError::Invalid(crate::ConfigError::invalid(
                 &self.roots.state.path,
@@ -1226,13 +1229,12 @@ impl ConfigManager {
         let mut replayed = Replayed::default();
         let mut zones_after = Vec::new();
         let mut heads = Vec::new();
-        let operators: Vec<zone::Zone> = snapshot
+        let operators: Vec<&zone::Zone> = unserved
             .zones
             .iter()
             .filter(|zone| zone.origin() == Origin::Operator)
-            .cloned()
             .collect();
-        for served in &operators {
+        for served in operators {
             let id = served.id().clone();
             let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
             let marks = record
@@ -1265,8 +1267,19 @@ impl ConfigManager {
                 }
             }
         }
+        // The set at its files, with each zone that the start stops by its name, where no replay
+        // goes in: the rules of a set run on it too, and a set that breaks one refuses the start.
+        let at_files = |stopped: &[(zone::ZoneId, String)]| {
+            let stops: Vec<(zone::ZoneId, Arc<str>)> = stopped
+                .iter()
+                .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
+                .collect();
+            crate::zones::check(&self.roots.config.path, unserved.zones.with_stopped(&stops))
+                .map_err(super::CommandError::Invalid)
+        };
         if zones_after.is_empty() {
-            return Ok((snapshot, replayed));
+            let set = at_files(&replayed.stopped)?;
+            return Ok((unserved.serve(Arc::new(set)), replayed));
         }
         // The set with every replayed zone, checked once. Where it is refused, the zones go in one
         // at a time, in order, each checked with the zones kept before it. The pass runs again over
@@ -1299,14 +1312,15 @@ impl ConfigManager {
                     .filter(|id| !zones.iter().any(|zone| zone.id() == *id))
                     .map(|id| (id.clone(), Arc::from("its replay is not kept"))),
             );
-            let set = snapshot
+            let set = unserved
                 .zones
                 .with_stopped(&stops)
                 .with_zones(zones.to_vec())
+                .and_then(zone::UncheckedZones::check)
                 .map_err(|error| {
                     format!("the replayed zones break a rule of a set of zones: {error}")
                 })?;
-            crate::cross_file::check_zones(&self.roots.config.path, &snapshot.server, &set)
+            crate::cross_file::check_zones(&self.roots.config.path, &unserved.server, &set)
                 .map_err(|error| {
                     format!("the replayed zones break a check across the files: {error}")
                 })?;
@@ -1382,25 +1396,28 @@ impl ConfigManager {
                 (set, kept)
             }
         };
-        if let Some(set) = set {
-            snapshot.zones = Arc::new(set);
-            for (id, head, count) in kept {
-                replayed.replayed.push((id.clone(), count));
-                replayed.heads.push((id, head));
-            }
+        let Some(set) = set else {
+            let set = at_files(&replayed.stopped)?;
+            return Ok((unserved.serve(Arc::new(set)), replayed));
+        };
+        for (id, head, count) in kept {
+            replayed.replayed.push((id.clone(), count));
+            replayed.heads.push((id, head));
         }
-        Ok((snapshot, replayed))
+        Ok((unserved.serve(Arc::new(set)), replayed))
     }
 
-    /// Replay the journal of each zone of `snapshot` onto its files, for the check of a new
-    /// generation (ADR-070). `marks` are the marks that the generation records. The write path
-    /// publishes the snapshot, then settles what this gives ([`ConfigManager::settle_generation`]).
-    /// The recovery of a staged generation checks with it, and drops what it gives, because the
-    /// start publishes and settles.
+    /// Replay the journal of each zone of `unserved` onto its files, for the check of a new
+    /// generation (ADR-070), and give the snapshot that it serves. `marks` are the marks that the
+    /// generation records. The write path publishes the snapshot, then settles what this gives
+    /// ([`ConfigManager::settle_generation`]). The recovery of a staged generation checks with it,
+    /// and drops what it gives, because the start publishes and settles.
     ///
     /// It reads each journal as the next start does, and writes nothing ([`ReadFor::Generation`]).
-    /// The replayed zones go into the set together. The checks of the zones across the files then
-    /// run on the set as the next start serves it, whatever replayed. A zone stopped for its
+    /// The stops for a journal go into the unchecked set, then the replayed zones together, and
+    /// then the rules of a set run once, on that set ([`zone::UncheckedZones::check`]). So a rule
+    /// that the files break and a journal mends refuses nothing. The checks of the zones across
+    /// the files then run on the set as the next start serves it, whatever replayed. A zone stopped for its
     /// journal counts by its name alone there. A refusal of either refuses the generation. A zone
     /// that the generation lists, or that has no anchor, stays at its files. A zone that this
     /// process holds stopped joins the set where it replays, and stays stopped. A zone that the
@@ -1408,19 +1425,21 @@ impl ConfigManager {
     /// generation marks and changes a zone that the reading stops, the generation is refused.
     pub(super) fn replay_for_generation(
         &self,
-        snapshot: &mut crate::live::Snapshot,
+        unserved: crate::Unserved,
         marks: &crate::generation::Marks,
         changed: &dyn Fn(&zone::ZoneId) -> bool,
-    ) -> Result<GenerationReplay, super::CommandError> {
+    ) -> Result<(crate::live::Snapshot, GenerationReplay), super::CommandError> {
         let mut out = GenerationReplay::default();
         #[cfg(test)]
         if FILES_ALONE.with(|files_alone| files_alone.replace(false)) {
+            let zones = crate::zones::check(&self.roots.config.path, unserved.zones.clone())?;
+            let snapshot = unserved.serve(Arc::new(zones));
             crate::cross_file::check_zones(
                 &self.roots.config.path,
                 &snapshot.server,
                 &snapshot.zones,
             )?;
-            return Ok(out);
+            return Ok((snapshot, out));
         }
         let refused = |problem: String| {
             super::CommandError::Invalid(crate::ConfigError::invalid(
@@ -1440,7 +1459,7 @@ impl ConfigManager {
         let mut zones = Vec::new();
         // Each zone that the reading stops for its journal, held stopped or not.
         let mut journal_stops: Vec<(zone::ZoneId, Arc<str>)> = Vec::new();
-        for served in snapshot.zones.iter() {
+        for served in unserved.zones.iter() {
             let id = served.id();
             if served.origin() != Origin::Operator {
                 continue;
@@ -1452,7 +1471,7 @@ impl ConfigManager {
                 served,
                 marked,
                 listed,
-                snapshot.revision,
+                unserved.revision,
                 ReadFor::Generation,
             );
             let refuses = marked.is_some() && changed(id);
@@ -1489,30 +1508,30 @@ impl ConfigManager {
                 }
             }
         }
-        // The zones held stopped are in the set, as the next start reads them: a set that it
-        // would refuse is refused here. A zone stopped for its journal counts by its name alone,
-        // as the start reads it.
-        if !zones.is_empty() {
-            let set = snapshot.zones.with_stopped(&journal_stops);
-            let set = set.with_zones(zones).map_err(|error| {
+        // The rules of a set, once, on the set as the next start serves it: each zone stopped for
+        // its journal by its name alone, each replay in place, and each other zone at its files.
+        // The zones held stopped are in it with their replays, as the next start reads them, so a
+        // set that it would refuse is refused here. A rollback and a restore list the zones that
+        // they put back, so each of those is checked at its files.
+        let set = unserved
+            .zones
+            .with_stopped(&journal_stops)
+            .with_zones(zones)
+            .and_then(zone::UncheckedZones::check)
+            .map_err(|error| {
                 refused(format!(
-                    "the zones with their journals replayed break a rule of a set of zones: {error}"
+                    "the zones as this generation serves them break a rule of a set of zones: \
+                     {error}"
                 ))
             })?;
-            snapshot.zones = Arc::new(set);
-        }
+        // The set holds each zone stopped for its journal already, those of `out.stopped`
+        // included, so the snapshot publishes those stops.
+        let snapshot = unserved.serve(Arc::new(set));
         // The checks of the zones across the files, every time, on the set as the next start
         // serves it. A zone stopped for its journal counts by its name alone, a zone held stopped
         // whose journal replays counts with its replay, and a listed zone with its files.
-        crate::cross_file::check_zones(
-            &self.roots.config.path,
-            &snapshot.server,
-            &snapshot.zones.with_stopped(&journal_stops),
-        )?;
-        if !out.stopped.is_empty() {
-            snapshot.zones = Arc::new(snapshot.zones.with_stopped(&out.stopped));
-        }
-        Ok(out)
+        crate::cross_file::check_zones(&self.roots.config.path, &snapshot.server, &snapshot.zones)?;
+        Ok((snapshot, out))
     }
 
     /// Settle what the check of a generation replayed, once the generation is published. Each
@@ -1776,14 +1795,8 @@ impl ConfigManager {
             .applying
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // The rules of the records of the zones at their files, where `snapshot_of` ran them
-        // before. A later task runs them on the set that the start serves, with the journals
-        // replayed.
-        let zones = crate::zones::check(&self.roots.config.path, unserved.zones.clone())
-            .map_err(|error| E::from(super::CommandError::Invalid(error)))?;
-        let snapshot = unserved.serve(Arc::new(zones));
-        let revision = snapshot.revision;
-        let (mut snapshot, replayed) = self.replay_journals(snapshot)?;
+        let revision = unserved.revision;
+        let (mut snapshot, replayed) = self.replay_journals(unserved)?;
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
         // journal, which can hold an answered update that they lack, or take away a record that
         // they hold, so the zone answers SERVFAIL rather than either.
@@ -9245,6 +9258,94 @@ mod tests {
         manager
             .submit_update(command_other("o3", more), 301)
             .unwrap();
+    }
+
+    /// The rules of a set run on the set that a generation and the start serve, with the journals
+    /// replayed. The files of `other.test` hold `mail` as an alias, and its journal turns it into
+    /// an address. A generation that adds an MX of `example.test` at `mail.other.test` passes, and
+    /// the next start serves it. The control: without the journal, the same generation is refused.
+    #[test]
+    fn a_rule_that_the_files_break_and_a_journal_mends_refuses_nothing() {
+        for mended in [true, false] {
+            let (dir, manager, _live) = serving();
+            add_other(&manager);
+            if mended {
+                let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
+                manager
+                    .submit_update(command_other("o1", delete), 200)
+                    .unwrap();
+                let address = update_in(OTHER, &address_record(25), b"\x04mail");
+                manager
+                    .submit_update(command_other("o2", address), 201)
+                    .unwrap();
+            }
+            let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+            let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+            let outcome = manager.submit(super::super::tests::command("mx", edit), 300);
+            if !mended {
+                let error = outcome.expect_err("the MX names an alias");
+                assert!(error.to_string().contains("is an alias"), "{error}");
+                continue;
+            }
+            outcome.unwrap();
+            drop(manager);
+            let (_manager, live, replayed) = restarted(&dir);
+            assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+            assert!(serves(&live, "mx"));
+        }
+    }
+
+    /// The state of the test above where the journal mends the rule, with the last frame of the
+    /// journal of `other.test` then damaged. The start stops `other.test`, and the MX of
+    /// `example.test` at `mail.other.test` stays in the files.
+    fn mended_then_damaged() -> tempfile::TempDir {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
+        manager
+            .submit_update(command_other("o1", delete), 200)
+            .unwrap();
+        let address = update_in(OTHER, &address_record(25), b"\x04mail");
+        manager
+            .submit_update(command_other("o2", address), 201)
+            .unwrap();
+        let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
+        let edit = super::super::tests::replace("zones/example-test/records.zone", &records);
+        generation(&manager, "mx", edit, 300);
+        drop(manager);
+        damage_other(&dir);
+        dir
+    }
+
+    /// Where no zone replays, the start checks the set at its files with each zone that it
+    /// stops by its name. `other.test` is stopped for its damaged journal, so the MX at
+    /// `mail.other.test` breaks no rule, and the start serves it.
+    #[test]
+    fn the_start_checks_the_set_at_its_files_with_its_stops() {
+        let dir = mended_then_damaged();
+        let (_manager, live, replayed) = restarted(&dir);
+        let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(stopped, [other_test()]);
+        assert!(serves(&live, "mx"));
+    }
+
+    /// A remake is refused where it would put a zone back at files that break a rule, which its
+    /// journal mends. The remake of `other.test` would serve `mail` as an alias again, which the
+    /// MX of `example.test` names, so the next start would refuse the set. The shared preparation
+    /// of a remake and a cut checks the set at its files, and names the rule.
+    #[test]
+    fn a_remake_is_refused_where_the_files_break_a_rule_that_its_journal_mends() {
+        let dir = mended_then_damaged();
+        drop(restarted(&dir));
+        let refused = stopped(&dir)
+            .decide_remake(&other_test())
+            .expect_err("the files break a rule");
+        assert!(refused.to_string().contains("is an alias"), "{refused}");
+    }
+
+    /// The A record 192.0.2.`last`, from its type on.
+    fn address_record(last: u8) -> [u8; 14] {
+        [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]
     }
 
     /// An update of a stopped zone that reaches `Zone::update` fails as `Failed`, with SERVFAIL.
