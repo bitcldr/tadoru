@@ -22,7 +22,7 @@ pub mod scoped;
 pub mod telemetry;
 mod update;
 
-pub use update::{UPDATES_PER_ZONE, UpdateRequest};
+pub use update::{Reply, UPDATES_PER_ZONE, UpdateRequest};
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -2948,8 +2948,20 @@ impl DnsService {
                             zones.covering_in(&read.zone().name, zone::Origin::Operator)
                     {
                         let request = read.clone().into_owned();
+                        // The row for the case where this future drops while it waits, and the
+                        // update still applies (`update::Pending`).
+                        let pending = self.queries.as_ref().map(|log| {
+                            update::Pending::new(log.clone(), &read, &ctx, &policy.settings)
+                        });
                         let rcode = updates
-                            .ask(zone.id().clone(), request, sender, ctx.transport, deadline)
+                            .ask(
+                                zone.id().clone(),
+                                request,
+                                sender,
+                                ctx.transport,
+                                deadline,
+                                pending,
+                            )
                             .await;
                         verdict = update::Verdict::Applied(rcode);
                     }
