@@ -972,10 +972,10 @@ impl Policy {
                 let Some(flattened) = flattened else {
                     return LeadsTo::Inside;
                 };
-                // The targets come first. A set changes without a revision, and the cache does not
-                // run this check again, so a decision from the set alone lets an alias in the cache
-                // outlive it. A target that can lead inside makes the owner one that can, set or
-                // no set.
+                // The targets come first. A set changes without a revision, and an answer that
+                // read it is read again only as it leaves (`DnsService::guarded`), with the set of
+                // that moment. A target that can lead inside makes the owner one that can, set or
+                // no set, so the decision waits on no lookup of the flattening task.
                 let families: &[RecordType] = match qtype {
                     RecordType::A => &[RecordType::A],
                     RecordType::AAAA => &[RecordType::AAAA],
@@ -3796,7 +3796,13 @@ impl DnsService {
                 deciding.asker(),
             )
             .await;
-        let chased = held_to_stops(policy, &outside.question, Asked::of(request), chased);
+        let chased = self.guarded(
+            policy,
+            &forwarder,
+            &outside.question,
+            Asked::of(request),
+            chased,
+        );
         // The aliases of a zone here are not judged, so the answer is no stronger than
         // `Unchecked`. A Bogus target stays Bogus.
         let verdict = chased.verdict.clone().map(|verdict| resolver::Verdict {
@@ -3817,6 +3823,78 @@ impl DnsService {
             authoritative: true,
             verdict,
             ..chased
+        }
+    }
+
+    /// An answer from outside to `question`, as it leaves for the client, held to the zones in
+    /// force: the guard of a stopped zone ([`held_to_stops`]), and then the alias check of
+    /// rebinding, read again with `policy`.
+    ///
+    /// The check of rebinding reads the zones of this server, and `fetch` runs it before the cache
+    /// takes an answer. An answer from the cache carries the decision of the zones of that moment,
+    /// and a change of the zones moves no cache generation. So an alias that led nowhere then can
+    /// lead into this network now: a change can add the private address that a cached CNAME,
+    /// DNAME, SVCB or HTTPS record names. The alias check runs again here for an answer that holds
+    /// such a record, with the held chain for a client with CD set. A question of a type that the
+    /// check does not read, and an answer with no such record, are read no further. The check of
+    /// addresses reads no zone, so its decision stands.
+    ///
+    /// A refusal answers SERVFAIL, keeps the source, the upstream and the verdict, as the guard of
+    /// a stopped zone and the refusal of `fetch` do, and is logged and counted as `fetch` counts
+    /// it. The cache holds the data of the upstream and no refusal: this decides again on each
+    /// answer that leaves. So a refused entry answers SERVFAIL until its lifetime ends, or until
+    /// the zones change back, and then it answers again with no new question. Nothing is dropped
+    /// here, because a drop races with a resolution in flight that writes the entry back, and an
+    /// answer of a joined question or one made from the spans would need it too. Review found the
+    /// decision of the cache outliving a change of the zones, and then a drop that missed those.
+    fn guarded(
+        &self,
+        policy: &Policy,
+        forwarder: &Forwarder,
+        question: &Question<'_>,
+        asked: Asked,
+        answer: Answer<'static>,
+    ) -> Answer<'static> {
+        let answer = held_to_stops(policy, question, asked, answer);
+        let rebinding = &policy.settings.rebinding;
+        // As `rebound` reads it: a question for the alias itself follows no chain, and a failure
+        // carries no answer to read.
+        if !rebinding.is_on() || question.qtype == RecordType::CNAME || !connects(question.qtype) {
+            return answer;
+        }
+        let records = match answer.rcode {
+            Rcode::NOERROR => answer.records.as_slice(),
+            _ => &[],
+        };
+        let held = match (&answer.held, asked.checking_disabled) {
+            (Some(held), true) if held.rcode == Rcode::NOERROR => held.answers.as_slice(),
+            _ => &[],
+        };
+        let aliases = |record: &Record<'_>| {
+            matches!(
+                record.rdata,
+                RData::Cname(_) | RData::Svcb(_) | RData::Https(_)
+            ) || record.record_type() == RecordType::DNAME
+        };
+        if !records.iter().chain(held).any(aliases) {
+            return answer;
+        }
+        let inside = [records, held].into_iter().find_map(|records| {
+            alias_inside(question, records, policy, forwarder, &self.flattened)
+                .map(|(record, target)| (record.name.clone().into_owned(), target.into_owned()))
+        });
+        let Some((owner, target)) = inside else {
+            return answer;
+        };
+        if rebinding.allows(&question.name) {
+            return answer;
+        }
+        refused_alias(policy, question, &owner, &target);
+        Answer {
+            source: answer.source,
+            upstream: answer.upstream,
+            verdict: answer.verdict,
+            ..Answer::code(Rcode::SERVFAIL)
         }
     }
 
@@ -3876,7 +3954,13 @@ impl DnsService {
                     .map(|(answer, _)| answer)
                     .or_else(|| self.cached(&forward, policy, &forwarder))
                     .map(|answer| {
-                        held_to_stops(policy, &forward.question, Asked::of(request), answer)
+                        self.guarded(
+                            policy,
+                            &forwarder,
+                            &forward.question,
+                            Asked::of(request),
+                            answer,
+                        )
                     }),
                 true => None,
             }
@@ -3895,7 +3979,13 @@ impl DnsService {
                 deciding.asker(),
             )
             .await;
-        held_to_stops(policy, &forward.question, Asked::of(request), answer)
+        self.guarded(
+            policy,
+            &forwarder,
+            &forward.question,
+            Asked::of(request),
+            answer,
+        )
     }
 
     /// Whether blocking is off right now.
@@ -4957,7 +5047,9 @@ impl DnsService {
     /// never stored and the next query asks again, and ahead of the `bypass` return, so a query
     /// with CD or DO set does not walk past the rule. This is the one place an upstream answer
     /// enters the server, so one test here covers the leader, every waiter behind it and the
-    /// cache (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// cache (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). The alias check reads the
+    /// zones, which can change while the cache holds the answer, so it runs again as each answer
+    /// leaves (`DnsService::guarded`).
     async fn fetch(
         &self,
         forwarder: &Forwarder,
@@ -4978,7 +5070,16 @@ impl DnsService {
         // this and not before it.
         match self.rebound(request, &answer, &policy, forwarder) {
             Rebound::Ordinary => {}
-            Rebound::Refused => return Answer::code(Rcode::SERVFAIL),
+            // The source, the upstream and the verdict stay, so the query log reads a fresh refusal
+            // as it reads one from the cache (`DnsService::guarded`).
+            Rebound::Refused => {
+                return Answer {
+                    source: answer.source,
+                    upstream: answer.upstream,
+                    verdict: answer.verdict,
+                    ..Answer::code(Rcode::SERVFAIL)
+                };
+            }
             // An answer the allow list covers goes to the clients that asked and no further. The
             // cache is keyed by name and shared by everybody, and `resolver::cacheable` stores the
             // set at the end of the chain under its own name. Storing it would answer a later
@@ -5248,7 +5349,7 @@ impl DnsService {
         // stays `evil.example`, which is the whole of a rebinding attack.
         if let Some((record, target)) = alias_inside(
             &request.question,
-            answer,
+            &answer.records,
             policy,
             forwarder,
             &self.flattened,
@@ -5256,26 +5357,7 @@ impl DnsService {
             if rebinding.allows(&request.question.name) {
                 return Rebound::Allowed;
             }
-            let reason = "refused an answer whose alias points into this network";
-            match policy.settings.store_names {
-                true => tracing::warn!(
-                    question = %request.question.name,
-                    owner = %record.name,
-                    %target,
-                    "{reason}"
-                ),
-                // The target stays, and the question goes. The question is the name somebody
-                // browsed to, which is what the setting keeps out of a log. The target is a name in
-                // the operator's own network, chosen by whoever wrote the hostile answer rather than
-                // by a client, so it reveals no browsing and it is the one field an operator needs to
-                // act (`12-privacy-levels.md`). Review found the first version logging neither.
-                false => tracing::warn!(%target, "{reason}"),
-            }
-            counter!(
-                telemetry::REFUSED,
-                "reason" => telemetry::REFUSED_REBINDING,
-            )
-            .increment(1);
+            refused_alias(policy, &request.question, &record.name, &target);
             return Rebound::Refused;
         }
         let Some((record, address)) =
@@ -7377,20 +7459,15 @@ enum Cut {
 /// early leaves a record no rule was read against, and the rewrite can be exactly that record.
 fn alias_inside<'a>(
     question: &Question<'_>,
-    answer: &'a Answer<'a>,
+    records: &'a [Record<'a>],
     policy: &Policy,
     forwarder: &Forwarder,
     flattened: &flattened::Flattened,
 ) -> Option<(&'a Record<'a>, Name<'a>)> {
-    // The types that carry an address a client connects to: the address records, and SVCB and
-    // HTTPS with their hints (RFC 9460 section 7.3).
-    if !matches!(
-        question.qtype,
-        RecordType::A | RecordType::AAAA | RecordType::ANY | RecordType::SVCB | RecordType::HTTPS
-    ) {
+    if !connects(question.qtype) {
         return None;
     }
-    answer.records.iter().find_map(|record| {
+    records.iter().find_map(|record| {
         // The type first, because most records in an answer are not a rewrite, and both tests after
         // this one walk something. Review found this the other way round.
         let binding = matches!(
@@ -7437,6 +7514,16 @@ fn alias_inside<'a>(
             _ => None,
         }
     })
+}
+
+/// Whether an answer of `qtype` gives a client somewhere to connect to: the address records, and
+/// SVCB and HTTPS with their hints (RFC 9460 section 7.3). `ANY` counts, because an address is among
+/// what it asks for. The alias check of rebinding reads no other type.
+fn connects(qtype: RecordType) -> bool {
+    matches!(
+        qtype,
+        RecordType::A | RecordType::AAAA | RecordType::ANY | RecordType::SVCB | RecordType::HTTPS
+    )
 }
 
 /// The name a DNAME turns `question` into, or `None` where that DNAME does not apply.
@@ -7662,6 +7749,30 @@ enum Rebound {
     Allowed,
     /// The answer points inside and no exception covers it. The client gets SERVFAIL.
     Refused,
+}
+
+/// Log and count the refusal of an answer whose alias points into this network.
+fn refused_alias(policy: &Policy, question: &Question<'_>, owner: &Name<'_>, target: &Name<'_>) {
+    let reason = "refused an answer whose alias points into this network";
+    match policy.settings.store_names {
+        true => tracing::warn!(
+            question = %question.name,
+            owner = %owner,
+            %target,
+            "{reason}"
+        ),
+        // The target stays, and the question goes. The question is the name somebody browsed to,
+        // which is what the setting keeps out of a log. The target is a name in the operator's own
+        // network, chosen by whoever wrote the hostile answer rather than by a client, so it reveals
+        // no browsing and it is the one field an operator needs to act (`12-privacy-levels.md`).
+        // Review found the first version logging neither.
+        false => tracing::warn!(%target, "{reason}"),
+    }
+    counter!(
+        telemetry::REFUSED,
+        "reason" => telemetry::REFUSED_REBINDING,
+    )
+    .increment(1);
 }
 
 /// SERVFAIL in place of an answer from outside to `question` that reaches into a stopped zone
@@ -10452,6 +10563,274 @@ mod tests {
         let answered = answer_from(&service, &beside).await;
         assert_eq!(answered.rcode(), Rcode::NOERROR);
         assert_eq!(answered.answers.len(), 1);
+    }
+
+    /// `example.test` with `host` at `address`, `printer` at a private address where it is given,
+    /// and `www` and `svc`, local aliases to the names of the same label in `example.com`.
+    fn example_with(address: &str, printer: Option<&str>) -> Arc<zone::Zones> {
+        let printer = printer.map_or_else(String::new, |at| format!("printer IN A {at}\n"));
+        let text = format!(
+            "$TTL 300\n\
+             @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @    IN NS  ns.example.test.\n\
+             ns   IN A   192.0.2.53\n\
+             host IN A   {address}\n\
+             www  IN CNAME www.example.com.\n\
+             svc  IN CNAME svc.example.com.\n{printer}"
+        );
+        zones_from(&[("example-test", "example.test.", &text)])
+    }
+
+    /// The check of rebinding on or off.
+    fn rebinding(on: bool) -> tadoru_core::Rebinding {
+        tadoru_core::Rebinding::new(on, Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// An upstream that answers the first query with `records` and then stops listening.
+    async fn answering_once(records: Vec<Record<'static>>) -> Upstream {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            if let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let mut reply = Message::response_to(&query, 4096).into_owned();
+                reply.answers = records;
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        Upstream::udp([local])
+    }
+
+    /// The alias check of rebinding reads the zones in force as an answer from outside leaves.
+    /// An answer that passed it and was cached, an HTTPS record in ServiceMode and a CNAME to a
+    /// name that a local zone does not hold, is refused from the cache once a change of the zone
+    /// gives that name a private address: asked straight, through a local alias that a chase
+    /// follows, and with RD clear. The entry stays, so the next query is refused from the cache
+    /// again, and once the address goes the same entry is served with no new question. An answer
+    /// that `fetch` refuses at once logs the source of the upstream, as the cache logs its own.
+    /// With the check off, the cached answer is served. Each refusal counts once.
+    #[test]
+    fn a_cached_alias_meets_the_zones_in_force() {
+        use state::telemetry::Source::{Cache, Forwarded};
+        let tally = browsing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let https = Record::new(
+            name_of("svc.example.com"),
+            Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::Https(
+                dns_proto::ServiceBinding::new(1, name_of("printer.example.test"), Vec::new())
+                    .expect("a binding"),
+            ),
+        );
+        let cname = vec![
+            alias("www.example.com", "printer.example.test"),
+            address_of("printer.example.test", [203, 0, 113, 9]),
+        ];
+        let private = Some("192.168.1.20");
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                for (records, label, qtype, served) in [
+                    (vec![https], "svc", RecordType::HTTPS, 1),
+                    (cname, "www", RecordType::A, 2),
+                ] {
+                    let outside = query_for(&wire_of(&format!("{label}.example.com")), qtype);
+                    let chased = query_for(&wire_of(&format!("{label}.example.test")), qtype);
+                    let mut quiet = outside.clone();
+                    quiet[2] &= !0x01;
+                    for (way, on) in [
+                        ("straight", true),
+                        ("chase", true),
+                        ("RD clear", true),
+                        ("fresh", true),
+                        ("off", false),
+                    ] {
+                        let dir = tempfile::tempdir().expect("a directory");
+                        let telemetry = query_log(dir.path());
+                        let (upstream, asked) = answering_upstream(records.clone()).await;
+                        let service = service().with_query_log(telemetry.log.clone());
+                        let reload = |revision, printer| {
+                            service.reload(
+                                revision,
+                                Settings {
+                                    forwarding: Forwarding::to(vec![upstream.clone()]),
+                                    zones: example_with("192.0.2.1", printer),
+                                    rebinding: rebinding(on),
+                                    ..settings()
+                                },
+                            );
+                        };
+                        let case = format!("{label} {way}");
+                        reload(1, None);
+                        if way != "fresh" {
+                            let first = answer_from(&service, &outside).await;
+                            assert_eq!(sized(&first), (Rcode::NOERROR, served), "{case}");
+                        }
+                        reload(2, private);
+                        let (query, expected) = match way {
+                            "chase" => (&chased, (Rcode::SERVFAIL, 1)),
+                            "RD clear" => (&quiet, (Rcode::SERVFAIL, 0)),
+                            "off" => (&outside, (Rcode::NOERROR, served)),
+                            _ => (&outside, (Rcode::SERVFAIL, 0)),
+                        };
+                        assert_eq!(
+                            sized(&answer_from(&service, query).await),
+                            expected,
+                            "{case}"
+                        );
+                        assert_eq!(asked.load(Ordering::Relaxed), 1, "{case}: asked once");
+                        if way == "fresh" {
+                            let rows = wait_for_rows(&telemetry.store, 1);
+                            assert_eq!(rows[0].source, Forwarded, "{case}");
+                        }
+                        if way != "straight" {
+                            continue;
+                        }
+                        let again = answer_from(&service, &outside).await;
+                        assert_eq!(sized(&again), (Rcode::SERVFAIL, 0), "{case}: again");
+                        reload(3, None);
+                        let back = answer_from(&service, &outside).await;
+                        assert_eq!(sized(&back), (Rcode::NOERROR, served), "{case}");
+                        assert_eq!(asked.load(Ordering::Relaxed), 1, "{case}: from the cache");
+                        let rows = wait_for_rows(&telemetry.store, 4);
+                        let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
+                        assert_eq!(sources, [Cache, Cache, Cache, Forwarded], "{case}");
+                    }
+                }
+            });
+        });
+        // Each of the two answers is refused five times: twice from the cache straight, through
+        // the chase, with RD clear, and by `fetch` at once.
+        let refused = tally.of(
+            telemetry::REFUSED,
+            Some(("reason", telemetry::REFUSED_REBINDING)),
+        );
+        assert_eq!(refused, 10);
+    }
+
+    /// A stale answer meets the zones in force as well. Its upstream is gone, so the stale answer
+    /// is served where the zone is unchanged, and refused where the target of its CNAME turned
+    /// private meanwhile, twice, because the stale entry stays. The query log says `stale`.
+    #[tokio::test]
+    async fn a_stale_alias_meets_the_zones_in_force() {
+        let ttl = Ttl::new(1).expect("a lifetime");
+        let records = vec![
+            Record::new(
+                name_of("www.example.com"),
+                Class::IN,
+                ttl,
+                RData::Cname(name_of("printer.example.test")),
+            ),
+            Record::new(
+                name_of("printer.example.test"),
+                Class::IN,
+                ttl,
+                RData::A([203, 0, 113, 9].into()),
+            ),
+        ];
+        let query = query_for(&wire_of("www.example.com"), RecordType::A);
+        let mut services = Vec::new();
+        for (printer, expected) in [
+            (None, (Rcode::NOERROR, 2)),
+            (Some("192.168.1.20"), (Rcode::SERVFAIL, 0)),
+        ] {
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let service = stale::serving_stale(answering_once(records.clone()).await, true)
+                .with_query_log(telemetry.log.clone());
+            let settings = service.settings();
+            service.reload(
+                1,
+                Settings {
+                    zones: example_with("192.0.2.1", None),
+                    rebinding: rebinding(true),
+                    ..settings
+                },
+            );
+            assert_eq!(
+                sized(&answer_from(&service, &query).await),
+                (Rcode::NOERROR, 2)
+            );
+            services.push((service, printer, expected, telemetry, dir));
+        }
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        for (service, printer, expected, telemetry, _dir) in services {
+            let zones = example_with("192.0.2.1", printer);
+            let settings = service.settings();
+            service.reload(2, Settings { zones, ..settings });
+            for _ in 0..2 {
+                let message = answer_from(&service, &query).await;
+                assert_eq!(sized(&message), expected, "{printer:?}");
+            }
+            let rows = wait_for_rows(&telemetry.store, 3);
+            let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
+            use state::telemetry::Source::{Forwarded, Stale};
+            assert_eq!(sources, [Stale, Stale, Forwarded], "{printer:?}");
+        }
+    }
+
+    /// The held chain of a failure of validation meets the zones in force for a client with CD
+    /// set, which reads it. Once the target of the chain turns private, that client gets SERVFAIL,
+    /// and the chain comes back once the address goes. A client without CD reads no held chain: it
+    /// gets the failure, and the counter of rebinding does not move for it.
+    #[test]
+    fn a_held_alias_meets_the_zones_in_force() {
+        let tally = browsing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let refused = || {
+            tally.of(
+                telemetry::REFUSED,
+                Some(("reason", telemetry::REFUSED_REBINDING)),
+            )
+        };
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (service, _) = signed_forwarding(|example| {
+                    let mut signed = example.sign(vec![alias("www.example", "x.example.test")]);
+                    signed[0].rdata = RData::Cname(name_of("printer.example.test"));
+                    signed
+                })
+                .await;
+                let reload = |revision, printer| {
+                    let settings = service.settings();
+                    service.reload(
+                        revision,
+                        Settings {
+                            zones: example_with("192.0.2.1", printer),
+                            rebinding: rebinding(true),
+                            ..settings
+                        },
+                    );
+                };
+                let plain = query_for(&wire_of("www.example"), RecordType::A);
+                let mut checking_disabled = plain.clone();
+                checking_disabled[3] |= 0x10;
+                reload(2, None);
+                let data = answer_from(&service, &checking_disabled).await;
+                assert_eq!(sized(&data), (Rcode::NOERROR, 1));
+                reload(3, Some("192.168.1.20"));
+                assert_eq!(
+                    sized(&answer_from(&service, &plain).await),
+                    (Rcode::SERVFAIL, 0)
+                );
+                assert_eq!(refused(), 0, "no held chain for a client without CD");
+                let refusal = answer_from(&service, &checking_disabled).await;
+                assert_eq!(sized(&refusal), (Rcode::SERVFAIL, 0));
+                assert_eq!(refused(), 1);
+                reload(4, None);
+                let back = answer_from(&service, &checking_disabled).await;
+                assert_eq!(sized(&back), (Rcode::NOERROR, 1));
+            });
+        });
     }
 
     /// The owners of a stopped zone are not flattened: the zone answers no query.
