@@ -2910,6 +2910,11 @@ impl DnsService {
         };
 
         if let Some(response) = self.limited(query, &ctx, &policy, out) {
+            // A query that the rate limit stops writes no row of the query log, and a dynamic
+            // update is no exception: the limit answers before anything reads what the message
+            // is. The log keeps the questions and the updates that the server read, and the
+            // `dns_rate_limited_total` counter counts the rest. Review asked to keep it so.
+            //
             // An answer that ends the connection ends its admission too.
             if let (Response::AnsweredThenClose, Some(gate)) = (response, &ctx.gate) {
                 gate.close();
@@ -2956,6 +2961,11 @@ impl DnsService {
                 }
             };
             let rcode = update::write(query, read.as_ref(), verdict, &ctx, out);
+            // A row for each update, an update that did not read included, as the query log
+            // keeps one for each question (`09-authoritative-zones/05-dynamic-updates.md`).
+            if let Some(log) = &self.queries {
+                log.record(update::row(read.as_ref(), out, &ctx, &policy.settings));
+            }
             counter!(
                 telemetry::RESPONSES,
                 "transport" => transport,
@@ -7069,6 +7079,7 @@ fn row_for(
     // the moment it finished lands in the wrong minute. Found by review.
     let arrived = unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
     state::QueryRow {
+        kind: state::telemetry::Kind::Query,
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
         client: settings.store_clients.then(|| ctx.client_ip()),
@@ -7088,7 +7099,8 @@ fn row_for(
         // never the id, because a later revision numbers the table again.
         //
         // The name and not `Option`: the table answers for every query, and a query
-        // nothing matches is the `default` client. So a row with the address stored and
+        // nothing matches is the `default` client. Only a question gets here: an update has
+        // its row from `update::row`. So a row with the address stored and
         // no name means an older build wrote it.
         client_name: settings.store_clients.then(|| {
             settings

@@ -1,6 +1,6 @@
 # The query log
 
-An answered query becomes a row in SQLite, and you read the rows back over the API by
+An answered query, or a dynamic update, becomes a row in SQLite, and you read the rows back over the API by
 time range, client and limit. Two settings decide what a row carries. The redaction
 happens at the moment of writing, rather than at the moment of reading.
 
@@ -94,6 +94,20 @@ in `dig`".
 
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
 does not carry which address gave it, and reporting that is still to be built.
+
+## Updates
+
+A dynamic update is a row too, with `kind` set to `update`. Its `name` is the zone it changes, its
+`qtype` is 6 (SOA), and its `rcode` is the code it was answered with: `REFUSED` for a sender outside
+the policy, `NOTAUTH` for a zone this server does not hold, `SERVFAIL` for a zone that is stopped.
+An update that could not be read has no name. `source` is `local`, and `policy` means nothing for an
+update. Every other row, and every row from before this version, is `query`.
+
+An update whose client goes away before the answer still has its row. The row shows the code the
+server came to, or SERVFAIL where the server dropped the update without applying it. A message that
+the rate limit stops has no row. Updates are left out of the statistics, and an hour that held only
+updates has no hourly statistics. The metric `dns_updates_total` counts each update once by what the
+server did: `applied`, `unchanged`, `refused` or `failed`.
 
 ## Reading it
 
