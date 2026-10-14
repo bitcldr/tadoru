@@ -1769,13 +1769,19 @@ impl ConfigManager {
     /// publish, and the publish taking it away while its head stayed.
     pub fn replay_and_publish<E: From<super::CommandError>>(
         &self,
-        snapshot: crate::live::Snapshot,
+        unserved: crate::Unserved,
         publish: impl FnOnce(crate::live::Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
         let _applying = self
             .applying
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The rules of the records of the zones at their files, where `snapshot_of` ran them
+        // before. A later task runs them on the set that the start serves, with the journals
+        // replayed.
+        let zones = crate::zones::check(&self.roots.config.path, unserved.zones.clone())
+            .map_err(|error| E::from(super::CommandError::Invalid(error)))?;
+        let snapshot = unserved.serve(Arc::new(zones));
         let revision = snapshot.revision;
         let (mut snapshot, replayed) = self.replay_journals(snapshot)?;
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
@@ -6889,7 +6895,7 @@ mod tests {
     /// The reading of the start of zone `example-test`, as `decide_remake` runs it.
     fn reading_of(manager: &ConfigManager) -> Result<OneReplay, Stop> {
         let revision = manager.generations.current().unwrap().unwrap();
-        let snapshot = manager.snapshot_of(revision).unwrap();
+        let snapshot = super::super::tests::served_of(manager, revision);
         let served = snapshot
             .zones
             .iter()
@@ -10582,7 +10588,7 @@ mod tests {
             .with_live(Arc::clone(&live));
         manager.recover(190).unwrap();
         let running = manager.generations.current().unwrap().unwrap();
-        live.publish(manager.snapshot_of(running).unwrap());
+        live.publish(super::super::tests::served_of(&manager, running));
         let snapshot = manager.snapshot_of(running).unwrap();
         let mx = update_in(OTHER, &mx_to(b"\x07example\x04test\x00"), b"\x02mx");
         manager.submit_update(command_other("o1", mx), 250).unwrap();
@@ -11452,7 +11458,7 @@ mod tests {
             .submit_update(command("u1", add("a", 1)), 300)
             .unwrap();
         assert!(manager.zone_states(&live.snapshot()).is_empty());
-        let older = manager.snapshot_of(first).unwrap();
+        let older = super::super::tests::served_of(&manager, first);
         assert!(manager.zone_states(&older).is_empty());
     }
 

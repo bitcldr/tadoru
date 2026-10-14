@@ -2131,6 +2131,9 @@ they run one after another in the first lane.
       bit of the client, and the SERVFAIL keeps the source of the answer. Review found the upstream
       data reaching the client with the check off. Tests: fresh, cached, a chase, a held chain, and
       the DO bit, each with the zone served as the control.
+- [x] `command::validate` gives an `Unserved` revision that holds an `UncheckedZones`.
+      `snapshot_of`, the write path, the recovery and the start take it, and each checks the set
+      where it built one before. No behavior changes.
 - [ ] The flattening task reads its ANAME owners as the query path does, through
       `Zones::covering_query`. So an owner under `resolver.arpa`, in a zone of the operator at
       `arpa`, is not flattened, because the built-in zone answers it. Review found the check of the
@@ -2156,9 +2159,6 @@ they run one after another in the first lane.
       says what NOERROR and a late SERVFAIL mean. Tests: the query path serves an update, the
       discovery report follows an update of the TLS name, and an update on the wire is served and
       survives a restart.
-- [ ] `command::validate` gives an `Unserved` revision that holds an `UncheckedZones`.
-      `snapshot_of`, the write path, the recovery and the start take it, and each checks the set
-      where it built one before. No behavior changes.
 - [ ] The rules of a set of zones run only on the set that a generation, the recovery or the start
       serves: the stops for a journal, then the replays, then `check`. A rollback and a restore
       check each zone that they list at its files. The write path runs its preflight after the

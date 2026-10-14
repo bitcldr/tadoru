@@ -93,6 +93,41 @@ impl Snapshot {
     }
 }
 
+/// A revision built from its files, before the rules of its zones ran: what a generation, the
+/// recovery and the start build first (`09-authoritative-zones/05-dynamic-updates.md`).
+///
+/// Its zones are at their files and unchecked ([`zone::UncheckedZones`]), so nothing serves
+/// them. [`Unserved::serve`] takes a checked set from the caller and gives the [`Snapshot`] to
+/// publish. A [`zone::Zones`] comes only out of a check, so a revision whose zones no check ran on
+/// cannot be published.
+#[derive(Debug, Clone)]
+pub struct Unserved {
+    pub revision: u64,
+    pub node: Node,
+    pub server: Server,
+    pub blocking: Blocking,
+    pub clients: Checked,
+    pub patterns: BTreeMap<GroupName, blocklist::GroupPatterns>,
+    pub zones: zone::UncheckedZones,
+}
+
+impl Unserved {
+    /// The snapshot of this revision with `zones` in place of its unchecked zones, which it drops.
+    /// It checks nothing: the caller gives the set that it built with
+    /// [`zone::UncheckedZones::check`], from these zones or from them with journals replayed.
+    pub fn serve(self, zones: Arc<zone::Zones>) -> Snapshot {
+        Snapshot::new(
+            self.revision,
+            self.node,
+            self.server,
+            self.blocking,
+            self.clients,
+            self.patterns,
+            zones,
+        )
+    }
+}
+
 /// The published snapshot, and a signal that it changed.
 ///
 /// One pointer swap publishes a generation. A query that started before the swap

@@ -787,7 +787,9 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // first answers the first queries of every restart with no blocklists at all, which is a
     // window of a house being unprotected after every upgrade. This is not a fetch: it reads what
     // is in the state root, and the refresh task fetches afterwards
-    // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found by review.
+    // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found by review. The
+    // rules of the records of the zones run in `replay_and_publish` below, so a start that they
+    // refuse reads the blocklists first. That load writes nothing to the disk.
     let held = manager.snapshot_of(revision)?;
     // And when the body behind each of them arrived, which a report needs and the record of the
     // last pass cannot say after a restart (`02-atomic-list-compilation.md`).
