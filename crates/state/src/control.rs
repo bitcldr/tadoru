@@ -615,6 +615,25 @@ impl ControlStore {
         transaction.commit().map_err(failed)
     }
 
+    /// Raise the highest sequence of the journal of `place` to its sequence, alone, in a
+    /// transaction of its own. The command applier writes it where `finish_in_journals` did not
+    /// take the outcome of an update that is synced and served. So the ledger still witnesses that
+    /// an answer depended on that transaction, and a start reads a short tail at it as lost rather
+    /// than as a torn append to cut.
+    pub fn record_highest(&self, place: JournalPlace) -> Result<(), StoreError> {
+        let (journal, sequence) = place.row()?;
+        self.lock()
+            .execute(
+                "INSERT INTO journal_highest (journal, sequence) VALUES (?1, ?2)
+                 ON CONFLICT (journal) DO UPDATE SET sequence = MAX(sequence, excluded.sequence)",
+                params![journal.as_slice(), sequence],
+            )
+            .map(|_| ())
+            .map_err(|error| {
+                StoreError::failed("recording the highest sequence of a journal", &error)
+            })
+    }
+
     /// The places that a command recorded in journals, by journal and sequence.
     pub fn places_of(&self, id: &CommandId) -> Result<Vec<JournalPlace>, StoreError> {
         let connection = self.lock();
@@ -637,9 +656,10 @@ impl ControlStore {
         .collect()
     }
 
-    /// The highest sequence that any command recorded in `journal`, or `None` where none did. It
-    /// stays when the rows of old commands go. The start reads it to tell a torn append from one
-    /// that was answered.
+    /// The highest sequence that any command recorded in `journal`, or that the applier recorded as
+    /// the witness of an update whose outcome the ledger did not take
+    /// ([`ControlStore::record_highest`]), or `None` where none did. It stays when the rows of old
+    /// commands go. The start reads it to tell a torn append from one that an answer depended on.
     pub fn highest_sequence(&self, journal: [u8; 16]) -> Result<Option<u64>, StoreError> {
         let highest: Option<i64> = self
             .lock()
@@ -1571,6 +1591,27 @@ where
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The witness of a place raises the highest sequence of its journal and never lowers it.
+    #[test]
+    fn the_witness_of_a_place_raises_the_highest_sequence_alone() {
+        let (_dir, store) = store();
+        let journal = [7; 16];
+        assert_eq!(store.highest_sequence(journal).unwrap(), None);
+        store
+            .record_highest(JournalPlace {
+                journal,
+                sequence: 2,
+            })
+            .unwrap();
+        store
+            .record_highest(JournalPlace {
+                journal,
+                sequence: 1,
+            })
+            .unwrap();
+        assert_eq!(store.highest_sequence(journal).unwrap(), Some(2));
+    }
 
     fn store() -> (tempfile::TempDir, ControlStore) {
         let dir = tempfile::tempdir().unwrap();
