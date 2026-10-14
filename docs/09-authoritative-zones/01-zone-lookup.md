@@ -290,6 +290,18 @@ form carries it, and each record reads back from its text.
 `Zones::new` checks the second half of `BelowDname` across the set, because one zone cannot see
 another. The update path runs the same check (`05-dynamic-updates.md`).
 
+The rules of a set come in two halves. `Zones::unchecked` runs the rules of the names alone: the
+count of zones, the root, the reserved names and two zones at one apex. It gives an
+`UncheckedZones`, which reads nothing and serves nothing, so a set that no check ran on cannot be
+published (ADR-011). `UncheckedZones::check` consumes it, runs the rules of the records on the set
+as it is, and gives the `Zones` to serve. Those rules are the budget, the DNAMEs, the chains, the
+targets and the ANAMEs. The budget belongs to the records, because a replay or a stop changes what
+a zone holds while its name stays. It counts the zones of an operator alone: a zone this build
+serves spends nothing, even where a caller passes a copy of it in. `Zones::new`, `with_zone`,
+`with_zones` and `with_zones_from` run both halves, and a test holds each refusal of `new` to the
+two in turn, the budget included. The one difference is a set past the budget that breaks a rule
+of the names too: `new` spends the budget first, as before, so it names the budget.
+
 The checks across the set read the zones as the query path reads them (`Zones::covering_query`). A
 name under `resolver.arpa` goes to the built-in zone, ahead of an operator's zone at `arpa`. Every
 other name goes to `Zones::covering`. A DNAME is hidden where another zone answers for its owner: a

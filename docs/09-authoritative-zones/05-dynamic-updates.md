@@ -2101,7 +2101,7 @@ they run one after another in the first lane.
 - [x] A stop never adds a refusal of a set. A loop over sets stops each subset of their zones, and
       a set that passes passes with more zones stopped. The fuzz target `zone_read` holds a zone
       stopped in a set of one. Tests: the loop and the fuzz case.
-- [ ] `Zones::unchecked` builds a set with the rules of its names alone: the count, the root, the
+- [x] `Zones::unchecked` builds a set with the rules of its names alone: the count, the root, the
       reserved names and two zones at one apex. `Zones::check` runs the rules of the records on
       the set as it is. `Zones::new`, `with_zone` and `with_zones` run both, as before. No behavior
       changes. Tests: `check` gives each refusal that `Zones::new` gives, and `unchecked` keeps

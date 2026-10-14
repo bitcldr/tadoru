@@ -2763,6 +2763,11 @@ impl Zones {
     /// name in the subtree. Review found that an all-loopback zone with no AAAA record, or one
     /// with a single name in it, passed and then answered NODATA for `db.localhost`. Refusing the
     /// apex is the rule that cannot be half kept.
+    ///
+    /// It runs the rules of the names of [`Zones::unchecked`] and the rules of the records of
+    /// [`UncheckedZones::check`], and gives the same set or the same refusal as the two in turn.
+    /// The one exception is a set past the [`Budget`] that breaks a rule of the names too: this
+    /// spends the budget first, as it always did, so it names the budget.
     pub fn new(zones: Vec<Zone>, served: Served) -> Result<Self, ZoneError> {
         Self::from_shared(zones.into_iter().map(Arc::new).collect(), served)
     }
@@ -2854,19 +2859,73 @@ impl Zones {
         Self::from_shared(held, self.served)
     }
 
+    /// The set of these zones of an operator, with the zones this build serves itself, after the
+    /// rules of its names alone: no more zones than [`MAX_ZONES`], no zone at the root, none at a
+    /// reserved name, and no two zones at one apex. [`UncheckedZones::check`] runs the rules of the
+    /// records on it and gives the set to serve.
+    ///
+    /// "Unchecked" means that no rule that reads the records of a zone has run: the [`Budget`],
+    /// the DNAMEs, the chains, the targets and the ANAMEs. It has nothing to do with `unsafe`. The
+    /// type it gives reads and serves nothing, so a set that no check ran on cannot reach the
+    /// query path.
+    pub fn unchecked(zones: Vec<Zone>, served: Served) -> Result<UncheckedZones, ZoneError> {
+        let zones: Vec<Arc<Zone>> = zones.into_iter().map(Arc::new).collect();
+        Self::check_count(&zones)?;
+        Self::named(zones, served).map(UncheckedZones)
+    }
+
+    /// The rules of the records of [`UncheckedZones::check`], with `budget` already spent, so a
+    /// test holds the budget of the set without a million records.
+    fn check_from(&self, mut budget: Budget) -> Result<(), ZoneError> {
+        Self::spend(&mut budget, &self.zones)?;
+        self.check_records()
+    }
+
     /// The set of these zones of an operator, each perhaps shared with another set, with the zones
-    /// this build serves itself. Every refusal of a set is here.
+    /// this build serves itself. Every refusal of a set is here: the count, the budget, the rules
+    /// of the names ([`Zones::unchecked`]) and the rules of the records
+    /// ([`UncheckedZones::check`]), in that order.
     fn from_shared(zones: Vec<Arc<Zone>>, served: Served) -> Result<Self, ZoneError> {
+        Self::from_shared_after(zones, served, Budget::default())
+    }
+
+    /// [`Zones::from_shared`] with `budget` already spent, as [`Zones::check_from`] has it.
+    fn from_shared_after(
+        zones: Vec<Arc<Zone>>,
+        served: Served,
+        mut budget: Budget,
+    ) -> Result<Self, ZoneError> {
+        Self::check_count(&zones)?;
+        Self::spend(&mut budget, &zones)?;
+        let zones = Self::named(zones, served)?;
+        zones.check_records()?;
+        Ok(zones)
+    }
+
+    /// Refuse more zones of an operator than [`MAX_ZONES`].
+    fn check_count(zones: &[Arc<Zone>]) -> Result<(), ZoneError> {
         if zones.len() > MAX_ZONES {
             return Err(ZoneError::TooManyZones {
                 zones: zones.len(),
                 limit: MAX_ZONES,
             });
         }
-        let mut budget = Budget::default();
-        for zone in &zones {
-            budget.add(zone)?;
-        }
+        Ok(())
+    }
+
+    /// Spend what each zone of an operator among `zones` holds of `budget`. A zone this build
+    /// serves spends nothing, whether a caller passed a copy of it in or the set added it. So a
+    /// set built at once and a set checked after the rules of its names spend the same.
+    fn spend(budget: &mut Budget, zones: &[Arc<Zone>]) -> Result<(), ZoneError> {
+        zones
+            .iter()
+            .filter(|zone| zone.origin == Origin::Operator)
+            .try_for_each(|zone| budget.add(zone))
+    }
+
+    /// The set of these zones of an operator after the rules of their names, with the zones this
+    /// build serves itself and the index.
+    fn named(zones: Vec<Arc<Zone>>, served: Served) -> Result<Self, ZoneError> {
         // The root first. A zone there holds every name, `localhost` included, and an operator's
         // zone beats a served one, so this one refusal covers the widest mistake.
         if let Some(zone) = zones.iter().find(|zone| zone.apex.is_root()) {
@@ -2913,21 +2972,24 @@ impl Zones {
                 .filter(|zone| !held.contains(&zone.apex))
                 .map(Arc::new),
         );
-        let zones = Self::indexed(zones, served);
-        zones.check_below_dnames()?;
-        zones.check_dname_loops()?;
-        zones.check_chains()?;
+        Ok(Self::indexed(zones, served))
+    }
+
+    /// The rules of the records of [`UncheckedZones::check`], apart from the budget.
+    fn check_records(&self) -> Result<(), ZoneError> {
+        self.check_below_dnames()?;
+        self.check_dname_loops()?;
+        self.check_chains()?;
         // The zones of an operator alone. A built-in zone is this build's own, and one that an
         // operator's zone above it shadows serves none of its names.
-        let written = zones
+        let written = self
             .zones
             .iter()
             .filter(|zone| zone.origin == Origin::Operator);
         for zone in written {
-            check_alias_targets(zone, |target| zones.covering_query(target))?;
+            check_alias_targets(zone, |target| self.covering_query(target))?;
         }
-        zones.check_anames()?;
-        Ok(zones)
+        self.check_anames()
     }
 
     /// Refuse more names with an ANAME than [`MAX_ANAME_OWNERS`], and an ANAME whose target leads
@@ -3381,6 +3443,42 @@ impl Zones {
 
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Zone> + ExactSizeIterator {
         self.zones.iter().map(|zone| zone.as_ref())
+    }
+}
+
+/// A set of zones that the rules of its names alone have passed ([`Zones::unchecked`]).
+///
+/// It serves nothing, and no lookup reads it. [`UncheckedZones::check`] runs the rules of the
+/// records and gives the [`Zones`] that a lookup reads. So a set that no check ran on cannot reach
+/// the query path, which is how ADR-011 makes the state unrepresentable. `Debug` shows its zones,
+/// for a test or a log. It does not stand in for a set:
+///
+/// ```compile_fail
+/// let unchecked = zone::Zones::unchecked(Vec::new(), zone::Served::Upstream).unwrap();
+/// let served: &zone::Zones = &unchecked;
+/// ```
+#[derive(Debug, Clone)]
+pub struct UncheckedZones(Zones);
+
+impl UncheckedZones {
+    /// Run the rules of the records on this set as it is, and give the set to serve: the
+    /// [`Budget`] of the zones of an operator, a zone below a DNAME, the loops of DNAMEs, the
+    /// chains, the NS, MX, SRV and PTR targets, and the ANAME owners and their targets. After
+    /// [`Zones::unchecked`], it gives the set or the refusal that [`Zones::new`] gives.
+    ///
+    /// The budget is a rule of the records, not of the names. It counts what the zones hold, which
+    /// a replay or a stop changes while every name of a zone stays. So it runs here, on the set as
+    /// it is served. `config` also spends it on the files as they compile, so that a set past it
+    /// stops before it is all in memory. [`Zones::new`] spends it before the rules of the names, as
+    /// it always did, so a set that breaks both is refused for the budget there.
+    pub fn check(self) -> Result<Zones, ZoneError> {
+        self.check_from(Budget::default())
+    }
+
+    /// [`UncheckedZones::check`] with `budget` already spent. `check` is this with an empty
+    /// budget and nothing more, so a test of the budget here holds `check` too.
+    fn check_from(self, budget: Budget) -> Result<Zones, ZoneError> {
+        self.0.check_from(budget).map(|()| self.0)
     }
 }
 
@@ -6945,6 +7043,167 @@ ns.iot     IN A  192.168.6.2
                 id: id("example-test")
             })
         );
+    }
+
+    /// A budget with `records` and `names` already spent.
+    fn spent(records: usize, names: usize) -> Budget {
+        let mut budget = Budget::default();
+        budget.spend(records, names).map(|()| budget).unwrap()
+    }
+
+    /// The zones, each behind its own `Arc`, as a set built at once takes them.
+    fn shared(zones: &[Zone]) -> Vec<Arc<Zone>> {
+        zones.iter().cloned().map(Arc::new).collect()
+    }
+
+    /// `Zones::unchecked` and then `UncheckedZones::check` give what a set built at once gives:
+    /// the same set, or the same refusal. The kind of each refusal is written by hand, and so is
+    /// whether it is a rule of the names, which `unchecked` gives, or a rule of the records, which
+    /// it passes. The budget comes in already spent, so a set past it needs no million records.
+    /// So the cases of the budget run through the private `check_from`, which the public `check`
+    /// calls with an empty budget and nothing else. A public case would need about three million
+    /// names: some 27,000 records with the longest names, in eleven zones. The one exception, a set
+    /// past the budget that breaks a rule of the names too, comes last.
+    #[test]
+    fn check_gives_each_refusal_that_new_gives() {
+        let many: Vec<String> = (0..=MAX_ZONES)
+            .map(|at| format!("z{at} z{at}.home.arpa"))
+            .collect();
+        let owners: String = (0..=MAX_ANAME_OWNERS)
+            .map(|at| format!("host{at} IN ANAME lb.example.net.\n"))
+            .collect();
+        let owners = format!("home-arpa home.arpa\n{owners}");
+        let before_chain = [
+            "home-arpa home.arpa\na IN DNAME t.example.test.\n",
+            CHAIN_BELOW_T,
+        ];
+        let to_alias = [
+            "home-arpa home.arpa\n@ IN MX 10 mail.example.test.\n",
+            "example-test example.test\nmail IN CNAME lb.example.net.\n",
+        ];
+        let to_dname = [
+            "home-arpa home.arpa\n@ IN MX 10 x.old.example.test.\n",
+            "example-test example.test\nold IN DNAME example.org.\n",
+        ];
+        let to_owner = [
+            "home-arpa home.arpa\n@ IN ANAME www.example.test.\n",
+            "example-test example.test\nwww IN ANAME lb.example.net.\n",
+        ];
+        // `SERVED_PAIR` holds 6 records and 3 names: a SOA and an NS in each zone, the address of
+        // mail.home.arpa and the MX of example.test, and the two apexes and mail.home.arpa.
+        let full = (MAX_SET_RECORDS - 6, MAX_SET_NAMES - 3);
+        let none = (0, 0);
+        let pair = SERVED_PAIR.to_vec();
+        // The files, what is spent of the budget first, the kind of the refusal, and whether it
+        // is a rule of the names.
+        let cases = [
+            (pair.clone(), none, None, false),
+            (pair.clone(), full, None, false),
+            (
+                pair.clone(),
+                (full.0 + 1, 0),
+                Some("TooManySetRecords"),
+                false,
+            ),
+            (pair, (0, full.1 + 1), Some("TooManySetNames"), false),
+            (
+                many.iter().map(String::as_str).collect(),
+                none,
+                Some("TooManyZones"),
+                true,
+            ),
+            (vec!["root ."], none, Some("RootZone"), true),
+            (vec!["db db.localhost"], none, Some("ReservedZone"), true),
+            (
+                vec!["a home.arpa", "b home.arpa"],
+                none,
+                Some("TwoZones"),
+                true,
+            ),
+            (BELOW_DNAME.to_vec(), none, Some("BelowDname"), false),
+            (DNAME_LOOP.to_vec(), none, Some("DnameLoops"), false),
+            (CHAIN_LOOP.to_vec(), none, Some("ChainLoops"), false),
+            (before_chain.to_vec(), none, Some("ChainTooLong"), false),
+            (to_alias.to_vec(), none, Some("TargetIsAlias"), false),
+            (to_dname.to_vec(), none, Some("TargetBelowDname"), false),
+            (to_owner.to_vec(), none, Some("AnameToAname"), false),
+            (
+                vec![owners.as_str()],
+                none,
+                Some("TooManyAnameOwners"),
+                false,
+            ),
+        ];
+        for (files, (records, names), kind, of_names) in cases {
+            for served in [Served::Upstream, Served::Locally] {
+                let zones = set_of(&files);
+                let budget = spent(records, names);
+                let whole = Zones::from_shared_after(shared(&zones), served, budget);
+                let unchecked = Zones::unchecked(zones.clone(), served);
+                let split = unchecked.clone().and_then(|set| set.check_from(budget));
+                let refused = whole.as_ref().err().map(|error| format!("{error:?}"));
+                let named = refused.as_deref().zip(kind);
+                assert!(
+                    named.is_none_or(|(error, kind)| error.starts_with(kind)),
+                    "{refused:?}"
+                );
+                assert_eq!(refused.is_some(), kind.is_some(), "{kind:?}: {refused:?}");
+                let by_names = whole.as_ref().err().filter(|_| of_names);
+                assert_eq!(unchecked.as_ref().err(), by_names, "{kind:?}");
+                assert_eq!(split, whole, "{kind:?}");
+                if (records, names) == none {
+                    assert_eq!(Zones::new(zones.clone(), served), whole, "{kind:?}");
+                    let checked = Zones::unchecked(zones, served).and_then(UncheckedZones::check);
+                    assert_eq!(checked, whole, "{kind:?}");
+                }
+            }
+        }
+        // A zone at the root holds a SOA and an NS. Past the budget, a set built at once names
+        // the budget, which it spends first, and `unchecked` names the root.
+        let root = set_of(&["root ."]);
+        let budget = spent(MAX_SET_RECORDS - 1, 0);
+        let whole = Zones::from_shared_after(shared(&root), Served::Upstream, budget);
+        assert!(
+            matches!(whole, Err(ZoneError::TooManySetRecords { .. })),
+            "{whole:?}"
+        );
+        let unchecked = Zones::unchecked(root, Served::Upstream);
+        assert!(
+            matches!(unchecked, Err(ZoneError::RootZone { .. })),
+            "{unchecked:?}"
+        );
+    }
+
+    /// The budget counts the zones of an operator alone, in a set built at once and in a set
+    /// checked after the rules of its names. A zone this build serves spends nothing, whether the
+    /// set adds it or a caller passes a copy of it in. A stop leaves less to spend.
+    #[test]
+    fn the_budget_counts_the_zones_of_an_operator_alone() {
+        let reverse = Zones::new(Vec::new(), Served::Locally)
+            .unwrap()
+            .iter()
+            .find(|zone| zone.apex() == &name("168.192.in-addr.arpa"))
+            .cloned()
+            .unwrap();
+        assert!(reverse.records() > 0);
+        let mut zones = set_of(SERVED_PAIR);
+        zones.push(reverse);
+        // The 6 records of `SERVED_PAIR` fit, and one more does not.
+        let full = spent(MAX_SET_RECORDS - 6, 0);
+        let whole = Zones::from_shared_after(shared(&zones), Served::Locally, full);
+        let unchecked = Zones::unchecked(zones, Served::Locally);
+        let split = unchecked.and_then(|set| set.check_from(full));
+        assert_eq!(whole.as_ref().err(), None);
+        assert_eq!(split, whole);
+        let set = whole.unwrap();
+        let past = spent(MAX_SET_RECORDS - 5, 0);
+        let refused = ZoneError::TooManySetRecords {
+            records: MAX_SET_RECORDS + 1,
+            limit: MAX_SET_RECORDS,
+        };
+        assert_eq!(set.check_from(past), Err(refused));
+        let stopped = set.with_stopped(&[(id("home-arpa"), Arc::from("damaged"))]);
+        assert_eq!(stopped.check_from(past), Ok(()));
     }
 
     /// Two zones at `db.localhost` break two rules, and `localhost` is the one reported.
