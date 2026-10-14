@@ -398,21 +398,12 @@ impl ConfigManager {
     /// config root instead would run the server on a copy that a half-finished
     /// projection or an unimported edit can differ from.
     ///
-    /// The zones are at their files, and the checks of the zones across the files have not run
-    /// on them. The start runs those on the zones it serves, after the replay of the journals
-    /// ([`ConfigManager::replay_and_publish`]).
-    pub fn snapshot_of(&self, revision: u64) -> Result<Snapshot, CommandError> {
+    /// The zones are at their files and unchecked ([`crate::Unserved`]): neither the rules of
+    /// their records nor the checks of the zones across the files have run on them. The start
+    /// runs those on the zones it serves ([`ConfigManager::replay_and_publish`]).
+    pub fn snapshot_of(&self, revision: u64) -> Result<crate::Unserved, CommandError> {
         let files = self.files_of(revision)?;
-        let checked = validate(&files, &self.roots)?;
-        Ok(Snapshot::new(
-            revision,
-            checked.node,
-            checked.server,
-            checked.blocking,
-            checked.clients,
-            checked.patterns,
-            checked.zones,
-        ))
+        validate(&files, &self.roots, revision)
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -1019,7 +1010,11 @@ impl ConfigManager {
         // already made here. Building it after activation instead left the
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
-        let checked = validate(&files, &self.roots)?;
+        let checked = validate(&files, &self.roots, revision)?;
+        // The rules of the records of the zones at their files, where `validate` ran them before.
+        // A later task runs them on the set that this generation serves, with the journals
+        // replayed.
+        let zones = crate::zones::check(&self.roots.config.path, checked.zones.clone())?;
         // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
         // takes what a start or a restore finds, and a start that refused it takes DNS down. A
         // rollback is the way out of a bad revision. The NTA task publishes no entry while the
@@ -1046,21 +1041,12 @@ impl ConfigManager {
             .map_err(CommandError::Invalid)?;
         }
         // The zones of an operator, whose journals the generation marks.
-        let zone_ids: Vec<zone::ZoneId> = checked
-            .zones
+        let zone_ids: Vec<zone::ZoneId> = zones
             .iter()
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .map(|zone| zone.id().clone())
             .collect();
-        let mut snapshot = Snapshot::new(
-            revision,
-            checked.node,
-            checked.server,
-            checked.blocking,
-            checked.clients,
-            checked.patterns,
-            checked.zones,
-        );
+        let mut snapshot = checked.serve(Arc::new(zones));
 
         // What cannot be published, checked before anything moves. A listener
         // that cannot bind is a fact about the machine, and it fails here rather
@@ -1802,7 +1788,11 @@ struct Flipped {
 /// It returns the checked values rather than `()`, which is what makes "a
 /// generation that validated can be published" true by construction rather than
 /// by a second parse that could disagree with this one.
-fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandError> {
+fn validate(
+    files: &FileSet,
+    roots: &Roots,
+    revision: u64,
+) -> Result<crate::Unserved, CommandError> {
     // The files the server cannot start without. Deleting one passed every
     // other check and left a configuration the next start refused to load,
     // because validation looked only at what was there. Found by review.
@@ -1913,15 +1903,18 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // path cannot. Two zones with one name, a master file that does not read, and each of
     // the limits refuse the revision rather than the start after it. `local_zones` says
     // whether the reverse zones this server answers itself are in the set, so the settings are
-    // read first. The four special names are in it whatever that setting says.
-    let zones = crate::zones::assemble(&roots.config.path, zone_parts, server.local_zones())?;
-    let mut config = crate::Config {
+    // read first. The four special names are in it whatever that setting says. The rules of the
+    // names run here, and those of the records on the set that the caller serves.
+    let zones =
+        crate::zones::assemble_unchecked(&roots.config.path, zone_parts, server.local_zones())?;
+    let mut config = crate::Unserved {
+        revision,
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
         server,
         blocking,
         clients,
         patterns: std::collections::BTreeMap::new(),
-        zones: std::sync::Arc::new(zones),
+        zones,
     };
 
     // The files against each other, last, because each one has to be a file before it can
@@ -1937,9 +1930,11 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     crate::cross_file::check_groups(&roots.config.path, &config.blocking, &config.clients)?;
 
     // The pattern rules, compiled, after the names in them are known to be real. This is the
-    // last step that can refuse a revision, and it is the only one that builds something the
-    // query path reads: the commit path cannot fail, so a set that the engine calls too large
-    // must stop the revision here (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    // last step of `validate` that can refuse a revision, and it is the only one that builds
+    // something the query path reads: the commit path cannot fail, so a set that the engine calls
+    // too large must stop the revision here (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    // The rules of the records of the zones run after it, in the caller, on the set it serves. So
+    // a revision that breaks both is refused for its patterns.
     config.patterns =
         crate::patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
     Ok(config)
@@ -3180,16 +3175,11 @@ impl ConfigManager {
         // defines, and activating it moves the pointer to a revision the next start
         // refuses. Found by review.
         let files = self.generations.files(generation.revision)?;
-        let checked = validate(&files, &self.roots)?;
-        let mut snapshot = Snapshot::new(
-            generation.revision,
-            checked.node,
-            checked.server,
-            checked.blocking,
-            checked.clients,
-            checked.patterns,
-            checked.zones,
-        );
+        let checked = validate(&files, &self.roots, generation.revision)?;
+        // The rules of the records of the zones at their files, where `validate` ran them before.
+        // A later task runs them on the set that the recovery serves, with the journals replayed.
+        let zones = crate::zones::check(&self.roots.config.path, checked.zones.clone())?;
+        let mut snapshot = checked.serve(Arc::new(zones));
         // The checks of the zones, with the journals replayed to the marks that the generation
         // records, as its own check ran them. The start publishes and sets the heads, so the heads
         // go. A zone that the reading stops is stopped there, where the generation does not change
@@ -3294,6 +3284,14 @@ mod tests {
          @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
          @  IN NS  ns.example.test.\n\
          ns IN A   192.0.2.1\n";
+
+    /// The snapshot of `revision` with its zones at their files and checked, as a start built it
+    /// before it replayed the journals.
+    pub(super) fn served_of(manager: &ConfigManager, revision: u64) -> Snapshot {
+        let unserved = manager.snapshot_of(revision).unwrap();
+        let zones = unserved.zones.clone().check().unwrap();
+        unserved.serve(Arc::new(zones))
+    }
 
     pub(super) fn manager() -> (tempfile::TempDir, ConfigManager) {
         let dir = tempfile::tempdir().unwrap();
@@ -3443,7 +3441,7 @@ mod tests {
         );
         assert!(published.zones.covering(&loopback).is_some());
         // The restart path, which reads the generation rather than what the commit published.
-        let restarted = manager.snapshot_of(published.revision).unwrap();
+        let restarted = served_of(&manager, published.revision);
         assert!(
             restarted.zones.covering(&private).is_some(),
             "on by default"
@@ -3461,7 +3459,7 @@ mod tests {
             published.zones.covering(&private).is_none(),
             "the reverse zones go upstream"
         );
-        let restarted = manager.snapshot_of(published.revision).unwrap();
+        let restarted = served_of(&manager, published.revision);
         assert!(
             restarted.zones.covering(&private).is_none(),
             "a restart reads the setting too"
@@ -6436,7 +6434,7 @@ mod tests {
         // What one revision's own files answer for that query.
         let who = |revision: u64| {
             let files = manager.files_of(revision).expect("that revision is there");
-            let config = validate(&files, &manager.roots).expect("that revision builds");
+            let config = validate(&files, &manager.roots, revision).expect("that revision builds");
             let table = config.clients.clients();
             table
                 .name(table.of(&asked))

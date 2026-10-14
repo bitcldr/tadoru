@@ -136,9 +136,12 @@ impl ConfigManager {
         let Some(revision) = self.verified_current()? else {
             return refused("no revision is running, so no zone is held".to_string());
         };
-        let snapshot = self.snapshot_of(revision)?;
-        let Some(served) = snapshot
-            .zones
+        let unserved = self.snapshot_of(revision)?;
+        // The zones at their files, checked as `snapshot_of` checked them before. A later task
+        // reads them unchecked (`UncheckedZones::iter`).
+        let zones = crate::zones::check(&self.roots.config.path, unserved.zones)
+            .map_err(super::CommandError::Invalid)?;
+        let Some(served) = zones
             .iter()
             .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
             .cloned()

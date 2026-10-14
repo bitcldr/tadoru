@@ -42,7 +42,7 @@ pub use certificate::{Acme, AcmeChallenge, AcmeSettings, CertificateSource, Chal
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
-pub use live::{Live, Snapshot};
+pub use live::{Live, Snapshot, Unserved};
 pub use node::{Node, TlsFiles, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 pub use tadoru_core::Clients;

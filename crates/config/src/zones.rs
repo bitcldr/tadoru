@@ -298,6 +298,11 @@ pub fn assemble(
         .map_err(|error| refused(root, &error))
 }
 
+/// Run the rules of the records on `zones`, with a refusal that names `root` as [`assemble`] does.
+pub(crate) fn check(root: &Path, zones: zone::UncheckedZones) -> Result<Zones, ConfigError> {
+    zones.check().map_err(|error| refused(root, &error))
+}
+
 /// The zones of one revision at their files, after the budget and the rules of their names alone
 /// ([`Zones::unchecked`]).
 ///
