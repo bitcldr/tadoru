@@ -18,7 +18,7 @@ use std::ops::Range;
 use dns_proto::text::{self, TextError, Word};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-use crate::document::{self, Document, Held};
+use crate::document::{self, Document, Held, Lifetime};
 
 /// The record types a zone of this build reads in a text form.
 ///
@@ -421,6 +421,8 @@ struct Entry {
     /// entry above it used.
     indented: bool,
     words: Vec<Word>,
+    /// The bytes of each word in its text, a quoted word with its quotes.
+    places: Vec<Range<usize>>,
 }
 
 /// What the master files of a zone hold: the records, and the ANAME records apart from them.
@@ -754,6 +756,10 @@ impl<'a> Reader<'_, 'a, '_> {
         // class word is the type, so `IN ANY` names the type ANY.
         let mut ttl = None;
         let mut class = false;
+        // The word after the owner, where a lifetime goes in, and the place of the lifetime word.
+        let after_owner = usize::from(!entry.indented);
+        let mut at_word = after_owner;
+        let mut ttl_word = None;
         loop {
             let Some(word) = rest.first() else {
                 return Err(refuse(Problem::NothingAfterTheOwner));
@@ -763,7 +769,9 @@ impl<'a> Reader<'_, 'a, '_> {
             }
             if ttl.is_none() && is_lifetime(word.text()) {
                 ttl = Some(ttl_of(word, line)?);
+                ttl_word = Some(at_word);
                 rest = rest.get(1..).unwrap_or_default();
+                at_word += 1;
                 continue;
             }
             if !class && is_class(word.text()) {
@@ -777,6 +785,7 @@ impl<'a> Reader<'_, 'a, '_> {
                     }));
                 }
                 rest = rest.get(1..).unwrap_or_default();
+                at_word += 1;
                 continue;
             }
             break;
@@ -785,12 +794,18 @@ impl<'a> Reader<'_, 'a, '_> {
         // section 5.1 defines the last of those and RFC 2308 section 4 added `$TTL`, so a file
         // written to either rule reads. Review found the third fallback missing.
         let stated = ttl;
-        if stated.is_none()
-            && self.every_ttl.is_none()
-            && let Some(document) = self.document.as_mut().filter(|_| in_start)
-        {
-            document.inherit();
-        }
+        let place = |at: usize| entry.places.get(at).cloned().unwrap_or_default();
+        let lifetime = match (ttl_word, self.every_ttl) {
+            (Some(at), _) => Lifetime::Stated(place(at)),
+            (None, Some(_)) => Lifetime::Every,
+            (None, None) => Lifetime::Last,
+        };
+        let words = document::Words {
+            lifetime,
+            after_owner: place(after_owner).start,
+            // A SOA names two servers before its serial.
+            serial: Some(place(at_word + 3)).filter(|range| !range.is_empty()),
+        };
         let ttl = stated
             .or(self.every_ttl)
             .or(self.last_ttl)
@@ -823,7 +838,9 @@ impl<'a> Reader<'_, 'a, '_> {
                 ttl,
                 target,
             };
-            self.kept(entry, origin, in_start, || Held::Aname(aname.clone()));
+            self.kept(entry, origin, in_start, words, || {
+                Held::Aname(aname.clone())
+            });
             self.file.anames.push(aname);
             return Ok(None);
         }
@@ -859,7 +876,16 @@ impl<'a> Reader<'_, 'a, '_> {
             }));
         }
         let record = Record::new(at, Class::IN, ttl, rdata);
-        self.kept(entry, origin, in_start, || Held::Record(record.clone()));
+        let words = document::Words {
+            // A SOA in the generic form has no serial word to change.
+            serial: words
+                .serial
+                .filter(|_| rtype == RecordType::SOA && !rest.first().is_some_and(generic)),
+            ..words
+        };
+        self.kept(entry, origin, in_start, words, || {
+            Held::Record(record.clone())
+        });
         self.file.records.push(record);
         Ok(None)
     }
@@ -870,6 +896,7 @@ impl<'a> Reader<'_, 'a, '_> {
         entry: &Entry,
         origin: &Name<'static>,
         in_start: bool,
+        words: document::Words,
         held: impl FnOnce() -> Held,
     ) {
         if let Some(document) = self.document.as_mut().filter(|_| in_start) {
@@ -877,6 +904,7 @@ impl<'a> Reader<'_, 'a, '_> {
                 span: entry.span.clone(),
                 owner_written: !entry.indented,
                 origin: origin.clone(),
+                words,
                 held: held(),
             });
         }
@@ -1078,7 +1106,8 @@ impl<'a> Cut<'a> {
                     let (bytes, next) = quoted(self.raw, self.pos, self.line)?;
                     let word = word_of(bytes, self.line, |text| Word::new(text, true))?;
                     let at = self.at();
-                    push_word(&mut self.current, at, self.indented, word)?;
+                    let place = self.pos..next;
+                    push_word(&mut self.current, at, self.indented, (word, place))?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
@@ -1101,7 +1130,8 @@ impl<'a> Cut<'a> {
                         false => Word::new(text, false),
                     })?;
                     let at = self.at();
-                    push_word(&mut self.current, at, self.indented, word)?;
+                    let place = self.pos..next;
+                    push_word(&mut self.current, at, self.indented, (word, place))?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
@@ -1159,13 +1189,14 @@ fn push_word(
     current: &mut Option<Entry>,
     (line, start): (usize, usize),
     indented: bool,
-    word: Word,
+    (word, place): (Word, Range<usize>),
 ) -> Result<(), Refused> {
     let entry = current.get_or_insert_with(|| Entry {
         line,
         span: start..start,
         indented,
         words: Vec::new(),
+        places: Vec::new(),
     });
     if entry.words.len() >= MAX_WORDS {
         return Err(Refused {
@@ -1174,6 +1205,7 @@ fn push_word(
         });
     }
     entry.words.push(word);
+    entry.places.push(place);
     Ok(())
 }
 
