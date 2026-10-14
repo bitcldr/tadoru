@@ -908,7 +908,8 @@ impl Journal {
     }
 
     /// Cut a short frame after the last whole transaction, and sync the file. The start calls this
-    /// for a torn append, after the ledger shows that no answer depended on it. A damaged frame and
+    /// for a torn append, where the ledger holds no witness that an answer depended on it: no place
+    /// and no highest sequence at or past it. A damaged frame and
     /// an append that failed are not cut here: the design never cuts damage, and a failed append is
     /// read again first.
     pub fn cut(&mut self) -> Result<(), JournalFileError> {
