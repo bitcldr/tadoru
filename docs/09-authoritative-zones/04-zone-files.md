@@ -410,7 +410,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       bytes ends a file: the first is `records.zone`, and the rest are `a.zone`, `b.zone` and
       `c.zone`, which a line can include. A refusal names a file that the input gave, and so does a
       warning about a file that no include reads.
-- [ ] A new fuzz target `zone_rewrite` holds `apply` to the rule that the result reads as the
+- [x] A new fuzz target `zone_rewrite` holds `apply` to the rule that the result reads as the
       changed zone (needs `Document` and `apply`).
 - [x] `manual/zones.md`: the directives, the units, the includes, the limits and the commands. Its
       tests hold it to the lists of the reader.
