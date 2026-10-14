@@ -2090,7 +2090,7 @@ they run one after another in the first lane.
       narrowed or removed while the update waited refuses it. Tests: a rule removed while an
       update waits refuses it, a rule kept lets it pass, and UDP without `udp = true` is refused
       under the lock.
-- [ ] Tests of the policy under the lock that need a crafted state: a refused update still
+- [x] Tests of the policy under the lock that need a crafted state: a refused update still
       finishes what an earlier writer left, and a delete reads the types that the name holds under
       the lock. The check of the policy takes the lock guard as an argument, so no test of a race
       is needed.

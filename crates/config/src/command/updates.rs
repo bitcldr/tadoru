@@ -12339,6 +12339,82 @@ mod tests {
         }
     }
 
+    /// The policy reads the zone served under the lock, so a deletion of a name is held to the
+    /// types that the name holds then. The rule of 192.0.2.1 covers type A below `example.test`,
+    /// and a rule of 192.0.2.2 covers TXT. Once 192.0.2.2 adds `n TXT`, a deletion of every set at
+    /// `n` from 192.0.2.1 is refused. The control: the same deletion before the TXT add applies.
+    #[test]
+    fn a_deletion_of_a_name_reads_the_types_it_holds_under_the_lock() {
+        let rules = "name = \"example.test\"\nkind = \"primary\"\n\
+                     [[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"*.example.test\"]\n\
+                     types = [\"A\"]\n\
+                     [[update.allow]]\nfrom = [\"192.0.2.2\"]\nnames = [\"*.example.test\"]\n\
+                     types = [\"TXT\"]\n";
+        let txt = update(
+            &[0, 16, 0, 1, 0, 0, 1, 0x2c, 0, 4, 3, b'a', b'b', b'c'],
+            b"\x01n",
+        );
+        let delete = update(&[0, 255, 0, 255, 0, 0, 0, 0, 0, 0], b"\x01n");
+        for txt_first in [true, false] {
+            let (_dir, manager, _live) = serving();
+            let edit = super::super::tests::replace("zones/example-test/zone.toml", rules);
+            generation(&manager, "rules", edit, 150);
+            let outcome = manager.submit_update(command("a1", add("n", 1)), 200);
+            assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+            if txt_first {
+                let second = std::net::IpAddr::from([192, 0, 2, 2]);
+                let txt = sent_by(command("t1", txt.clone()), second, Transport::Tcp);
+                assert_eq!(
+                    manager.submit_update(txt, 210).unwrap(),
+                    UpdateDone::Applied
+                );
+            }
+            let outcome = manager.submit_update(command("d1", delete.clone()), 220);
+            match txt_first {
+                true => {
+                    let error = outcome.expect_err("the name holds a TXT set");
+                    assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
+                }
+                false => assert_eq!(outcome.unwrap(), UpdateDone::Applied),
+            }
+        }
+    }
+
+    /// The finish of what an earlier writer left runs before the policy skips the remake. A remake
+    /// of the command line stops after step 3, so `updates.jnl.new` holds the recorded remake and
+    /// the file of the zone is missing. An update from a sender that no rule names finishes it,
+    /// and is refused.
+    #[test]
+    fn a_refused_update_still_finishes_what_an_earlier_writer_left() {
+        let (dir, first) = marked();
+        stopped(&dir)
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE journal_highest SET sequence = 9 WHERE journal = ?1",
+                [first.as_slice()],
+            )
+            .unwrap();
+        let decided = remake_lost(&dir, "remake-1", 3);
+        assert!(matches!(decided, RemakeDecision::Remake(_)), "{decided:?}");
+        let new = journal(&dir).with_file_name(format!("{FILE}.new"));
+        assert!(new.exists() && !journal(&dir).exists());
+        let (manager, _live, _replayed) = restarted(&dir);
+        let refused = sent_by(command("s1", add("c", 3)), stranger(), Transport::Tcp);
+        let error = manager
+            .submit_update(refused, 600)
+            .expect_err("no rule names it");
+        assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
+        assert!(
+            journal(&dir).exists() && !new.exists(),
+            "the remake is finished"
+        );
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let (header, _) = Header::read(&bytes).unwrap();
+        let row = manager.control.journal(header.id.octets()).unwrap();
+        assert!(row.is_some_and(|row| row.remake && row.in_place));
+    }
+
     /// The transport is read again under the lock too. The rule of `example.test` takes no UDP, so
     /// an update over UDP is refused, and one over DNS over HTTPS is refused whatever the rules say.
     /// Once a generation sets `udp = true`, the same update over UDP applies, and over HTTPS it is
