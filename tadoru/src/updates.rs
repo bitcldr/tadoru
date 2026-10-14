@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use config::{ConfigManager, UpdateDone, UpdateFailed};
 use dns_proto::Rcode;
-use pipeline::{Reply, UpdateRequest};
+use pipeline::{Reply, UpdateAnswer, UpdateRequest, UpdateResult};
 use tokio::sync::mpsc;
 
 /// Apply each update until the query path's end of the channel is gone, and answer its code.
@@ -57,7 +57,7 @@ fn wanted(reply: &Reply, deadline: tokio::time::Instant) -> impl Fn() -> bool + 
 /// blocking thread, and the applier asks again once it holds its lock
 /// ([`ConfigManager::submit_update_while`]), because the request can wait for both. The request
 /// keeps its place in the queue of its zone until this returns.
-fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Rcode> {
+fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<UpdateAnswer> {
     if request.is_abandoned() {
         return None;
     }
@@ -73,37 +73,47 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Rc
     let wanted = wanted(&reply, deadline);
     let command = config::command::update_command(zone.clone(), update, sender, transport);
     let id = command.id.clone();
-    let rcode = match manager.submit_update_while(command, now, &wanted) {
+    let answer = match manager.submit_update_while(command, now, &wanted) {
         Err(UpdateFailed::Abandoned) => {
             tracing::debug!(%zone, command = %id, "an update that nobody waits for was dropped");
             return None;
         }
         Ok(done) => {
-            let done = match done {
-                UpdateDone::Applied => "applied",
-                UpdateDone::Unchanged => "unchanged",
-                UpdateDone::Repeated => "repeated",
+            // A command applied before is the same answer again, and changes nothing now.
+            let (label, result) = match done {
+                UpdateDone::Applied => ("applied", UpdateResult::Applied),
+                UpdateDone::Unchanged => ("unchanged", UpdateResult::Unchanged),
+                UpdateDone::Repeated => ("repeated", UpdateResult::Unchanged),
             };
-            tracing::debug!(%zone, command = %id, done, "an update was answered NOERROR");
-            Rcode::NOERROR
+            tracing::debug!(%zone, command = %id, done = label, "an update was answered NOERROR");
+            UpdateAnswer {
+                rcode: Rcode::NOERROR,
+                result,
+            }
         }
         // A refusal is the answer the zone gives the update: a prerequisite that fails, the
         // policy, a rule of the zones. A DHCP server meets the first every day.
         Err(refused @ UpdateFailed::Refused { .. }) => {
             let rcode = refused.rcode();
             tracing::debug!(%zone, command = %id, %rcode, reason = %refused, "an update was refused");
-            rcode
+            UpdateAnswer {
+                rcode,
+                result: UpdateResult::Refused,
+            }
         }
         Err(failed) => {
             let rcode = failed.rcode();
             tracing::warn!(%zone, command = %id, %rcode, reason = %failed, "an update failed");
-            rcode
+            UpdateAnswer {
+                rcode,
+                result: UpdateResult::Failed,
+            }
         }
     };
     // The check borrows the reply, which the answer takes.
     drop(wanted);
-    reply.send(rcode);
-    Some(rcode)
+    reply.send(answer);
+    Some(answer)
 }
 
 #[cfg(test)]
@@ -190,7 +200,7 @@ mod tests {
     const IN_USE: &[u8] = &[0, 255, 0, 255, 0, 0, 0, 0, 0, 0];
 
     /// A request from 192.0.2.1 over TCP that its query waits for, with the receiver of its code.
-    fn request(update: Update<'static>) -> (UpdateRequest, oneshot::Receiver<Rcode>) {
+    fn request(update: Update<'static>) -> (UpdateRequest, oneshot::Receiver<UpdateAnswer>) {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         UpdateRequest::new(
             zone::ZoneId::new("home-arpa").unwrap(),
@@ -201,12 +211,12 @@ mod tests {
         )
     }
 
-    /// Send each request, start the answering end, and give each code, `None` where nothing
+    /// Send each request, start the answering end, and give each answer, `None` where nothing
     /// answered. The requests are all in the channel before the answering end reads the first.
     async fn answered(
         manager: &Arc<ConfigManager>,
-        requests: Vec<(UpdateRequest, oneshot::Receiver<Rcode>)>,
-    ) -> Vec<Option<Rcode>> {
+        requests: Vec<(UpdateRequest, oneshot::Receiver<UpdateAnswer>)>,
+    ) -> Vec<Option<UpdateAnswer>> {
         let (channel, receiver) = mpsc::unbounded_channel();
         let mut answers = Vec::new();
         for (request, answer) in requests {
@@ -222,6 +232,11 @@ mod tests {
             codes.push(answer.await.ok());
         }
         codes
+    }
+
+    /// The answer of the applier with this code and this result.
+    fn replied(rcode: Rcode, result: UpdateResult) -> UpdateAnswer {
+        UpdateAnswer { rcode, result }
     }
 
     /// Whether the live snapshot serves a record at `label.home.arpa`.
@@ -259,7 +274,10 @@ mod tests {
         let (dir, manager, live) = served(None);
         let add = update(&[], &[("a", &address(1))]);
         let codes = answered(&manager, vec![request(add)]).await;
-        assert_eq!(codes, [Some(Rcode::NOERROR)]);
+        assert_eq!(
+            codes,
+            [Some(replied(Rcode::NOERROR, UpdateResult::Applied))]
+        );
         assert!(holds(&live, "a"));
         assert_eq!(transactions(&dir), 1);
     }
@@ -271,7 +289,13 @@ mod tests {
         let (dir, manager, _live) = served(None);
         let add = update(&[], &[("a", &address(1))]);
         let codes = answered(&manager, vec![request(add.clone()), request(add)]).await;
-        assert_eq!(codes, [Some(Rcode::NOERROR), Some(Rcode::NOERROR)]);
+        assert_eq!(
+            codes,
+            [
+                Some(replied(Rcode::NOERROR, UpdateResult::Applied)),
+                Some(replied(Rcode::NOERROR, UpdateResult::Unchanged)),
+            ]
+        );
         assert_eq!(transactions(&dir), 1);
         assert_eq!(update_rows(&dir), 2);
     }
@@ -283,7 +307,10 @@ mod tests {
         let (dir, manager, live) = served(None);
         let conditional = update(&[("b", IN_USE)], &[("a", &address(1))]);
         let codes = answered(&manager, vec![request(conditional)]).await;
-        assert_eq!(codes, [Some(Rcode::NXDOMAIN)]);
+        assert_eq!(
+            codes,
+            [Some(replied(Rcode::NXDOMAIN, UpdateResult::Refused))]
+        );
         assert!(!holds(&live, "a"));
         assert!(
             !dir.path()
@@ -310,7 +337,7 @@ mod tests {
         tokio::spawn(answer(Arc::clone(&manager), receiver))
             .await
             .unwrap();
-        assert_eq!(waited.1.await.unwrap(), Rcode::NOERROR);
+        assert_eq!(waited.1.await.unwrap().rcode, Rcode::NOERROR);
         assert_eq!(update_rows(&dir), 1);
         assert!(!holds(&live, "a") && !holds(&live, "b") && holds(&live, "c"));
     }
@@ -356,7 +383,10 @@ mod tests {
             request(update(&[("o2", IN_USE)], &[("o3", &address(3))])),
         ];
         let codes = answered(&manager, requests).await;
-        assert_eq!(codes, [Some(Rcode::NOERROR); 3]);
+        assert_eq!(
+            codes,
+            [Some(replied(Rcode::NOERROR, UpdateResult::Applied)); 3]
+        );
         assert!(holds(&live, "o3"));
     }
 
@@ -380,6 +410,9 @@ mod tests {
             request(update(&[], &[("b", &address(2))])),
         ];
         let codes = answered(&manager, requests).await;
-        assert_eq!(codes, [None, Some(Rcode::SERVFAIL)]);
+        assert_eq!(
+            codes,
+            [None, Some(replied(Rcode::SERVFAIL, UpdateResult::Failed))]
+        );
     }
 }

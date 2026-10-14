@@ -185,19 +185,28 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   passes every check goes to the command applier (below).
 - An update that passes every check goes to the command applier as a `pipeline::UpdateRequest`: the
   zone id, the update as `Update<'static>` (`Update::into_owned`), the sender, the transport, the
-  deadline of the query, and a `oneshot` for the code. `DnsService::with_updates` takes the query
-  path's end of the channel, and `tadoru/src/updates.rs` holds the other end. That end sends each
-  request to the command applier, one at a time and in order, on a blocking thread
-  (`spawn_blocking`). It builds the command with `command::update_command` and answers its code.
-  Applied, unchanged and repeated answer NOERROR. A refusal answers its own code, and a failure
-  SERVFAIL. It drops a request that nobody waits for before it writes anything: its deadline passed,
+  deadline of the query, and a `pipeline::Reply` for the answer. `DnsService::with_updates` takes
+  the query path's end of the channel, and `tadoru/src/updates.rs` holds the other end. That end
+  sends each request to the command applier, one at a time and in order, on a blocking thread
+  (`spawn_blocking`). It builds the command with `command::update_command`, and sends the answer
+  through `Reply::send`. An answer is the code and what the server did (`UpdateAnswer`). Applied
+  answers NOERROR and counts `applied`. Unchanged and repeated answer NOERROR and count `unchanged`.
+  A refusal answers its own code and counts `refused`, and a failure answers SERVFAIL and counts
+  `failed`. It drops a request that nobody waits for before it writes anything: its deadline passed,
   or its query is gone. The applier decides it again at two points: once it holds its lock, and just
   before the row (`ConfigManager::submit_update_while`). So a request that waited for the lock past
   its deadline writes no row and no transaction. Past those points, a late SERVFAIL can still come
-  for an update that applies. It starts once `replay_and_publish` returns. The zones that an update
-  publishes reach the query path through `ConfigManager::with_zones_commit`. `Reload::commit_zones`
-  puts them and the designation in force with `DnsService::reload_zones`, and publishes the
-  discovery report.
+  for an update that applies. The query path and the applier share the row of the query log and the
+  count of `dns_updates_total` for each request, and they decide under one lock. Where the query
+  goes while the update waits, the end that ends last writes the row and counts the update. A row
+  with no answer for the client holds the applier's code, or SERVFAIL where the applier dropped the
+  request. Where the deadline passes while the applier still holds the request, the row says
+  SERVFAIL, and the count is left to the applier, which counts what it does. So the row says what
+  the client was told, and the count says what the server did. Review found a late update counted
+  `failed` beside a change that happened. It starts once `replay_and_publish` returns. The zones
+  that an update publishes reach the query path through `ConfigManager::with_zones_commit`.
+  `Reload::commit_zones` puts them and the designation in force with `DnsService::reload_zones`, and
+  publishes the discovery report.
 - Each request holds a place in the queue of its zone until it is dropped, wherever that happens,
   and a zone holds 64 places (`UPDATES_PER_ZONE`). The 65th update gets SERVFAIL at once. So the
   channel needs no bound of its own, and a send never waits. Review found a channel of 64 that one
@@ -2052,8 +2061,14 @@ they run one after another in the first lane.
 - [x] `JournalMark` holds the journal id.
 - [ ] The records of a name age as one group, and a delete and an add of the same record is a
       refresh.
-- [ ] The query log row and the two metrics. The row needs a column for the kind of a request in
-      `telemetry.sqlite`, with its migration, and a line in `manual/query-log.md`.
+- [x] The query log row and the counter `dns_updates_total`. The row has the column `kind` in
+      `telemetry.sqlite`, from migration 9, and a line in `manual/query-log.md`. Each update writes one
+      row and one count, also where its query goes while it waits. Updates stay out of the hourly
+      statistics. Review found a cancelled update with no row, an hour of updates alone with an empty
+      bucket, and a watermark that could pass a question it did not read.
+- [ ] The gauge `dns_journal_transactions` per zone: the transactions after the base. It needs a count
+      of each zone from `config`, after each append, publish, replay, cut, remake and checkpoint, and
+      the series of a deleted zone removed.
 - [ ] The backup copies `control.sqlite`, then the generation, then the journals, and a start sends a
       journal that ends short of its marks to the path of a lost journal. A note in
       `03-config-store-and-api/14-backup-restore.md`.
