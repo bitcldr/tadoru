@@ -1172,32 +1172,69 @@ impl Policy {
     }
 
     /// Whether an answer from outside to `question` reaches into a zone that is stopped, by
-    /// `records`, its answer section, or by `held`, the chain of a failure that a client with CD set
-    /// reads. Each name is read by [`Policy::route`], as the query path reads it, so a name under
-    /// `resolver.arpa` is the built-in zone's.
+    /// `records`, its answer section, by `held`, the chain of a failure that a client with CD set
+    /// reads, or for a question for the alias itself by the SOA records of `authorities`. Each name
+    /// is read by [`Policy::route`], as the query path reads it, so a name under `resolver.arpa` is
+    /// the built-in zone's.
     ///
     /// A stopped zone answers SERVFAIL for every name in it, an alias into it included
     /// (`09-authoritative-zones/05-dynamic-updates.md`). An answer from outside that leads into it
     /// carries data for a name that this server says it cannot answer, or sends the client there,
-    /// so the caller answers SERVFAIL too. The names read are the question, the owner of each
-    /// record and the target of each CNAME. After `without_volunteered` these are the names of the
-    /// chain, and a chain past the bound of a walk, or with two aliases at one name, keeps every
-    /// record as it arrived. A question for the alias itself is answered with the alias, whose
-    /// chain is not followed (RFC 1034 section 4.3.2), so it reads nothing here. An answer with no
-    /// alias, and a set with no stopped zone, are read without a route, which is nearly every
-    /// answer.
+    /// so the caller answers SERVFAIL too. The names read are the owner of each record, the target
+    /// of each CNAME and of each SVCB or HTTPS record, and each name that the DNAMEs make of the
+    /// question and of those targets, as a client derives it (RFC 6672 section 3.3, and
+    /// [`dname_rewrites`]). After `without_volunteered` these are the names of the chain, and a
+    /// chain past the bound of a walk, or with two aliases at one name, keeps every record as it
+    /// arrived. SVCB and HTTPS count where the question asks for them or for every type, in
+    /// AliasMode and in ServiceMode, as `alias_inside` reads them (RFC 9460 sections 2.4.2 and
+    /// 2.5.2).
+    ///
+    /// A question for every type is answered with the alias, whose chain is not followed (RFC 1034
+    /// section 4.3.2), so no CNAME target is read for it. A DNAME still rewrites the question,
+    /// because the server that answers makes the CNAME for any type (RFC 6672 section 3.2), so the
+    /// DNAMEs are walked from the question and the other targets. A question for the alias itself
+    /// is caught by the SOA rule alone: `without_volunteered` keeps only the records of the queried
+    /// name for it, so no DNAME and no target is left to walk, and only the alias and the code
+    /// reach the client. The zone that gives that code and the SOA of the authority section can be
+    /// the stopped one, where an upstream followed a DNAME anyway, so the owner of that SOA is read.
+    /// Nothing is copied before the answer is known to name an alias and a zone to be stopped, and
+    /// a name is copied only as a DNAME makes it. Review found ANY passed over the
+    /// DNAMEs and the SVCB and HTTPS records, the SOA of a stopped zone under a question for a
+    /// CNAME, and the names copied before the bound. An answer with no alias, and a set with no
+    /// stopped zone, are read without a route, which is nearly every answer.
     fn leads_into_stopped(
         &self,
         question: &Question<'_>,
         records: &[Record<'_>],
         held: &[Record<'_>],
+        authorities: [&[Record<'_>]; 2],
         dnssec_ok: bool,
     ) -> bool {
-        if question.qtype == RecordType::CNAME {
-            return false;
-        }
+        let cname = question.qtype == RecordType::CNAME;
+        let any = question.qtype == RecordType::ANY;
+        let cnames = !any;
+        let bindings = matches!(
+            question.qtype,
+            RecordType::SVCB | RecordType::HTTPS | RecordType::ANY
+        );
+        let rewrites = |record: &Record<'_>| record.record_type() == RecordType::DNAME;
+        let aliases = |record: &Record<'_>| match &record.rdata {
+            RData::Cname(_) => cnames,
+            RData::Svcb(_) | RData::Https(_) => bindings,
+            _ => rewrites(record),
+        };
         let all = || records.iter().chain(held);
-        if !all().any(|record| matches!(record.rdata, RData::Cname(_)))
+        let soas = || {
+            authorities
+                .iter()
+                .flat_map(|section| section.iter())
+                .filter(|record| record.record_type() == RecordType::SOA)
+        };
+        let reads = match cname {
+            true => soas().next().is_some(),
+            false => all().any(aliases),
+        };
+        if !reads
             || self
                 .settings
                 .zones
@@ -1217,11 +1254,22 @@ impl Policy {
                 Route::Forwarded(_) | Route::Upstream => false,
             }
         };
-        stopped(&question.name)
-            || all().any(|record| {
-                stopped(&record.name)
-                    || matches!(&record.rdata, RData::Cname(target) if stopped(target))
-            })
+        if cname {
+            return soas().any(|record| stopped(&record.name));
+        }
+        let targets = || all().filter_map(|record| alias_target(record, cnames, bindings));
+        if all().any(|record| stopped(&record.name)) || targets().any(&stopped) {
+            return true;
+        }
+        let dnames: Vec<&Record<'_>> = all().filter(|record| rewrites(record)).collect();
+        if dnames.is_empty() {
+            return false;
+        }
+        let first: Vec<&Name<'_>> = std::iter::once(&question.name).chain(targets()).collect();
+        match dname_rewrites(&first, &dnames).0 {
+            Rewrites::Read(made) => made.iter().any(&stopped),
+            Rewrites::Unread(_) => true,
+        }
     }
 
     /// Every chain store this policy holds: the ordinary route's, and one per `[[forward]]` that
@@ -7604,6 +7652,166 @@ fn connects(qtype: RecordType) -> bool {
     )
 }
 
+/// What the DNAMEs of an answer make of the names that a client asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Rewrites {
+    /// Each name made, every one of them read.
+    Read(Vec<Name<'static>>),
+    /// The walk stopped short of its end, at its bound or at a DNAME whose target does not read,
+    /// so where it leads is not known. The names made until then.
+    Unread(Vec<Name<'static>>),
+}
+
+/// The name that `record` sends a client on to: the target of a CNAME where `cnames` says so, and
+/// that of an SVCB or HTTPS record, other than the root, where `bindings` says so.
+fn alias_target<'r, 'n>(
+    record: &'r Record<'n>,
+    cnames: bool,
+    bindings: bool,
+) -> Option<&'r Name<'n>> {
+    match &record.rdata {
+        RData::Cname(target) if cnames => Some(target),
+        RData::Svcb(service) | RData::Https(service) if bindings && !service.target().is_root() => {
+            Some(service.target())
+        }
+        _ => None,
+    }
+}
+
+/// How many names above the names of a walk [`dname_rewrites`] reads for one answer, at most.
+///
+/// Each read hashes a name of up to 255 octets, so the bound holds the cost of a hostile answer
+/// with thousands of deep names. A walk that would read more is `Unread`, which refuses the answer.
+/// That is safe, because the walk runs only where the answer holds a DNAME and a zone is stopped,
+/// and a valid answer reads few: one for each label depth of a DNAME owner, for the question, the
+/// targets of the answer and `MAX_CHAIN` names made.
+const MAX_DNAME_PROBES: usize = MAX_CHAIN * 64;
+
+/// The names that `dnames` make of the names in `first` and of each name they make in turn, as a
+/// client follows them (RFC 6672 section 3.3), so a DNAME into the owner of another is followed
+/// too, with the number of names above them that the walk read.
+///
+/// A DNAME rewrites each name strictly below its owner (RFC 6672 section 2.3). The owners are
+/// indexed once, the same DNAME once, by their folded bytes and by their depth in labels. Each
+/// name of the walk reads the name above it at each depth where an owner is, and at no other, and
+/// no name is read where the answer holds no DNAME. So the cost grows with the names and the depths
+/// of the owners, not with the names times the DNAMEs, and [`MAX_DNAME_PROBES`] bounds it. Each
+/// name is read once. The names in `first` are the question and the targets of the answer,
+/// borrowed and charged to no bound of the steps. The steps that the DNAMEs make are bounded as a
+/// walk is, checked before each one: `MAX_CHAIN` DNAMEs that rewrite a name, and `MAX_CHAIN` names
+/// made. Past a bound the walk is `Unread`, because the names past it are not read. A DNAME whose
+/// payload does not read as one name, which `dns-proto` keeps opaque, ends the walk `Unread` where
+/// it rewrites a name, because this server cannot say what it makes. Review found one round of
+/// rewrites, a round built whole before its bound, every DNAME of an answer counted against the
+/// bound, an opaque DNAME read as a rewrite into the root, the targets of the answer counted as
+/// steps, and then each name above a name hashed in full at every label.
+fn dname_rewrites(first: &[&Name<'_>], dnames: &[&Record<'_>]) -> (Rewrites, usize) {
+    use std::hash::{BuildHasher, Hasher};
+    if dnames.is_empty() {
+        return (Rewrites::Read(Vec::new()), 0);
+    }
+    let hasher = std::collections::hash_map::RandomState::new();
+    // The folded bytes of a name, as `Name` compares them.
+    let key = |wire: &[u8]| {
+        let mut hash = hasher.build_hasher();
+        for byte in wire {
+            hash.write_u8(byte.to_ascii_lowercase());
+        }
+        hash.finish()
+    };
+    // Where each label of a name starts in its wire form, the root last.
+    let starts = |wire: &[u8]| {
+        let mut starts = Vec::new();
+        let mut offset = 0;
+        while let Some(&length) = wire.get(offset) {
+            starts.push(offset);
+            if length == 0 {
+                break;
+            }
+            offset += 1 + usize::from(length);
+        }
+        starts
+    };
+    let mut owners: std::collections::HashMap<u64, Vec<(usize, &Record<'_>)>> =
+        std::collections::HashMap::new();
+    let mut depths = Vec::new();
+    for (index, dname) in dnames.iter().enumerate() {
+        let bucket = owners.entry(key(dname.name.wire())).or_default();
+        if !bucket
+            .iter()
+            .any(|(_, same)| same.name == dname.name && same.rdata == dname.rdata)
+        {
+            bucket.push((index, dname));
+            depths.push(starts(dname.name.wire()).len() - 1);
+        }
+    }
+    depths.sort_unstable();
+    depths.dedup();
+    let mut asked = std::collections::HashSet::new();
+    let first: Vec<&Name<'_>> = first
+        .iter()
+        .copied()
+        .filter(|name| asked.insert(*name))
+        .collect();
+    let mut made: Vec<Name<'static>> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut used = Vec::new();
+    let mut probes = 0;
+    for at in 0.. {
+        let owned;
+        let name = match first.get(at) {
+            Some(name) => *name,
+            None => match made.get(at - first.len()) {
+                Some(name) => {
+                    owned = name.clone();
+                    &owned
+                }
+                None => break,
+            },
+        };
+        let wire = name.wire();
+        let starts = starts(wire);
+        let labels = starts.len() - 1;
+        // Only the names strictly above this one, so at the depths below its own.
+        for &depth in depths.iter().take_while(|depth| **depth < labels) {
+            if probes == MAX_DNAME_PROBES {
+                return (Rewrites::Unread(made), probes);
+            }
+            probes += 1;
+            let above = wire.get(starts[labels - depth]..).unwrap_or_default();
+            let Some(bucket) = owners.get(&key(above)) else {
+                continue;
+            };
+            for &(index, dname) in bucket {
+                if !dname.name.wire().eq_ignore_ascii_case(above) {
+                    continue;
+                }
+                let RData::Dname(into) = &dname.rdata else {
+                    return (Rewrites::Unread(made), probes);
+                };
+                if !used.contains(&index) {
+                    if used.len() == MAX_CHAIN {
+                        return (Rewrites::Unread(made), probes);
+                    }
+                    used.push(index);
+                }
+                let Some(next) = rewritten_by(name, &dname.name, into) else {
+                    continue;
+                };
+                if asked.contains(&next) || seen.contains(&next) {
+                    continue;
+                }
+                if made.len() == MAX_CHAIN {
+                    return (Rewrites::Unread(made), probes);
+                }
+                seen.insert(next.clone());
+                made.push(next);
+            }
+        }
+    }
+    (Rewrites::Read(made), probes)
+}
+
 /// The name a DNAME turns `question` into, or `None` where that DNAME does not apply.
 ///
 /// RFC 6672 section 3.4.1 replaces the owner's labels with the target's, so the prefix of the
@@ -7869,11 +8077,17 @@ fn held_to_stops(
     asked: Asked,
     answer: Answer<'static>,
 ) -> Answer<'static> {
-    let held = match (&answer.held, asked.checking_disabled) {
-        (Some(held), true) => held.answers.as_slice(),
-        _ => &[],
+    let (held, held_authorities) = match (&answer.held, asked.checking_disabled) {
+        (Some(held), true) => (held.answers.as_slice(), held.authorities.as_slice()),
+        _ => (&[][..], &[][..]),
     };
-    if !policy.leads_into_stopped(question, &answer.records, held, asked.dnssec_ok) {
+    if !policy.leads_into_stopped(
+        question,
+        &answer.records,
+        held,
+        [&answer.authorities, held_authorities],
+        asked.dnssec_ok,
+    ) {
         return answer;
     }
     tracing::debug!("an answer from outside reaches into a stopped zone, and is answered SERVFAIL");
@@ -11342,6 +11556,58 @@ mod tests {
         (message.rcode(), message.answers.len())
     }
 
+    /// An SVCB or HTTPS record of `owner` with this priority, target and IPv4 hint.
+    fn binding(
+        owner: &str,
+        https: bool,
+        priority: u16,
+        target: &str,
+        hint: Option<[u8; 4]>,
+    ) -> Record<'static> {
+        let hints = hint.map(|address| dns_proto::SvcParam::Ipv4Hint(vec![address.into()]));
+        let binding =
+            dns_proto::ServiceBinding::new(priority, name_of(target), hints.into_iter().collect())
+                .expect("a binding this test wrote");
+        let rdata = match https {
+            true => RData::Https(binding),
+            false => RData::Svcb(binding),
+        };
+        Record::new(
+            name_of(owner),
+            Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            rdata,
+        )
+    }
+
+    /// `MAX_CHAIN` DNAMEs and one: `old.example.com` into `example.net`, which rewrites
+    /// `host.old.example.com`, and the rest under `o`, which rewrite no name of the answer. The
+    /// names are short, so the answer fits in a datagram of 512 bytes.
+    fn unrelated_dnames() -> Vec<Record<'static>> {
+        let mut dnames = vec![dname("old.example.com", "example.net")];
+        dnames.extend((1..=MAX_CHAIN).map(|n| dname(&format!("u{n}.o"), &format!("v{n}.o"))));
+        dnames
+    }
+
+    /// A chain of `MAX_CHAIN` DNAMEs and one, each into the owner of the next: `d1.o` into `d2.o`,
+    /// and on to `d18.o`. A client that asks for `h.d1.o` follows every one of them.
+    fn chained_dnames() -> Vec<Record<'static>> {
+        (1..=MAX_CHAIN + 1)
+            .map(|n| dname(&format!("d{n}.o"), &format!("d{}.o", n + 1)))
+            .collect()
+    }
+
+    /// A DNAME of `owner` into `target`.
+    fn dname(owner: &str, target: &str) -> Record<'static> {
+        let ttl = Ttl::new(300).expect("a lifetime");
+        Record::new(
+            name_of(owner),
+            Class::IN,
+            ttl,
+            RData::Dname(name_of(target)),
+        )
+    }
+
     /// The upstream answers of the tests below, each with its question and the size of the answer
     /// that the zone served gives. Each passes with the zone served.
     fn into_stopped_answers() -> Vec<(Vec<Record<'static>>, &'static str, RecordType, usize)> {
@@ -11349,13 +11615,82 @@ mod tests {
             alias("www.example.com", "h.example.test"),
             address_of("h.example.test", [203, 0, 113, 9]),
         ];
-        vec![(www, "www.example.com", RecordType::A, 2)]
+        let made = alias("host.old.example.com", "host.example.test");
+        let host = "host.old.example.com";
+        let service = "svc.example.com";
+        let target = "host.example.test";
+        vec![
+            (www, "www.example.com", RecordType::A, 2),
+            (
+                vec![dname("old.example.com", "example.test")],
+                host,
+                RecordType::A,
+                1,
+            ),
+            (
+                vec![
+                    dname("old.example.com", "example.test"),
+                    made,
+                    address_of("host.example.test", [203, 0, 113, 9]),
+                ],
+                host,
+                RecordType::A,
+                3,
+            ),
+            (
+                vec![
+                    dname("a.example.com", "b.example.net"),
+                    dname("b.example.net", "example.test"),
+                ],
+                "host.a.example.com",
+                RecordType::A,
+                2,
+            ),
+            (
+                vec![binding(service, true, 0, target, None)],
+                service,
+                RecordType::HTTPS,
+                1,
+            ),
+            (
+                vec![binding(service, false, 0, target, None)],
+                service,
+                RecordType::SVCB,
+                1,
+            ),
+            (
+                vec![binding(service, true, 1, target, Some([203, 0, 113, 9]))],
+                service,
+                RecordType::HTTPS,
+                1,
+            ),
+            (
+                vec![dname("old.example.com", "example.test")],
+                host,
+                RecordType::ANY,
+                1,
+            ),
+            // A DNAME into a name below its own owner makes names without end, and the bound of
+            // the walk refuses it where a zone is stopped.
+            (
+                vec![dname("loop.example.com", "a.loop.example.com")],
+                "host.loop.example.com",
+                RecordType::A,
+                1,
+            ),
+            // A chain of DNAMEs past the bound of a walk, which the walk refuses where a zone is
+            // stopped, because the names past the bound are not read.
+            (chained_dnames(), "h.d1.o", RecordType::A, MAX_CHAIN + 1),
+        ]
     }
 
     /// A forwarded answer that leads into a stopped zone answers SERVFAIL, with no record of the
-    /// upstream in it, whether the check of rebinding is on or off. The zone served is the
-    /// control. A chain under `resolver.arpa` enters the built-in zone rather than the stopped
-    /// `arpa`, and a question for the alias itself follows no chain, so both pass.
+    /// upstream in it, whether the check of rebinding is on or off: each row of
+    /// [`into_stopped_answers`], with the zone served as the control. A chain under `resolver.arpa`
+    /// enters the built-in zone rather than the stopped `arpa`, and a question for the alias itself
+    /// follows no chain, so both pass. So do many DNAMEs that rewrite no name of the walk. A
+    /// question of type ANY reads no CNAME target, so it passes with the check of rebinding off,
+    /// which reads ANY as a question for an address and refuses it on its own.
     #[tokio::test]
     async fn a_fresh_answer_into_a_stopped_zone_answers_servfail() {
         let passing = [
@@ -11395,19 +11730,403 @@ mod tests {
                         "{name} {qtype} {check} {stopped}"
                     );
                 }
+                // A question for every type reads the target of an HTTPS record, as one for HTTPS
+                // does.
+                let https = vec![binding(
+                    "svc.example.com",
+                    true,
+                    1,
+                    "host.example.test",
+                    None,
+                )];
+                let (service, _) = forwarding_into(https, stopped, check).await;
+                let query = query_for(&wire_of("svc.example.com"), RecordType::ANY);
+                let expected = match stopped {
+                    true => (Rcode::SERVFAIL, 0),
+                    false => (Rcode::NOERROR, 1),
+                };
+                let message = answer_from(&service, &query).await;
+                assert_eq!(sized(&message), expected, "ANY HTTPS {check} {stopped}");
+                // One DNAME, the CNAME made from it, and `MAX_CHAIN` HTTPS records in
+                // ServiceMode at its target, each to a host of its own: the targets are no steps
+                // of the walk, so the answer passes beside a stopped zone.
+                let mut fan_out = vec![
+                    dname("old.example.com", "n.o"),
+                    alias("svc.old.example.com", "svc.n.o"),
+                ];
+                fan_out.extend(
+                    (1..=MAX_CHAIN).map(|n| binding("svc.n.o", true, 1, &format!("t{n}.o"), None)),
+                );
+                let (service, _) = forwarding_into(fan_out, stopped, check).await;
+                let query = query_for(&wire_of("svc.old.example.com"), RecordType::HTTPS);
+                let message = answer_from(&service, &query).await;
+                let expected = (Rcode::NOERROR, MAX_CHAIN + 2);
+                assert_eq!(sized(&message), expected, "fan-out {check} {stopped}");
+                let (service, _) = forwarding_into(unrelated_dnames(), stopped, check).await;
+                let query = query_for(&wire_of("host.old.example.com"), RecordType::A);
+                let message = answer_from(&service, &query).await;
+                let expected = (Rcode::NOERROR, MAX_CHAIN + 1);
+                assert_eq!(sized(&message), expected, "unrelated {check} {stopped}");
+                // The check of rebinding reads ANY as a question for an address, and refuses the
+                // alias into the stopped zone on its own.
+                let any = vec![alias("www.example.com", "h.example.test")];
+                let (service, _) = forwarding_into(any, stopped, check).await;
+                let query = query_for(&wire_of("www.example.com"), RecordType::ANY);
+                let expected = match check && stopped {
+                    true => (Rcode::SERVFAIL, 0),
+                    false => (Rcode::NOERROR, 1),
+                };
+                let message = answer_from(&service, &query).await;
+                assert_eq!(sized(&message), expected, "ANY {check} {stopped}");
             }
+        }
+    }
+
+    /// An upstream that answers every query with `answers`, `authorities` in the authority section,
+    /// and `raw`, one record written by hand, at the end of the answer section.
+    async fn answering_wire(
+        answers: Vec<Record<'static>>,
+        authorities: Vec<Record<'static>>,
+        raw: Vec<u8>,
+    ) -> Upstream {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let mut reply = Message::response_to(&query, 4096).into_owned();
+                reply.answers = answers.clone();
+                reply.authorities = authorities.clone();
+                // No OPT record either, so the answer section ends the message.
+                if !raw.is_empty() {
+                    reply.edns = None;
+                }
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                if !raw.is_empty() {
+                    assert!(
+                        authorities.is_empty(),
+                        "a raw record goes after the answers alone"
+                    );
+                    out.extend_from_slice(&raw);
+                    let count = u16::from_be_bytes([out[6], out[7]]) + 1;
+                    out[6..8].copy_from_slice(&count.to_be_bytes());
+                }
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        Upstream::udp([local])
+    }
+
+    /// Answers that lead into the stopped zone by a record that is no alias it can follow. A
+    /// question for the CNAME of a name below `old.example.com DNAME example.test`, where the
+    /// upstream followed the DNAME and gives the SOA of `example.test`. And an opaque DNAME, whose payload holds a name and a byte
+    /// more, above the name asked for: this server cannot say where it leads. Each answers SERVFAIL
+    /// where the zone is stopped, with the check of rebinding on or off, and passes where it is
+    /// served.
+    #[tokio::test]
+    async fn an_answer_that_names_a_stopped_zone_without_an_alias_answers_servfail() {
+        let soa = Record::new(
+            name_of("example.test"),
+            Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::Soa(dns_proto::Soa {
+                mname: name_of("ns.example.test"),
+                rname: name_of("admin.example.test"),
+                serial: 1,
+                refresh: 3600,
+                retry: 600,
+                expire: 604_800,
+                minimum: 300,
+            }),
+        );
+        let made = alias("host.old.example.com", "host.example.test");
+        let mut opaque = wire_of("old.example.com");
+        opaque.extend_from_slice(&[0x00, 0x27, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2c]);
+        let mut payload = wire_of("example.test");
+        payload.push(0x01);
+        opaque.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+        opaque.extend_from_slice(&payload);
+        for check in [false, true] {
+            for stopped in [false, true] {
+                for (answers, authorities, raw, qtype, served) in [
+                    (
+                        vec![dname("old.example.com", "example.test"), made.clone()],
+                        vec![soa.clone()],
+                        Vec::new(),
+                        RecordType::CNAME,
+                        1,
+                    ),
+                    (Vec::new(), Vec::new(), opaque.clone(), RecordType::A, 1),
+                ] {
+                    let upstream = answering_wire(answers, authorities, raw).await;
+                    let service = service();
+                    service.reload(
+                        1,
+                        Settings {
+                            forwarding: Forwarding::to(vec![upstream]),
+                            zones: stopping(stopped),
+                            rebinding: tadoru_core::Rebinding::new(
+                                check,
+                                Vec::new(),
+                                Vec::new(),
+                                Vec::new(),
+                            ),
+                            ..settings()
+                        },
+                    );
+                    let query = query_for(&wire_of("host.old.example.com"), qtype);
+                    let message = answer_from(&service, &query).await;
+                    let expected = match stopped {
+                        true => (Rcode::SERVFAIL, 0),
+                        false => (Rcode::NOERROR, served),
+                    };
+                    assert_eq!(sized(&message), expected, "{qtype} {check} {stopped}");
+                }
+            }
+        }
+    }
+
+    /// The walk of the DNAMEs makes at most `MAX_CHAIN` names, and reads at most `MAX_CHAIN`
+    /// DNAMEs that rewrite a name, and charges the names it starts from to neither bound.
+    #[test]
+    fn the_walk_of_the_dnames_keeps_its_bound() {
+        let walk = |first: &[&str], dnames: &[Record<'static>]| {
+            let first: Vec<Name<'static>> = first.iter().map(|name| name_of(name)).collect();
+            dname_rewrites(
+                &first.iter().collect::<Vec<_>>(),
+                &dnames.iter().collect::<Vec<_>>(),
+            )
+            .0
+        };
+        let names = |texts: &[String]| -> Vec<Name<'static>> {
+            texts.iter().map(|text| name_of(text)).collect()
+        };
+
+        // A DNAME into a name below its own owner makes names without end, and the walk stops
+        // with `MAX_CHAIN` names made.
+        let looped = walk(
+            &["host.loop.example.com"],
+            &[dname("loop.example.com", "a.loop.example.com")],
+        );
+        let Rewrites::Unread(made) = &looped else {
+            panic!("{looped:?}");
+        };
+        assert_eq!(made.len(), MAX_CHAIN);
+
+        // A chain of DNAMEs, each into the owner of the next. `MAX_CHAIN` of them make
+        // `MAX_CHAIN` names, all read. One more makes a walk of `MAX_CHAIN` and two names, the
+        // question with them, which stops short.
+        let chain: Vec<Record<'static>> = (1..=MAX_CHAIN + 1)
+            .map(|n| dname(&format!("d{n}.o"), &format!("d{}.o", n + 1)))
+            .collect();
+        let hosts: Vec<String> = (2..=MAX_CHAIN + 2).map(|n| format!("h.d{n}.o")).collect();
+        assert_eq!(
+            walk(&["h.d1.o"], &chain[..MAX_CHAIN]),
+            Rewrites::Read(names(&hosts[..MAX_CHAIN]))
+        );
+        assert_eq!(
+            walk(&["h.d1.o"], &chain),
+            Rewrites::Unread(names(&hosts[..MAX_CHAIN]))
+        );
+
+        // `MAX_CHAIN` and one DNAMEs above the question `h.a17….a1.z`, each into what makes of it
+        // the name `h.a17….a2.y.z`, make one name, and stop at the bound of the DNAMEs.
+        let labels = |from: usize| -> Vec<String> {
+            (from..=MAX_CHAIN + 1)
+                .rev()
+                .map(|n| format!("a{n}"))
+                .collect()
+        };
+        let question = format!("h.{}.z", labels(1).join("."));
+        let same: Vec<Record<'static>> = (1..=MAX_CHAIN + 1)
+            .map(|depth| {
+                let owner: Vec<String> = (1..=depth).rev().map(|n| format!("a{n}")).collect();
+                let into: Vec<String> = (2..=depth).rev().map(|n| format!("a{n}")).collect();
+                let into = match into.is_empty() {
+                    true => String::from("y.z"),
+                    false => format!("{}.y.z", into.join(".")),
+                };
+                dname(&format!("{}.z", owner.join(".")), &into)
+            })
+            .collect();
+        let made = vec![format!("h.{}.y.z", labels(2).join("."))];
+        assert_eq!(walk(&[&question], &same), Rewrites::Unread(names(&made)));
+        assert_eq!(
+            walk(&[&question], &same[..MAX_CHAIN]),
+            Rewrites::Read(names(&made))
+        );
+
+        // Two DNAMEs one after the other make two names.
+        let two = [
+            dname("a.example.com", "b.example.net"),
+            dname("b.example.net", "example.test"),
+        ];
+        let made = [
+            String::from("host.b.example.net"),
+            String::from("host.example.test"),
+        ];
+        assert_eq!(
+            walk(&["host.a.example.com"], &two),
+            Rewrites::Read(names(&made))
+        );
+
+        // A hostile answer: many names to start from, many DNAMEs that rewrite none of them, and
+        // one DNAME above all of them. The names to start from cost no bound, so the walk makes
+        // `MAX_CHAIN` names and stops there. Without that DNAME it makes none.
+        let many: Vec<String> = (0..300).map(|n| format!("n{n}.x.o")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut unrelated: Vec<Record<'static>> = (0..300)
+            .map(|n| dname(&format!("u{n}.o"), &format!("v{n}.o")))
+            .collect();
+        assert_eq!(walk(&many, &unrelated), Rewrites::Read(Vec::new()));
+        unrelated.push(dname("x.o", "y.o"));
+        let hostile = walk(&many, &unrelated);
+        let Rewrites::Unread(made) = &hostile else {
+            panic!("{hostile:?}");
+        };
+        assert_eq!(made.len(), MAX_CHAIN);
+    }
+
+    /// The walk of the DNAMEs reads the names above a name at the depths of the owners alone, and
+    /// no more than `MAX_DNAME_PROBES` of them. With no DNAME, thousands of deep targets read none.
+    /// With one DNAME, each name reads one, and the walk passes while it stays within the bound, and
+    /// is `Unread` past it.
+    #[test]
+    fn the_walk_of_the_dnames_keeps_its_cost() {
+        let deep = |count: usize| -> Vec<Name<'static>> {
+            let labels = vec!["l"; 60].join(".");
+            (0..count)
+                .map(|n| name_of(&format!("t{n}.{labels}.o")))
+                .collect()
+        };
+        let probe = |names: &[Name<'static>], dnames: &[Record<'static>]| {
+            dname_rewrites(
+                &names.iter().collect::<Vec<_>>(),
+                &dnames.iter().collect::<Vec<_>>(),
+            )
+        };
+        let many = deep(3_000);
+        assert_eq!(probe(&many, &[]), (Rewrites::Read(Vec::new()), 0));
+
+        // An owner that is above none of them, at a depth of two labels.
+        let elsewhere = [dname("x.p", "y.p")];
+        let within = deep(MAX_DNAME_PROBES / 2);
+        assert_eq!(
+            probe(&within, &elsewhere),
+            (Rewrites::Read(Vec::new()), MAX_DNAME_PROBES / 2)
+        );
+        assert_eq!(
+            probe(&many, &elsewhere),
+            (Rewrites::Unread(Vec::new()), MAX_DNAME_PROBES)
+        );
+    }
+
+    /// The target of a CNAME that the cache gives back without the DNAME it was made from is read,
+    /// where no record of the answer is owned in the stopped zone: the guard refuses it there. The
+    /// zone served is the control.
+    #[test]
+    fn a_cached_synthesized_cname_into_a_stopped_zone_answers_servfail() {
+        let question = Question {
+            name: name_of("host.old.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let plain = Asked {
+            dnssec_ok: false,
+            checking_disabled: false,
+            authentic_data: false,
+        };
+        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+            let service = DnsService::new().built_with(Settings {
+                zones: stopping(stopped),
+                ..settings()
+            });
+            let policy = service.policy.load_full();
+            let answer = Answer {
+                source: Source::Cache,
+                ..Answer::authoritative(vec![alias("host.old.example.com", "host.example.test")])
+            };
+            let guarded = held_to_stops(&policy, &question, plain, answer);
+            assert_eq!(guarded.rcode, rcode, "stopped {stopped}");
+        }
+    }
+
+    /// The SOA of a failure of validation that a client with CD set reads is read for a question
+    /// for the CNAME of a name: where it is the SOA of the stopped zone, that client gets SERVFAIL.
+    /// The zone served is the control, and the held chain stays for the client.
+    #[test]
+    fn a_held_soa_of_a_stopped_zone_answers_servfail() {
+        let soa = Record::new(
+            name_of("example.test"),
+            Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::Soa(dns_proto::Soa {
+                mname: name_of("ns.example.test"),
+                rname: name_of("admin.example.test"),
+                serial: 1,
+                refresh: 3600,
+                retry: 600,
+                expire: 604_800,
+                minimum: 300,
+            }),
+        );
+        let question = Question {
+            name: name_of("host.old.example.com"),
+            qtype: RecordType::CNAME,
+            qclass: Class::IN,
+        };
+        let checking_disabled = Asked {
+            dnssec_ok: false,
+            checking_disabled: true,
+            authentic_data: false,
+        };
+        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+            let service = DnsService::new().built_with(Settings {
+                zones: stopping(stopped),
+                ..settings()
+            });
+            let policy = service.policy.load_full();
+            let answer = Answer {
+                held: Some(Box::new(tadoru_core::BadAnswer {
+                    rcode: Rcode::NOERROR,
+                    answers: vec![alias("host.old.example.com", "host.other.example")],
+                    authorities: vec![soa.clone()],
+                })),
+                source: Source::Cache,
+                ..Answer::code(Rcode::SERVFAIL)
+            };
+            let guarded = held_to_stops(&policy, &question, checking_disabled, answer);
+            let read = with_held(guarded, checking_disabled);
+            assert_eq!(read.rcode, rcode, "stopped {stopped}");
         }
     }
 
     /// An answer that the cache took while the zone was served answers SERVFAIL once the zone
     /// stops, with the check of rebinding on or off, and with RD clear too. The query log says
     /// that the cache answered. The cache still holds it: the upstream is asked once, and the
-    /// answer comes back when the zone is served again.
+    /// answer comes back when the zone is served again. A DNAME with no CNAME made from it is left
+    /// out, because the cache keeps no bare DNAME. The DNAME with its CNAME stays: the cache gives
+    /// the CNAME back without the DNAME, and its target is still read.
     #[tokio::test]
     async fn a_cached_answer_into_a_stopped_zone_answers_servfail() {
         use state::telemetry::Source::{Cache, Forwarded};
         for check in [false, true] {
-            for (records, name, qtype, served) in into_stopped_answers() {
+            let mut answers = into_stopped_answers();
+            answers.retain(|(records, ..)| {
+                records
+                    .iter()
+                    .all(|record| record.record_type() != RecordType::DNAME)
+                    || records
+                        .iter()
+                        .any(|record| matches!(record.rdata, RData::Cname(_)))
+            });
+            for (records, name, qtype, served) in answers {
+                let dnames = records
+                    .iter()
+                    .filter(|record| record.record_type() == RecordType::DNAME)
+                    .count();
                 let loud = query_for(&wire_of(name), qtype);
                 let mut quiet = loud.clone();
                 quiet[2] &= !0x01;
@@ -11415,15 +12134,17 @@ mod tests {
                 let telemetry = query_log(dir.path());
                 let (service, asked) = forwarding_into(records, false, check).await;
                 let service = service.with_query_log(telemetry.log.clone());
-                for (generation, stopped, expected) in [
-                    (1, false, (Rcode::NOERROR, served)),
-                    (2, true, (Rcode::SERVFAIL, 0)),
-                    (3, false, (Rcode::NOERROR, served)),
+                // The first answer is the upstream's, and each one after it the cache's.
+                let cached = served - dnames;
+                for (generation, stopped, first, after) in [
+                    (1, false, (Rcode::NOERROR, served), (Rcode::NOERROR, cached)),
+                    (2, true, (Rcode::SERVFAIL, 0), (Rcode::SERVFAIL, 0)),
+                    (3, false, (Rcode::NOERROR, cached), (Rcode::NOERROR, cached)),
                 ] {
                     let zones = stopping(stopped);
                     let settings = service.settings();
                     service.reload(generation, Settings { zones, ..settings });
-                    for query in [&loud, &quiet] {
+                    for (query, expected) in [(&loud, first), (&quiet, after)] {
                         let message = answer_from(&service, query).await;
                         let case = format!("{name} {qtype} {check} {stopped} {}", query == &loud);
                         assert_eq!(sized(&message), expected, "{case}");
