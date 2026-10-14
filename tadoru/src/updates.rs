@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use config::{ConfigManager, UpdateDone, UpdateFailed};
 use dns_proto::Rcode;
-use pipeline::UpdateRequest;
-use tokio::sync::{mpsc, oneshot};
+use pipeline::{Reply, UpdateRequest};
+use tokio::sync::mpsc;
 
 /// Apply each update until the query path's end of the channel is gone, and answer its code.
 ///
@@ -48,10 +48,7 @@ pub(crate) async fn answer(
 /// Whether a client still waits for the code of a request: its query holds `reply` open, and its
 /// `deadline` has not passed. `UpdateRequest::is_abandoned`, on the parts of a request that `apply`
 /// keeps once it moved the update out, for the applier to ask under its lock.
-fn wanted(
-    reply: &oneshot::Sender<Rcode>,
-    deadline: tokio::time::Instant,
-) -> impl Fn() -> bool + '_ {
+fn wanted(reply: &Reply, deadline: tokio::time::Instant) -> impl Fn() -> bool + '_ {
     move || !reply.is_closed() && tokio::time::Instant::now() < deadline
 }
 
@@ -105,7 +102,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Rc
     };
     // The check borrows the reply, which the answer takes.
     drop(wanted);
-    let _ = reply.send(rcode);
+    reply.send(rcode);
     Some(rcode)
 }
 
@@ -115,6 +112,7 @@ mod tests {
     use super::*;
     use config::{Decided, Live, Roots, Source};
     use dns_proto::Update;
+    use tokio::sync::oneshot;
 
     const APEX: &[u8] = b"\x04home\x04arpa\x00";
 
@@ -323,13 +321,13 @@ mod tests {
     #[tokio::test]
     async fn the_check_of_a_request_reads_its_reply_and_its_deadline() {
         let later = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        let (open, _kept) = oneshot::channel::<Rcode>();
-        assert!(wanted(&open, later)());
-        let (closed, gone) = oneshot::channel::<Rcode>();
+        let (open, _kept) = request(update(&[], &[("a", &address(1))]));
+        assert!(wanted(&open.reply, later)());
+        let (closed, gone) = request(update(&[], &[("a", &address(1))]));
         drop(gone);
-        assert!(!wanted(&closed, later)());
-        let (late, _kept) = oneshot::channel::<Rcode>();
-        assert!(!wanted(&late, tokio::time::Instant::now())());
+        assert!(!wanted(&closed.reply, later)());
+        let (late, _kept) = request(update(&[], &[("a", &address(1))]));
+        assert!(!wanted(&late.reply, tokio::time::Instant::now())());
     }
 
     /// The second look at a request, on the blocking thread, drops one that nobody waits for any
