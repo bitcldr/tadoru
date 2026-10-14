@@ -510,10 +510,6 @@ pub fn read_files(files: &Files<'_>, apex: &Name<'_>) -> Result<File, InFile> {
 
 /// [`read_files`], with the [`Document`] of [`Files::START`] beside the records: the span of each
 /// entry, whether it wrote its owner, and what it holds (`04-zone-files.md`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "`Document::apply` reads it, in the next task")
-)]
 pub(crate) fn read_document(
     files: &Files<'_>,
     apex: &Name<'_>,
@@ -629,6 +625,9 @@ impl<'a> Reader<'_, 'a, '_> {
             chain.push(file);
             self.read_file(file, text, include.origin, owner.clone(), chain)?;
             chain.pop();
+        }
+        if let Some(document) = self.document.as_mut().filter(|_| in_start) {
+            document.end(origin);
         }
         Ok(())
     }
@@ -786,6 +785,12 @@ impl<'a> Reader<'_, 'a, '_> {
         // section 5.1 defines the last of those and RFC 2308 section 4 added `$TTL`, so a file
         // written to either rule reads. Review found the third fallback missing.
         let stated = ttl;
+        if stated.is_none()
+            && self.every_ttl.is_none()
+            && let Some(document) = self.document.as_mut().filter(|_| in_start)
+        {
+            document.inherit();
+        }
         let ttl = stated
             .or(self.every_ttl)
             .or(self.last_ttl)
