@@ -41,7 +41,7 @@ pub struct UpdateRequest {
     pub transport: Transport,
     pub deadline: Instant,
     /// Where the code of the answer goes.
-    pub reply: oneshot::Sender<Rcode>,
+    pub reply: Reply,
     /// The place of this request in the queue of its zone, given back when the request is dropped.
     /// `None` for a request made by [`UpdateRequest::new`], which no queue counts.
     place: Option<Place>,
@@ -64,7 +64,10 @@ impl UpdateRequest {
             sender,
             transport,
             deadline,
-            reply,
+            reply: Reply {
+                sender: Some(reply),
+                pending: Arc::default(),
+            },
             place: None,
         };
         (request, answer)
@@ -73,6 +76,171 @@ impl UpdateRequest {
     /// Whether nobody waits for the code any more: the deadline passed, or the query is gone.
     pub fn is_abandoned(&self) -> bool {
         self.reply.is_closed() || self.deadline <= Instant::now()
+    }
+}
+
+/// The row of the query log for an update in the queue, kept for the case where its query goes
+/// away before the answer, and written once, by the side that ends last.
+///
+/// A query can go while it waits: its TCP connection closes, and the transport drops the futures
+/// of its queries; a DoH request is cancelled; a drain at shutdown ends the tasks of its
+/// connections. The query path then writes no row, and the update can still apply. So
+/// [`Waiting`], the query path's end, and [`Reply`], the applier's end, share the row. The two
+/// decide under one lock, so exactly one of these writes it:
+///
+/// - the query path, at the end of its wait, with the answer it writes, as for every update;
+/// - the query path, as its future drops, with the code that the applier sent, where one is there;
+/// - the applier, where it answers a query that is gone, with the code it answered;
+/// - the applier, where it drops the request unanswered and the query is gone, with SERVFAIL.
+///
+/// A query that goes before the applier reads its request is the last case: the applier finds the
+/// reply closed and drops the request before it writes anything. A row of a query that went holds
+/// the code that the update came to, no Extended DNS Error, and the time from the arrival to the
+/// end. The client received none of it.
+#[derive(Debug)]
+pub(crate) struct Pending {
+    log: state::QueryLog,
+    row: state::QueryRow,
+    received_at: std::time::Instant,
+}
+
+impl Pending {
+    /// What the row of `update` holds before its answer, from the query that sent it.
+    pub(crate) fn new(
+        log: state::QueryLog,
+        update: &Update<'_>,
+        ctx: &crate::QueryContext,
+        settings: &crate::Settings,
+    ) -> Self {
+        Self {
+            log,
+            row: unanswered(Some(update), ctx, settings),
+            received_at: ctx.received_at,
+        }
+    }
+
+    /// Write the row, with the code that the update came to.
+    fn record(self, rcode: Rcode) {
+        let Self {
+            log,
+            row,
+            received_at,
+        } = self;
+        log.record(answered(row, received_at, rcode.value(), Vec::new()));
+    }
+}
+
+/// The row of an update, shared by its two ends. `None` once one end wrote it or took it to write
+/// itself, and for a request outside the query path.
+type Shared = Arc<Mutex<Option<Pending>>>;
+
+fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Option<Pending>> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The command applier's end of one request: where the code of its answer goes.
+///
+/// It writes the row of the update where the query is gone ([`Pending`]): on [`Reply::send`] with
+/// the code it sends, and as it drops unanswered with SERVFAIL.
+pub struct Reply {
+    /// `None` once [`Reply::send`] took it.
+    sender: Option<oneshot::Sender<Rcode>>,
+    pending: Shared,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reply")
+            .field("closed", &self.is_closed())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Reply {
+    /// Whether nobody reads the code any more, because the query is gone or stopped waiting.
+    pub fn is_closed(&self) -> bool {
+        self.sender.as_ref().is_none_or(oneshot::Sender::is_closed)
+    }
+
+    /// Answer the update with `rcode`. Where the query is gone, this writes the row of the update
+    /// with that code, because the change it reports happened all the same.
+    pub fn send(mut self, rcode: Rcode) {
+        let Some(sender) = self.sender.take() else {
+            return;
+        };
+        let mut pending = lock(&self.pending);
+        if sender.send(rcode).is_err()
+            && let Some(row) = pending.take()
+        {
+            row.record(rcode);
+        }
+    }
+}
+
+impl Drop for Reply {
+    /// A request dropped unanswered: abandoned, or its applier panicked. Where the query is still
+    /// there, it reads the drop as SERVFAIL and writes the row itself. Where it is gone, the row
+    /// is written here with SERVFAIL. The sender goes under the lock, so the query sees either
+    /// this end gone or its own close first.
+    fn drop(&mut self) {
+        let Some(sender) = self.sender.take() else {
+            return;
+        };
+        let mut pending = lock(&self.pending);
+        if sender.is_closed()
+            && let Some(row) = pending.take()
+        {
+            row.record(Rcode::SERVFAIL);
+        }
+        drop(sender);
+        drop(pending);
+    }
+}
+
+/// The query path's end of one request, while it waits for the code.
+struct Waiting {
+    answer: oneshot::Receiver<Rcode>,
+    pending: Shared,
+}
+
+impl Waiting {
+    /// The code of the answer, where the wait ended: `got`, or one that came since. The query path
+    /// writes the row then, with the answer it writes, so the applier writes none. Nobody reads a
+    /// code that comes after this.
+    fn finish(mut self, got: Option<Rcode>) -> Rcode {
+        let mut pending = lock(&self.pending);
+        pending.take();
+        let rcode = got
+            .or_else(|| self.answer.try_recv().ok())
+            .unwrap_or(Rcode::SERVFAIL);
+        self.answer.close();
+        drop(pending);
+        rcode
+    }
+}
+
+impl Drop for Waiting {
+    /// The query went away while it waited. With a code there, the applier answered, and the row
+    /// gets that code. With the applier's end dropped, the update was dropped unanswered, and the
+    /// row gets SERVFAIL. With neither, the receiver closes under the lock, and the applier writes
+    /// the row as it answers or drops the request.
+    fn drop(&mut self) {
+        let mut pending = lock(&self.pending);
+        if pending.is_none() {
+            return;
+        }
+        let rcode = match self.answer.try_recv() {
+            Ok(rcode) => Some(rcode),
+            Err(oneshot::error::TryRecvError::Closed) => Some(Rcode::SERVFAIL),
+            Err(oneshot::error::TryRecvError::Empty) => None,
+        };
+        if let Some(rcode) = rcode
+            && let Some(row) = pending.take()
+        {
+            row.record(rcode);
+        }
+        self.answer.close();
+        drop(pending);
     }
 }
 
@@ -99,6 +267,10 @@ impl Updates {
     /// the queue of the zone is full, where nothing receives the channel, and where the deadline
     /// passes first. A code that is there when this wakes is the answer, even where the deadline
     /// passed meanwhile, because the change it reports happened.
+    ///
+    /// `pending` is the row of the update, for the query log where it has one. The caller writes
+    /// the row once this returns. Where the future of this call drops first, the row is written by
+    /// the end that ends last ([`Pending`]).
     pub(crate) async fn ask(
         &self,
         zone: ZoneId,
@@ -106,6 +278,7 @@ impl Updates {
         sender: IpAddr,
         transport: Transport,
         deadline: Instant,
+        pending: Option<Pending>,
     ) -> Rcode {
         if deadline <= Instant::now() {
             return Rcode::SERVFAIL;
@@ -116,13 +289,20 @@ impl Updates {
         };
         let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
         request.place = Some(place);
+        let pending = Arc::new(Mutex::new(pending));
+        request.reply.pending = Arc::clone(&pending);
+        let mut waiting = Waiting { answer, pending };
+        // A request that the channel gives back drops with the query still waiting, so its
+        // `Reply` writes no row, and `finish` reads the drop as SERVFAIL.
         if self.channel.send(request).is_err() {
-            return Rcode::SERVFAIL;
+            return waiting.finish(None);
         }
-        match tokio::time::timeout_at(deadline, answer).await {
-            Ok(Ok(rcode)) => rcode,
-            _ => Rcode::SERVFAIL,
-        }
+        // The one point where the future of this call can drop with the request in the queue.
+        let got = match tokio::time::timeout_at(deadline, &mut waiting.answer).await {
+            Ok(Ok(rcode)) => Some(rcode),
+            _ => None,
+        };
+        waiting.finish(got)
     }
 }
 
@@ -310,9 +490,6 @@ pub(crate) fn row(
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
 ) -> state::QueryRow {
-    let waited = ctx.received_at.elapsed();
-    let arrived =
-        crate::unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
     // The answer this server wrote, read back for its code and its codes. A header alone reads
     // as a message with no question, and a header that does not read keeps the low bits.
     let (rcode, extended_errors) = match Message::parse(answer) {
@@ -330,6 +507,20 @@ pub(crate) fn row(
             Vec::new(),
         ),
     };
+    answered(
+        unanswered(update, ctx, settings),
+        ctx.received_at,
+        rcode,
+        extended_errors,
+    )
+}
+
+/// The row of an update with what its query says, and no time, code or Extended DNS Error yet.
+fn unanswered(
+    update: Option<&Update<'_>>,
+    ctx: &crate::QueryContext,
+    settings: &crate::Settings,
+) -> state::QueryRow {
     let client = settings.store_clients.then(|| {
         let mut delegated = tadoru_core::Delegated::default();
         if let Some(address) = ctx.claimed_address() {
@@ -355,15 +546,32 @@ pub(crate) fn row(
         name: update
             .filter(|_| settings.store_names)
             .map(|update| update.zone().name.to_string()),
-        elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
-        extended_errors: Some(extended_errors),
         kind: state::telemetry::Kind::Update,
         ..state::QueryRow::new(
-            arrived,
+            0,
             RecordType::SOA.value(),
-            rcode,
+            0,
             state::telemetry::Source::Local,
         )
+    }
+}
+
+/// `row` with the time from `received_at` to now, and the code and the codes of its answer.
+fn answered(
+    row: state::QueryRow,
+    received_at: std::time::Instant,
+    rcode: u16,
+    extended_errors: Vec<u16>,
+) -> state::QueryRow {
+    let waited = received_at.elapsed();
+    let arrived =
+        crate::unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
+    state::QueryRow {
+        at: arrived,
+        rcode,
+        elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
+        extended_errors: Some(extended_errors),
+        ..row
     }
 }
 
@@ -846,7 +1054,7 @@ mod tests {
         assert_eq!(request.transport, Transport::Tcp);
         assert_eq!(request.update.updates().len(), 1);
         assert!(!request.is_abandoned());
-        request.reply.send(Rcode::YXRRSET).unwrap();
+        request.reply.send(Rcode::YXRRSET);
         assert_eq!(task.await.unwrap(), Rcode::YXRRSET);
 
         let mut out = Vec::new();
@@ -922,7 +1130,7 @@ mod tests {
         let other = spawn(&service, inside("two.test"));
         let request = requests.recv().await.unwrap();
         assert_eq!(request.zone, ZoneId::new("two-test").unwrap());
-        request.reply.send(Rcode::NOERROR).unwrap();
+        request.reply.send(Rcode::NOERROR);
         assert_eq!(
             other.await.unwrap(),
             Rcode::NOERROR,
@@ -932,7 +1140,7 @@ mod tests {
         drop(held.pop());
         let next = spawn(&service, inside("example.test"));
         let request = requests.recv().await.unwrap();
-        request.reply.send(Rcode::NOERROR).unwrap();
+        request.reply.send(Rcode::NOERROR);
         assert_eq!(next.await.unwrap(), Rcode::NOERROR, "the place came back");
     }
 
@@ -1220,6 +1428,130 @@ mod tests {
         }
     }
 
+    /// The code of the last update of a test, which no other update there gets.
+    const SENTINEL: Rcode = Rcode::NOTZONE;
+
+    /// The rows of `store` once the row of the [`SENTINEL`] is there, and their codes in order.
+    /// The writer keeps the order of the rows it is given, so every row given before that one is
+    /// there too.
+    fn rows_to_sentinel(store: &state::TelemetryStore) -> (Vec<state::QueryRow>, Vec<u16>) {
+        for _ in 0..40 {
+            let rows = store
+                .reader()
+                .unwrap()
+                .between(0, i64::MAX, None, 100)
+                .unwrap()
+                .rows;
+            if rows.iter().any(|row| row.rcode == SENTINEL.value()) {
+                let mut codes: Vec<u16> = rows.iter().map(|row| row.rcode).collect();
+                codes.sort_unstable();
+                return (rows, codes);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the query log never held the row of the sentinel");
+    }
+
+    /// An update that the applier answers with `rcode`, from start to end, for a row that comes
+    /// after every row before it.
+    async fn applied(
+        service: &DnsService,
+        requests: &mut mpsc::UnboundedReceiver<UpdateRequest>,
+        rcode: Rcode,
+    ) {
+        let task = spawn(service, inside("example.test"));
+        requests.recv().await.unwrap().reply.send(rcode);
+        assert_eq!(task.await.unwrap(), rcode);
+    }
+
+    /// An update whose query goes while it waits, as the futures of a TCP connection go when it
+    /// closes. Where `sent` holds a code, the applier sends it first, and the query goes before
+    /// it reads it. The request, for the applier to answer or to drop.
+    async fn gone(
+        service: &DnsService,
+        requests: &mut mpsc::UnboundedReceiver<UpdateRequest>,
+        sent: Option<Rcode>,
+    ) -> Option<UpdateRequest> {
+        let task = spawn(service, inside("example.test"));
+        let request = requests.recv().await.unwrap();
+        let request = match sent {
+            Some(rcode) => {
+                request.reply.send(rcode);
+                None
+            }
+            None => Some(request),
+        };
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        if let Some(request) = &request {
+            assert!(request.is_abandoned(), "the query is gone");
+        }
+        request
+    }
+
+    /// With a channel, an update that the applier answers is one row with its code, and one that
+    /// times out is one row with SERVFAIL, the applier's later code read by nobody. The query path
+    /// writes each, once.
+    #[tokio::test(start_paused = true)]
+    async fn an_applied_update_and_a_late_one_are_one_row_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let (telemetry, service, mut requests) = logged(
+            dir.path(),
+            crate::Settings {
+                zones: zones(),
+                ..crate::Settings::default()
+            },
+        );
+        applied(&service, &mut requests, Rcode::YXRRSET).await;
+        let late = spawn(&service, inside("example.test"));
+        let held = requests.recv().await.unwrap();
+        assert_eq!(late.await.unwrap(), Rcode::SERVFAIL);
+        // A code that no other update here gets, so a row that it wrote would show.
+        held.reply.send(Rcode::NXRRSET);
+        // The last row, behind any that the late answer could write.
+        applied(&service, &mut requests, SENTINEL).await;
+        let (_, codes) = rows_to_sentinel(&telemetry.store);
+        let want = [Rcode::SERVFAIL, Rcode::YXRRSET, SENTINEL].map(Rcode::value);
+        assert_eq!(codes, want);
+    }
+
+    /// A query that goes while its update waits still leaves one row, written by the end that ends
+    /// last: with the code that the applier sends after the query went, with SERVFAIL where the
+    /// applier drops the request unanswered, and with the code that the applier sent before the
+    /// query read it.
+    #[tokio::test]
+    async fn an_update_whose_query_goes_is_still_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (telemetry, service, mut requests) = logged(
+            dir.path(),
+            crate::Settings {
+                zones: zones(),
+                ..crate::Settings::default()
+            },
+        );
+        let answered_after = gone(&service, &mut requests, None).await.unwrap();
+        answered_after.reply.send(Rcode::NXRRSET);
+        drop(gone(&service, &mut requests, None).await);
+        assert!(
+            gone(&service, &mut requests, Some(Rcode::YXRRSET))
+                .await
+                .is_none()
+        );
+        // The last row, behind any that the three could write twice.
+        applied(&service, &mut requests, SENTINEL).await;
+        let (rows, codes) = rows_to_sentinel(&telemetry.store);
+        let want = [Rcode::SERVFAIL, Rcode::YXRRSET, Rcode::NXRRSET, SENTINEL].map(Rcode::value);
+        assert_eq!(codes, want);
+        assert!(
+            rows.iter()
+                .all(|row| row.kind == state::telemetry::Kind::Update
+                    && row.name.as_deref() == Some("example.test.")
+                    && row.client == Some("192.0.2.1".parse().unwrap())
+                    && row.extended_errors == Some(Vec::new())),
+            "{rows:?}"
+        );
+    }
+
     /// A request whose query is gone reads as abandoned before its deadline, and one whose
     /// deadline passed reads so while its query waits.
     #[tokio::test(start_paused = true)]
@@ -1259,6 +1591,7 @@ mod tests {
                 sender,
                 Transport::Tcp,
                 tokio::time::Instant::now(),
+                None,
             )
             .await;
         assert_eq!(rcode, Rcode::SERVFAIL);
