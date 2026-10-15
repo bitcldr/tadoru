@@ -369,7 +369,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       one file at a time.
 - [x] The check of a generation keeps its file names alone, and an adoption drops its set before
       its command, so each holds one file or one set, not two.
-- [ ] The check that a command is already running compares the paths that its payload touches,
+- [x] The check that a command is already running compares the paths that its payload touches,
       rather than two copies of the running set.
 - [ ] The API reads the one file that a request asks for, rather than the whole running
       generation for each request.

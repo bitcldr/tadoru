@@ -309,6 +309,11 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       journal, which is phase 09. ADR-070 makes it a command that appends to the journal and makes
       no generation, and ADR-075 makes it a command that makes no revision.
       `09-authoritative-zones/05-dynamic-updates.md` owns the task.
+- [ ] Refuse a command that creates or replaces a file under a name that the walk of the config
+      root skips (`watcher::ignored`: a name that ends in `~` or `.tmp` or starts with `.`, and
+      `bootstrap.toml` at the top). Today the stage writes it and the manifest records it, and the
+      next command, which reads the set by the walk, drops it. Found by review in phase 09, in
+      `04-zone-files.md`.
 - [x] `Rollback`, as a new revision copying an old one's content, checked against
       the manifest that revision was recorded with. A generation that has grown or
       lost a file since is refused rather than restored. ADR-019 records why a
