@@ -5,6 +5,10 @@
 //! the query path sent them, so the updates of one zone apply in the order they came. Each runs on
 //! a blocking thread, because the applier takes its lock, writes the ledger and syncs the journal.
 //!
+//! The checkpoints of the zones run from a timer of their own ([`checkpoints`]), beside this loop,
+//! one a minute at most. A checkpoint gives way to the updates that hold a place in the queue of
+//! the query path, for a bounded time.
+//!
 //! The applier publishes the new zones to the live snapshot, and its zones hook puts them in force
 //! on the query path (`Reload::commit_zones`). So a query that comes after the answer of an update
 //! reads the zones with it.
@@ -13,7 +17,7 @@ use std::sync::Arc;
 
 use config::{ConfigManager, UpdateDone, UpdateFailed};
 use dns_proto::Rcode;
-use pipeline::{Reply, UpdateAnswer, UpdateRequest, UpdateResult};
+use pipeline::{Reply, UpdateAnswer, UpdateQueue, UpdateRequest, UpdateResult};
 use tokio::sync::mpsc;
 
 /// Apply each update until the query path's end of the channel is gone, and answer its code.
@@ -41,6 +45,64 @@ pub(crate) async fn answer(
         .await;
         if let Err(error) = applied {
             tracing::error!(%error, "the applier of an update stopped, and the update got no answer");
+        }
+    }
+}
+
+/// How often the timer of the checkpoints wakes.
+const CHECKPOINT_TICK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Run the checkpoints that are due, at most one each [`CHECKPOINT_TICK`]
+/// ([`ConfigManager::run_one_due_checkpoint`]), until `stop` says so. The first tick comes at
+/// once, for the checkpoints that the start found due.
+///
+/// A checkpoint gives way while an update holds a place in `queue`: from before the query path
+/// sends it until it is answered or dropped. It gives way until its zone has waited
+/// [`config::command::CHECKPOINT_WAIT_SECONDS`]. An update that comes while a checkpoint runs
+/// waits for the lock of the applier, and its deadline can pass: the query path then answers it
+/// SERVFAIL, and the client can send it again safely. A checkpoint runs on a blocking thread of
+/// its own, and a panic of it is logged.
+pub(crate) async fn checkpoints(
+    manager: Arc<ConfigManager>,
+    queue: UpdateQueue,
+    stop: tokio::sync::watch::Receiver<bool>,
+) {
+    checkpoints_every(manager, move || !queue.is_empty(), stop, CHECKPOINT_TICK).await;
+}
+
+/// [`checkpoints`], with `busy` for whether an update holds a place in the queue, and a tick of
+/// `every`, which a test makes short.
+async fn checkpoints_every(
+    manager: Arc<ConfigManager>,
+    busy: impl Fn() -> bool,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    every: std::time::Duration,
+) {
+    let mut ticks = tokio::time::interval(every);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = ticks.tick() => {}
+            changed = stop.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+        if *stop.borrow() {
+            return;
+        }
+        let busy = busy();
+        let manager = Arc::clone(&manager);
+        let ran = tokio::task::spawn_blocking(move || {
+            manager.run_one_due_checkpoint(crate::unix_time(), std::time::Instant::now(), busy);
+        })
+        .await;
+        if let Err(error) = ran {
+            tracing::error!(
+                %error,
+                "a checkpoint stopped, and its zone is due again at the next tick"
+            );
         }
     }
 }
@@ -132,6 +194,14 @@ mod tests {
     fn served(
         hook: Option<config::command::ZonesCommitted>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
+        served_with(hook, None)
+    }
+
+    /// [`served`], with a preflight for each generation, where a test needs one.
+    fn served_with(
+        hook: Option<config::command::ZonesCommitted>,
+        preflight: Option<config::command::Preflight>,
+    ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| Decided {
             path: dir.path().join(name),
@@ -149,6 +219,9 @@ mod tests {
             .with_live(Arc::clone(&live));
         if let Some(hook) = hook {
             manager = manager.with_zones_commit(hook);
+        }
+        if let Some(preflight) = preflight {
+            manager = manager.with_preflight(preflight);
         }
         manager.adopt(100).unwrap();
         let files = |file: &str, content: &str| config::Payload::CreateFile {
@@ -414,5 +487,238 @@ mod tests {
             codes,
             [None, Some(replied(Rcode::SERVFAIL, UpdateResult::Failed))]
         );
+    }
+
+    /// The timer of the checkpoints gives way to the updates in the queue of the query path, a
+    /// queued one, one being applied and an abandoned one included, and runs the due checkpoint
+    /// once the queue is empty. Its preflight blocks until the test has every answer, so a timer
+    /// that ran first would leave the updates waiting for the lock past the time of the test.
+    #[tokio::test]
+    async fn the_timer_gives_way_to_the_queue_of_the_query_path() {
+        let home = || zone::ZoneId::new("home-arpa").unwrap();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let waiting = Arc::clone(&armed);
+        let preflight: config::command::Preflight = Box::new(move |_| {
+            if waiting.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = released.lock().unwrap().recv();
+            }
+            Ok(())
+        });
+        let (_dir, manager, live) = served_with(None, Some(preflight));
+        let add = update(&[], &[("a", &address(1))]);
+        assert_eq!(answered(&manager, vec![request(add)]).await.len(), 1);
+        manager.set_checkpoint_limits_for_tests(0, u64::MAX);
+        manager.note_due_for_tests(&home());
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let before = live.revision();
+
+        let queue = UpdateQueue::default();
+        let queued = |label: &str, last: u8, wait: std::time::Duration| {
+            queue
+                .request(
+                    home(),
+                    update(&[], &[(label, &address(last))]),
+                    "192.0.2.1".parse().unwrap(),
+                    pipeline::Transport::Tcp,
+                    tokio::time::Instant::now() + wait,
+                )
+                .unwrap()
+        };
+        let (first, first_answer) = queued("b", 2, std::time::Duration::from_secs(30));
+        let (second, second_answer) = queued("c", 3, std::time::Duration::from_secs(30));
+        let (abandoned, _) = queued("d", 4, std::time::Duration::ZERO);
+        let (channel, receiver) = mpsc::unbounded_channel();
+        for request in [first, second, abandoned] {
+            channel.send(request).unwrap();
+        }
+        // The timer starts with the updates in the queue, and before the loop that answers them.
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let tick = std::time::Duration::from_millis(10);
+        let busy = {
+            let queue = queue.clone();
+            move || !queue.is_empty()
+        };
+        let timer = tokio::spawn(checkpoints_every(
+            Arc::clone(&manager),
+            busy,
+            stopping,
+            tick,
+        ));
+        tokio::time::sleep(tick * 5).await;
+        let answering = tokio::spawn(answer(Arc::clone(&manager), receiver));
+        let within = |answer| tokio::time::timeout(std::time::Duration::from_secs(10), answer);
+        let rcode = |answer: Result<Result<UpdateAnswer, _>, _>| answer.unwrap().unwrap().rcode;
+        assert_eq!(rcode(within(first_answer).await), Rcode::NOERROR);
+        assert_eq!(rcode(within(second_answer).await), Rcode::NOERROR);
+        assert_eq!(live.revision(), before, "no checkpoint while updates wait");
+        release.send(()).unwrap();
+        let started = std::time::Instant::now();
+        while live.revision() == before && started.elapsed() < std::time::Duration::from_secs(10) {
+            tokio::time::sleep(tick).await;
+        }
+        assert!(queue.is_empty(), "every place is given back");
+        assert_eq!(
+            live.revision(),
+            before + 1,
+            "the checkpoint once the queue is empty"
+        );
+        stop.send(true).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), timer)
+            .await
+            .expect("the timer stops when it is told")
+            .unwrap();
+        drop(channel);
+        answering.await.unwrap();
+    }
+
+    /// A manager whose zone `home.arpa` took one update and is due for a checkpoint, with the
+    /// revision before it. Its zones hook blocks the next update while `held` is set, until
+    /// `release` gets a message, and says on `entered` that it blocks.
+    async fn due_zone() -> (
+        tempfile::TempDir,
+        Arc<ConfigManager>,
+        Arc<Live>,
+        u64,
+        Arc<std::sync::atomic::AtomicBool>,
+        std::sync::mpsc::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (enter, entered) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let holding = Arc::clone(&held);
+        let hook: config::command::ZonesCommitted = Box::new(move |_| {
+            if holding.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = enter.send(());
+                let _ = released.lock().unwrap().recv();
+            }
+        });
+        let (dir, manager, live) = served(Some(hook));
+        let add = update(&[], &[("a", &address(1))]);
+        assert_eq!(answered(&manager, vec![request(add)]).await.len(), 1);
+        manager.set_checkpoint_limits_for_tests(0, u64::MAX);
+        manager.note_due_for_tests(&zone::ZoneId::new("home-arpa").unwrap());
+        let before = live.revision();
+        (dir, manager, live, before, held, release, entered)
+    }
+
+    /// The timer of `manager` with a short tick, and what its ticks saw of `queue`.
+    fn timer_of(
+        manager: &Arc<ConfigManager>,
+        queue: &UpdateQueue,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+        Arc<std::sync::Mutex<Vec<bool>>>,
+    ) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saw = Arc::clone(&seen);
+        let queue = queue.clone();
+        let busy = move || {
+            let busy = !queue.is_empty();
+            saw.lock().unwrap().push(busy);
+            busy
+        };
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let timer = tokio::spawn(checkpoints_every(
+            Arc::clone(manager),
+            busy,
+            stopping,
+            std::time::Duration::from_millis(10),
+        ));
+        (timer, stop, seen)
+    }
+
+    /// Wait until `live` is past `before`, or ten seconds.
+    async fn past(live: &Live, before: u64) {
+        let started = std::time::Instant::now();
+        while live.revision() == before && started.elapsed() < std::time::Duration::from_secs(10) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A request of `home.arpa` in `queue`, with `wait` before its deadline.
+    fn queued(
+        queue: &UpdateQueue,
+        wait: std::time::Duration,
+    ) -> (UpdateRequest, oneshot::Receiver<UpdateAnswer>) {
+        queue
+            .request(
+                zone::ZoneId::new("home-arpa").unwrap(),
+                update(&[], &[("b", &address(2))]),
+                "192.0.2.1".parse().unwrap(),
+                pipeline::Transport::Tcp,
+                tokio::time::Instant::now() + wait,
+            )
+            .unwrap()
+    }
+
+    /// An update that the loop took out of the channel holds its place while it is applied: the
+    /// tick in that time sees the queue busy, and no checkpoint runs. A later tick waits for the
+    /// lock that the update holds, so the test sees one. The checkpoint runs once the update is
+    /// answered.
+    #[tokio::test]
+    async fn an_update_being_applied_holds_the_timer_back() {
+        let (_dir, manager, live, before, held, release, entered) = due_zone().await;
+        let queue = UpdateQueue::default();
+        held.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (request, answer_of) = queued(&queue, std::time::Duration::from_secs(30));
+        let (channel, receiver) = mpsc::unbounded_channel();
+        channel.send(request).unwrap();
+        let answering = tokio::spawn(answer(Arc::clone(&manager), receiver));
+        tokio::task::spawn_blocking(move || entered.recv().unwrap())
+            .await
+            .unwrap();
+        let (timer, stop, seen) = timer_of(&manager, &queue);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let ticks = seen.lock().unwrap().clone();
+        assert!(
+            !ticks.is_empty() && ticks.iter().all(|busy| *busy),
+            "{ticks:?}"
+        );
+        assert_eq!(
+            live.revision(),
+            before,
+            "no checkpoint while the update is applied"
+        );
+        release.send(()).unwrap();
+        assert_eq!(answer_of.await.unwrap().rcode, Rcode::NOERROR);
+        past(&live, before).await;
+        assert_eq!(live.revision(), before + 1);
+        stop.send(true).unwrap();
+        timer.await.unwrap();
+        drop(channel);
+        answering.await.unwrap();
+    }
+
+    /// An abandoned request holds its place while it waits in the channel: each tick before the
+    /// loop starts sees the queue busy, and no checkpoint runs. The loop drops it, which gives the
+    /// place back, and the checkpoint runs.
+    #[tokio::test]
+    async fn an_abandoned_request_holds_its_place_until_it_is_dropped() {
+        let (_dir, manager, live, before, _held, _release, _entered) = due_zone().await;
+        let queue = UpdateQueue::default();
+        let (abandoned, _) = queued(&queue, std::time::Duration::ZERO);
+        let (channel, receiver) = mpsc::unbounded_channel();
+        channel.send(abandoned).unwrap();
+        let (timer, stop, seen) = timer_of(&manager, &queue);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let ticks = seen.lock().unwrap().clone();
+        assert!(
+            ticks.len() > 1 && ticks.iter().all(|busy| *busy),
+            "{ticks:?}"
+        );
+        assert_eq!(live.revision(), before, "no checkpoint while it waits");
+        let answering = tokio::spawn(answer(Arc::clone(&manager), receiver));
+        past(&live, before).await;
+        assert!(queue.is_empty());
+        assert_eq!(live.revision(), before + 1);
+        stop.send(true).unwrap();
+        timer.await.unwrap();
+        drop(channel);
+        answering.await.unwrap();
     }
 }

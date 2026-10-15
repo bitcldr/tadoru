@@ -243,7 +243,10 @@ it. An update that changes nothing gets NOERROR too. The other answers:
 SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already, or
 the update reached the deadline of its query, half a second past `resolution_deadline_ms`. The
 server can take an update just as its deadline passes, so a late SERVFAIL can come for an update
-that it applied. Before you send it again, make it safe to repeat: add a prerequisite, or ask the
+that it applied. A checkpoint can also use that deadline. Once a zone holds more than 1,000 updates,
+or more than 4 MiB of them, past its file, the server writes the zone into its file. An update that comes
+meanwhile waits for it, and can answer SERVFAIL. The log then says `checkpointed the zone`, or `the zone took no checkpoint` for one
+that failed. Before you send it again, make it safe to repeat: add a prerequisite, or ask the
 zone first. An add of a record that is already there changes nothing. A zone that is stopped also
 answers SERVFAIL to every update that its rules allow, and the update writes no command row. The
 zone stays stopped until its journal is fixed, so a retry does not help. See "A zone that answers

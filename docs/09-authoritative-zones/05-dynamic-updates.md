@@ -1609,6 +1609,37 @@ listed zone whose journal is whole is bound to its files, as the maintainer deci
 publish, the zone's head moves to the new revision. Review found a failed attempt that stopped every
 later one, and a rollback that left no way back.
 
+The two triggers make a zone due: more than 1,000 transactions past its base, or more than 4 MiB of
+them. The applier counts them at each update, from the reading that `bound` already makes. A start
+counts them for every zone that it serves and does not stop. A listed zone with no anchor takes no
+update and no trigger, so its checkpoint is made by hand. A listed zone with the anchor of a remake
+under its revision takes updates, and keeps its trigger.
+
+A timer of the binary wakes once a minute and runs at most one due checkpoint, on a blocking thread
+of its own. The zone due longest goes first. The timer gives way while an update holds a place in
+the queue of the query path. An update holds it from before it is sent until it is answered or
+dropped. It gives way
+until a zone has waited ten minutes (`CHECKPOINT_WAIT_SECONDS`). A tick holds the lock of the
+applier from its claim of a zone to what it keeps of the outcome. No update or generation comes
+between them. Just before the checkpoint, the tick reads the zone again. A listed zone with no
+anchor, and a zone no longer past a limit, lose their entries and take no checkpoint. A panic of
+the checkpoint puts the zone back as due. A stop of the server stops the timer, and waits for a
+checkpoint that runs. After 30 seconds it warns that it still waits, and waits on.
+
+A failed checkpoint keeps the place of the journal that was noted, and the revision that the tick
+read before any check. It is warned once for that place. Its zone is due again once its journal
+grows by 100 transactions, after an hour, or under another running revision. Another journal
+counts as grown. The timer notices the hour and the revision, so a quiet zone is tried again too.
+The wait and the hour read a monotonic clock. The failed state lives in memory, so a restart tries
+a failed zone once more, which the number of restarts bounds.
+
+An update that comes while a checkpoint runs waits for the lock of the applier. Its deadline is the
+deadline of its query, about 3.5 seconds by default. Where the checkpoint takes longer, the update
+answers SERVFAIL. A client can send it again safely, with a prerequisite or after it asks the zone. The benchmark task measures how long a checkpoint takes, through `ConfigManager::checkpoint`.
+Review found checkpoints that ran ahead of queued updates, and a busy queue that kept them from
+running. It also found a failed zone that was never tried again, and a zone listed since it was
+noted.
+
 A rollback to generation G restores the configuration files of G, as `03-generations.md` says, with
 one exception: the zone files. For each zone, the new generation commits this:
 
@@ -2021,11 +2052,16 @@ they run one after another in the first lane.
       `a_remake_of_a_listed_zone_is_marked_from_its_floor` and
       `a_missing_journal_of_a_listed_zone_keeps_the_command_waiting`. The prune and the test of a
       dynamic zone read it in their own tasks below.
-- [ ] The checkpoint through `Document::apply`, with its two triggers. A checkpoint moves the base
+- [x] The checkpoint through `Document::apply`, with its two triggers. A checkpoint moves the base
       of the zone to its head, and `journal::marks` then gives the current journal its floor as the
       base. It clears the zone's entry in `unmarked`. A test holds the lost reading of a remade
       journal past a real checkpoint, and a test of the next update that makes the deleted journal
       of a checkpointed zone again.
+- [ ] The stop joins every writer of the configuration before `snapshots::settle`: the API, the
+      updates and the checkpoint. `shutdown_timeout` can leave a writer on a blocking thread
+      running, and it can publish a revision after the comment in `main.rs` says that nothing
+      writes. The timer of the checkpoints is joined already. Found by review, and older than the
+      triggers.
 - [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
       the transaction appended at the start where it is missing, and the refusal where the journal
       no longer reaches. The current journal must hold the marks of the generation (ADR-079).
@@ -2095,7 +2131,8 @@ they run one after another in the first lane.
       does before it decides: the decode of the record of the live revision, and the open of an
       existing journal with its three syncs of directories and its read. The copy of the snapshot
       comes with a change alone. A cache of the binding of each zone per revision is the answer
-      where that is too slow.
+      where that is too slow. Also a checkpoint through `ConfigManager::checkpoint`, on the same
+      zones.
 - [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
       `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
       thaw or a base. The start appends that copy and deletes the file. The recovery at the start

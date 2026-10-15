@@ -22,7 +22,7 @@ pub mod scoped;
 pub mod telemetry;
 mod update;
 
-pub use update::{Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateRequest, UpdateResult};
+pub use update::{Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateQueue, UpdateRequest, UpdateResult};
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -1886,6 +1886,12 @@ impl DnsService {
     ) -> Self {
         self.updates = Some(update::Updates::new(channel));
         self
+    }
+
+    /// The queue of the updates that this service sends, where it sends any
+    /// ([`DnsService::with_updates`]).
+    pub fn update_queue(&self) -> Option<UpdateQueue> {
+        self.updates.as_ref().map(update::Updates::queue)
     }
 
     /// The answer for a query a rate limit refuses, or `None` where it may go on.
