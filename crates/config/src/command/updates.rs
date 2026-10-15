@@ -6080,6 +6080,112 @@ mod tests {
         quiet_ran(&manager, manager.run_one_due_checkpoint(600, ready, false));
     }
 
+    /// A quiet entry that is ripe at the place it was noted runs, though the wall clock of the
+    /// tick stepped back before the change: the tick keeps the moment it stored.
+    #[test]
+    fn a_ripe_quiet_entry_runs_after_the_clock_steps_back() {
+        let (_dir, manager, _live) = serving();
+        manager.set_wall_clock_for_tests(|| 1_200);
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        let after = std::time::Instant::now();
+        quiet_ran(&manager, manager.run_one_due_checkpoint(100, after, false));
+    }
+
+    /// A stale entry that is due before a ripe one is dropped, and the same tick runs the ripe one.
+    #[test]
+    fn a_stale_entry_ahead_of_a_ripe_one_leaves_the_tick_to_it() {
+        let (_dir, manager, _live) = serving();
+        manager.set_wall_clock_for_tests(|| 1_200);
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        let meta = ZONE_META.replace("example.test", "other.test");
+        let records = ZONE_RECORDS.replace("example.test", "other.test");
+        generation(
+            &manager,
+            "other",
+            Payload::Batch(vec![
+                files("zone.toml", &meta),
+                files("records.zone", &records),
+            ]),
+            150,
+        );
+        // `other-test` holds one update under its policy, below every limit.
+        let other = zone::ZoneId::new("other-test").unwrap();
+        let mut change = command("o0", other_update(1));
+        if let Payload::ZoneUpdate { zone, .. } = &mut change.payload {
+            *zone = other.clone();
+        }
+        change.origin = ChangeOrigin::DynamicUpdate {
+            zone: "other-test".into(),
+        };
+        manager.submit_update(change, 200).unwrap();
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        let ripe = ready_of(&manager);
+        manager.checkpoints.lock().unwrap().due.insert(
+            other.clone(),
+            super::super::checkpoint::Due {
+                place: state::JournalPlace {
+                    journal: [0; 16],
+                    sequence: 0,
+                },
+                since: ripe.checked_sub(std::time::Duration::from_secs(1)).unwrap(),
+                why: super::super::checkpoint::Why::Limit,
+            },
+        );
+        quiet_ran(
+            &manager,
+            manager.run_one_due_checkpoint(1_300, std::time::Instant::now(), false),
+        );
+        assert!(!manager.checkpoints.lock().unwrap().due.contains_key(&other));
+    }
+
+    /// A zone that this process stopped takes no quiet entry after a generation that takes its
+    /// policy away.
+    #[test]
+    fn a_stopped_zone_takes_no_quiet_entry() {
+        let (_dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"));
+        without_policy(&manager, 1_200);
+        assert!(!due(&manager));
+    }
+
+    /// A zone that this build serves is not an operator's zone, so it is never one whose policy a
+    /// generation took away, even where an operator's zone of its id had a policy before.
+    #[test]
+    fn a_zone_of_this_build_is_never_one_whose_policy_went() {
+        let (_dir, _manager, live) = serving();
+        let policy = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .and_then(|zone| zone.policy().cloned());
+        assert!(policy.is_some());
+        let after = zone::Zones::new(Vec::new(), zone::Served::Locally).unwrap();
+        let built_in = after
+            .iter()
+            .find(|zone| zone.origin() == Origin::BuiltIn)
+            .unwrap();
+        let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                    ns IN A 127.0.0.1\n";
+        // The id of the zone of this build, at an apex that an operator can hold.
+        let apex = dns_proto::Name::from_text("example.test").unwrap();
+        let operators = zone::Zone::read(built_in.id().clone(), apex, text)
+            .unwrap()
+            .with_policy(policy);
+        let before = zone::Zones::new(vec![operators], zone::Served::Upstream).unwrap();
+        assert!(super::super::checkpoint::policy_removed(&before, &after).is_empty());
+    }
+
     /// A journal made again past a real checkpoint reads as lost past the floor of the remake. The
     /// updates after the checkpoint of a deleted journal are gone, the remade journal takes the
     /// next update, and once that journal is deleted too, the start stops the zone again.
