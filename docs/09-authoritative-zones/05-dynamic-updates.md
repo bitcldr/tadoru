@@ -1586,12 +1586,16 @@ A checkpoint makes a generation whose `records.zone` is the zone at the head. It
 1,000 transactions, or more than 4 MiB, sit after the base. A zone without an update policy is also
 checkpointed once it is quiet: five minutes after the last change transaction after its base,
 whatever made it. A freeze, a thaw and a base transaction change no record and start no timer, and a
-frozen zone is never checkpointed by this rule. An API change, the removal of an ACME challenge record, a rollback transaction, and an update
+frozen zone is never checkpointed by this rule. The freeze task of `06-freeze-thaw.md` adds that
+check. An API change, the removal of an ACME challenge record, a rollback transaction, and an update
 policy removed while transactions wait all lead there. A start schedules the checkpoint of every
-such zone, so a restart inside the five minutes does not forget it. So a script of twenty API changes makes one checkpoint, not
-twenty, and a certificate does not make the next hand edit need a freeze. A hand edit in those five
-minutes is refused. The message says that the changes reach the file within five minutes, or at once
-with `tadoru zone freeze`. Each checkpoint is a generation, so it
+such zone, so a restart inside the five minutes does not forget it. The start reads the time of the
+last change once against the clock, and holds the gap to between 0 and five minutes, so a clock that
+jumped moves the checkpoint by five minutes at most. So a script of twenty API changes makes one
+checkpoint, not twenty, and a certificate does not make the next hand edit need a freeze. A hand
+edit in those five minutes is refused. The message says that the changes reach the file within five
+minutes, or at once with `tadoru zone freeze`. The task of `06-freeze-thaw.md` that refuses a hand
+edit of a dynamic zone owns that refusal. Each checkpoint is a generation, so it
 counts against the ten generations that the store keeps. At this rate a busy DHCP network makes a few
 checkpoints a week.
 
@@ -1622,9 +1626,37 @@ dropped. It gives way
 until a zone has waited ten minutes (`CHECKPOINT_WAIT_SECONDS`). A tick holds the lock of the
 applier from its claim of a zone to what it keeps of the outcome. No update or generation comes
 between them. Just before the checkpoint, the tick reads the zone again. A listed zone with no
-anchor, and a zone no longer past a limit, lose their entries and take no checkpoint. A panic of
-the checkpoint puts the zone back as due. A stop of the server stops the timer, and waits for a
+anchor, and a zone no longer past a limit and not quiet, lose their entries and take no checkpoint.
+A panic of the checkpoint puts the zone back as due. A stop of the server stops the timer, and waits for a
 checkpoint that runs. After 30 seconds it warns that it still waits, and waits on.
+
+A quiet zone is a due entry of a second kind, whose moment is five minutes after its last change
+transaction past its base (`CHECKPOINT_QUIET_SECONDS`), and can lie ahead. A tick runs no zone
+before its moment. After a generation, the applier notes each zone whose update policy that
+generation took away: the snapshot before held it with a policy, and the new one holds it with
+none, of origin `Operator` and not stopped. It reads the record of the revision once, and the wall
+clock and the monotonic clock together, under its lock. The start notes every zone without a policy
+that it serves and does not stop. A zone with a policy takes the two triggers alone.
+`ConfigManager::note_quiet` notes a change of a zone without a policy. An entry at the same place
+stays as it is, so its moment and the bound of its wait do not move. Where the place moved, the
+later moment wins, and a zone due past a limit stays due as it is. The API changes of
+`07-zone-types.md`, the ACME removals of `09-acme-dns01.md`, the rollback transactions and the thaw
+of `06-freeze-thaw.md` call it when they land.
+
+A scan passes over a zone only where its journal is cleanly not there: its read and its metadata
+both say so. Any other journal that does not read notes its zone due now, so the tick reads it again
+under the lock. A checkpoint that still cannot read it fails into the rules of a retry, and the
+failure keeps the place that the journal holds under the lock, where it reads. Just before the
+checkpoint, the tick reads the zone again, with the policy of the zone served then. A zone that a
+policy covers again, and that is past no limit, loses its entry. A quiet entry at the place where it
+was noted keeps its moment, so a wall clock that stepped back does not move it again. Any other
+entry of a quiet zone takes its moment from its last change, by the clocks of the tick. Where that
+moment lies ahead, the entry goes back with it, and nothing runs. After an entry is dropped or put
+back, the tick goes on to the next zone in the same lock. A checkpoint, by hand or by the tick,
+drops the due and failed entries of its zone at or below its head. A quiet zone gives way to updates
+and fails as a zone past a limit does. Review found a stale entry that ran a quiet zone at once, a
+reading that failed and was dropped, every journal without a policy read at each generation, a ripe
+moment moved by an unrelated generation, and a moment moved again by a wall clock that stepped back.
 
 A failed checkpoint keeps the place of the journal that was noted, and the revision that the tick
 read before any check. It is warned once for that place. Its zone is due again once its journal
@@ -1969,8 +2001,11 @@ they run one after another in the first lane.
       of the user. `manual/cli.md`, `manual/troubleshooting.md` and the storage layout follow.
       Tests: a remake with one audit row, a second run refused, a zone that is not held, and a
       root that another process holds.
-- [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start. (Needs
-      the checkpoint through `Document::apply`, below, and `Document` from `04-zone-files.md`.)
+- [x] The quiet checkpoint of a zone without an update policy, scheduled again at the start. The
+      frozen rule and the refusal of a hand edit in the five minutes belong to `06-freeze-thaw.md`.
+- [ ] `tadoru zone checkpoint <zone>`: a checkpoint by hand, with the server stopped or through the
+      socket, and its entry in `manual/cli.md`. A listed zone with no anchor, and a zone that the
+      triggers leave alone, need it. Today only `ConfigManager::checkpoint` makes one.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
       `journal_read`.

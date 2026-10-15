@@ -1619,6 +1619,14 @@ types = ["A"]
   `udp = true`. Over TCP, the connection proves that a reply reached the address. That is trust in
   a network, not proof of a sender: any program on that machine, or behind that NAT, can send.
 
+If you remove the rules of a zone while it holds updates that its `records.zone` does not, the
+server writes them into that file as a revision of its own. It looks once a minute, and writes them
+five minutes after the last update, or at its next look where that update is older. While other
+updates wait, it can wait up to ten minutes more. A restart in that time does not cancel it. The
+server does not write a zone that `tadoru health` names as `stopped`, or as `at_files` because
+nothing says which updates its files hold. See "A zone that answers SERVFAIL, or takes no update" in
+[When something is refused](troubleshooting.md).
+
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next
