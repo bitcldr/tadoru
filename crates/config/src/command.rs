@@ -455,12 +455,12 @@ impl ConfigManager {
 
     /// Record a file set as this server's own work.
     ///
-    /// Two callers, and one reason. On a first boot the config root **is** the
-    /// configuration somebody meant, so there is no earlier state for any of it
-    /// to be an edit against. When the record is lost and the config root is
-    /// exactly the running generation, the same thing is true for a different
-    /// reason: nothing in it differs from what is running, so nothing in it is
-    /// anybody's edit, and the record is rebuilt with nothing guessed.
+    /// One caller, the first boot above: the config root **is** the configuration
+    /// somebody meant, so there is no earlier state for any of it to be an edit
+    /// against. Where the record is lost and the config root is exactly the
+    /// running generation, the pass of the watcher rebuilds the record itself,
+    /// from the bytes it compared, one file at a time
+    /// (`watcher::without_a_record`).
     ///
     /// The **caller's** file set, not a fresh read of the directory. A save that
     /// lands between the caller's read and this write would otherwise be
@@ -1561,8 +1561,38 @@ pub fn set_within_bounds<'a>(
 /// server reads after the restore is the disk.
 pub fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
     let mut files = FileSet::new();
+    walk_set(directory, |path, contents, scope| {
+        files.insert(path, (contents, scope));
+        Ok(())
+    })?;
+    Ok(files)
+}
+
+/// Walk a directory as [`read_set`] reads it, with its bounds and its refusals, and hand each file
+/// to `visit` as it is read: its path relative to the directory, its bytes and its scope. So a
+/// caller that needs a digest of each file, or the bytes of a few, holds one file at a time rather
+/// than the whole set (`09-authoritative-zones/04-zone-files.md`).
+///
+/// A refusal can come after `visit` has seen files: a later file past a bound, or the bounds over
+/// the whole set at the end. So a visitor collects, and acts on what it collected only once this
+/// returns `Ok`.
+pub(crate) fn walk_set(
+    directory: &std::path::Path,
+    mut visit: impl FnMut(PathBuf, Vec<u8>, Scope) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
     let mut total = 0u64;
-    collect_into(directory, directory, 0, &mut total, &mut files)?;
+    let mut sizes: Vec<(PathBuf, u64)> = Vec::new();
+    let mut count = 0usize;
+    collect_into(
+        directory,
+        directory,
+        0,
+        (&mut total, &mut count),
+        &mut |path, contents, scope| {
+            sizes.push((path.clone(), contents.len() as u64));
+            visit(path, contents, scope)
+        },
+    )?;
     // The bounds again, over the set that came back, because the walk answers from a directory
     // entry and this answers from the bytes it read. A file that grows between the two is the
     // race that makes the walk's own numbers a guess, and the walk counted the entry's length
@@ -1571,19 +1601,19 @@ pub fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
     // the caller gets.
     set_within_bounds(
         directory,
-        files
-            .iter()
-            .map(|(path, (contents, _))| (path.as_path(), contents.len() as u64)),
-    )?;
-    Ok(files)
+        sizes.iter().map(|(path, size)| (path.as_path(), *size)),
+    )
 }
+
+/// What [`collect_into`] hands each file to: its relative path, its bytes and its scope.
+type Visit<'v> = dyn FnMut(PathBuf, Vec<u8>, Scope) -> Result<(), ConfigError> + 'v;
 
 fn collect_into(
     root: &std::path::Path,
     directory: &std::path::Path,
     depth: usize,
-    total: &mut u64,
-    files: &mut FileSet,
+    (total, count): (&mut u64, &mut usize),
+    visit: &mut Visit<'_>,
 ) -> Result<(), ConfigError> {
     if depth >= MAX_DEPTH {
         return Err(ConfigError::invalid(
@@ -1635,7 +1665,7 @@ fn collect_into(
             if let Ok(relative) = path.strip_prefix(root) {
                 crate::zones::directory_allowed(relative)?;
             }
-            collect_into(root, &path, depth + 1, total, files)?;
+            collect_into(root, &path, depth + 1, (&mut *total, &mut *count), visit)?;
             continue;
         }
         if !kind.is_file() {
@@ -1648,7 +1678,7 @@ fn collect_into(
             ));
         }
 
-        if files.len() >= MAX_FILES {
+        if *count >= MAX_FILES {
             return Err(ConfigError::invalid(
                 root,
                 "configuration",
@@ -1699,21 +1729,29 @@ fn collect_into(
                 ),
             ));
         }
-        // The total from the same descriptor as the file's own bound. It read the earlier stat's
-        // size, so the two disagreed about a file that changed between the look and the open.
-        // Found by review.
-        *total = total.saturating_add(held.len());
-        if *total > MAX_TOTAL_BYTES {
-            return Err(ConfigError::invalid(
+        // The total from the same descriptor as the file's own bound, before the read, so a set
+        // past it stops before the file is in memory. It read the earlier stat's size, so the two
+        // disagreed about a file that changed between the look and the open. Found by review.
+        let past = || {
+            ConfigError::invalid(
                 root,
                 "configuration",
                 format!("is larger than {MAX_TOTAL_BYTES} bytes in total"),
-            ));
+            )
+        };
+        if total.saturating_add(held.len()) > MAX_TOTAL_BYTES {
+            return Err(past());
         }
         // Bounded as it reads, not only by the size above. A file that grows between the two
         // is the race that makes a metadata check on its own a suggestion.
         let contents = read_open(opened, &path, limit)?;
-        files.insert(relative.to_path_buf(), (contents, scope_of(relative)));
+        // The total counts the bytes read, which is what the visitor holds.
+        *total = total.saturating_add(contents.len() as u64);
+        if *total > MAX_TOTAL_BYTES {
+            return Err(past());
+        }
+        *count += 1;
+        visit(relative.to_path_buf(), contents, scope_of(relative))?;
     }
     Ok(())
 }
@@ -3419,7 +3457,8 @@ mod tests {
     }
 
     /// The record is built from the file set the caller decided on, and not from
-    /// a fresh read of the directory.
+    /// a fresh read of the directory. The caller is the first boot, which reads the
+    /// config root and records it.
     ///
     /// A save landing between the caller's read and this write would otherwise
     /// be recorded as this server's own work. The next pass would then take it
@@ -5675,6 +5714,40 @@ mod tests {
             error.to_string().contains("one configuration file holds"),
             "{error}"
         );
+    }
+
+    /// The walk hands each file over as it reads it, and can still refuse the whole directory
+    /// after: here the file past `MAX_FILES`, after it handed over `MAX_FILES` of them. So a
+    /// visitor acts only on `Ok`, and `read_set` gives no set. A directory at the bound walks.
+    #[test]
+    fn the_walk_can_refuse_after_it_handed_files_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocklists = dir.path().join("blocklists");
+        std::fs::create_dir_all(&blocklists).unwrap();
+        for at in 0..MAX_FILES {
+            std::fs::write(blocklists.join(format!("l{at}.txt")), "").unwrap();
+        }
+        let mut seen = 0usize;
+        walk_set(dir.path(), |_, _, _| {
+            seen += 1;
+            Ok(())
+        })
+        .expect("a directory at the bound");
+        assert_eq!(seen, MAX_FILES);
+
+        std::fs::write(blocklists.join("one-more.txt"), "").unwrap();
+        let mut seen = 0usize;
+        let error = walk_set(dir.path(), |_, _, _| {
+            seen += 1;
+            Ok(())
+        })
+        .expect_err("one file past the bound");
+        assert_eq!(
+            seen, MAX_FILES,
+            "the files it handed over before it refused"
+        );
+        assert!(error.to_string().contains("holds more than"), "{error}");
+        assert!(read_set(dir.path()).is_err());
     }
 
     /// A file of a generation is read for the config root only where it is the regular file, within
