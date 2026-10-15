@@ -413,22 +413,44 @@ pub(super) fn base_of(
 }
 
 impl ConfigManager {
-    /// Note that zone `zone` is due for a checkpoint, at the moment `at`. The caller holds the
-    /// lock of the applier. A zone due already keeps the moment it was first noted, which bounds
-    /// how long it gives way to updates.
-    pub(super) fn note_due(&self, zone: &zone::ZoneId, at: Instant) {
-        self.checkpoints
+    /// Note that zone `zone` is due for a checkpoint, where its journal ends at `place`, at the
+    /// moment `at`. The caller holds the lock of the applier, and the running revision is that of
+    /// the generation store, the one source that the tick and a failure read too.
+    ///
+    /// A zone whose last checkpoint failed is due again only once its journal grew by
+    /// [`CHECKPOINT_RETRY_TRANSACTIONS`] since, counted within one journal (another journal counts
+    /// as grown), once [`CHECKPOINT_RETRY_SECONDS`] passed, or under another running revision. A
+    /// zone due already keeps the moment it was first noted, which bounds how long it gives way to
+    /// updates.
+    pub(super) fn note_due(&self, zone: &zone::ZoneId, place: state::JournalPlace, at: Instant) {
+        let revision = self.generations.current().ok().flatten();
+        let mut checkpoints = self
+            .checkpoints
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .due
-            .entry(zone.clone())
-            .or_insert(Due { since: at });
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(failed) = checkpoints.failed.get(zone)
+            && !failed.retry(place, revision, at)
+        {
+            return;
+        }
+        let since = checkpoints.due.get(zone).map_or(at, |due| due.since);
+        checkpoints.due.insert(zone.clone(), Due { place, since });
     }
 
     /// Note that zone `zone` is due for a checkpoint now, for a test of the binary, which cannot
     /// send a thousand updates.
     #[cfg(any(test, feature = "test-support"))]
     pub fn note_due_for_tests(&self, zone: &zone::ZoneId) {
+        let place = self.journal_head(zone).map_or(
+            state::JournalPlace {
+                journal: [0; 16],
+                sequence: 0,
+            },
+            |head| state::JournalPlace {
+                journal: head.journal,
+                sequence: head.sequence,
+            },
+        );
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -436,6 +458,7 @@ impl ConfigManager {
             .insert(
                 zone.clone(),
                 Due {
+                    place,
                     since: Instant::now(),
                 },
             );
@@ -447,8 +470,8 @@ impl ConfigManager {
     /// trigger: it is checkpointed by hand.
     pub(super) fn note_due_at_start(&self, revision: u64, zones: &[zone::ZoneId]) {
         for zone in zones {
-            if let Trigger::Due = self.trigger_reading(zone, revision) {
-                self.note_due(zone, Instant::now());
+            if let Trigger::Due(place) = self.trigger_reading(zone, revision) {
+                self.note_due(zone, place, Instant::now());
             }
         }
     }
@@ -509,16 +532,25 @@ impl ConfigManager {
         if !AfterBase::of(&reading, base).due(self.checkpoint_limits()) {
             return Trigger::Below;
         }
-        Trigger::Due
+        let head = mark_of(&reading);
+        Trigger::Due(state::JournalPlace {
+            journal: head.journal,
+            sequence: head.sequence,
+        })
     }
 
     /// Run at most one due checkpoint, and give the zone and its outcome. The binary calls it once
     /// a minute from a timer of its own. `now` is the time that rows record, and `at` the moment of
-    /// the tick, which the wait measures.
+    /// the tick, which the wait and the retry measure.
     ///
-    /// The tick holds the lock of the applier from its claim of a zone to the end of the
-    /// checkpoint. The zone due longest runs first. Where `busy` says that updates wait, it gives
-    /// way, until a zone has waited [`CHECKPOINT_WAIT_SECONDS`].
+    /// The whole tick holds the lock of the applier, so no update or generation comes between its
+    /// claim of a zone, the checkpoint, and what it keeps of the outcome. A failed zone whose hour
+    /// passed, or whose running revision changed, is due again first. The zone due longest runs
+    /// first. Where `busy` says that updates wait, it gives way, until a zone has waited
+    /// [`CHECKPOINT_WAIT_SECONDS`]. Just before the checkpoint, it reads the zone again under the
+    /// lock. A listed zone with no anchor loses its entries, and so does a zone no longer past a
+    /// limit. A failure is kept with the place that was noted and the revision that the tick read,
+    /// and is warned once for that place. A panic of the checkpoint puts the zone back as due.
     pub fn run_one_due_checkpoint(
         &self,
         now: i64,
@@ -530,11 +562,24 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let running = self.generations.current().ok().flatten();
-        let zone = {
+        let (zone, due) = {
             let mut checkpoints = self
                 .checkpoints
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let again: Vec<(zone::ZoneId, state::JournalPlace)> = checkpoints
+                .failed
+                .iter()
+                .filter(|(zone, failed)| {
+                    !checkpoints.due.contains_key(*zone)
+                        && (at.saturating_duration_since(failed.at) >= retry_wait()
+                            || failed.revision != running)
+                })
+                .map(|(zone, failed)| (zone.clone(), failed.place))
+                .collect();
+            for (zone, place) in again {
+                checkpoints.due.insert(zone, Due { place, since: at });
+            }
             let (zone, due) = checkpoints
                 .due
                 .iter()
@@ -544,15 +589,54 @@ impl ConfigManager {
                 return None;
             }
             checkpoints.due.remove(&zone);
-            zone
+            (zone, due)
+        };
+        // The zone again, as it stands under the lock: a generation can have listed it, or a
+        // checkpoint can have taken it below the limits, since it was noted. Where nothing reads,
+        // the checkpoint says why, and the failure is kept.
+        if let Some(revision) = running
+            && let Trigger::Listed | Trigger::Below = self.trigger_reading(&zone, revision)
+        {
+            self.checkpoints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .failed
+                .remove(&zone);
+            return None;
+        }
+        let mut guard = PutBack {
+            manager: self,
+            zone: Some((zone.clone(), due)),
         };
         let outcome = self.checkpoint_locked(&zone, now, running, Asked::ByTrigger);
+        guard.zone = None;
+        let mut checkpoints = self
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &outcome {
-            Ok(Checkpointed::Made(applied)) => {
-                tracing::info!(%zone, revision = applied.revision, "checkpointed the zone");
+            Ok(made) => {
+                checkpoints.failed.remove(&zone);
+                if let Checkpointed::Made(applied) = made {
+                    tracing::info!(%zone, revision = applied.revision, "checkpointed the zone");
+                }
             }
-            Ok(Checkpointed::Already { .. }) => {}
-            Err(error) => tracing::warn!(%zone, %error, "the zone took no checkpoint"),
+            Err(error) => {
+                let failed = Failed {
+                    place: due.place,
+                    at,
+                    revision: running,
+                };
+                let again = checkpoints
+                    .failed
+                    .insert(zone.clone(), failed)
+                    .is_some_and(|before| before.place == due.place);
+                if again {
+                    tracing::debug!(%zone, %error, "the zone took no checkpoint again");
+                } else {
+                    tracing::warn!(%zone, %error, "the zone took no checkpoint");
+                }
+            }
         }
         Some((zone, outcome))
     }
@@ -560,8 +644,8 @@ impl ConfigManager {
 
 /// What a trigger reads of a zone ([`ConfigManager::trigger_reading`]).
 enum Trigger {
-    /// Its transactions past its base pass a limit.
-    Due,
+    /// Its transactions past its base pass a limit, and its journal ends at this place.
+    Due(state::JournalPlace),
     /// They pass no limit.
     Below,
     /// The revision lists the zone, and it has no anchor: it is checkpointed by hand.
@@ -570,17 +654,48 @@ enum Trigger {
     Unread,
 }
 
+/// Puts a claimed zone back as due where the checkpoint of the tick panics.
+struct PutBack<'a> {
+    manager: &'a ConfigManager,
+    zone: Option<(zone::ZoneId, Due)>,
+}
+
+impl Drop for PutBack<'_> {
+    fn drop(&mut self) {
+        if let Some((zone, due)) = self.zone.take() {
+            self.manager
+                .checkpoints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .due
+                .insert(zone, due);
+        }
+    }
+}
+
+/// A journal that grows by this many transactions past the place where its checkpoint failed
+/// makes its zone due again.
+pub const CHECKPOINT_RETRY_TRANSACTIONS: u64 = 100;
+
+/// This many seconds after a checkpoint failed, its zone is due again.
+pub const CHECKPOINT_RETRY_SECONDS: u64 = 3600;
+
 /// A due zone gives way to waiting updates for at most this many seconds.
 pub const CHECKPOINT_WAIT_SECONDS: u64 = 600;
+
+fn retry_wait() -> Duration {
+    Duration::from_secs(CHECKPOINT_RETRY_SECONDS)
+}
 
 fn give_way() -> Duration {
     Duration::from_secs(CHECKPOINT_WAIT_SECONDS)
 }
 
-/// The checkpoints of the zones that are due, and the limits of their triggers.
+/// The checkpoints of the zones: those that are due, and those that failed.
 #[derive(Debug, Default)]
 pub(super) struct Checkpoints {
     pub(super) due: std::collections::BTreeMap<zone::ZoneId, Due>,
+    pub(super) failed: std::collections::HashMap<zone::ZoneId, Failed>,
     limits: Limits,
 }
 
@@ -588,13 +703,38 @@ impl Checkpoints {
     /// Keep the zones that `held` says are still served, and forget the rest.
     pub(super) fn retain(&mut self, held: impl Fn(&zone::ZoneId) -> bool) {
         self.due.retain(|zone, _| held(zone));
+        self.failed.retain(|zone, _| held(zone));
     }
 }
 
-/// A zone due for a checkpoint, and since when.
+/// A zone due for a checkpoint: where its journal ended when it was noted, and since when.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Due {
+    pub(super) place: state::JournalPlace,
     pub(super) since: Instant,
+}
+
+/// A checkpoint that failed: the place that was noted, when it failed, and the running revision
+/// that the tick read, where it read one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Failed {
+    pub(super) place: state::JournalPlace,
+    pub(super) at: Instant,
+    pub(super) revision: Option<u64>,
+}
+
+impl Failed {
+    /// Whether a zone that failed at this place is due again, where its journal ends at `place`
+    /// under the running revision `revision` at the moment `at`.
+    fn retry(&self, place: state::JournalPlace, revision: Option<u64>, at: Instant) -> bool {
+        let grown = place.journal != self.place.journal
+            || place.sequence
+                >= self
+                    .place
+                    .sequence
+                    .saturating_add(CHECKPOINT_RETRY_TRANSACTIONS);
+        grown || at.saturating_duration_since(self.at) >= retry_wait() || revision != self.revision
+    }
 }
 
 /// The refusal of a checkpoint of `zone`, naming its `records.zone` in the config root.
