@@ -441,6 +441,18 @@ impl ConfigManager {
             );
     }
 
+    /// Note each zone of `zones` whose journal holds more past its base than a checkpoint lets
+    /// stand under revision `revision`, so a restart does not forget a checkpoint that was due. The
+    /// caller leaves out the zones that the start stops. A listed zone with no anchor takes no
+    /// trigger: it is checkpointed by hand.
+    pub(super) fn note_due_at_start(&self, revision: u64, zones: &[zone::ZoneId]) {
+        for zone in zones {
+            if let Trigger::Due = self.trigger_reading(zone, revision) {
+                self.note_due(zone, Instant::now());
+            }
+        }
+    }
+
     /// The limits of the triggers of this manager.
     pub(super) fn checkpoint_limits(&self) -> Limits {
         self.checkpoints
@@ -460,6 +472,44 @@ impl ConfigManager {
             transactions,
             bytes,
         };
+    }
+
+    /// What a trigger reads of `zone` under revision `revision`.
+    fn trigger_reading(&self, zone: &zone::ZoneId, revision: u64) -> Trigger {
+        let Ok(Some(record)) = self.recorded_generation(revision) else {
+            return Trigger::Unread;
+        };
+        let path = self
+            .roots
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(FILE);
+        let Some(reading) = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| zone::journal::read(&bytes).ok())
+        else {
+            return Trigger::Unread;
+        };
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == zone.as_str());
+        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
+        let Ok(anchored) = self.chain_of_zone(zone, revision, marks, listed, Some(&reading.header))
+        else {
+            return Trigger::Unread;
+        };
+        let chain = anchored.map(|(chain, _)| chain);
+        if listed && chain.is_none() {
+            return Trigger::Listed;
+        }
+        let base = base_of(chain.as_ref(), marks, reading.header.base);
+        if !AfterBase::of(&reading, base).due(self.checkpoint_limits()) {
+            return Trigger::Below;
+        }
+        Trigger::Due
     }
 
     /// Run at most one due checkpoint, and give the zone and its outcome. The binary calls it once
@@ -506,6 +556,18 @@ impl ConfigManager {
         }
         Some((zone, outcome))
     }
+}
+
+/// What a trigger reads of a zone ([`ConfigManager::trigger_reading`]).
+enum Trigger {
+    /// Its transactions past its base pass a limit.
+    Due,
+    /// They pass no limit.
+    Below,
+    /// The revision lists the zone, and it has no anchor: it is checkpointed by hand.
+    Listed,
+    /// The record, the journal or the chain does not read.
+    Unread,
 }
 
 /// A due zone gives way to waiting updates for at most this many seconds.
