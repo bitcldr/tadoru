@@ -1702,18 +1702,46 @@ fn rotate_account_key(roots: &Roots) -> Result<(), String> {
 
 /// The `node.toml` of the running configuration: the active generation's, or the file in the
 /// config root where no generation exists yet.
+///
+/// The config root only where no revision runs. Every revision holds a `node.toml`, so a running
+/// one without it is damaged, and the checkout is not what runs. Review found the checkout read
+/// in its place.
 fn running_node(roots: &Roots) -> Result<config::Node, String> {
     let manager = open(roots)?;
-    let file = roots.config.path.join(config::node::FILE);
-    match running_bytes(&manager, config::node::FILE)? {
-        Some(bytes) => {
+    let running = running_bytes(&manager, config::node::FILE)?;
+    let current = manager
+        .generations()
+        .current()
+        .map_err(|error| error.to_string())?;
+    node_of(
+        running,
+        current,
+        &roots.config.path.join(config::node::FILE),
+    )
+}
+
+/// The node settings from what the running revision holds for `node.toml`, or from `file` in
+/// the config root where no revision runs. Apart from [`running_node`] so that a test can hand
+/// it a running revision without the file, which no store this server writes can hold.
+fn node_of(
+    running: Option<Vec<u8>>,
+    current: Option<u64>,
+    file: &Path,
+) -> Result<config::Node, String> {
+    match (running, current) {
+        (Some(bytes), _) => {
             let text = String::from_utf8(bytes)
                 .map_err(|_| String::from("the configuration that is running is not text"))?;
             let raw: config::raw::Node =
                 toml::from_str(&text).map_err(|error| format!("{}: {error}", file.display()))?;
-            config::Node::validate(raw, &file).map_err(|error| error.to_string())
+            config::Node::validate(raw, file).map_err(|error| error.to_string())
         }
-        None => config::Node::read(&file).map_err(|error| error.to_string()),
+        (None, Some(revision)) => Err(format!(
+            "revision {revision} holds no {}, which every configuration holds. Roll back to a \
+             revision that verifies, or restore from a backup",
+            config::node::FILE
+        )),
+        (None, None) => config::Node::read(file).map_err(|error| error.to_string()),
     }
 }
 
@@ -4497,6 +4525,10 @@ fn rollback(roots: &Roots, revision: u64) -> Result<(), String> {
 /// Bytes rather than text. Two files that differ only outside UTF-8 read back as
 /// the same lossy string, and comparing those said "unchanged" about a change.
 /// Found by review.
+///
+/// The one file, held to the manifest recorded for the revision (`file_of`), rather than
+/// the whole generation. Review found the whole of it read for one file, and a damaged
+/// file taken as what runs.
 fn running_bytes(manager: &ConfigManager, name: &str) -> Result<Option<Vec<u8>>, String> {
     let Some(revision) = manager
         .generations()
@@ -4505,12 +4537,9 @@ fn running_bytes(manager: &ConfigManager, name: &str) -> Result<Option<Vec<u8>>,
     else {
         return Ok(None);
     };
-    let files = manager
-        .files_of(revision)
-        .map_err(|error| error.to_string())?;
-    Ok(files
-        .get(&PathBuf::from(name))
-        .map(|(contents, _)| contents.clone()))
+    manager
+        .file_of(revision, Path::new(name))
+        .map_err(|error| error.to_string())
 }
 
 /// Open the file in `$EDITOR`, check what comes back, and submit it.
@@ -4538,11 +4567,10 @@ fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
         .current()
         .map_err(|error| error.to_string())?
         .ok_or("there is no configuration yet: nothing has been adopted")?;
-    let files = manager
-        .files_of(revision)
-        .map_err(|error| error.to_string())?;
-    let (contents, _) = files
-        .get(&PathBuf::from(name))
+    // The one file, as `running_bytes` reads it.
+    let contents = manager
+        .file_of(revision, Path::new(name))
+        .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("there is no {name} in revision {revision}"))?;
 
     // Beside the runtime directory, and it keeps the file's name so that a `.toml`
@@ -4552,7 +4580,7 @@ fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
     // it so, and it also refuses to follow a link somebody put there. Writing
     // over somebody's kept work would be the one unforgivable thing here.
     // Found by review.
-    let scratch = new_scratch(&roots.runtime.path, name, contents)?;
+    let scratch = new_scratch(&roots.runtime.path, name, &contents)?;
 
     // Two attempts. The first failure puts the message in front of the editor
     // again with the text still there, and a second failure keeps the file and
@@ -6652,6 +6680,124 @@ mod tests {
 
         let manager = ConfigManager::open(&roots).unwrap();
         assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// The offline edit reads the running file as it was recorded, and refuses a damaged one
+    /// rather than open it in the editor as what runs.
+    #[test]
+    fn edit_refuses_a_damaged_running_file() {
+        let (dir, roots) = adopted();
+        let manager = ConfigManager::open(&roots).unwrap();
+        let revision = manager.generations().current().unwrap().unwrap();
+        let copy = manager
+            .generations()
+            .directory(revision)
+            .join("server.toml");
+        drop(manager);
+        let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&copy, permissions).unwrap();
+        std::fs::write(&copy, "# damaged on disk\n").unwrap();
+        // An editor that leaves a mark, so a damaged file opened in it shows.
+        let opened = dir.path().join("opened");
+        let editor = dir.path().join("marking.sh");
+        std::fs::write(
+            &editor,
+            format!("#!/bin/sh\ntouch '{}'\n", opened.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let problem = edit_with(&roots, "server.toml", editor.to_str().unwrap())
+            .expect_err("the running file is damaged");
+        assert!(
+            problem.contains("does not match what was recorded"),
+            "{problem}"
+        );
+        assert!(
+            !opened.exists(),
+            "the damaged file was opened in the editor"
+        );
+    }
+
+    /// Make the copy of `name` in the running generation other than what was recorded for it.
+    fn damage_running(roots: &Roots, name: &str) {
+        let manager = ConfigManager::open(roots).unwrap();
+        let revision = manager.generations().current().unwrap().unwrap();
+        let copy = manager.generations().directory(revision).join(name);
+        let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&copy, permissions).unwrap();
+        std::fs::write(&copy, "# damaged on disk\n").unwrap();
+    }
+
+    /// Each reader of a running file that the command line holds refuses a damaged one, before
+    /// it acts on it: `config apply` for `server.toml`, the node settings for `node.toml`, which
+    /// `acme rotate-account-key` reads, and the lists for `blocking.toml`, which the offline
+    /// `blocklist` commands read. Each read the whole generation, damaged bytes and all, and the
+    /// last two then acted on them.
+    #[test]
+    fn the_readers_of_a_running_file_refuse_a_damaged_one() {
+        let damaged = |problem: &str| {
+            assert!(
+                problem.contains("does not match what was recorded"),
+                "{problem}"
+            );
+        };
+
+        let (dir, roots) = adopted();
+        let rows = |roots: &Roots| {
+            ConfigManager::open(roots)
+                .unwrap()
+                .audit(0, 100)
+                .unwrap()
+                .len()
+        };
+        let before = rows(&roots);
+        damage_running(&roots, "server.toml");
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 6\n").unwrap();
+        damaged(&apply(&roots, file.to_str().unwrap(), None).expect_err("server.toml"));
+        assert_eq!(
+            rows(&roots),
+            before,
+            "the change went as far as the write path"
+        );
+
+        let (_dir, roots) = adopted();
+        damage_running(&roots, config::node::FILE);
+        damaged(&running_node(&roots).expect_err("node.toml"));
+
+        let (_dir, roots) = adopted();
+        damage_running(&roots, config::blocking::FILE);
+        damaged(&configured(&roots).expect_err("blocking.toml"));
+    }
+
+    /// The node settings come from the config root only where no revision runs. A running
+    /// revision without a `node.toml` is damaged, and reading the checkout in its place answered
+    /// with settings nothing runs.
+    #[test]
+    fn a_running_revision_without_node_settings_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("node.toml");
+        std::fs::write(&file, "").unwrap();
+
+        let problem = node_of(None, Some(3), &file).expect_err("revision 3 runs");
+        assert!(
+            problem.contains("revision 3 holds no node.toml"),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("Roll back to a revision that verifies, or restore from a backup"),
+            "{problem}"
+        );
+        node_of(None, None, &file).expect("no revision runs, so the checkout is the answer");
     }
 
     /// What the editor saved becomes a revision.
