@@ -1063,17 +1063,28 @@ own: `edit` says where your typing was kept.
 
 ## A running file that does not match what was recorded
 
-`GET /api/server` and `GET /api/node` with `Accept: text/plain` read one file of the running
-revision. Each reads the file from the generation, under `generations/` in the state root, and
-compares it with the digest that was recorded for it when the revision was made. It refuses the
-file in four cases:
+Some readers take one file of the running revision:
+
+| Reader                                                            | File            |
+| ----------------------------------------------------------------- | --------------- |
+| `GET /api/server` and `GET /api/node` with `Accept: text/plain`   | that file       |
+| `tadoru config edit` and `tadoru config apply`, with no server    | the file named  |
+| `tadoru blocklist status`, `refresh` and `accept`, with no server | `blocking.toml` |
+| `tadoru blocklist import`                                         | `blocking.toml` |
+| `tadoru acme rotate-account-key`                                  | `node.toml`     |
+
+Each reads the file from the generation, under `generations/` in the state root, and compares
+it with the digest that was recorded for it when the revision was made. It refuses the file
+in five cases:
 
 - The file differs from its digest.
 - The file is in the generation and was not recorded at all.
 - The file cannot be read, such as a link or a directory in its place.
 - The revision has no record to compare with.
+- The revision holds no `node.toml`, which every revision holds.
 
-The API answers 500. The `detail` of the 500 names the file and the revision, and not the path:
+The API answers 500, and a command stops before it changes or opens anything. The `detail`
+of the 500 names the file and the revision, and not the path:
 
 ```
 server.toml of revision 4: does not match what was recorded for it. Roll back to a revision that verifies, or restore from a backup
