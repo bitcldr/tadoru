@@ -579,14 +579,16 @@ impl ConfigManager {
     }
 
     /// Note each zone of `zones` whose journal holds more past its base than a checkpoint lets
-    /// stand under revision `revision`, so a restart does not forget a checkpoint that was due. The
+    /// stand under revision `revision`, so a restart does not forget a checkpoint that was due.
+    /// Each zone comes with whether it has an update policy, and one without a policy that holds
+    /// a change transaction past its base is noted quiet, from the time of the last one. The
     /// caller leaves out the zones that the start stops. A listed zone with no anchor takes no
     /// trigger: it is checkpointed by hand.
-    pub(super) fn note_due_at_start(&self, revision: u64, zones: &[zone::ZoneId]) {
-        for zone in zones {
-            if let Trigger::Due(place) = self.trigger_reading(zone, revision, true) {
-                self.note_due(zone, place, Instant::now());
-            }
+    pub(super) fn note_due_at_start(&self, revision: u64, zones: &[(zone::ZoneId, bool)]) {
+        let record = self.recorded_generation(revision).ok().flatten();
+        let (now, at) = self.clocks();
+        for (zone, policy) in zones {
+            self.note_reading(record.as_ref(), zone, revision, *policy, now, at);
         }
     }
 
