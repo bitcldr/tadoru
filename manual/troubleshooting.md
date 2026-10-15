@@ -1061,6 +1061,29 @@ A refusal about a file names the file, and the setting and the line where it kno
 That holds with a server answering and with none. A command can add a sentence of its
 own: `edit` says where your typing was kept.
 
+## A running file that does not match what was recorded
+
+`GET /api/server` and `GET /api/node` with `Accept: text/plain` read one file of the running
+revision. Each reads the file from the generation, under `generations/` in the state root, and
+compares it with the digest that was recorded for it when the revision was made. It refuses the
+file in four cases:
+
+- The file differs from its digest.
+- The file is in the generation and was not recorded at all.
+- The file cannot be read, such as a link or a directory in its place.
+- The revision has no record to compare with.
+
+The API answers 500. The `detail` of the 500 names the file and the revision, and not the path:
+
+```
+server.toml of revision 4: does not match what was recorded for it. Roll back to a revision that verifies, or restore from a backup
+```
+
+The log of the server holds the whole error, with the path. Something changed the generation
+on the disk after the revision was made. Roll back to a revision that verifies, such as
+`tadoru config rollback 3`, or restore from a backup. Until then, the next change of the
+configuration is refused for the same reason. The other files of the revision still read.
+
 ## One name answers SERVFAIL and the rest work
 
 The server tests the alias chain of an answer, and three shapes of answer are refused rather than
