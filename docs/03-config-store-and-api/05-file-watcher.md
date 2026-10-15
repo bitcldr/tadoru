@@ -285,9 +285,10 @@ of the running generation once: it does not follow a link, does not wait on a
 pipe, reads no more than the bound of the file's kind, and compares the digest
 with the manifest that was recorded. The bytes it compared are the bytes it
 writes, so a file that changes after the check cannot slip in. A file that fails
-is left out, the log names it, and the other files still come back. With no
-record to trust, a pass that left a damaged file out writes no new record,
-because the config root does not hold the whole generation. The next command is refused by the check of its base, and the way out is a rollback
+is left out, the log names it once for its revision, and the other files still
+come back. With no record to trust, a pass that left a damaged file out writes
+no new record, because the config root does not hold the whole generation. The
+next command is refused by the check of its base, and the way out is a rollback
 to a revision that verifies, or a restore from a backup.
 
 ### An edit racing a program's write loses, and the log says so

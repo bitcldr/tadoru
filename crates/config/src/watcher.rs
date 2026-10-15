@@ -61,8 +61,8 @@ pub struct Reconciled {
     /// has them to put back.
     pub restored: Vec<PathBuf>,
     /// Files of the running generation that do not match the digest recorded for them, where the
-    /// projection would have put them back. Nothing is written for them, and each is logged with
-    /// the way out.
+    /// projection would have put them back. Nothing is written for them, and each is logged once
+    /// per revision with the way out.
     pub damaged: Vec<PathBuf>,
     /// Why the pass judged nothing, when it judged nothing. Nothing was
     /// applied, refused or restored in that case, and what an operator has to
@@ -118,11 +118,69 @@ impl std::fmt::Display for Unjudged {
 /// Compares the config root with what is running, and makes commands.
 pub struct Reconciler {
     manager: Arc<ConfigManager>,
+    /// The damaged files of a revision that a pass has logged already, so each is logged once
+    /// rather than on every pass. Later passes still report them in [`Reconciled::damaged`].
+    logged: std::sync::Mutex<std::collections::BTreeSet<(u64, PathBuf)>>,
 }
 
 impl Reconciler {
     pub fn new(manager: Arc<ConfigManager>) -> Self {
-        Self { manager }
+        Self {
+            manager,
+            logged: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Forget what was logged for any revision but `revision`, the one a pass compares with. The
+    /// damage of a revision that no longer runs is no longer news, and keeping it grew the set
+    /// with every damaged revision for as long as the server ran. Found by review.
+    fn forget_logged_except(&self, revision: u64) {
+        self.logged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(seen, _)| *seen == revision);
+    }
+
+    /// The damaged files of `revision` among `damaged` that no pass has logged yet. Each comes
+    /// back once, and is noted as logged.
+    fn first_seen<'d>(
+        &self,
+        revision: u64,
+        damaged: &'d [(PathBuf, String)],
+    ) -> Vec<&'d (PathBuf, String)> {
+        let mut logged = self
+            .logged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        damaged
+            .iter()
+            .filter(|(path, _)| logged.insert((revision, path.clone())))
+            .collect()
+    }
+
+    /// Log the damaged files of `revision` that a put-back did not write and no pass logged
+    /// before, and add each to `reconciled`. A damaged generation file is no work of this server's
+    /// to put back: putting it back wrote the damaged bytes into the config root again on every
+    /// pass, and nothing said so. Review found it, and then the same line logged on every pass.
+    fn report_damaged(
+        &self,
+        revision: u64,
+        damaged: Vec<(PathBuf, String)>,
+        reconciled: &mut Reconciled,
+    ) {
+        for (path, problem) in self.first_seen(revision, &damaged) {
+            tracing::error!(
+                file = %path.display(),
+                revision,
+                %problem,
+                "the running revision does not hold this file as it was recorded, so it is not \
+                 put back into the config root. Roll back to a revision that verifies, or \
+                 restore from a backup"
+            );
+        }
+        reconciled
+            .damaged
+            .extend(damaged.into_iter().map(|(path, _)| path));
     }
 
     /// Compare everything, and turn what a person changed into commands.
@@ -147,6 +205,7 @@ impl Reconciler {
         let (outcomes, pass) = self
             .manager
             .apply_all(|revision| decide(&manager, &root, revision), now)?;
+        self.forget_logged_except(pass.revision);
 
         let mut reconciled = Reconciled {
             unjudged: pass.unjudged,
@@ -168,7 +227,7 @@ impl Reconciler {
                         "put back what this server wrote and did not finish writing"
                     );
                     reconciled.restored = done.written;
-                    report_damaged(pass.revision, done.damaged, &mut reconciled);
+                    self.report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
                 Err(error) => tracing::error!(
                     %error,
@@ -218,7 +277,7 @@ impl Reconciler {
                         );
                     }
                     reconciled.restored.extend(done.written);
-                    report_damaged(pass.revision, done.damaged, &mut reconciled);
+                    self.report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
                 Err(error) => tracing::error!(
                     %error,
@@ -229,26 +288,6 @@ impl Reconciler {
 
         Ok(reconciled)
     }
-}
-
-/// Log the damaged files of `revision` that a put-back did not write, and add each to
-/// `reconciled`. A damaged generation file is no work of this server's to put back: putting it
-/// back wrote the damaged bytes into the config root again on every pass, and nothing said so.
-/// Review found it.
-fn report_damaged(revision: u64, damaged: Vec<(PathBuf, String)>, reconciled: &mut Reconciled) {
-    for (path, problem) in &damaged {
-        tracing::error!(
-            file = %path.display(),
-            revision,
-            %problem,
-            "the running revision does not hold this file as it was recorded, so it is not \
-             put back into the config root. Roll back to a revision that verifies, or restore \
-             from a backup"
-        );
-    }
-    reconciled
-        .damaged
-        .extend(damaged.into_iter().map(|(path, _)| path));
 }
 
 /// The file names a command touched, joined for a log line.
@@ -1815,6 +1854,42 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "# written by this server\n"
+        );
+    }
+
+    /// A damaged file is logged once per revision, not on every pass, and every pass still reports
+    /// it. The pass runs every few seconds, and review found the same line logged on each one.
+    #[test]
+    fn a_damaged_file_is_logged_once_per_revision() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        leave_unfinished(&dir, &manager);
+        let generation = manager.generations().directory(1).join("server.toml");
+        set_writable(&generation);
+        std::fs::write(&generation, "# damaged on disk\n").unwrap();
+
+        for now in [200, 300] {
+            let done = reconciler.reconcile(now).unwrap();
+            assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
+        }
+        let damaged = [(PathBuf::from("server.toml"), String::new())];
+        assert_eq!(
+            reconciler.first_seen(1, &damaged),
+            Vec::<&(PathBuf, String)>::new(),
+            "the passes did not note it as logged"
+        );
+        assert_eq!(
+            reconciler.first_seen(2, &damaged).len(),
+            1,
+            "another revision is another damage"
+        );
+
+        // A pass over revision 1 forgets what was logged for revision 2.
+        reconciler.reconcile(400).unwrap();
+        let logged = reconciler.logged.lock().unwrap();
+        assert!(
+            logged.iter().all(|(revision, _)| *revision == 1),
+            "it kept the damage of another revision: {logged:?}"
         );
     }
 
