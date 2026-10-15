@@ -435,7 +435,32 @@ fn spelled_exactly(parent: &Path, name: &str) -> Result<bool, ConfigError> {
 }
 
 /// One zone, from the text of its files.
-fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError> {
+pub(crate) fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError> {
+    one_read(root, id, parts, false).map(|(zone, _)| zone)
+}
+
+/// [`one`], with the [`zone::Document`] of its `records.zone` beside it, for the checkpoint of a
+/// zone, which writes a change back into that text (`04-zone-files.md`).
+pub(crate) fn document_of(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+) -> Result<(Zone, zone::Document), ConfigError> {
+    let (zone, document) = one_read(root, id, parts, true)?;
+    let records_path = root.join(DIR).join(id.as_str()).join(RECORDS);
+    let document = document.ok_or_else(|| {
+        ConfigError::invalid(&records_path, "zones", "gave no document of its text")
+    })?;
+    Ok((zone, document))
+}
+
+/// [`one`], and the document of `records.zone` where `document` asks for it.
+fn one_read(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+    document: bool,
+) -> Result<(Zone, Option<zone::Document>), ConfigError> {
     let directory = root.join(DIR).join(id.as_str());
     let meta_path = directory.join(META);
     let records_path = directory.join(RECORDS);
@@ -466,14 +491,18 @@ fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError>
     for (name, text) in &parts.included {
         files.insert(name, text);
     }
-    let zone = Zone::read_files(id.clone(), apex, &files)
-        .map_err(|error| refused(&records_path, &error))?
-        .with_policy(policy);
+    let (zone, document) = if document {
+        Zone::read_document(id.clone(), apex, &files).map(|(zone, document)| (zone, Some(document)))
+    } else {
+        Zone::read_files(id.clone(), apex, &files).map(|zone| (zone, None))
+    }
+    .map_err(|error| refused(&records_path, &error))?;
+    let zone = zone.with_policy(policy);
     // The zone is served, and the operator learns what it does not do.
     for warning in zone.warnings() {
         tracing::warn!(path = %records_path.display(), "{warning}");
     }
-    Ok(zone)
+    Ok((zone, document))
 }
 
 /// Check `zone.toml` on its own, and answer with the name it declares.
@@ -970,6 +999,89 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
     let records_path = root.join(DIR).join(id.as_str()).join(RECORDS);
     zone.check_targets()
         .map_err(|error| refused(&records_path, &error))
+}
+
+/// The text of a `records.zone` that holds a checkpoint.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Rewritten {
+    /// The text of the file with the change written into it, every other line kept.
+    Kept(String),
+    /// The export of the zone, where the change does not map onto the text.
+    Whole(String),
+}
+
+/// The text of the `records.zone` of zone `id` that holds `at_head`, from the files `parts` of the
+/// zone, for its checkpoint (`09-authoritative-zones/05-dynamic-updates.md`).
+///
+/// The change from the zone that `parts` hold to `at_head` goes into the text through
+/// [`zone::Document::apply`]. Where that gives [`zone::Rewrite::Canonical`], or a text that does
+/// not read as `at_head` with the other files of the zone, the text is the export of `at_head`.
+/// `None` where the export does not read as `at_head` either. `root` is only what a refusal names.
+pub fn checkpoint_text(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+    at_head: &Zone,
+) -> Result<Option<Rewritten>, ConfigError> {
+    let (at_files, document) = document_of(root, id, parts)?;
+    let reads_as_head = |text: &str| {
+        let mut changed = parts.clone();
+        changed.records = Some(text.to_string().into());
+        one(root, id, &changed).is_ok_and(|read| same_records(&read, at_head))
+    };
+    Ok(match document.apply(&change_between(&at_files, at_head)) {
+        Ok(text) if reads_as_head(&text) => Some(Rewritten::Kept(text)),
+        _ => {
+            let export = at_head.export();
+            reads_as_head(&export).then_some(Rewritten::Whole(export))
+        }
+    })
+}
+
+/// A record as [`zone::Change`] counts it: its owner as written, its type, its data and its
+/// lifetime.
+fn identity(record: &dns_proto::Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
+    let mut data = Vec::new();
+    record.rdata.write(&mut data);
+    (
+        record.name.wire().to_vec(),
+        record.record_type().value(),
+        data,
+        record.ttl.seconds(),
+    )
+}
+
+/// The change from the records of `before` to those of `after`: `removed` in the order of
+/// `before`, and `added` in the order of `after`, as [`zone::Change`] orders them.
+fn change_between(before: &Zone, after: &Zone) -> zone::Change {
+    let ids = |zone: &Zone| {
+        zone.holds()
+            .map(identity)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let (had, has) = (ids(before), ids(after));
+    zone::Change {
+        removed: before
+            .holds()
+            .filter(|record| !has.contains(&identity(record)))
+            .cloned()
+            .collect(),
+        added: after
+            .holds()
+            .filter(|record| !had.contains(&identity(record)))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Whether two zones hold the same records and the same ANAME sets.
+fn same_records(one: &Zone, other: &Zone) -> bool {
+    let ids = |zone: &Zone| {
+        zone.holds()
+            .map(identity)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    ids(one) == ids(other) && one.anames() == other.anames()
 }
 
 #[cfg(test)]
@@ -2210,5 +2322,91 @@ mod tests {
         let empty = format!("{META_TEXT}[update]\nallow = []\n");
         let refused = crate::check_file(&directory.join(META), &empty).unwrap_err();
         assert_eq!(refused.setting.as_deref(), Some("update.allow"));
+    }
+
+    const CHECKPOINT_META: &str = "name = \"example.test\"\nkind = \"primary\"\n";
+
+    fn checkpoint_parts<'a>(records: &'a str, included: &[(&str, &'a str)]) -> Parts<'a> {
+        Parts {
+            meta: Some(Cow::Borrowed(CHECKPOINT_META)),
+            records: Some(Cow::Borrowed(records)),
+            included: included
+                .iter()
+                .map(|(name, text)| (name.to_string(), Cow::Borrowed(*text)))
+                .collect(),
+        }
+    }
+
+    fn checkpoint_id() -> ZoneId {
+        ZoneId::new("example-test").unwrap()
+    }
+
+    /// The text of a checkpoint over `files`, where the zone at the head reads from `head`.
+    fn rewrite(files: &Parts<'_>, head: &str) -> (Option<Rewritten>, zone::Zone) {
+        let root = Path::new("");
+        let mut at_head = files.clone();
+        at_head.records = Some(Cow::Owned(head.to_string()));
+        at_head.included.clear();
+        let at_head = one(root, &checkpoint_id(), &at_head).unwrap();
+        let text = checkpoint_text(root, &checkpoint_id(), files, &at_head).unwrap();
+        (text, at_head)
+    }
+
+    fn reads_as(files: &Parts<'_>, text: &str, zone: &zone::Zone) -> bool {
+        let mut written = files.clone();
+        written.records = Some(Cow::Owned(text.to_string()));
+        same_records(
+            &one(Path::new(""), &checkpoint_id(), &written).unwrap(),
+            zone,
+        )
+    }
+
+    const FILES: &str = "$TTL 300\n; the house\n\
+        @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+        @   IN NS  ns.example.test.\n\
+        ns  IN A   192.0.2.1 ; the server\n\
+        old IN A   192.0.2.9\n";
+    const HEAD: &str = "$TTL 300\n\
+        @   IN SOA ns.example.test. admin.example.test. ( 3 3600 600 604800 300 )\n\
+        @   IN NS  ns.example.test.\n\
+        ns  IN A   192.0.2.1\n\
+        a   IN A   192.0.2.5\n";
+
+    /// A checkpoint writes the change of the zone into its text: the serial in place, a removed
+    /// record gone, an added one in, and every comment kept. The text reads as the zone at the head.
+    #[test]
+    fn a_checkpoint_writes_the_change_into_the_text_and_keeps_its_comments() {
+        let files = checkpoint_parts(FILES, &[]);
+        let (text, at_head) = rewrite(&files, HEAD);
+        let Some(Rewritten::Kept(text)) = text else {
+            panic!("the layout is kept: {text:?}");
+        };
+        assert!(
+            text.contains("; the house") && text.contains("; the server"),
+            "{text}"
+        );
+        assert!(
+            text.contains("( 3 3600") && !text.contains("192.0.2.9"),
+            "{text}"
+        );
+        assert!(reads_as(&files, &text, &at_head), "{text}");
+    }
+
+    /// A zone that `$INCLUDE` splits is written whole, as its export, which reads as the zone at
+    /// the head with the included file still beside it.
+    #[test]
+    fn a_checkpoint_of_a_zone_with_an_include_writes_the_zone_whole() {
+        let records = "$TTL 300\n\
+            @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+            @   IN NS  ns.example.test.\n\
+            ns  IN A   192.0.2.1\n\
+            $INCLUDE hosts.zone\n";
+        let files = checkpoint_parts(records, &[("hosts.zone", "old IN A 192.0.2.9\n")]);
+        let (text, at_head) = rewrite(&files, HEAD);
+        let Some(Rewritten::Whole(text)) = text else {
+            panic!("the zone is written whole: {text:?}");
+        };
+        assert!(!text.contains("$INCLUDE"), "{text}");
+        assert!(reads_as(&files, &text, &at_head), "{text}");
     }
 }
