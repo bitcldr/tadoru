@@ -1,8 +1,9 @@
 //! How much memory a reader of a whole generation holds at once.
 //!
 //! A generation can hold `MAX_TOTAL_BYTES`, so a reader that keeps a copy of the set it does not
-//! need doubles what the server holds. Review found two: the check of a generation kept every file
-//! to compare the names, and an adoption kept its set while its command read another.
+//! need doubles what the server holds. Review found three: the check of a generation kept every
+//! file to compare the names, an adoption kept its set while its command read another, and the
+//! check of an unchanged command copied the running set to compare it.
 //!
 //! What is measured is how far one step raises the resident memory of a process: the peak
 //! (`VmHWM` in `/proc/self/status`) after the step, less the resident memory (`VmRSS`) before it,
@@ -259,5 +260,73 @@ fn an_adoption_holds_one_set_at_a_time() {
     assert!(
         peak < SET_BYTES * 2,
         "the adoption held {peak} bytes at once, for a configuration of {SET_BYTES}"
+    );
+}
+
+/// A command that changes nothing holds the files it names, not the running set. The check that
+/// answers "already running" read the whole set and copied it, so it held the configuration twice
+/// for every command, before the command did anything. Measured on Linux, for a set of 32 MiB:
+/// about 13 MiB now, 73 MiB with the whole set read and copied, and the control that holds two
+/// sets reaches the two.
+#[test]
+fn an_unchanged_command_holds_the_files_it_names() {
+    const TEST: &str = "an_unchanged_command_holds_the_files_it_names";
+    if let Some((step, directory)) = child_step() {
+        if control(&step, &roots_in(&directory).config.path) {
+            return;
+        }
+        assert_eq!(step, "unchanged");
+        let manager = ConfigManager::open(&roots_in(&directory)).unwrap();
+        let command = config::Command {
+            id: config::CommandId::new("unchanged").unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::ReplaceFile {
+                path: PathBuf::from("notes/fill-0.md"),
+                content: "#".repeat(FILE_BYTES),
+            },
+        };
+        report(peak_of(|| {
+            let answer = manager.submit_if_changed(command, 200);
+            assert!(
+                matches!(answer, Err(config::CommandError::AlreadyApplied(_))),
+                "{answer:?}"
+            );
+        }));
+        return;
+    }
+    if !can_measure() {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    config::prepare(&roots).unwrap();
+    let notes = roots.config.path.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let contents = vec![b'#'; FILE_BYTES];
+    for at in 0..FILES {
+        std::fs::write(notes.join(format!("fill-{at}.md")), &contents).unwrap();
+    }
+    ConfigManager::open(&roots)
+        .unwrap()
+        .adopt(100)
+        .unwrap()
+        .expect("it was adopted");
+
+    let Some(control) = in_a_child(TEST, "two sets", dir.path()) else {
+        return;
+    };
+    assert!(
+        control >= SET_BYTES * 2,
+        "holding two sets of {SET_BYTES} bytes raised the peak by {control}, so the measure \
+         does not see them"
+    );
+    let Some(peak) = in_a_child(TEST, "unchanged", dir.path()) else {
+        return;
+    };
+    assert!(
+        peak < SET_BYTES,
+        "the check held {peak} bytes at once, for a configuration of {SET_BYTES}"
     );
 }

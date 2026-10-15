@@ -830,6 +830,12 @@ impl ConfigManager {
     ///
     /// One read of the running files, used for both sides of the comparison. Reading
     /// them twice let the second read see something the first did not. Found by review.
+    ///
+    /// Only the files the payload names ([`touched_paths`]), read from the running generation as
+    /// its manifest records them ([`read_recorded`]). A payload reads and writes the files it names
+    /// and no other, so the rest of the set is equal on both sides, and the answer is the one a
+    /// comparison of the whole set gives. The whole set was read and copied once, which held two
+    /// sets of up to `MAX_TOTAL_BYTES` for every command. Review found it.
     fn already_running(&self, command: &Command) -> Result<Option<Applied>, CommandError> {
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(None);
@@ -840,13 +846,29 @@ impl ConfigManager {
             return Ok(None);
         }
         // The same check a command's file set is built on: a running generation that
-        // does not match its record is refused rather than compared against.
-        if self.verified_base(revision).is_err() {
-            return Ok(None);
-        }
-        let Ok(running) = self.current_files(Some(revision)) else {
+        // does not match its record is refused rather than compared against. The record it
+        // checked is the one read below, so the two cannot disagree.
+        let Ok(generation) = self.verified_base(revision) else {
             return Ok(None);
         };
+        let mut touched = BTreeSet::new();
+        touched_paths(&command.payload, &mut touched);
+        let source = self.generations.directory(revision);
+        // The small set the way the walk builds the whole one: a name the walk skips is not in
+        // it, and each file is keyed and scoped by its path as the walk spells it. Review found
+        // an editor's leaving in a manifest answered otherwise than the whole set.
+        let mut running = FileSet::new();
+        for entry in &generation.manifest {
+            let path: PathBuf = entry.path.components().collect();
+            if crate::watcher::ignored(&path) || !touched.contains(&path) {
+                continue;
+            }
+            let Ok(contents) = read_recorded(&source, entry) else {
+                return Ok(None);
+            };
+            let scope = scope_of(&path);
+            running.insert(path, (contents, scope));
+        }
         let mut next = running.clone();
         if apply_payload(&command.payload, &mut next, &self.roots).is_err() {
             return Ok(None);
@@ -1443,8 +1465,9 @@ impl ConfigManager {
     /// Refuse a generation that is not what was recorded for it.
     ///
     /// Two callers, one rule: a start checks the generation it is about to serve, and a
-    /// command checks the one it builds on.
-    fn verified_base(&self, revision: u64) -> Result<(), CommandError> {
+    /// command checks the one it builds on. It returns the record it checked, for a caller that
+    /// reads the generation by it.
+    fn verified_base(&self, revision: u64) -> Result<ConfigGeneration, CommandError> {
         let directory = self.generations.directory(revision);
         let Some(generation) = self.recorded_generation(revision)? else {
             return Err(CommandError::Invalid(ConfigError::invalid(
@@ -1466,7 +1489,8 @@ impl ConfigManager {
                      from a backup"
                 ),
             ))
-        })
+        })?;
+        Ok(generation)
     }
 
     /// The negative trust anchors of the running revision, which the write path compares a new
@@ -2100,6 +2124,32 @@ fn holds_zone_update(payload: &Payload) -> bool {
         Payload::ZoneUpdate { .. } => true,
         Payload::Batch(members) => members.iter().any(holds_zone_update),
         _ => false,
+    }
+}
+
+/// The files a payload reads or writes, into `paths`: the path of each change, and of each change
+/// in a batch. [`apply_payload`] touches no other entry of a set, which is what lets
+/// [`ConfigManager::already_running`] compare these alone. Every variant is named, so a new one
+/// says which files it touches here or does not build.
+fn touched_paths(payload: &Payload, paths: &mut BTreeSet<PathBuf>) {
+    match payload {
+        Payload::ReplaceFile { path, .. }
+        | Payload::Set { path, .. }
+        | Payload::CreateFile { path, .. }
+        | Payload::DeleteFile { path } => {
+            paths.insert(path.clone());
+        }
+        Payload::Batch(members) => {
+            for member in members {
+                touched_paths(member, paths);
+            }
+        }
+        // No file of the set: an adoption changes nothing in it, and the rest are refused by
+        // `apply_payload` whatever the set holds.
+        Payload::Adopt
+        | Payload::Checkpoint { .. }
+        | Payload::ZoneUpdate { .. }
+        | Payload::Rollback { .. } => {}
     }
 }
 
@@ -5832,6 +5882,184 @@ mod tests {
         std::os::unix::fs::symlink("target.toml", dir.path().join("linked.toml")).unwrap();
         let why = refusal(&entry("linked.toml", b"# recorded\n"));
         assert!(why.contains("linked.toml"), "{why}");
+    }
+
+    /// A command that changes nothing is found running, with the revision that holds its content,
+    /// and a command that changes something is applied. The check reads only the files the payload
+    /// names, so a change it names nothing of, and a batch that undoes itself, are the cases where
+    /// a check of fewer files could answer otherwise than a check of the whole set.
+    #[test]
+    fn a_command_that_changes_nothing_is_found_running_and_a_change_is_not() {
+        let (_dir, manager) = manager();
+        let first = manager
+            .submit(command("c1", replace("server.toml", "# one\n")), 100)
+            .unwrap();
+
+        let unchanged = |name: &str, payload: Payload| match manager
+            .submit_if_changed(command(name, payload), 200)
+        {
+            Err(CommandError::AlreadyApplied(applied)) => {
+                assert_eq!(applied.revision, first.revision, "{name}");
+            }
+            other => panic!("{name} was not found running: {other:?}"),
+        };
+        unchanged("same", replace("server.toml", "# one\n"));
+        let note = PathBuf::from("notes/passing.md");
+        unchanged(
+            "undone",
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: note.clone(),
+                    content: "# here and gone\n".into(),
+                },
+                Payload::DeleteFile { path: note.clone() },
+            ]),
+        );
+
+        let missing = manager
+            .submit_if_changed(command("missing", Payload::DeleteFile { path: note }), 300)
+            .expect_err("there is no such file");
+        assert!(
+            !matches!(missing, CommandError::AlreadyApplied(_)),
+            "{missing:?}"
+        );
+        let changed = manager
+            .submit_if_changed(command("c2", replace("server.toml", "# two\n")), 400)
+            .expect("a change");
+        // A refused command spends a number too, so the change is past it.
+        assert!(changed.revision > first.revision, "{changed:?}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(changed.revision)
+        );
+    }
+
+    /// The check of the files a payload names gives the answer a comparison of the whole running
+    /// set gives, which is what it replaced. Each payload is judged both ways on one running
+    /// revision: its content left alone, changed, named twice, set to what it holds, deleted and
+    /// made again, naming a file that is not there, naming a file of the scope of this node, or
+    /// naming a file the walk skips. Review found the last two answered otherwise.
+    #[test]
+    fn the_check_of_touched_files_answers_as_the_whole_set_does() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(
+                command("c1", replace("server.toml", "max_retries = 2\n")),
+                100,
+            )
+            .unwrap();
+        manager
+            .submit(
+                command(
+                    "c2",
+                    replace("node.toml", "listen = [\"127.0.0.1:5353\"]\n"),
+                ),
+                110,
+            )
+            .unwrap();
+        // A name the walk skips, which a command can still create (`04-command-write-path.md`).
+        manager
+            .submit(
+                command(
+                    "c3",
+                    Payload::CreateFile {
+                        path: PathBuf::from("notes/draft.md~"),
+                        content: "# left behind\n".into(),
+                    },
+                ),
+                120,
+            )
+            .unwrap();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let node_text = String::from_utf8(
+            manager.files_of(revision).unwrap()[Path::new("node.toml")]
+                .0
+                .clone(),
+        )
+        .unwrap();
+        let update = {
+            let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+            bytes.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
+            bytes.extend_from_slice(b"\x03new\x07example\x04test\x00");
+            bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 9]);
+            dns_proto::Update::parse(&bytes).unwrap().into_owned()
+        };
+        let set = |value: &str| Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+            value: value.into(),
+        };
+        let note = |content: &str| Payload::CreateFile {
+            path: PathBuf::from("notes/a.md"),
+            content: content.into(),
+        };
+        let delete = |path: &str| Payload::DeleteFile {
+            path: PathBuf::from(path),
+        };
+        let payloads = [
+            replace("server.toml", "max_retries = 2\n"),
+            replace("server.toml", "max_retries = 3\n"),
+            replace("missing.toml", "x\n"),
+            set("2"),
+            set("3"),
+            note("# a\n"),
+            delete("notes/a.md"),
+            delete("server.toml"),
+            Payload::Batch(vec![note("# a\n"), delete("notes/a.md")]),
+            Payload::Batch(vec![
+                replace("server.toml", "max_retries = 3\n"),
+                replace("server.toml", "max_retries = 2\n"),
+            ]),
+            Payload::Batch(vec![set("3"), replace("node.toml", "# changed\n")]),
+            Payload::Batch(vec![]),
+            Payload::Adopt,
+            Payload::Rollback { to: revision },
+            Payload::Batch(vec![
+                delete("server.toml"),
+                Payload::CreateFile {
+                    path: PathBuf::from("server.toml"),
+                    content: "max_retries = 2\n".into(),
+                },
+            ]),
+            replace("node.toml", &node_text),
+            Payload::Set {
+                path: PathBuf::from("node.toml"),
+                setting: "listen".into(),
+                value: "[\"127.0.0.1:5353\"]".into(),
+            },
+            replace("notes/draft.md~", "# left behind\n"),
+            Payload::Checkpoint {
+                zone: zone::ZoneId::new("example-test").unwrap(),
+                head: crate::generation::JournalMark {
+                    journal: [0; 16],
+                    sequence: 1,
+                    checksum: [0; 32],
+                },
+            },
+            Payload::ZoneUpdate {
+                zone: zone::ZoneId::new("example-test").unwrap(),
+                update,
+                sender: std::net::IpAddr::from([192, 0, 2, 1]),
+                transport: tadoru_core::Transport::Udp,
+            },
+            Payload::Batch(vec![Payload::Adopt]),
+            Payload::Batch(vec![Payload::Batch(vec![replace(
+                "server.toml",
+                "max_retries = 2\n",
+            )])]),
+            Payload::Batch(vec![Payload::Rollback { to: revision }]),
+        ];
+        for (at, payload) in payloads.into_iter().enumerate() {
+            let running = manager.files_of(revision).unwrap();
+            let mut next = running.clone();
+            let whole =
+                apply_payload(&payload, &mut next, &manager.roots).is_ok() && next == running;
+            let found = manager
+                .already_running(&command(&format!("p{at}"), payload.clone()))
+                .unwrap()
+                .is_some();
+            assert_eq!(found, whole, "{payload:?}");
+        }
     }
 
     /// With no record to use, a projection rebuilds the record only where it left the config root
