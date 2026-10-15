@@ -1895,10 +1895,19 @@ impl ConfigManager {
             .live
             .as_ref()
             .map_or(crate::live::Live::NOTHING_PUBLISHED, |live| live.revision());
+        // Every zone that the start serves, listed ones too, is looked at for a checkpoint that
+        // is due. A stopped zone takes none.
+        let operators: Vec<zone::ZoneId> = snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == Origin::Operator && zone.stopped().is_none())
+            .map(|zone| zone.id().clone())
+            .collect();
         if replayed.needs_publish(live, revision) {
             publish(snapshot)?;
         }
         self.settle_replayed(&replayed);
+        self.note_due_at_start(revision, &operators);
         Ok(replayed)
     }
 
@@ -5315,14 +5324,14 @@ mod tests {
 
     /// The checkpoint triggers, with the limits of the manager made small. Past the
     /// limit of transactions after the base, an update makes its zone due, and the next tick
-    /// checkpoints it once. After the checkpoint, the zone is due again only past the limit once
-    /// more. A deleted journal of a
+    /// checkpoints it once. A start that finds a zone past its limit makes it due too. After the
+    /// checkpoint, the zone is due again only past the limit once more. A deleted journal of a
     /// checkpointed zone comes back on its own: the files hold every transaction that the ledger
     /// knows, so the zone serves them and the next update makes a new journal.
     #[test]
     fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
         let t0 = std::time::Instant::now();
-        let (dir, manager, live) = serving();
+        let (dir, manager, _live) = serving();
         manager.set_checkpoint_limits_for_tests(3, u64::MAX);
         for n in 0..3 {
             update_n(&manager, n, 200);
@@ -5330,6 +5339,11 @@ mod tests {
         assert!(!due(&manager), "three stand");
         update_n(&manager, 3, 200);
         assert!(due(&manager));
+        // Not run here: a restart finds the zone due by itself.
+        drop(manager);
+        let (manager, live, _replayed) = restarted_with(&dir, |manager| {
+            manager.set_checkpoint_limits_for_tests(3, u64::MAX)
+        });
         let ran = manager.run_one_due_checkpoint(300, at(t0, 300), false);
         assert!(
             matches!(&ran, Some((zone, Ok(_))) if *zone == example_test()),
@@ -5480,6 +5494,108 @@ mod tests {
         bytes.extend_from_slice(b"\x01a\x05other\x04test\x00");
         bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
         Update::parse(&bytes).unwrap().into_owned()
+    }
+
+    /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by
+    /// hand. A listed zone with the anchor of a remake under its revision takes updates, and keeps
+    /// its trigger.
+    #[test]
+    fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let mut made =
+            Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        for sequence in 1..=3 {
+            made.append(&Transaction {
+                kind: Kind::Change,
+                sequence,
+                serial_before: 1,
+                serial_after: 2,
+                time: 1,
+                command: [5; 16],
+                removed: Vec::new(),
+                added: Vec::new(),
+            })
+            .unwrap();
+        }
+        drop(made);
+        let rename = |from: &str, to: &str| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        rename("journal_highest", "journal_highest_gone");
+        generation_of_files(&manager, "note", note(), 250);
+        rename("journal_highest_gone", "journal_highest");
+        let running = manager.generations.current().unwrap().unwrap();
+        assert!(marks_at(&manager, running).1, "the zone is listed");
+        drop(manager);
+        let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
+            manager.set_checkpoint_limits_for_tests(2, u64::MAX)
+        });
+        assert!(!due(&manager), "a listed zone with no anchor");
+        drop(manager);
+
+        // A remake under the revision that lists the zone.
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        assert_eq!(running_record(&manager).1, ["example-test"]);
+        drop(manager);
+        let RemakeDecision::Remake(_) = remake_lost(&dir, "remake-1", 5) else {
+            panic!("a listed zone takes a remake");
+        };
+        let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
+            manager.set_checkpoint_limits_for_tests(2, u64::MAX)
+        });
+        for n in 1..4 {
+            update_n(&manager, n, 400);
+        }
+        assert!(due(&manager), "a listed zone with the anchor of a remake");
+    }
+
+    /// A journal made again past a real checkpoint reads as lost past the floor of the remake. The
+    /// updates after the checkpoint of a deleted journal are gone, the remade journal takes the
+    /// next update, and once that journal is deleted too, the start stops the zone again.
+    #[test]
+    fn a_remade_journal_past_a_real_checkpoint_is_lost_past_its_floor() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 210),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        update_n(&manager, 1, 220);
+        update_n(&manager, 2, 230);
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "lost past the checkpoint");
+        let RemakeDecision::Remake(remake) = remake_lost(&dir, "remake-1", 5) else {
+            panic!("a lost journal takes a remake");
+        };
+        assert_eq!(remake.gone, Gone::PastTheFloor { count: 2 });
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "h0") && !serves(&live, "h1"));
+        update_n(&manager, 3, 600);
+        assert!(serves(&live, "h3"));
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(
+            replayed.stopped.len(),
+            1,
+            "the remade journal is lost past its floor"
+        );
     }
 
     /// A journal cut to its header, whose id the ledger or this process knows past that header, is
