@@ -171,7 +171,8 @@ update between the two.
 - [ ] The freeze and thaw kinds of the journal transaction, with the serial in the freeze.
 - [ ] The frozen state, read from the journal at the start and published to the query path.
 - [ ] `tadoru zone freeze`: drain the queue, checkpoint, append, publish.
-- [ ] The refusals of a frozen zone: updates, API record changes, ACME and aging.
+- [ ] The refusals of a frozen zone: updates, API record changes, ACME and aging. The quiet
+      checkpoint of `05-dynamic-updates.md` skips a frozen zone, with a test.
 - [ ] The watcher leaves every file of a frozen zone alone, and logs it once.
 - [ ] The projection and the start check leave every file of a frozen zone alone.
 - [ ] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its

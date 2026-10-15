@@ -1896,12 +1896,12 @@ impl ConfigManager {
             .as_ref()
             .map_or(crate::live::Live::NOTHING_PUBLISHED, |live| live.revision());
         // Every zone that the start serves, listed ones too, is looked at for a checkpoint that
-        // is due. A stopped zone takes none.
-        let operators: Vec<zone::ZoneId> = snapshot
+        // is due, with whether it has an update policy. A stopped zone takes none.
+        let operators: Vec<(zone::ZoneId, bool)> = snapshot
             .zones
             .iter()
             .filter(|zone| zone.origin() == Origin::Operator && zone.stopped().is_none())
-            .map(|zone| zone.id().clone())
+            .map(|zone| (zone.id().clone(), zone.policy().is_some()))
             .collect();
         if replayed.needs_publish(live, revision) {
             publish(snapshot)?;
@@ -5904,6 +5904,33 @@ mod tests {
         );
     }
 
+    /// A quiet checkpoint survives a restart. A start within five minutes of the last change
+    /// notes the zone with the time that remains, read from the time of the change, on a wall
+    /// clock that the test fixes.
+    #[test]
+    fn a_quiet_checkpoint_survives_a_restart() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 210);
+        drop(manager);
+        let before = std::time::Instant::now();
+        let (manager, _live, _replayed) =
+            restarted_with(&dir, |manager| manager.set_wall_clock_for_tests(|| 320));
+        let after = std::time::Instant::now();
+        let ready = ready_of(&manager);
+        let three = std::time::Duration::from_secs(180);
+        assert!(
+            before + three <= ready && ready <= after + three,
+            "three minutes remain"
+        );
+        assert!(
+            manager
+                .run_one_due_checkpoint(499, ready - std::time::Duration::from_secs(1), false)
+                .is_none()
+        );
+        quiet_ran(&manager, manager.run_one_due_checkpoint(500, ready, false));
+    }
+
     /// A zone that keeps its policy takes no quiet checkpoint, after a generation, at the start or
     /// at a tick. A zone noted quiet that a policy covers again loses its entry.
     #[test]
@@ -5974,6 +6001,76 @@ mod tests {
                 .run_one_due_checkpoint(300, at(t0, 100), false)
                 .is_some(),
             "due past a limit"
+        );
+    }
+
+    /// A listed zone with no anchor takes no quiet checkpoint, after the generation that lists it
+    /// or at the start. A listed zone with the anchor of a remake takes one.
+    #[test]
+    fn a_listed_zone_is_quiet_only_with_an_anchor() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let mut made =
+            Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        made.append(&Transaction {
+            kind: Kind::Change,
+            sequence: 1,
+            serial_before: 1,
+            serial_after: 2,
+            time: 1,
+            command: [5; 16],
+            removed: Vec::new(),
+            added: Vec::new(),
+        })
+        .unwrap();
+        drop(made);
+        let rename = |from: &str, to: &str| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        rename("journal_highest", "journal_highest_gone");
+        FILES_ALONE.with(|files_alone| files_alone.set(true));
+        without_policy(&manager, 250);
+        rename("journal_highest_gone", "journal_highest");
+        let running = manager.generations.current().unwrap().unwrap();
+        assert!(marks_at(&manager, running).1, "the zone is listed");
+        assert!(!due(&manager), "after the generation");
+        drop(manager);
+        let (manager, _live, _replayed) = restarted(&dir);
+        assert!(!due(&manager), "at the start");
+        drop(manager);
+
+        // A remake under the revision that lists the zone. No generation leaves such a zone
+        // listed with no policy: the one that takes the policy away marks the zone. So the start
+        // scan is asked directly, as it asks for a zone without a policy, to show that the anchor
+        // lets a listed zone through to its quiet reading.
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        drop(manager);
+        let RemakeDecision::Remake(_) = remake_lost(&dir, "remake-1", 5) else {
+            panic!("a listed zone takes a remake");
+        };
+        let (manager, _live, _replayed) = restarted(&dir);
+        update_n(&manager, 1, 400);
+        assert_eq!(running_record(&manager).1, ["example-test"], "still listed");
+        assert!(!due(&manager), "a zone with a policy");
+        let running = manager.generations.current().unwrap().unwrap();
+        manager.note_due_at_start(running, &[(example_test(), false)]);
+        let why = manager.checkpoints.lock().unwrap().due[&example_test()].why;
+        assert_eq!(
+            why,
+            super::super::checkpoint::Why::Quiet,
+            "a listed zone with the anchor of a remake"
         );
     }
 
@@ -6080,6 +6177,57 @@ mod tests {
         quiet_ran(&manager, manager.run_one_due_checkpoint(600, ready, false));
     }
 
+    /// A scan that cannot read a journal that is there notes its zone due now. The tick that
+    /// still cannot read it fails into the rules of a retry, and the one after the hour, which
+    /// reads it, checkpoints the zone.
+    #[test]
+    fn a_journal_that_does_not_read_at_the_scan_is_read_again_at_the_tick() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        manager.checkpoints.lock().unwrap().due.clear();
+        let path = journal(&dir);
+        let away = path.with_extension("away");
+        std::fs::rename(&path, &away).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let running = manager.generations.current().unwrap().unwrap();
+        manager.note_due_at_start(running, &[(example_test(), false)]);
+        assert!(due(&manager), "due now");
+        let t0 = std::time::Instant::now();
+        assert!(matches!(
+            manager.run_one_due_checkpoint(2_000, t0, false),
+            Some((_, Err(_)))
+        ));
+        assert!(
+            manager
+                .checkpoints
+                .lock()
+                .unwrap()
+                .failed
+                .contains_key(&example_test())
+        );
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&away, &path).unwrap();
+        let later = i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
+        quiet_ran(
+            &manager,
+            manager.run_one_due_checkpoint(2_000 + later, at(t0, later), false),
+        );
+    }
+
+    /// Make the directory of the journal of `example-test` a file, so neither the journal nor its
+    /// metadata reads, and give a closure that puts the directory back.
+    fn journal_unreadable(dir: &tempfile::TempDir) -> impl FnOnce() {
+        let directory = journal(dir).parent().unwrap().to_path_buf();
+        let away = directory.with_extension("away");
+        std::fs::rename(&directory, &away).unwrap();
+        std::fs::write(&directory, b"not a directory").unwrap();
+        move || {
+            std::fs::remove_file(&directory).unwrap();
+            std::fs::rename(&away, &directory).unwrap();
+        }
+    }
+
     /// A quiet entry that is ripe at the place it was noted runs, though the wall clock of the
     /// tick stepped back before the change: the tick keeps the moment it stored.
     #[test]
@@ -6090,6 +6238,55 @@ mod tests {
         without_policy(&manager, 1_200);
         let after = std::time::Instant::now();
         quiet_ran(&manager, manager.run_one_due_checkpoint(100, after, false));
+    }
+
+    /// A scan whose journal and its metadata do not read, here because the directory of the
+    /// journal is a file, notes the zone due now. Only a journal that is cleanly not there is
+    /// passed over.
+    #[test]
+    fn a_journal_whose_metadata_does_not_read_is_noted_due() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        manager.checkpoints.lock().unwrap().due.clear();
+        let restore = journal_unreadable(&dir);
+        let running = manager.generations.current().unwrap().unwrap();
+        manager.note_due_at_start(running, &[(example_test(), false)]);
+        restore();
+        assert!(due(&manager));
+    }
+
+    /// A tick whose checkpoint fails books the place that the journal holds under the lock, not
+    /// the empty place of a note that could not read it. So a note at that place within the hour
+    /// leaves the zone failed and not due.
+    #[test]
+    fn a_failed_tick_books_the_place_that_the_journal_holds() {
+        let (dir, manager, _live, fail) = failing();
+        manager.set_wall_clock_for_tests(|| 1_200);
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        manager.checkpoints.lock().unwrap().due.clear();
+        let restore = journal_unreadable(&dir);
+        let running = manager.generations.current().unwrap().unwrap();
+        manager.note_due_at_start(running, &[(example_test(), false)]);
+        restore();
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let t0 = std::time::Instant::now();
+        assert!(matches!(
+            manager.run_one_due_checkpoint(1_300, t0, false),
+            Some((_, Err(_)))
+        ));
+        let head = manager.journal_head(&example_test()).unwrap();
+        let place = state::JournalPlace {
+            journal: head.journal,
+            sequence: head.sequence,
+        };
+        assert_eq!(
+            manager.checkpoints.lock().unwrap().failed[&example_test()].place,
+            place
+        );
+        manager.note_due(&example_test(), place, at(t0, 60));
+        assert!(!due(&manager), "the same place within the hour");
     }
 
     /// A stale entry that is due before a ripe one is dropped, and the same tick runs the ripe one.
