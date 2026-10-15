@@ -137,6 +137,13 @@ round trip through one deletes every line somebody wrote above a setting.
 The text comes from the generation that is running rather than from the config root. The
 config root is an editable checkout, so it can hold an edit nobody adopted (ADR-013).
 
+The read takes the one file that the request names, and not the whole generation, so a request
+holds one file in memory. It reads the file as the projection does: no link at the last step,
+no wait on a pipe, no more than the bound of its kind, and the digest of the recorded manifest.
+A requested file that does not match its record, or a running revision with no record, answers
+500, with the way out that a command gives. A damaged file that the request does not name does
+not change the answer.
+
 ### A caller on the socket can be the kernel's word
 
 Every route wants a credential, and the configuration and revisions routes take one more

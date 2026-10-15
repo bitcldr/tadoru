@@ -1,9 +1,10 @@
 //! How much memory a reader of a whole generation holds at once.
 //!
 //! A generation can hold `MAX_TOTAL_BYTES`, so a reader that keeps a copy of the set it does not
-//! need doubles what the server holds. Review found three: the check of a generation kept every
-//! file to compare the names, an adoption kept its set while its command read another, and the
-//! check of an unchanged command copied the running set to compare it.
+//! need doubles what the server holds. Review found four: the check of a generation kept every
+//! file to compare the names, an adoption kept its set while its command read another, the check
+//! of an unchanged command copied the running set to compare it, and a read of one running file
+//! read the whole generation for it.
 //!
 //! What is measured is how far one step raises the resident memory of a process: the peak
 //! (`VmHWM` in `/proc/self/status`) after the step, less the resident memory (`VmRSS`) before it,
@@ -328,5 +329,61 @@ fn an_unchanged_command_holds_the_files_it_names() {
     assert!(
         peak < SET_BYTES,
         "the check held {peak} bytes at once, for a configuration of {SET_BYTES}"
+    );
+}
+
+/// A read of one running file holds that file, not the generation. The text read of the API and
+/// the offline edit read the whole generation for one file. Measured on Linux, for a set of
+/// 32 MiB: nothing past the file now, 33 MiB with the whole set read, and the control that holds
+/// one set reaches it.
+#[test]
+fn a_read_of_one_file_holds_that_file() {
+    const TEST: &str = "a_read_of_one_file_holds_that_file";
+    if let Some((step, directory)) = child_step() {
+        if control(&step, &directory.join("state/generations/1")) {
+            return;
+        }
+        assert_eq!(step, "one file");
+        let manager = ConfigManager::open(&roots_in(&directory)).unwrap();
+        report(peak_of(|| {
+            let read = manager.file_of(1, Path::new("server.toml")).unwrap();
+            assert!(read.is_some());
+        }));
+        return;
+    }
+    if !can_measure() {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    config::prepare(&roots).unwrap();
+    let notes = roots.config.path.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let contents = vec![b'#'; FILE_BYTES];
+    for at in 0..FILES {
+        std::fs::write(notes.join(format!("fill-{at}.md")), &contents).unwrap();
+    }
+    let revision = ConfigManager::open(&roots)
+        .unwrap()
+        .adopt(100)
+        .unwrap()
+        .expect("it was adopted");
+    assert_eq!(revision, 1);
+
+    let Some(control) = in_a_child(TEST, "one set", dir.path()) else {
+        return;
+    };
+    assert!(
+        control >= SET_BYTES,
+        "holding one set of {SET_BYTES} bytes raised the peak by {control}, so the measure \
+         does not see a held set"
+    );
+    let Some(peak) = in_a_child(TEST, "one file", dir.path()) else {
+        return;
+    };
+    assert!(
+        peak < SET_BYTES / 2,
+        "the read of one file held {peak} bytes at once, for a generation of {SET_BYTES}"
     );
 }

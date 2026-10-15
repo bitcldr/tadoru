@@ -527,6 +527,63 @@ impl ConfigManager {
         read_set(&self.generations.directory(revision)).map_err(CommandError::Invalid)
     }
 
+    /// One file of a revision, read alone, as the manifest recorded for the revision holds it.
+    ///
+    /// `None` where the revision holds no file at `path`. The read follows no link, waits on no
+    /// pipe, stops at the bound of the file's kind, and refuses bytes other than the recorded
+    /// ones ([`read_recorded`]). A revision with no record is refused, because there is nothing to
+    /// hold its file to, and so is a file in the generation that its manifest does not name: that
+    /// is a generation nobody recorded, which [`Generations::verify`] refuses as well. For a
+    /// caller that wants one file of a generation that can hold `MAX_TOTAL_BYTES`:
+    /// [`ConfigManager::files_of`] reads the whole of it.
+    ///
+    /// The problem of each refusal says what is wrong with the file and not where the state root
+    /// is, so a caller can show it without the path.
+    pub fn file_of(
+        &self,
+        revision: u64,
+        path: &std::path::Path,
+    ) -> Result<Option<Vec<u8>>, CommandError> {
+        let directory = self.generations.directory(revision);
+        let Some(generation) = self.recorded_generation(revision)? else {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &directory.join(path),
+                "generation",
+                "has no record of its revision to hold it to",
+            )));
+        };
+        // A name the walk skips is not a file of the revision to [`ConfigManager::files_of`]
+        // either, so the two agree about what a revision holds.
+        // Nor is a path that is not one inside the generation: absolute, empty, or with a `..`.
+        // The look at the disk below must not step outside it.
+        let inside = path.components().next().is_some()
+            && path
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !inside || crate::watcher::ignored(path) {
+            return Ok(None);
+        }
+        if let Some(entry) = generation.manifest.iter().find(|entry| entry.path == path) {
+            return read_recorded(&directory, entry)
+                .map(Some)
+                .map_err(CommandError::Invalid);
+        }
+        // Not in the manifest, and so not in the revision, unless it is on the disk anyway.
+        // Answering "no such file" for one that is there hid the damage. Review found it.
+        let there = directory.join(path);
+        match std::fs::symlink_metadata(&there) {
+            Ok(_) => Err(CommandError::Invalid(ConfigError::invalid(
+                &there,
+                "generation",
+                "is in the generation and not in what was recorded for it",
+            ))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(CommandError::Invalid(ConfigError::unreadable(
+                &there, &error,
+            ))),
+        }
+    }
+
     /// What a directory holds, as a file set, with the same bounds and the same
     /// refusals the rest of this crate applies.
     pub fn files_in(&self, directory: &std::path::Path) -> Result<FileSet, CommandError> {
@@ -6060,6 +6117,100 @@ mod tests {
                 .is_some();
             assert_eq!(found, whole, "{payload:?}");
         }
+    }
+
+    /// A name the walk skips is no file of a revision to the reader of one file, as it is none to
+    /// the reader of the whole set, though a command can create one (`04-command-write-path.md`).
+    #[test]
+    fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
+        let (_dir, manager) = manager();
+        let draft = PathBuf::from("notes/draft.md~");
+        let applied = manager
+            .submit(
+                command(
+                    "c1",
+                    Payload::CreateFile {
+                        path: draft.clone(),
+                        content: "# left behind\n".into(),
+                    },
+                ),
+                100,
+            )
+            .unwrap();
+        assert!(
+            !manager
+                .files_of(applied.revision)
+                .unwrap()
+                .contains_key(&draft)
+        );
+        assert_eq!(manager.file_of(applied.revision, &draft).unwrap(), None);
+    }
+
+    /// One file of a revision is read alone, as its manifest records it: the bytes of a file the
+    /// revision holds, `None` for a path it does not hold, and a refusal for a damaged copy and for
+    /// a revision with no record.
+    #[test]
+    fn a_file_of_a_revision_is_read_alone_as_recorded() {
+        let (_dir, manager) = manager();
+        let applied = manager
+            .submit(command("c1", replace("server.toml", "# one\n")), 100)
+            .unwrap();
+        let revision = applied.revision;
+        let server = Path::new("server.toml");
+        assert_eq!(
+            manager.file_of(revision, server).unwrap().as_deref(),
+            Some(&b"# one\n"[..])
+        );
+        assert_eq!(
+            manager.file_of(revision, Path::new("absent.toml")).unwrap(),
+            None
+        );
+        let error = manager.file_of(revision + 1, server).unwrap_err();
+        assert!(error.to_string().contains("no record"), "{error}");
+        for outside in [
+            "../server.toml",
+            "/etc/hostname",
+            "",
+            "notes/../server.toml",
+        ] {
+            assert_eq!(
+                manager.file_of(revision, Path::new(outside)).unwrap(),
+                None,
+                "{outside:?}"
+            );
+        }
+
+        // A file the manifest does not name, standing in the generation anyway, is damage
+        // rather than a file that is not there.
+        let unrecorded = manager
+            .generations
+            .directory(revision)
+            .join("unrecorded.toml");
+        std::fs::write(&unrecorded, "# not recorded\n").unwrap();
+        let error = manager
+            .file_of(revision, Path::new("unrecorded.toml"))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("is in the generation and not in what was recorded for it"),
+            "{error}"
+        );
+        std::fs::remove_file(&unrecorded).unwrap();
+
+        let copy = manager.generations.directory(revision).join("server.toml");
+        let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&copy, permissions).unwrap();
+        std::fs::write(&copy, "# damaged on disk\n").unwrap();
+        let error = manager.file_of(revision, server).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("does not match what was recorded"),
+            "{error}"
+        );
     }
 
     /// With no record to use, a projection rebuilds the record only where it left the config root

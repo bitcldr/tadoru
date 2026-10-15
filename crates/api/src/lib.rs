@@ -964,6 +964,86 @@ mod tests {
         );
     }
 
+    /// The text read answers with the running file's bytes as they were recorded, and refuses a
+    /// generation file that is not, with the answer a storage failure gets. The route reads the one
+    /// file through `ConfigManager::file_of` rather than the whole generation, and the whole
+    /// generation's reader served damaged bytes as if they were what runs.
+    #[tokio::test]
+    async fn a_text_read_is_the_running_file_as_recorded() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let (_dir, state, manager, token) = testing::served();
+        let revision = manager.generations().current().unwrap().unwrap();
+        let read = |state: ApiState| {
+            router(state).oneshot(
+                Request::builder()
+                    .uri("/api/server")
+                    .header("accept", "text/plain")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        let answer = read(state.clone()).await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let tag = answer.headers().get("etag").cloned();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let running = &manager.files_of(revision).unwrap()[std::path::Path::new("server.toml")].0;
+        assert_eq!(&body[..], &running[..]);
+
+        let damage = |name: &str| {
+            let copy = manager.generations().directory(revision).join(name);
+            let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&copy, permissions).unwrap();
+            std::fs::write(&copy, "# damaged on disk\n").unwrap();
+        };
+
+        // Another file of the generation damaged is no fault of this one. A link in its place,
+        // which the reader of the whole generation refuses, so the read of the whole set
+        // answered 500 here.
+        let node = manager.generations().directory(revision).join("node.toml");
+        std::fs::remove_file(&node).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("server.toml", &node).unwrap();
+        let answer = read(state.clone()).await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.headers().get("etag").cloned(), tag);
+        let again = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(again, body);
+
+        damage("server.toml");
+        let answer = read(state).await.unwrap();
+        assert_eq!(answer.status(), 500);
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("damaged on disk"), "{text}");
+        assert!(text.contains("does not match what was recorded"), "{text}");
+        let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["type"], "/problems/storage", "{text}");
+        assert_eq!(
+            problem["title"], "The configuration could not be read",
+            "{text}"
+        );
+        assert!(
+            text.contains("Roll back to a revision that verifies, or restore from a backup"),
+            "{text}"
+        );
+        let state_root = manager.roots().state.path.display().to_string();
+        assert!(!text.contains(&state_root), "{text}");
+        assert!(!text.contains("generations/"), "{text}");
+    }
+
     /// The socket is served, answers, and carries the mode that keeps it to the
     /// owner and the service group.
     #[tokio::test]

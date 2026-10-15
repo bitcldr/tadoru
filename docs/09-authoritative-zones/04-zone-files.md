@@ -371,7 +371,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       its command, so each holds one file or one set, not two.
 - [x] The check that a command is already running compares the paths that its payload touches,
       rather than two copies of the running set.
-- [ ] The API reads the one file that a request asks for, rather than the whole running
+- [x] The API reads the one file that a request asks for, rather than the whole running
       generation for each request.
 - [ ] A dynamic update that holds zones reads the files of those zones alone, rather than the
       whole running set.
