@@ -367,7 +367,18 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] A pass of the watcher that does not hold the running set and the set on disk whole. It
       judges the running set by the digests of the recorded manifest and reads the config root
       one file at a time.
-- [ ] The cap of a generation at 256 MiB, with a test at its edge.
+- [x] The check of a generation keeps its file names alone, and an adoption drops its set before
+      its command, so each holds one file or one set, not two.
+- [ ] The check that a command is already running compares the paths that its payload touches,
+      rather than two copies of the running set.
+- [ ] The API reads the one file that a request asks for, rather than the whole running
+      generation for each request.
+- [ ] A dynamic update that holds zones reads the files of those zones alone, rather than the
+      whole running set.
+- [ ] The cap of a generation at 256 MiB, with a test at its edge. It waits for the three tasks
+      above, which review found: at 256 MiB each of them held a whole set or two for each command,
+      request or update. The `sha2` crate builds optimized in a debug build, so the test hashes
+      256 MiB in seconds.
 - [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs the zone routes of
       `07-zone-types.md`).
 - [x] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
