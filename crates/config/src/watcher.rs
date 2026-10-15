@@ -59,6 +59,10 @@ pub struct Reconciled {
     /// Files this server wrote that are not what it wrote, so the projection
     /// has them to put back.
     pub restored: Vec<PathBuf>,
+    /// Files of the running generation that do not match the digest recorded for them, where the
+    /// projection would have put them back. Nothing is written for them, and each is logged with
+    /// the way out.
+    pub damaged: Vec<PathBuf>,
     /// Why the pass judged nothing, when it judged nothing. Nothing was
     /// applied, refused or restored in that case, and what an operator has to
     /// do about it is in the message.
@@ -163,6 +167,7 @@ impl Reconciler {
                         "put back what this server wrote and did not finish writing"
                     );
                     reconciled.restored = done.written;
+                    report_damaged(done.damaged, &mut reconciled);
                 }
                 Err(error) => tracing::error!(
                     %error,
@@ -204,14 +209,16 @@ impl Reconciler {
         // they can fix it; a file that is simply gone has no text to keep.
         if !refused_deletions.is_empty() {
             match self.manager.restore_missing(&refused_deletions) {
-                Ok(paths) if !paths.is_empty() => {
-                    tracing::warn!(
-                        files = paths.len(),
-                        "put back files whose deletion was refused"
-                    );
-                    reconciled.restored.extend(paths);
+                Ok(done) => {
+                    if !done.written.is_empty() {
+                        tracing::warn!(
+                            files = done.written.len(),
+                            "put back files whose deletion was refused"
+                        );
+                    }
+                    reconciled.restored.extend(done.written);
+                    report_damaged(done.damaged, &mut reconciled);
                 }
-                Ok(_) => {}
                 Err(error) => tracing::error!(
                     %error,
                     "could not put back a file whose deletion was refused"
@@ -221,6 +228,24 @@ impl Reconciler {
 
         Ok(reconciled)
     }
+}
+
+/// Log the damaged files that a put-back did not write, and add each to `reconciled`. A damaged
+/// generation file is no work of this server's to put back: putting it back wrote the damaged bytes
+/// into the config root again on every pass, and nothing said so. Review found it.
+fn report_damaged(damaged: Vec<(PathBuf, String)>, reconciled: &mut Reconciled) {
+    for (path, problem) in &damaged {
+        tracing::error!(
+            file = %path.display(),
+            %problem,
+            "the running revision does not hold this file as it was recorded, so it is not \
+             put back into the config root. Roll back to a revision that verifies, or restore \
+             from a backup"
+        );
+    }
+    reconciled
+        .damaged
+        .extend(damaged.into_iter().map(|(path, _)| path));
 }
 
 /// The file names a command touched, joined for a log line.
@@ -1468,7 +1493,8 @@ mod tests {
             .restore_missing(&[PathBuf::from("server.toml")])
             .unwrap();
 
-        assert_eq!(restored, vec![PathBuf::from("server.toml")]);
+        assert_eq!(restored.written, vec![PathBuf::from("server.toml")]);
+        assert!(restored.damaged.is_empty());
         assert!(config(&dir).join("server.toml").is_file());
         assert!(
             !notes.join("example.md").exists(),
@@ -1513,6 +1539,76 @@ mod tests {
         std::fs::write(config(&dir).join("server.toml"), "# after the rebuild\n").unwrap();
         assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
         assert_eq!(manager.generations().current().unwrap(), Some(2));
+    }
+
+    /// A file deleted from the config root, whose deletion is refused, is not put back from a
+    /// damaged generation. Review found the put-back reading the running copy and writing it with
+    /// no look at the manifest, so the damaged bytes came back as if they were what is running.
+    #[test]
+    fn a_refused_deletion_is_not_put_back_from_a_damaged_generation() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let generation = manager.generations().directory(1).join("server.toml");
+        set_writable(&generation);
+        std::fs::write(&generation, "# damaged on disk\n").unwrap();
+        let file = config(&dir).join("server.toml");
+        std::fs::remove_file(&file).unwrap();
+
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.refused.len(), 1, "the deletion was applied: {done:?}");
+        assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
+        assert_eq!(done.restored, Vec::<PathBuf>::new(), "{done:?}");
+        assert!(!file.exists(), "it put back the damaged copy");
+    }
+
+    /// Leave `server.toml` in the config root as this server wrote it before revision 1, so the
+    /// next pass puts back what revision 1 holds.
+    fn leave_unfinished(dir: &tempfile::TempDir, manager: &ConfigManager) -> PathBuf {
+        let file = config(dir).join("server.toml");
+        std::fs::write(&file, "# written by this server\n").unwrap();
+        let mut kept = record(manager);
+        kept.set(Path::new("server.toml"), b"# written by this server\n");
+        kept.write(&manager.roots().state.path).unwrap();
+        file
+    }
+
+    /// The projection reads a generation file only for a file that it writes. A person's edit
+    /// stands over a damaged copy here, and the pass leaves the edit for its command, so the
+    /// damaged copy is not read and the pass does not call the file damaged. The other file still
+    /// comes back: only a damaged file is held back, not the whole pass.
+    #[test]
+    fn an_edit_over_a_damaged_generation_file_is_left_and_the_rest_comes_back() {
+        let (dir, manager, reconciler) = setup();
+        let notes = config(&dir).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
+        manager.adopt(100).unwrap();
+        let file = leave_unfinished(&dir, &manager);
+        let generation = manager.generations().directory(1).join("notes/example.md");
+        set_writable(&generation);
+        std::fs::write(&generation, "# damaged on disk\n").unwrap();
+        std::fs::write(notes.join("example.md"), "# my edit\n").unwrap();
+
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.damaged, Vec::<PathBuf>::new(), "{done:?}");
+        assert_eq!(done.restored, [PathBuf::from("server.toml")], "{done:?}");
+        assert_ne!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# written by this server\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(notes.join("example.md")).unwrap(),
+            "# my edit\n",
+            "it wrote over the edit"
+        );
+    }
+
+    /// Make a file of a generation writable, as damage would find it.
+    fn set_writable(path: &Path) {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions).unwrap();
     }
 
     /// With the record lost and the config root differing, the pass judges
