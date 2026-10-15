@@ -518,10 +518,6 @@ impl ConfigManager {
     /// moment `at`. An entry at the same place stays as it is, so its moment and the bound of its
     /// wait do not move. Where the place moved, the later moment wins. A zone due past a limit
     /// stays due as it is, and a failed zone follows the rules of [`ConfigManager::note_due`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the scans of the next commits call it")
-    )]
     fn note_quiet_ready(
         &self,
         zone: &zone::ZoneId,
@@ -594,6 +590,81 @@ impl ConfigManager {
         }
     }
 
+    /// Note each zone whose update policy the generation of `after` took away, where `before` is
+    /// the snapshot it replaced, and that holds a change transaction past its base, as quiet. The
+    /// caller holds the lock of the applier, and the clocks are read here, under it.
+    pub(super) fn note_quiet_zones(
+        &self,
+        before: Option<&crate::live::Snapshot>,
+        after: &crate::live::Snapshot,
+    ) {
+        let Some(before) = before else {
+            return;
+        };
+        let removed = policy_removed(&before.zones, &after.zones);
+        if removed.is_empty() {
+            return;
+        }
+        let record = self.recorded_generation(after.revision).ok().flatten();
+        let (now, at) = self.clocks();
+        for zone in &removed {
+            self.note_reading(record.as_ref(), zone, after.revision, false, now, at);
+        }
+    }
+
+    /// Note `zone` as [`ConfigManager::trigger_reading`] reads it under revision `revision`, whose
+    /// record is `record`, where the wall clock reads `now` at the moment `at`. A zone whose
+    /// journal is there but does not read is due now, so the tick reads it again under the lock,
+    /// and a checkpoint that still cannot read it fails into the rules of a retry.
+    fn note_reading(
+        &self,
+        record: Option<&ConfigGeneration>,
+        zone: &zone::ZoneId,
+        revision: u64,
+        policy: bool,
+        now: i64,
+        at: Instant,
+    ) {
+        let reading = match record {
+            Some(record) => self.trigger_reading_in(record, zone, revision, policy),
+            None if self.journal_absent(zone) => Trigger::Absent,
+            None => Trigger::Unread,
+        };
+        match reading {
+            Trigger::Due(place) => self.note_due(zone, place, at),
+            Trigger::Quiet { place, time } => {
+                self.note_quiet_ready(zone, place, quiet_moment(time, now, at), at);
+            }
+            Trigger::Unread => {
+                let place = state::JournalPlace {
+                    journal: [0; 16],
+                    sequence: 0,
+                };
+                self.note_due(zone, place, at);
+            }
+            Trigger::Below | Trigger::Listed | Trigger::Absent => {}
+        }
+    }
+
+    /// The wall clock and the monotonic clock, read together.
+    fn clocks(&self) -> (i64, Instant) {
+        let wall = self
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wall;
+        (wall(), Instant::now())
+    }
+
+    /// Make the wall clock of the quiet triggers `wall`, for a test.
+    #[cfg(test)]
+    pub(super) fn set_wall_clock_for_tests(&self, wall: fn() -> i64) {
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wall = wall;
+    }
+
     /// The journal file of `zone` in the state root.
     fn journal_path(&self, zone: &zone::ZoneId) -> std::path::PathBuf {
         self.roots
@@ -632,6 +703,17 @@ impl ConfigManager {
             return Trigger::Unread;
         };
         self.trigger_reading_in(&record, zone, revision, policy)
+    }
+
+    /// Whether `zone` has no journal: its read and its metadata both say that the file is not
+    /// there. Any other answer is a journal that does not read. Both scans run under the lock of
+    /// the applier, and every writer of a journal holds it and replaces a journal by rename, so a
+    /// journal is not missing for a moment between the two reads.
+    fn journal_absent(&self, zone: &zone::ZoneId) -> bool {
+        let path = self.journal_path(zone);
+        let not_found = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+        std::fs::read(&path).is_err_and(|error| not_found(&error))
+            && std::fs::symlink_metadata(&path).is_err_and(|error| not_found(&error))
     }
 
     /// [`ConfigManager::trigger_reading`] with `record`, the record of revision `revision`, read
@@ -935,12 +1017,53 @@ fn quiet_moment(time: u64, now: i64, at: Instant) -> Instant {
     at.checked_add(Duration::from_secs(remaining)).unwrap_or(at)
 }
 
-/// The checkpoints of the zones: those that are due, and those that failed.
-#[derive(Debug, Default)]
+/// Each operator's zone of `after` that is not stopped and has no update policy, where the
+/// operator's zone of the same id in `before` had one.
+pub(super) fn policy_removed(before: &zone::Zones, after: &zone::Zones) -> Vec<zone::ZoneId> {
+    after
+        .iter()
+        .filter(|zone| {
+            zone.origin() == zone::Origin::Operator
+                && zone.stopped().is_none()
+                && zone.policy().is_none()
+                && before.iter().any(|held| {
+                    held.origin() == zone::Origin::Operator
+                        && held.id() == zone.id()
+                        && held.policy().is_some()
+                })
+        })
+        .map(|zone| zone.id().clone())
+        .collect()
+}
+
+/// The wall clock in seconds since 1970.
+fn wall_clock() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The checkpoints of the zones: those that are due, and those that failed, with the limits and
+/// the wall clock of the triggers.
+#[derive(Debug)]
 pub(super) struct Checkpoints {
     pub(super) due: std::collections::BTreeMap<zone::ZoneId, Due>,
     pub(super) failed: std::collections::HashMap<zone::ZoneId, Failed>,
     limits: Limits,
+    wall: fn() -> i64,
+}
+
+impl Default for Checkpoints {
+    fn default() -> Self {
+        Self {
+            due: std::collections::BTreeMap::new(),
+            failed: std::collections::HashMap::new(),
+            limits: Limits::default(),
+            wall: wall_clock,
+        }
+    }
 }
 
 impl Checkpoints {
