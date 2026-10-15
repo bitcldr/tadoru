@@ -150,7 +150,7 @@ pub(super) enum Head {
 /// step over the one before. The checksum of a frame covers that frame alone, so this is what ties
 /// a journal to every frame it holds. Review found a valid frame replaced before the last one
 /// passing a check of the last checksum.
-fn history_of(reading: &zone::journal::Reading) -> [u8; 32] {
+pub(super) fn history_of(reading: &zone::journal::Reading) -> [u8; 32] {
     reading.transactions.iter().fold(
         history_start(&reading.header),
         |history, (transaction, checksum)| history_step(history, transaction.sequence, checksum),
@@ -2436,7 +2436,7 @@ impl ConfigManager {
             .is_some_and(|highest| highest > last))
     }
 
-    fn head(&self, id: &zone::ZoneId) -> Option<Head> {
+    pub(super) fn head(&self, id: &zone::ZoneId) -> Option<Head> {
         self.heads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2444,7 +2444,7 @@ impl ConfigManager {
             .copied()
     }
 
-    fn set_head(&self, id: &zone::ZoneId, head: Head) {
+    pub(super) fn set_head(&self, id: &zone::ZoneId, head: Head) {
         self.heads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4918,6 +4918,360 @@ mod tests {
         let record = manager.recorded_generation(running).unwrap().unwrap();
         assert!(record.journals.is_empty(), "{:?}", record.journals);
         assert_eq!(record.unmarked, ["example-test"]);
+    }
+
+    /// The revision of a checkpoint that was made.
+    fn made(
+        checkpointed: Result<super::super::Checkpointed, crate::CommandError>,
+    ) -> crate::Applied {
+        match checkpointed {
+            Ok(super::super::Checkpointed::Made(applied)) => applied,
+            other => panic!("a checkpoint is made: {other:?}"),
+        }
+    }
+
+    /// The marks of zone `example-test` in the generation of `revision`.
+    fn marks_at(
+        manager: &ConfigManager,
+        revision: u64,
+    ) -> (Option<crate::generation::ZoneMarks>, bool) {
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == "example-test")
+            .cloned();
+        (
+            marks,
+            record.unmarked.iter().any(|zone| zone == "example-test"),
+        )
+    }
+
+    /// A checkpoint writes the zone at the head into `records.zone`, and its generation records
+    /// the head as both marks. The next generation keeps that base, a start replays nothing and
+    /// serves the same records, and the next update appends after the head. The same checkpoint
+    /// again is answered as the first.
+    #[test]
+    fn a_checkpoint_moves_the_base_to_the_head() {
+        let (dir, manager, live) = serving();
+        for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        let applied = made(manager.checkpoint(&example_test(), 300));
+        let (marks, listed) = marks_at(&manager, applied.revision);
+        let marks = marks.expect("the checkpoint marks the zone");
+        assert!(!listed);
+        assert_eq!((marks.base, marks.base.sequence), (marks.head, 2));
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        let files = manager.files_of(applied.revision).unwrap();
+        let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
+        let text = String::from_utf8_lossy(text);
+        assert!(
+            text.contains("192.0.2.2") && text.contains("( 3 3600"),
+            "{text}"
+        );
+        assert!(serves(&live, "a") && serves(&live, "b"));
+        let revisions = manager.control.revisions(10).unwrap().len();
+        assert_eq!(
+            manager.checkpoint(&example_test(), 310).unwrap(),
+            super::super::Checkpointed::Already {
+                revision: applied.revision
+            }
+        );
+        assert_eq!(manager.control.revisions(10).unwrap().len(), revisions);
+        // The audit lists the checkpoint, which is a revision.
+        let audit = manager.audit(0, 10).unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|row| row.revision == Some(applied.revision)),
+            "{audit:?}"
+        );
+
+        generation(&manager, "note", note(), 320);
+        let running = manager.generations.current().unwrap().unwrap();
+        assert_eq!(marks_at(&manager, running).0.unwrap().base, marks.head);
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.replayed.is_empty() && replayed.stopped.is_empty());
+        assert!(serves(&live, "a") && serves(&live, "b"));
+        manager
+            .submit_update(command("u3", add("c", 3)), 400)
+            .unwrap();
+        assert_eq!(transactions(&dir).last(), Some(&(3, 3, 4)));
+        assert!(serves(&live, "c"));
+    }
+
+    /// A checkpoint is refused for a zone that it cannot bind: one with nothing past its base, one
+    /// that this process holds stopped, one whose last update did not settle, and one whose
+    /// journal moved since the checkpoint was asked for. A zone with no journal is refused before
+    /// a revision is spent.
+    #[test]
+    fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
+        let refusal = |manager: &ConfigManager, words: &str| {
+            let error = manager.checkpoint(&example_test(), 300).expect_err(words);
+            assert!(error.to_string().contains(words), "{words}: {error}");
+        };
+        // No revision is spent where the refusal comes before the row.
+        let spent = |manager: &ConfigManager| manager.control.revisions(10).unwrap().len();
+        let (dir, manager, _live) = serving();
+        let before = spent(&manager);
+        refusal(&manager, "its journal cannot be read");
+        assert_eq!(spent(&manager), before);
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        drop(Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap());
+        refusal(&manager, "nothing in its journal is past the base");
+        assert_eq!(spent(&manager), before);
+        // A journal with history that nothing places against the files is refused with the reason
+        // of the reading.
+        let (unplaced, other, _live) = serving();
+        let unplaced_header = Header {
+            id: new_id(),
+            ..header.clone()
+        };
+        let mut made = Journal::create(
+            &unplaced.path().join("state").join(crate::zones::DIR),
+            &unplaced_header,
+        )
+        .unwrap();
+        made.append(&Transaction {
+            kind: Kind::Change,
+            sequence: 1,
+            serial_before: 1,
+            serial_after: 2,
+            time: 1,
+            command: [5; 16],
+            removed: Vec::new(),
+            added: Vec::new(),
+        })
+        .unwrap();
+        drop(made);
+        refusal(&other, "does not say that the journal was made");
+        // Once a generation marks the empty journal at its base, the checkpoint is done already.
+        generation(&manager, "note", note(), 250);
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 300),
+            Ok(super::super::Checkpointed::Already { .. })
+        ));
+
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"));
+        refusal(&manager, "the zone is stopped");
+        // A checkpoint submitted as a command is refused the same way.
+        let head = manager.journal_head(&example_test()).unwrap();
+        let direct = |name: &str, head| Command {
+            id: id(name),
+            origin: origin(),
+            revision: None,
+            payload: Payload::Checkpoint {
+                zone: example_test(),
+                head,
+            },
+        };
+        let error = manager.submit(direct("direct", head), 300).unwrap_err();
+        assert!(error.to_string().contains("the zone is stopped"), "{error}");
+        manager.stopped.lock().unwrap().clear();
+        let before = spent(&manager);
+        let known = manager.control.places_of(&id("u1")).unwrap()[0];
+        manager
+            .heads
+            .lock()
+            .unwrap()
+            .insert(example_test(), Head::Unsettled { known });
+        refusal(&manager, "did not settle");
+        manager.heads.lock().unwrap().clear();
+        assert_eq!(spent(&manager), before);
+
+        let mut stale = head;
+        stale.sequence = 0;
+        let error = manager
+            .submit(direct("stale", stale), 300)
+            .expect_err("the journal moved");
+        assert!(error.to_string().contains("moved since"), "{error}");
+        // A torn tail is no head to checkpoint, until the next start cuts it.
+        let whole = std::fs::read(journal(&dir)).unwrap();
+        let mut torn = whole.clone();
+        torn.extend_from_slice(&whole[whole.len() - 3..]);
+        std::fs::write(journal(&dir), &torn).unwrap();
+        refusal(&manager, "does not end whole");
+        std::fs::write(journal(&dir), &whole).unwrap();
+        assert!(manager.checkpoint(&example_test(), 310).is_ok());
+    }
+
+    /// A checkpoint that fails after its row is no answer for the next one: the second attempt at
+    /// the same head is a command of its own, and it is made.
+    #[test]
+    fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
+        let (_dir, manager, _live) = serving();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let failing = Arc::clone(&fail);
+        let manager = manager.with_preflight(Box::new(move |_| {
+            if failing.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err("a preflight that fails once".to_string());
+            }
+            Ok(())
+        }));
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let error = manager.checkpoint(&example_test(), 300).unwrap_err();
+        assert!(error.to_string().contains("fails once"), "{error}");
+        assert!(
+            !fail.load(std::sync::atomic::Ordering::SeqCst),
+            "the row was written"
+        );
+        made(manager.checkpoint(&example_test(), 310));
+    }
+
+    /// A rollback to the generation before a checkpoint lists the zone again at the same head, and
+    /// the next checkpoint binds the journal to the files it put back: the history that those files
+    /// lack is not served, as the maintainer decided, and the zone takes the next update.
+    #[test]
+    fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
+        let (dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let before = manager.generations.current().unwrap().unwrap();
+        made(manager.checkpoint(&example_test(), 300));
+        generation(&manager, "back", Payload::Rollback { to: before }, 310);
+        let running = manager.generations.current().unwrap().unwrap();
+        assert!(marks_at(&manager, running).1, "the rollback lists the zone");
+
+        let applied = made(manager.checkpoint(&example_test(), 320));
+        let (marks, listed) = marks_at(&manager, applied.revision);
+        assert!(!listed);
+        assert_eq!(marks.expect("marked").base.sequence, 1);
+        assert!(
+            !serves(&live, "a"),
+            "the history that the files lack is dropped"
+        );
+        manager
+            .submit_update(command("u2", add("b", 2)), 400)
+            .unwrap();
+        assert!(serves(&live, "b"));
+        assert_eq!(transactions(&dir).last().map(|t| t.0), Some(2));
+    }
+
+    /// A checkpoint first finishes what a writer of the journal left (ADR-079): a `.new` that no
+    /// ledger row names goes aside, and a `.new` that the ledger records as the current journal
+    /// goes into place, with the old file in place or moved aside. The checkpoint then marks the
+    /// journal in place.
+    #[test]
+    fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
+        for step in ["written", "recorded", "old moved aside"] {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let old = reading.header.id.octets();
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: reading.header.base,
+                base_checksum: reading.header.base_checksum,
+                replacement: Some(zone::journal::Replacement::Cut {
+                    at: 1,
+                    from: zone::journal::JournalId::new(old),
+                }),
+            };
+            Journal::write_new(&zones, &header, &reading.transactions).unwrap();
+            if step != "written" {
+                let revision = manager.generations.current().unwrap().unwrap();
+                manager
+                    .control
+                    .record_replacement(
+                        header.id.octets(),
+                        "example-test",
+                        header.base,
+                        header.base_checksum,
+                        revision,
+                        state::Replacement::Cut { from: old, at: 1 },
+                    )
+                    .unwrap();
+            }
+            if step == "old moved aside" {
+                std::fs::rename(
+                    journal(&dir),
+                    zones.join("example-test/updates.jnl.replaced"),
+                )
+                .unwrap();
+            }
+            let applied = made(manager.checkpoint(&example_test(), 300));
+            let marks = marks_at(&manager, applied.revision).0.expect("marked");
+            let current = if step == "written" {
+                old
+            } else {
+                header.id.octets()
+            };
+            assert_eq!(marks.base.journal, current, "{step}");
+            assert!(
+                !zones.join("example-test/updates.jnl.new").exists(),
+                "{step}"
+            );
+        }
+    }
+
+    /// A checkpoint binds a listed zone to its files where its journal is whole: the zone is no
+    /// longer listed, its marks are the end of its journal, and it takes the next update.
+    #[test]
+    fn a_checkpoint_binds_a_listed_zone() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        let rename = |from: &str, to: &str| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        rename("journal_highest", "journal_highest_gone");
+        generation_of_files(&manager, "note", note(), 250);
+        rename("journal_highest_gone", "journal_highest");
+        let running = manager.generations.current().unwrap().unwrap();
+        assert!(marks_at(&manager, running).1, "the zone is listed");
+        // A start serves the files of the listed zone, and the health report names it.
+        drop(manager);
+        let (manager, live, _replayed) = restarted(&dir);
+        assert!(!manager.zone_states(&live.snapshot()).is_empty());
+
+        let applied = made(manager.checkpoint(&example_test(), 300));
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        let (marks, listed) = marks_at(&manager, applied.revision);
+        assert!(!listed);
+        let marks = marks.expect("the checkpoint marks the zone");
+        assert_eq!(marks.base.journal, header.id.octets());
+        assert_eq!((marks.base.sequence, marks.head.sequence), (0, 0));
+        assert_eq!(
+            manager
+                .submit_update(command("u1", add("a", 1)), 400)
+                .unwrap(),
+            UpdateDone::Applied
+        );
     }
 
     /// A journal cut to its header, whose id the ledger or this process knows past that header, is
