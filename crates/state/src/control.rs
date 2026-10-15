@@ -216,6 +216,17 @@ const MIGRATIONS: &[Migration] = &[
             ) STRICT;
         ",
     },
+    // The audit leaves out the RFC 2136 updates alone, which make no revision (ADR-075). A
+    // command of origin `dynamic-update` that makes a revision, such as the checkpoint of a zone,
+    // is a change of the configuration, and the audit lists it.
+    Migration {
+        version: 6,
+        statements: "
+            DROP INDEX IF EXISTS commands_audit;
+            CREATE INDEX commands_audit ON commands (received_at, revision)
+              WHERE revision IS NOT NULL OR origin <> 'dynamic-update';
+        ",
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -237,7 +248,8 @@ const REVISIONS: &str = "SELECT id, revision, origin, actor, summary, state, pro
 /// so SQLite reads that index.
 const AUDIT: &str = "SELECT id, revision, origin, actor, summary, state, problem, generation,
         received_at, finished_at
-     FROM commands WHERE received_at >= ?1 AND origin <> 'dynamic-update'
+     FROM commands WHERE received_at >= ?1
+       AND (revision IS NOT NULL OR origin <> 'dynamic-update')
      ORDER BY received_at DESC, revision DESC LIMIT ?2";
 
 /// One command as it was recorded.
@@ -1682,6 +1694,12 @@ mod tests {
         store
             .set_state(&id("a1"), CommandState::Failed, Some("refused"), 180)
             .unwrap();
+        // A command of the origin of an update that makes a revision, as the checkpoint of a zone
+        // does, is a change of the configuration, and the audit keeps it.
+        assert_eq!(
+            revision(store.record(&id("k1"), &update, "checkpoint", 190).unwrap()),
+            3
+        );
         let audit: Vec<(CommandId, Option<u64>)> = store
             .audit(0, 10)
             .unwrap()
@@ -1690,7 +1708,12 @@ mod tests {
             .collect();
         assert_eq!(
             audit,
-            [(id("a1"), None), (id("c2"), Some(2)), (id("c1"), Some(1))]
+            [
+                (id("k1"), Some(3)),
+                (id("a1"), None),
+                (id("c2"), Some(2)),
+                (id("c1"), Some(1))
+            ]
         );
         assert!(store.last_failure().unwrap().is_none());
         let revisions: Vec<CommandId> = store
@@ -1699,7 +1722,7 @@ mod tests {
             .into_iter()
             .map(|row| row.id)
             .collect();
-        assert_eq!(revisions, [id("c2"), id("c1")], "filtered before the limit");
+        assert_eq!(revisions, [id("k1"), id("c2")], "filtered before the limit");
     }
 
     /// Migration 3 makes the table of commands again. Every row keeps its revision, and every
