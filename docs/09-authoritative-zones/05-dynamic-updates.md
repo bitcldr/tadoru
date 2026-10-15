@@ -1595,6 +1595,20 @@ with `tadoru zone freeze`. Each checkpoint is a generation, so it
 counts against the ten generations that the store keeps. At this rate a busy DHCP network makes a few
 checkpoints a week.
 
+The command is `Payload::Checkpoint` (`crates/config/src/command/checkpoint.rs`), of origin
+`DynamicUpdate` with the zone, so the audit keeps every row of that origin that has a revision. It
+runs under the lock of the applier. It first finishes a replacement of the journal that a writer
+left (ADR-079), then refuses a stopped or unsettled zone, a journal that does not read whole, and a
+zone with nothing past its base, all before it writes a row. Where the running revision already
+marks the zone with base and head at the journal's head, the checkpoint is done and writes nothing.
+Each attempt has an id of its own, so a failure, or a rollback that lists the zone again, never
+stops a later attempt at the same head. `zones::checkpoint_text` writes the change through
+`Document::apply`, and keeps the text only where it reads back as the zone at the head. Otherwise it
+writes the export under the same check and logs once that the layout of the file was not kept. A
+listed zone whose journal is whole is bound to its files, as the maintainer decided. After the
+publish, the zone's head moves to the new revision. Review found a failed attempt that stopped every
+later one, and a rollback that left no way back.
+
 A rollback to generation G restores the configuration files of G, as `03-generations.md` says, with
 one exception: the zone files. For each zone, the new generation commits this:
 

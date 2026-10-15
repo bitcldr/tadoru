@@ -83,6 +83,13 @@ pub enum Payload {
     Batch(Vec<Payload>),
     /// Restore the content of an earlier revision, as a new revision.
     Rollback { to: u64 },
+    /// Write the zone at `head` of its journal into its `records.zone`, and make `head` both the
+    /// base and the head of the zone (ADR-070). [`ConfigManager::checkpoint`] makes it, and the
+    /// applier builds the file from the journal under its lock.
+    Checkpoint {
+        zone: zone::ZoneId,
+        head: crate::generation::JournalMark,
+    },
     /// Take the config root as it stands, unchanged.
     ///
     /// How the first generation comes to exist. Nothing else can make one: a
@@ -191,9 +198,11 @@ pub enum CommandError {
     Storage(#[from] StoreError),
 }
 
+mod checkpoint;
 mod cut;
 mod remake;
 mod updates;
+pub use checkpoint::Checkpointed;
 pub use cut::{Cut, CutDecision};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
@@ -977,7 +986,14 @@ impl ConfigManager {
         //    what was meant to be written and nothing about whether it parses.
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
-        let files = self.next_files(command, current)?;
+        // A checkpoint builds its file from the journal of its zone, which no payload carries.
+        let (files, checkpoint) = match &command.payload {
+            Payload::Checkpoint { zone, head } => {
+                let built = self.checkpointed(zone, *head, current)?;
+                (built.files, Some((built.zone, built.head)))
+            }
+            _ => (self.next_files(command, current)?, None),
+        };
         // What the older revision does not have, for a rollback. The manifest
         // needs it, because an absent file is otherwise indistinguishable from one
         // that failed to copy (`03-generations.md`).
@@ -1158,7 +1174,25 @@ impl ConfigManager {
             },
         };
         let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);
-        let marks = crate::journal::marks(&zones_dir, &zone_ids, lineage, &behind);
+        let mut marks = crate::journal::marks(&zones_dir, &zone_ids, lineage, &behind);
+        // The file of a checkpoint holds the zone at its head, so the head is its base too, and
+        // the zone is no longer listed (ADR-070, ADR-074).
+        if let Some((zone, head)) = &checkpoint {
+            marks.unmarked.retain(|listed| listed != zone.as_str());
+            let checkpointed = crate::generation::ZoneMarks {
+                zone: zone.as_str().to_string(),
+                base: *head,
+                head: *head,
+            };
+            match marks
+                .zones
+                .iter_mut()
+                .find(|marks| marks.zone == zone.as_str())
+            {
+                Some(marks) => *marks = checkpointed,
+                None => marks.zones.push(checkpointed),
+            }
+        }
         // Each zone as its file with its journal replayed to the head that this generation
         // records, checked as a set, before anything is staged. A check of the files alone lets
         // through a `[[forward]]` at a cut that an update already removed (ADR-070).
@@ -1998,6 +2032,17 @@ fn apply_payload(
         // Nothing to change. The file set is already what the config root
         // holds, which is the whole of what this means.
         Payload::Adopt => {}
+        // Its file comes from the journal, which the applier reads under its lock.
+        Payload::Checkpoint { zone, .. } => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "the checkpoint of zone {zone} is built by the applier, and is no member of \
+                     a batch"
+                ),
+            )));
+        }
         // It changes no file, and `submit_update` is its only way in. A member of a batch would
         // make a generation that holds no change.
         Payload::ZoneUpdate { zone, .. } => {
@@ -2446,6 +2491,13 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             hasher.update(to.to_le_bytes());
         }
         Payload::Adopt => hasher.update(b"adopt"),
+        Payload::Checkpoint { zone, head } => {
+            hasher.update(b"checkpoint");
+            field(zone.as_str().as_bytes(), hasher);
+            hasher.update(head.journal);
+            hasher.update(head.sequence.to_le_bytes());
+            hasher.update(head.checksum);
+        }
         // Every part of the update, so two different updates of one zone never share an
         // identifier. Review found the zone alone hashed, and a second update answered as the
         // first. An update makes no revision, so the salt of a revision does not tell them apart.
@@ -2600,6 +2652,9 @@ fn summarize(payload: &Payload) -> String {
         }
         Payload::Rollback { to } => format!("roll back to revision {to}"),
         Payload::Adopt => "adopt the configuration files as they are".to_string(),
+        Payload::Checkpoint { zone, head } => {
+            format!("checkpoint zone {zone} at update {}", head.sequence)
+        }
         // With one digest of the update and the transport, so the row of a command says which
         // change it was, and a repeated identifier with other content or another transport is
         // told apart (`command/updates.rs`). The sender stays out, even of the digest: the row is
