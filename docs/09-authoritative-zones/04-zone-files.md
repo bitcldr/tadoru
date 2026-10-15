@@ -373,6 +373,9 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       rather than two copies of the running set.
 - [x] The API reads the one file that a request asks for, rather than the whole running
       generation for each request.
+- [x] The commands of the command line read a running file as it was recorded, one file at a
+      time, and a running revision with no `node.toml` is refused rather than read from the
+      config root. Review found both while it read the API task.
 - [ ] A dynamic update that holds zones reads the files of those zones alone, rather than the
       whole running set.
 - [ ] The cap of a generation at 256 MiB, with a test at its edge. It waits for the three tasks
