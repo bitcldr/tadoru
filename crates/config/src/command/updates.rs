@@ -5821,6 +5821,32 @@ mod tests {
         assert!(due(&manager), "a listed zone with the anchor of a remake");
     }
 
+    /// A zone that keeps its policy takes no quiet checkpoint, after a generation, at the start or
+    /// at a tick. A zone noted quiet that a policy covers again loses its entry.
+    #[test]
+    fn a_zone_with_a_policy_takes_no_quiet_checkpoint() {
+        let t0 = std::time::Instant::now();
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        generation(&manager, "note", note(), 210);
+        assert!(!due(&manager), "after a generation");
+        drop(manager);
+        let (manager, _live, _replayed) = restarted(&dir);
+        assert!(!due(&manager), "at the start");
+        let place = manager.journal_head(&example_test()).unwrap();
+        let place = state::JournalPlace {
+            journal: place.journal,
+            sequence: place.sequence,
+        };
+        manager.note_quiet(&example_test(), place, at(t0, 0));
+        assert!(
+            manager
+                .run_one_due_checkpoint(2_000, at(t0, 2_000), false)
+                .is_none()
+        );
+        assert!(!due(&manager), "the entry is gone");
+    }
+
     /// A journal made again past a real checkpoint reads as lost past the floor of the remake. The
     /// updates after the checkpoint of a deleted journal are gone, the remade journal takes the
     /// next update, and once that journal is deleted too, the start stops the zone again.
