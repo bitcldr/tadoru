@@ -116,8 +116,9 @@ The limits of records and names are in `01-zone-lookup.md`.
 `MAX_FILE_BYTES` in `crates/config/src/lib.rs` bounds every configuration file at 4 MiB, and
 `MAX_ZONE_FILE_BYTES` bounds the master file of a zone at 16 MiB. `max_bytes_of` gives the bound of
 a file by its path, so the walk of a config root, the check of a command and the reader of a zone
-use one rule. The command path bounds a whole generation at 64 MiB. It rises to 256 MiB once a pass
-of the watcher no longer holds the running set and the set on disk whole. The stage step links an
+use one rule. The command path bounds a whole generation at 64 MiB. It rises to 256 MiB in the next
+task. A pass of the watcher no longer holds the running set and the set on disk whole: it takes the
+digests of the running set from the recorded manifest and reads the config root one file at a time. The stage step links an
 unchanged master file of a zone, so the kept generations share a zone that did not change. A zone
 that changes in each revision is still one copy per revision, and the configuration files, 4 MiB
 each at most, are copied. One million records of about 50 octets each fit in 256 MiB, with room for
@@ -363,8 +364,10 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 ## Tasks
 
 - [x] The cap of a `*.zone` file at 16 MiB, with a test at its edge.
-- [ ] The cap of a generation at 256 MiB, with a test at its edge. It waits for a pass of the
-      watcher that does not hold the running set and the set on disk whole.
+- [x] A pass of the watcher that does not hold the running set and the set on disk whole. It
+      judges the running set by the digests of the recorded manifest and reads the config root
+      one file at a time.
+- [ ] The cap of a generation at 256 MiB, with a test at its edge.
 - [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs the zone routes of
       `07-zone-types.md`).
 - [x] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the

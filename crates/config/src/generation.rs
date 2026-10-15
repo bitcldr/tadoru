@@ -184,6 +184,9 @@ impl ConfigGeneration {
 /// The files a generation is made from: a relative path, its bytes, its scope.
 pub type FileSet = BTreeMap<PathBuf, (Vec<u8>, Scope)>;
 
+/// The SHA-256 digest of each file of a set, by its path, as a manifest holds it.
+pub type Digests = BTreeMap<PathBuf, [u8; 32]>;
+
 /// A generation written and verified, and not yet running.
 ///
 /// Its own type so that "validated but not activated" is a state the compiler
