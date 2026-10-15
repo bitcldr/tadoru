@@ -5,6 +5,8 @@
 //! [`zone::Document::apply`], so the comments and the layout of the file stay. See
 //! `09-authoritative-zones/05-dynamic-updates.md`.
 
+use std::time::{Duration, Instant};
+
 use tadoru_core::ChangeOrigin;
 
 use super::UpdateFailed;
@@ -22,6 +24,13 @@ pub enum Checkpointed {
     /// The running revision `revision` already marks the zone at the head of its journal as both
     /// base and head, and lists it not. Nothing was written.
     Already { revision: u64 },
+}
+
+/// Who asks for a checkpoint: a person or a command by hand, or a trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    ByHand,
+    ByTrigger,
 }
 
 /// What a checkpoint stages: the file set with the new `records.zone`, and the mark that becomes
@@ -53,8 +62,20 @@ impl ConfigManager {
             .applying
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.settled(zone)?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
+        self.checkpoint_locked(zone, now, current, Asked::ByHand)
+    }
+
+    /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
+    /// `current` that the caller read before any check that can fail.
+    fn checkpoint_locked(
+        &self,
+        zone: &zone::ZoneId,
+        now: i64,
+        current: Option<u64>,
+        asked: Asked,
+    ) -> Result<Checkpointed, CommandError> {
+        self.settled(zone)?;
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
@@ -72,7 +93,7 @@ impl ConfigManager {
         {
             return Ok(Checkpointed::Already { revision });
         }
-        let checked = self.checkpointed(zone, head, current)?;
+        let checked = self.checkpoint_files(zone, head, current, asked)?;
         let random: [u8; 16] = rand::random();
         let random: String = random.iter().map(|octet| format!("{octet:02x}")).collect();
         let id = CommandId::new(format!(
@@ -200,6 +221,18 @@ impl ConfigManager {
         head: JournalMark,
         current: Option<u64>,
     ) -> Result<CheckpointFiles, CommandError> {
+        self.checkpoint_files(zone, head, current, Asked::ByHand)
+    }
+
+    /// [`ConfigManager::checkpointed`] for a checkpoint that `asked` for. A trigger never binds a
+    /// listed zone to its files: that is the checkpoint by hand.
+    fn checkpoint_files(
+        &self,
+        zone: &zone::ZoneId,
+        head: JournalMark,
+        current: Option<u64>,
+        asked: Asked,
+    ) -> Result<CheckpointFiles, CommandError> {
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
@@ -254,7 +287,7 @@ impl ConfigManager {
         let at_head = match one.replayed_zone() {
             Some(at_head) => at_head,
             // A listed zone serves its files, and the checkpoint binds its journal to them.
-            None if listed => served,
+            None if listed && asked == Asked::ByHand => served,
             None => {
                 return Err(refused(
                     self,
@@ -305,6 +338,203 @@ fn mark_of(reading: &zone::journal::Reading) -> JournalMark {
     }
 }
 
+/// More transactions than this after the base of a zone make it due for a checkpoint (ADR-070).
+pub const CHECKPOINT_TRANSACTIONS: u64 = 1_000;
+
+/// More bytes of transactions than this after the base of a zone make it due for a checkpoint
+/// (ADR-070).
+pub const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The transactions of a journal past the base of its zone, as the triggers of a checkpoint count
+/// them: how many, and the bytes of their frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct AfterBase {
+    count: u64,
+    bytes: u64,
+}
+
+impl AfterBase {
+    /// The transactions of `reading` past sequence `base`.
+    pub(super) fn of(reading: &zone::journal::Reading, base: u64) -> Self {
+        let mut after = Self::default();
+        for (transaction, _) in &reading.transactions {
+            if transaction.sequence > base {
+                after.append(transaction);
+            }
+        }
+        after
+    }
+
+    /// Count one more transaction, by the length of its frame.
+    pub(super) fn append(&mut self, transaction: &zone::journal::Transaction) {
+        let mut frame = Vec::new();
+        let length = transaction.write(&mut frame).map_or(0, |_| frame.len());
+        self.count = self.count.saturating_add(1);
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+    }
+
+    /// Whether the transactions past the base pass either of `limits`.
+    pub(super) fn due(self, limits: Limits) -> bool {
+        self.count > limits.transactions || self.bytes > limits.bytes
+    }
+}
+
+/// The limits of the triggers: [`CHECKPOINT_TRANSACTIONS`] and [`CHECKPOINT_BYTES`], or smaller
+/// ones that a test sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Limits {
+    transactions: u64,
+    bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            transactions: CHECKPOINT_TRANSACTIONS,
+            bytes: CHECKPOINT_BYTES,
+        }
+    }
+}
+
+/// The point that the replay of a zone starts from, which the triggers count from: the floor of
+/// its chain where it has an anchor (ADR-079), the base of its marks, or else the header base.
+pub(super) fn base_of(
+    chain: Option<&crate::journal::chain::Chain>,
+    marks: Option<&crate::generation::ZoneMarks>,
+    header_base: u64,
+) -> u64 {
+    match (chain, marks) {
+        (Some(chain), _) => chain.floor().sequence,
+        (None, Some(marks)) => marks.base.sequence,
+        (None, None) => header_base,
+    }
+}
+
+impl ConfigManager {
+    /// Note that zone `zone` is due for a checkpoint, at the moment `at`. The caller holds the
+    /// lock of the applier. A zone due already keeps the moment it was first noted, which bounds
+    /// how long it gives way to updates.
+    pub(super) fn note_due(&self, zone: &zone::ZoneId, at: Instant) {
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .due
+            .entry(zone.clone())
+            .or_insert(Due { since: at });
+    }
+
+    /// Note that zone `zone` is due for a checkpoint now, for a test of the binary, which cannot
+    /// send a thousand updates.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn note_due_for_tests(&self, zone: &zone::ZoneId) {
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .due
+            .insert(
+                zone.clone(),
+                Due {
+                    since: Instant::now(),
+                },
+            );
+    }
+
+    /// The limits of the triggers of this manager.
+    pub(super) fn checkpoint_limits(&self) -> Limits {
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .limits
+    }
+
+    /// Make the limits of the triggers `transactions` and `bytes`, for a test that cannot send a
+    /// thousand updates.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_checkpoint_limits_for_tests(&self, transactions: u64, bytes: u64) {
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .limits = Limits {
+            transactions,
+            bytes,
+        };
+    }
+
+    /// Run at most one due checkpoint, and give the zone and its outcome. The binary calls it once
+    /// a minute from a timer of its own. `now` is the time that rows record, and `at` the moment of
+    /// the tick, which the wait measures.
+    ///
+    /// The tick holds the lock of the applier from its claim of a zone to the end of the
+    /// checkpoint. The zone due longest runs first. Where `busy` says that updates wait, it gives
+    /// way, until a zone has waited [`CHECKPOINT_WAIT_SECONDS`].
+    pub fn run_one_due_checkpoint(
+        &self,
+        now: i64,
+        at: Instant,
+        busy: bool,
+    ) -> Option<(zone::ZoneId, Result<Checkpointed, CommandError>)> {
+        let _applying = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let running = self.generations.current().ok().flatten();
+        let zone = {
+            let mut checkpoints = self
+                .checkpoints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (zone, due) = checkpoints
+                .due
+                .iter()
+                .min_by_key(|(_, due)| due.since)
+                .map(|(zone, due)| (zone.clone(), *due))?;
+            if busy && at.saturating_duration_since(due.since) < give_way() {
+                return None;
+            }
+            checkpoints.due.remove(&zone);
+            zone
+        };
+        let outcome = self.checkpoint_locked(&zone, now, running, Asked::ByTrigger);
+        match &outcome {
+            Ok(Checkpointed::Made(applied)) => {
+                tracing::info!(%zone, revision = applied.revision, "checkpointed the zone");
+            }
+            Ok(Checkpointed::Already { .. }) => {}
+            Err(error) => tracing::warn!(%zone, %error, "the zone took no checkpoint"),
+        }
+        Some((zone, outcome))
+    }
+}
+
+/// A due zone gives way to waiting updates for at most this many seconds.
+pub const CHECKPOINT_WAIT_SECONDS: u64 = 600;
+
+fn give_way() -> Duration {
+    Duration::from_secs(CHECKPOINT_WAIT_SECONDS)
+}
+
+/// The checkpoints of the zones that are due, and the limits of their triggers.
+#[derive(Debug, Default)]
+pub(super) struct Checkpoints {
+    pub(super) due: std::collections::BTreeMap<zone::ZoneId, Due>,
+    limits: Limits,
+}
+
+impl Checkpoints {
+    /// Keep the zones that `held` says are still served, and forget the rest.
+    pub(super) fn retain(&mut self, held: impl Fn(&zone::ZoneId) -> bool) {
+        self.due.retain(|zone, _| held(zone));
+    }
+}
+
+/// A zone due for a checkpoint, and since when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Due {
+    pub(super) since: Instant,
+}
+
 /// The refusal of a checkpoint of `zone`, naming its `records.zone` in the config root.
 fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(ConfigError::invalid(
@@ -318,4 +548,68 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
         "checkpoint",
         format!("zone {zone} takes no checkpoint: {problem}"),
     ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Class, Name, RData, Record, Ttl};
+    use zone::journal::{Added, Addition, Header, JournalId, Kind, Reading, Transaction};
+
+    fn transaction(sequence: u64) -> Transaction {
+        let record = Record::new(
+            Name::from_text("a.example.test").unwrap(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A([192, 0, 2, 1].into()),
+        );
+        Transaction {
+            kind: Kind::Change,
+            sequence,
+            serial_before: 1,
+            serial_after: 2,
+            time: 1_791_374_400,
+            command: [5; 16],
+            removed: Vec::new(),
+            added: vec![Added {
+                record,
+                refreshed: None,
+                how: Addition::New,
+            }],
+        }
+    }
+
+    /// The triggers count each transaction past the base, by the bytes of its frame, and a
+    /// checkpoint is due only past 1,000 of them or past 4 MiB.
+    #[test]
+    fn the_triggers_count_past_the_base_and_fire_past_their_limits() {
+        let reading = Reading {
+            header: Header {
+                zone: zone::ZoneId::new("example-test").unwrap(),
+                id: JournalId::new([1; 16]),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            },
+            transactions: (1..=3)
+                .map(|sequence| (transaction(sequence), [0; 32]))
+                .collect(),
+            end: zone::journal::End::Whole,
+        };
+        let mut frame = Vec::new();
+        transaction(2).write(&mut frame).unwrap();
+        let length = u64::try_from(frame.len()).unwrap();
+        assert_eq!(
+            AfterBase::of(&reading, 1),
+            AfterBase {
+                count: 2,
+                bytes: 2 * length
+            }
+        );
+        let at = |count, bytes| AfterBase { count, bytes }.due(Limits::default());
+        assert!(!at(CHECKPOINT_TRANSACTIONS, CHECKPOINT_BYTES));
+        assert!(at(CHECKPOINT_TRANSACTIONS + 1, 0));
+        assert!(at(0, CHECKPOINT_BYTES + 1));
+    }
 }

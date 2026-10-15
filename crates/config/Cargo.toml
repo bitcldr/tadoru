@@ -47,6 +47,11 @@ tokio = { workspace = true, features = ["sync"] }
 # `unsafe_code = deny` stands.
 rustix.workspace = true
 
+[features]
+# The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of
+# the triggers small. Off in every build but the tests of `tadoru`.
+test-support = []
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
