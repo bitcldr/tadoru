@@ -815,8 +815,16 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
         .map(|entry| entry.path.as_path())
         .collect();
     // The same walk the loader uses, so what this checks and what the server reads are
-    // the same set of files.
-    for path in crate::command::read_set(directory)?.keys() {
+    // the same set of files. The names alone are kept, one file read at a time, so the check
+    // of a generation at `MAX_TOTAL_BYTES` does not hold the generation whole. In order, as the
+    // set had them, so the refusal names the lowest path rather than the first the directory
+    // happened to list. Review found the order lost.
+    let mut paths = std::collections::BTreeSet::new();
+    crate::command::walk_set(directory, |path, _, _| {
+        paths.insert(path);
+        Ok(())
+    })?;
+    for path in &paths {
         if !recorded.contains(path.as_path()) {
             return Err(ConfigError::invalid(
                 &directory.join(path),
@@ -1560,6 +1568,30 @@ mod tests {
             .collect();
         assert_eq!(shared.len(), 1);
         assert_eq!(shared[0].path, PathBuf::from("server.toml"));
+    }
+
+    /// A generation holding files its manifest does not name is refused with the lowest of them,
+    /// whatever order the directory lists them in. The names are collected one file at a time, and
+    /// collecting them in the order of the listing named another file on another disk. Review found
+    /// it. Twenty files past `a.toml`, one of them in a directory, so a listing that puts `a.toml`
+    /// first by chance is rare.
+    #[test]
+    fn a_generation_with_unnamed_files_is_refused_with_the_lowest() {
+        let (_dir, store) = store();
+        let staged = store.stage(1, None, &files("one"), Vec::new()).unwrap();
+        let generation = staged.generation().clone();
+        store.activate(staged).unwrap();
+        let directory = store.directory(1);
+        std::fs::create_dir_all(directory.join("z")).unwrap();
+        std::fs::write(directory.join("z/b.toml"), "# unnamed\n").unwrap();
+        for at in 0..19 {
+            std::fs::write(directory.join(format!("y-{at}.toml")), "# unnamed\n").unwrap();
+        }
+        std::fs::write(directory.join("a.toml"), "# unnamed\n").unwrap();
+
+        let error = store.verify(&generation).unwrap_err().to_string();
+        assert!(error.contains("not in what was recorded"), "{error}");
+        assert!(error.contains("a.toml"), "{error}");
     }
 
     /// The count on its own, with no ancestors named.

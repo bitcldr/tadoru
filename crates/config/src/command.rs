@@ -735,17 +735,22 @@ impl ConfigManager {
         // again for ever: correcting the file changed nothing, because the
         // identifier was the same and the answer was the recorded refusal.
         // Found by review.
-        let files = self.current_files(None)?;
-        let mut hasher = sha2::Sha256::new();
-        for (path, (contents, _)) in &files {
-            // Bytes and lengths, not `to_string_lossy` and a separator. Two
-            // config roots that differ only outside UTF-8, or whose names and
-            // contents happen to line up across the separator, would otherwise
-            // share an identifier. Found by review.
-            field(path.as_os_str().as_encoded_bytes(), &mut hasher);
-            field(contents, &mut hasher);
-        }
-        let digest: [u8; 32] = hasher.finalize().into();
+        //
+        // The set goes before the command reads its own, so an adoption holds one set of up to
+        // `MAX_TOTAL_BYTES` and not two.
+        let digest: [u8; 32] = {
+            let files = self.current_files(None)?;
+            let mut hasher = sha2::Sha256::new();
+            for (path, (contents, _)) in &files {
+                // Bytes and lengths, not `to_string_lossy` and a separator. Two
+                // config roots that differ only outside UTF-8, or whose names and
+                // contents happen to line up across the separator, would otherwise
+                // share an identifier. Found by review.
+                field(path.as_os_str().as_encoded_bytes(), &mut hasher);
+                field(contents, &mut hasher);
+            }
+            hasher.finalize().into()
+        };
         let hex: String = digest[..12]
             .iter()
             .map(|byte| format!("{byte:02x}"))
