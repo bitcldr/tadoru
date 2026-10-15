@@ -1106,7 +1106,7 @@ impl ConfigManager {
         );
         // The checkpoint comes after the answer, as a command of its own.
         if journal.after.due(self.checkpoint_limits()) {
-            self.note_due(id, std::time::Instant::now());
+            self.note_due(id, place, std::time::Instant::now());
         }
         // The transaction is synced and the zone is published, so the update is made. It answers
         // NOERROR, as RFC 2136 asks of a change that happened, only where the ledger witnesses
@@ -3429,7 +3429,9 @@ impl OpenJournal {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::super::checkpoint::CHECKPOINT_WAIT_SECONDS;
+    use super::super::checkpoint::{
+        CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
+    };
     use super::super::{CutDecision, Gone, JournalCommandError, RemakeDecision};
     use super::*;
     use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
@@ -5310,6 +5312,19 @@ mod tests {
             .contains_key(&example_test())
     }
 
+    /// The failed rows of checkpoints in the ledger.
+    fn failed_checkpoints(manager: &ConfigManager) -> usize {
+        manager
+            .control
+            .revisions(1_000)
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row.state == CommandState::Failed && row.summary.starts_with("checkpoint")
+            })
+            .count()
+    }
+
     /// The moment `seconds` past `t0`, for a tick that a test drives by hand.
     fn at(t0: std::time::Instant, seconds: i64) -> std::time::Instant {
         t0 + std::time::Duration::from_secs(u64::try_from(seconds).unwrap())
@@ -5320,6 +5335,25 @@ mod tests {
         manager
             .submit_update(command(&format!("u{n}"), add(&format!("h{n}"), 1)), now)
             .unwrap();
+    }
+
+    /// A manager that serves `example.test`, with a preflight that fails while `fail` is set.
+    fn failing() -> (
+        tempfile::TempDir,
+        ConfigManager,
+        Arc<Live>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let (dir, manager, live) = serving();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let failing = Arc::clone(&fail);
+        let manager = manager.with_preflight(Box::new(move |_| {
+            if failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("a preflight that fails".to_string());
+            }
+            Ok(())
+        }));
+        (dir, manager, live, fail)
     }
 
     /// The checkpoint triggers, with the limits of the manager made small. Past the
@@ -5486,6 +5520,128 @@ mod tests {
         );
     }
 
+    /// A tick reads the zone again under the lock, just before the checkpoint. A zone that a
+    /// generation listed since it was noted, with no anchor, loses its entries, takes no
+    /// checkpoint and stays listed. So does such a zone whose failed entry a new revision brought
+    /// back. A zone no longer past a limit loses its entry, and the tick does nothing.
+    #[test]
+    fn a_tick_reads_the_zone_again_before_its_checkpoint() {
+        let t0 = std::time::Instant::now();
+        let revisions = |manager: &ConfigManager| manager.control.revisions(1_000).unwrap().len();
+        let entries = |manager: &ConfigManager| {
+            let checkpoints = manager.checkpoints.lock().unwrap();
+            checkpoints.due.len() + checkpoints.failed.len()
+        };
+        // Due, then listed.
+        let (_dir, manager, _live) = serving();
+        manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        assert!(due(&manager));
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        assert_eq!(running_record(&manager).1, ["example-test"]);
+        let before = revisions(&manager);
+        assert!(
+            manager
+                .run_one_due_checkpoint(300, at(t0, 300), false)
+                .is_none()
+        );
+        assert_eq!(revisions(&manager), before, "no checkpoint");
+        assert_eq!(running_record(&manager).1, ["example-test"], "still listed");
+        assert_eq!(entries(&manager), 0);
+
+        // Failed, then listed by a new revision.
+        let (_dir, manager, _live, fail) = failing();
+        manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            manager.run_one_due_checkpoint(200, at(t0, 200), false),
+            Some((_, Err(_)))
+        ));
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        let before = revisions(&manager);
+        assert!(
+            manager
+                .run_one_due_checkpoint(260, at(t0, 260), false)
+                .is_none()
+        );
+        assert_eq!(
+            revisions(&manager),
+            before,
+            "no checkpoint and no failed row"
+        );
+        assert_eq!(running_record(&manager).1, ["example-test"]);
+        assert_eq!(entries(&manager), 0);
+
+        // Noted below the limits, as an update that waited behind a checkpoint notes it.
+        let (_dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        manager.note_due_for_tests(&example_test());
+        assert!(
+            manager
+                .run_one_due_checkpoint(300, at(t0, 300), false)
+                .is_none()
+        );
+        assert_eq!(entries(&manager), 0, "the stale entry is gone");
+    }
+
+    /// A due zone that this process stops fails at the next tick, which reads the running
+    /// revision before any check. The tick a minute later does not try it again.
+    #[test]
+    fn a_stopped_zone_fails_once_and_waits() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live) = serving();
+        manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"));
+        assert!(matches!(
+            manager.run_one_due_checkpoint(300, at(t0, 300), false),
+            Some((_, Err(_)))
+        ));
+        let failed = manager.checkpoints.lock().unwrap().failed[&example_test()];
+        assert_eq!(failed.revision, manager.generations.current().unwrap());
+        assert!(
+            manager
+                .run_one_due_checkpoint(360, at(t0, 360), false)
+                .is_none()
+        );
+    }
+
+    /// A checkpoint that panics in its tick leaves its zone due.
+    #[test]
+    fn a_tick_that_panics_leaves_its_zone_due() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live) = serving();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let panicking = Arc::clone(&armed);
+        let manager = manager.with_commit(Box::new(move |_| {
+            if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                panic!("a commit hook that panics once");
+            }
+        }));
+        manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.run_one_due_checkpoint(300, at(t0, 300), false)
+        }));
+        assert!(ticked.is_err());
+        assert!(due(&manager), "the zone is due again");
+    }
+
     /// The update of `a.other.test`, A 192.0.2.`last`.
     fn other_update(last: u8) -> Update<'static> {
         let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
@@ -5494,6 +5650,109 @@ mod tests {
         bytes.extend_from_slice(b"\x01a\x05other\x04test\x00");
         bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
         Update::parse(&bytes).unwrap().into_owned()
+    }
+
+    /// A checkpoint that keeps failing is tried again only after its interval, with no update, or
+    /// under another revision, and its updates add one try for each hundred of them.
+    #[test]
+    fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred_updates() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live, fail) = failing();
+        manager.set_checkpoint_limits_for_tests(3, u64::MAX);
+        let set = |on: bool| fail.store(on, std::sync::atomic::Ordering::SeqCst);
+        for n in 0..4 {
+            update_n(&manager, n, 200);
+        }
+        set(true);
+        assert!(matches!(
+            manager.run_one_due_checkpoint(200, at(t0, 200), false),
+            Some((_, Err(_)))
+        ));
+        assert_eq!(failed_checkpoints(&manager), 1);
+        assert!(
+            manager
+                .run_one_due_checkpoint(260, at(t0, 260), false)
+                .is_none(),
+            "no try within the interval"
+        );
+        // The interval, with no update.
+        let later = 200 + i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
+        assert!(
+            manager
+                .run_one_due_checkpoint(later, at(t0, later), false)
+                .is_some()
+        );
+        assert_eq!(failed_checkpoints(&manager), 2);
+        // Another running revision.
+        set(false);
+        generation(&manager, "note", note(), later + 10);
+        set(true);
+        assert!(
+            manager
+                .run_one_due_checkpoint(later + 20, at(t0, later + 20), false)
+                .is_some()
+        );
+        assert_eq!(failed_checkpoints(&manager), 3);
+        // A hundred updates past the place that failed, and not one fewer.
+        let then = later + 30;
+        for n in 4..(4 + CHECKPOINT_RETRY_TRANSACTIONS as usize - 1) {
+            update_n(&manager, n, then);
+            manager.run_one_due_checkpoint(then, at(t0, then), false);
+        }
+        assert_eq!(
+            failed_checkpoints(&manager),
+            3,
+            "ninety-nine updates add no try"
+        );
+        update_n(
+            &manager,
+            4 + CHECKPOINT_RETRY_TRANSACTIONS as usize - 1,
+            then,
+        );
+        manager.run_one_due_checkpoint(then, at(t0, then), false);
+        assert_eq!(failed_checkpoints(&manager), 4, "the hundredth adds one");
+    }
+
+    /// Another journal at the place of a failed checkpoint counts as grown, and a zone that a
+    /// generation deletes is no longer due and no longer failed.
+    #[test]
+    fn another_journal_retries_at_once_and_a_deleted_zone_is_no_longer_due() {
+        let (_dir, manager, _live) = serving();
+        let place = |journal: u8, sequence: u64| state::JournalPlace {
+            journal: [journal; 16],
+            sequence,
+        };
+        manager.checkpoints.lock().unwrap().failed.insert(
+            example_test(),
+            super::super::checkpoint::Failed {
+                place: place(1, 50),
+                at: std::time::Instant::now(),
+                revision: manager.generations.current().unwrap(),
+            },
+        );
+        manager.note_due(&example_test(), place(1, 60), std::time::Instant::now());
+        assert!(
+            !due(&manager),
+            "the same journal, not grown, the same revision"
+        );
+        manager.note_due(&example_test(), place(2, 1), std::time::Instant::now());
+        assert!(due(&manager), "another journal counts as grown");
+
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                },
+            ]),
+            300,
+        );
+        let checkpoints = manager.checkpoints.lock().unwrap();
+        assert!(checkpoints.due.is_empty() && checkpoints.failed.is_empty());
     }
 
     /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by
