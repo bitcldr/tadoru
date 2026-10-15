@@ -202,7 +202,9 @@ mod checkpoint;
 mod cut;
 mod remake;
 mod updates;
-pub use checkpoint::Checkpointed;
+pub use checkpoint::{
+    CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed,
+};
 pub use cut::{Cut, CutDecision};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
@@ -268,6 +270,8 @@ pub struct ConfigManager {
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
     /// accepts it for an update, or when a generation deletes it (`command/updates.rs`).
     at_files: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    /// The zones due for a checkpoint, and the limits of the triggers (`command/checkpoint.rs`).
+    checkpoints: Mutex<checkpoint::Checkpoints>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
@@ -352,6 +356,7 @@ impl ConfigManager {
             heads: Mutex::default(),
             stopped: Mutex::default(),
             at_files: Mutex::default(),
+            checkpoints: Mutex::default(),
             clock: None,
         };
         if ownership == Ownership::Owner {
