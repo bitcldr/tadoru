@@ -603,9 +603,14 @@ impl ConfigManager {
     /// scan for everything missing put back a file somebody deleted **after**
     /// the pass read the directory, undoing a deletion that was never judged.
     /// Found by review.
-    pub fn restore_missing(&self, wanted: &[PathBuf]) -> Result<Vec<PathBuf>, CommandError> {
+    ///
+    /// Each file is read once from the generation and held to the digest that was recorded for it
+    /// ([`read_recorded`]). A damaged one is put back nowhere, and `damaged` names it. Review found a
+    /// deleted file put back from a damaged generation.
+    pub fn restore_missing(&self, wanted: &[PathBuf]) -> Result<Projected, CommandError> {
+        let mut projected = Projected::default();
         if wanted.is_empty() {
-            return Ok(Vec::new());
+            return Ok(projected);
         }
         let _applying = self
             .applying
@@ -613,12 +618,14 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
-            return Ok(Vec::new());
+            return Ok(projected);
         };
-        let running = self.files_of(revision)?;
+        // Nothing is put back from a revision that has no record to hold its files to.
+        let Some(generation) = self.recorded_generation(revision)? else {
+            return Ok(projected);
+        };
+        let source = self.generations.directory(revision);
         let root = &self.roots.config.path;
-
-        let mut restored = Vec::new();
         // Only a record that can be read is added to. Writing one that names
         // just the files this put back would say every other file was never
         // written by this server, and a later deletion of one of those would
@@ -636,7 +643,8 @@ impl ConfigManager {
                  to agree on"
             );
         }
-        for (path, (contents, _)) in &running {
+        for entry in &generation.manifest {
+            let path = &entry.path;
             if !wanted.contains(path) {
                 continue;
             }
@@ -644,22 +652,29 @@ impl ConfigManager {
             if target.exists() {
                 continue;
             }
+            let contents = match read_recorded(&source, entry) {
+                Ok(contents) => contents,
+                Err(problem) => {
+                    projected.damaged.push((path.clone(), problem.to_string()));
+                    continue;
+                }
+            };
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ConfigError::unwritable(parent, &error))?;
             }
-            atomic::write_bytes(&target, contents, crate::CONFIG_FILE_MODE)?;
+            atomic::write_bytes(&target, &contents, crate::CONFIG_FILE_MODE)?;
             if let Some(written) = &mut written {
-                written.set(path, contents);
+                written.set(path, &contents);
             }
-            restored.push(path.clone());
+            projected.written.push(path.clone());
         }
         if let Some(written) = &written
-            && !restored.is_empty()
+            && !projected.written.is_empty()
         {
             written.write(&self.roots.state.path)?;
         }
-        Ok(restored)
+        Ok(projected)
     }
 
     /// Take the config root as the first generation, if there is none.
@@ -1775,6 +1790,30 @@ fn read_open(
             path,
             "configuration",
             format!("is larger than {limit} bytes, the most that a file of its kind holds"),
+        ));
+    }
+    Ok(contents)
+}
+
+/// One file of a generation, read once for a write into the config root, and only where it is the
+/// file that the manifest of the generation records.
+///
+/// Opened without following a link and without blocking, judged by the descriptor, and read to at
+/// most the bound of its kind and one byte more ([`read_regular`]), then held to its recorded
+/// digest. The caller writes these bytes and reads the file no second time. Every refusal means
+/// the file is damaged: a link, a pipe or anything else that is no regular file, a file past its
+/// bound, a read that fails, or other bytes than were recorded. The caller then writes nothing.
+fn read_recorded(
+    source: &std::path::Path,
+    entry: &crate::generation::FileEntry,
+) -> Result<Vec<u8>, ConfigError> {
+    let path = source.join(&entry.path);
+    let contents = read_regular(&path, max_bytes_of(&entry.path))?;
+    if crate::generation::digest_of(&contents) != entry.digest {
+        return Err(ConfigError::invalid(
+            &path,
+            "generation",
+            "does not match what was recorded for it",
         ));
     }
     Ok(contents)
@@ -5638,6 +5677,80 @@ mod tests {
         );
     }
 
+    /// A file of a generation is read for the config root only where it is the regular file, within
+    /// its bound, that its manifest records. Each entry here records the digest of the bytes the
+    /// file holds, or that its target holds, so each refusal is the one its case names, not a
+    /// mismatch. A pipe is the test of the pass in the watcher, which waits with a bound.
+    #[test]
+    fn a_generation_file_is_read_only_as_it_was_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |name: &str, contents: &[u8]| crate::generation::FileEntry {
+            path: PathBuf::from(name),
+            bytes: contents.len() as u64,
+            digest: crate::generation::digest_of(contents),
+            scope: crate::generation::Scope::Shared,
+        };
+        let refusal = |entry: &crate::generation::FileEntry| {
+            read_recorded(dir.path(), entry)
+                .expect_err("it is refused")
+                .to_string()
+        };
+
+        let bound = usize::try_from(crate::MAX_FILE_BYTES).unwrap();
+        let at_the_bound = vec![b'#'; bound];
+        std::fs::write(dir.path().join("server.toml"), &at_the_bound).unwrap();
+        let read = read_recorded(dir.path(), &entry("server.toml", &at_the_bound)).unwrap();
+        assert_eq!(read, at_the_bound, "a file at its bound, as recorded");
+
+        let past_the_bound = vec![b'#'; bound + 1];
+        std::fs::write(dir.path().join("server.toml"), &past_the_bound).unwrap();
+        let why = refusal(&entry("server.toml", &past_the_bound));
+        assert!(why.contains("is larger than"), "{why}");
+
+        std::fs::write(dir.path().join("server.toml"), "# damaged\n").unwrap();
+        let why = refusal(&entry("server.toml", b"# recorded\n"));
+        assert!(why.contains("does not match what was recorded"), "{why}");
+
+        std::fs::write(dir.path().join("target.toml"), "# recorded\n").unwrap();
+        std::os::unix::fs::symlink("target.toml", dir.path().join("linked.toml")).unwrap();
+        let why = refusal(&entry("linked.toml", b"# recorded\n"));
+        assert!(why.contains("linked.toml"), "{why}");
+    }
+
+    /// With no record to use, a projection rebuilds the record only where it left the config root
+    /// holding the whole generation. A damaged file is not written, so the config root does not
+    /// hold it, and a record rebuilt then names bytes this server never wrote there. Review found
+    /// the rebuild looking only at the files that were left as edits.
+    #[test]
+    fn a_damaged_file_keeps_a_lost_record_from_being_rebuilt() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        let state = dir.path().join("state");
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
+
+        std::fs::remove_file(state.join(crate::projected::FILE)).unwrap();
+        std::fs::remove_file(root.join("server.toml")).unwrap();
+        let copy = manager.generations.directory(revision).join("server.toml");
+        let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&copy, permissions).unwrap();
+        std::fs::write(&copy, "# damaged on disk\n").unwrap();
+
+        let done = manager.project(&generation, Overwrite::NotEdits).unwrap();
+        assert_eq!(done.damaged.len(), 1, "{done:?}");
+        assert_eq!(done.left, Vec::<PathBuf>::new(), "{done:?}");
+        assert!(!root.join("server.toml").exists());
+        assert!(
+            Record::read(&state).usable().is_none(),
+            "it rebuilt the record over a file it did not write"
+        );
+    }
+
     /// The config root follows what is running, so a person reading it sees the
     /// configuration the server is on.
     #[test]
@@ -7096,6 +7209,9 @@ pub struct Projected {
     /// rename is neither seen nor kept. Nothing outside the filesystem closes
     /// it, and `tadoru config edit` is the path that takes the lock.
     pub rescued: Vec<(PathBuf, PathBuf)>,
+    /// Files of the generation that are not what its manifest records, with why, which nothing
+    /// was written for ([`read_recorded`]).
+    pub damaged: Vec<(PathBuf, String)>,
 }
 
 impl Projected {
@@ -7220,18 +7336,40 @@ impl ConfigManager {
             // Different, so it is about to be overwritten. Whether that loses
             // anything depends on who put it there.
             let edited = !written.matches(&entry.path, existing.as_deref());
+            if edited && overwrite == Overwrite::NotEdits {
+                // Somebody's save, and the watcher is about to turn it into
+                // a command. Writing over it here would lose it.
+                tracing::info!(
+                    file = %entry.path.display(),
+                    "leaving an edit for the reconcile to pick up"
+                );
+                projected.left.push(entry.path.clone());
+                continue;
+            }
 
-            if edited {
-                if overwrite == Overwrite::NotEdits {
-                    // Somebody's save, and the watcher is about to turn it into
-                    // a command. Writing over it here would lose it.
-                    tracing::info!(
-                        file = %entry.path.display(),
-                        "leaving an edit for the reconcile to pick up"
-                    );
-                    projected.left.push(entry.path.clone());
+            // The bytes to write, read once and held to the manifest, and only for a file that is
+            // written. A damaged file of the generation is written nowhere, and nothing is rescued
+            // for it. Review found the damaged bytes copied into the config root on every pass.
+            let contents = match read_recorded(&source, entry) {
+                Ok(contents) => contents,
+                Err(problem) => {
+                    if overwrite == Overwrite::Edits {
+                        tracing::error!(
+                            file = %entry.path.display(),
+                            %problem,
+                            "a file of the running revision is not what was recorded for it, so \
+                             it is not written into the config root. Roll back to a revision \
+                             that verifies, or restore from a backup"
+                        );
+                    }
+                    projected
+                        .damaged
+                        .push((entry.path.clone(), problem.to_string()));
                     continue;
                 }
+            };
+
+            if edited {
                 let bytes = existing.as_deref().unwrap_or_default();
                 let kept = self.rescue(&entry.path, bytes)?;
                 tracing::warn!(
@@ -7243,8 +7381,6 @@ impl ConfigManager {
                 projected.rescued.push((entry.path.clone(), kept));
             }
 
-            let contents = std::fs::read(source.join(&entry.path))
-                .map_err(|error| ConfigError::unreadable(&source.join(&entry.path), &error))?;
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| ConfigError::unwritable(parent, &error))?;
@@ -7326,9 +7462,12 @@ impl ConfigManager {
         // holds what the generation holds, and a record saying so guesses at
         // nothing. This is what ends the refusal in `05-file-watcher.md`: the
         // pass judges nothing while the record cannot be trusted, and one
-        // command through this path puts the two in step and rebuilds it.
+        // command through this path puts the two in step and rebuilds it. A
+        // damaged file was not written either, so the config root does not hold
+        // it, and a record built then would name bytes nobody wrote. Found by
+        // review.
         if !recording {
-            if projected.left.is_empty() {
+            if projected.left.is_empty() && projected.damaged.is_empty() {
                 rebuilt.write(state)?;
                 tracing::warn!(
                     "rebuilt the record of what this server wrote into the \
@@ -7337,6 +7476,7 @@ impl ConfigManager {
             } else {
                 tracing::error!(
                     left = projected.left.len(),
+                    damaged = projected.damaged.len(),
                     "there is no record this server can use of what it wrote, \
                      and the config root still differs from what is running, so \
                      no record is written"
