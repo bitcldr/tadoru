@@ -121,6 +121,13 @@ partial view of a directory somebody is editing. A file dropped from a generatio
 nobody asked for. The alternative to a loud refusal is a quiet one, and the manual says
 what the message means.
 
+One set does not mean one set in memory. The pass hashes each file of the config root as it
+reads it, and holds one file at a time. It takes the digests of what is running from the
+manifest that was recorded with the generation, and does not read the generation. So a pass
+holds the digests of two sets, not their bytes, and the bound of a generation is not a bound on
+the memory of a pass. A generation file that no longer matches its manifest is damaged, and
+the section on damaged files says what happens to it.
+
 Reading a file is one open rather than a look and then an open. `O_NOFOLLOW` refuses a name that
 became a link between the two, which is ADR-030's rule for a `path` source applied here. The
 kind, the size and the running total come from the descriptor for the same reason. `O_NONBLOCK` goes

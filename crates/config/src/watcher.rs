@@ -21,6 +21,7 @@ use std::time::Duration;
 use tadoru_core::{ChangeOrigin, CommandId};
 
 use crate::command::{Command, CommandError, CommandOutcome, ConfigManager, Payload};
+use crate::generation::{Digests, digest_of};
 use crate::projected::{Projection, Record};
 
 /// How long a path must be quiet before it is read.
@@ -167,7 +168,7 @@ impl Reconciler {
                         "put back what this server wrote and did not finish writing"
                     );
                     reconciled.restored = done.written;
-                    report_damaged(done.damaged, &mut reconciled);
+                    report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
                 Err(error) => tracing::error!(
                     %error,
@@ -217,7 +218,7 @@ impl Reconciler {
                         );
                     }
                     reconciled.restored.extend(done.written);
-                    report_damaged(done.damaged, &mut reconciled);
+                    report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
                 Err(error) => tracing::error!(
                     %error,
@@ -230,13 +231,15 @@ impl Reconciler {
     }
 }
 
-/// Log the damaged files that a put-back did not write, and add each to `reconciled`. A damaged
-/// generation file is no work of this server's to put back: putting it back wrote the damaged bytes
-/// into the config root again on every pass, and nothing said so. Review found it.
-fn report_damaged(damaged: Vec<(PathBuf, String)>, reconciled: &mut Reconciled) {
+/// Log the damaged files of `revision` that a put-back did not write, and add each to
+/// `reconciled`. A damaged generation file is no work of this server's to put back: putting it
+/// back wrote the damaged bytes into the config root again on every pass, and nothing said so.
+/// Review found it.
+fn report_damaged(revision: u64, damaged: Vec<(PathBuf, String)>, reconciled: &mut Reconciled) {
     for (path, problem) in &damaged {
         tracing::error!(
             file = %path.display(),
+            revision,
             %problem,
             "the running revision does not hold this file as it was recorded, so it is not \
              put back into the config root. Roll back to a revision that verifies, or restore \
@@ -278,6 +281,8 @@ fn files_of(
 struct Pass {
     /// Files this server wrote and did not finish writing.
     stale: Vec<PathBuf>,
+    /// The running revision the pass compared with.
+    revision: u64,
     /// Which commands are deletions, so a refused deletion can be told from a
     /// refused edit without guessing. A list per command, because one command
     /// can delete the files of a zone together.
@@ -297,28 +302,29 @@ fn decide(
     root: &Path,
     revision: u64,
 ) -> Result<(Vec<Command>, Pass), CommandError> {
-    let running = manager.files_of(revision)?;
-    let on_disk = manager.files_in(root)?;
+    // The digest of each running file from its recorded manifest, not its bytes. So this pass holds
+    // one file of the config root at a time, and the text of the files a person changed, rather
+    // than the running set and the set on disk whole. Applying the commands it makes is another
+    // matter: each one still reads the running set to build the next, and holds the edits beside
+    // it (`09-authoritative-zones/04-zone-files.md`).
+    let running = manager.recorded_digests(revision)?;
 
     let record = match Record::read(&manager.roots().state.path) {
         Record::Kept(record) => record,
         Record::Absent => {
-            return without_a_record(manager, &running, &on_disk, Unjudged::NoRecord);
+            return without_a_record(manager, root, &running, Unjudged::NoRecord);
         }
         Record::Unusable(error) => {
             return without_a_record(
                 manager,
+                root,
                 &running,
-                &on_disk,
                 Unjudged::RecordUnusable(error.to_string()),
             );
         }
     };
 
-    // The two sets go into `changes`, which moves the bytes of each edited file out of the one from
-    // disk and drops both when it returns. A generation holds up to `MAX_TOTAL_BYTES`, and a copy
-    // of each edited file beside both sets was memory a large edit paid twice. Review found it.
-    let changes = changes(running, on_disk, &record);
+    let changes = changes(root, &running, &record)?;
     let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
     let mut paths = std::collections::HashMap::new();
@@ -343,6 +349,7 @@ fn decide(
     Ok((
         commands,
         Pass {
+            revision,
             stale: changes.stale,
             deleted,
             paths,
@@ -368,12 +375,24 @@ fn decide(
 /// it (`ConfigManager::project`).
 fn without_a_record(
     manager: &ConfigManager,
-    running: &crate::generation::FileSet,
-    on_disk: &crate::generation::FileSet,
+    root: &Path,
+    running: &Digests,
     why: Unjudged,
 ) -> Result<(Vec<Command>, Pass), CommandError> {
-    if running == on_disk {
-        manager.record_files(on_disk)?;
+    // One walk gives both the digests to compare and the record to write, so the record names the
+    // bytes that were compared, not a later look at them.
+    let mut on_disk = Digests::new();
+    let mut rebuilt = Projection::default();
+    crate::command::walk_set(root, |path, contents, _| {
+        rebuilt.set(&path, &contents);
+        on_disk.insert(path, digest_of(&contents));
+        Ok(())
+    })
+    .map_err(CommandError::Invalid)?;
+    if *running == on_disk {
+        rebuilt
+            .write(&manager.roots().state.path)
+            .map_err(CommandError::Invalid)?;
         tracing::warn!(
             %why,
             "rebuilt it from the config root, which holds exactly what is running"
@@ -412,7 +431,7 @@ fn without_a_record(
 }
 
 /// Every file in the config root that differs from what is running, split into
-/// what a person did and what this server did not finish.
+/// what a person did and what this server did not finish, in the order of their paths.
 struct Changes {
     /// What a person did: an edit, a file they added, or one they deleted.
     changes: Vec<Change>,
@@ -420,59 +439,75 @@ struct Changes {
     stale: Vec<PathBuf>,
 }
 
-fn changes(
-    running: crate::generation::FileSet,
-    mut on_disk: crate::generation::FileSet,
-    record: &Projection,
-) -> Changes {
-    let mut changes = Vec::new();
+fn changes(root: &Path, running: &Digests, record: &Projection) -> Result<Changes, CommandError> {
+    let mut found: std::collections::BTreeMap<PathBuf, Change> = std::collections::BTreeMap::new();
     let mut stale = Vec::new();
-    let mut paths: Vec<PathBuf> = running.keys().chain(on_disk.keys()).cloned().collect();
-    paths.sort_unstable();
-    paths.dedup();
-
-    for path in paths {
+    let mut seen = std::collections::BTreeSet::new();
+    // The files that are not text, with whether they are edited, said once the walk is done.
+    let mut not_text: Vec<(PathBuf, bool)> = Vec::new();
+    // One file of the config root at a time. The bytes of a file that is what is running go as soon
+    // as its digest says so, and only the text of a file a person changed stays.
+    crate::command::walk_set(root, |path, contents, _| {
         if ignored(&path) {
-            continue;
+            return Ok(());
         }
-        let here = on_disk.remove(&path).map(|(bytes, _)| bytes);
-        let there = running.get(&path).map(|(bytes, _)| bytes);
-        if here.as_ref() == there {
-            continue;
+        seen.insert(path.clone());
+        let there = running.get(&path);
+        if there == Some(&digest_of(&contents)) {
+            return Ok(());
         }
-
         // It differs. Whether it is a person's or this server's unfinished work
         // is the question `03-generations.md` answers, and the answer is the
         // record of what this server last wrote. A record that cannot answer it
         // never reaches here: the pass judges nothing instead.
-        if record.matches(&path, here.as_deref()) {
+        if record.matches(&path, Some(&contents)) {
             // This server's. Nothing here turns it into a command, or the
             // server would keep undoing its own configuration. The projection
             // is what puts it back.
             stale.push(path);
-            continue;
+            return Ok(());
         }
-
-        match (here, there) {
-            (Some(bytes), Some(_)) => match String::from_utf8(bytes) {
-                Ok(text) => changes.push(Change::Edited(path, text)),
-                Err(_) => tracing::warn!(
-                    file = %path.display(),
-                    "an edited file is not text, so it is left alone"
-                ),
-            },
-            (Some(bytes), None) => match String::from_utf8(bytes) {
-                Ok(text) => changes.push(Change::Added(path, text)),
-                Err(_) => tracing::warn!(
-                    file = %path.display(),
-                    "a new file is not text, so it is left alone"
-                ),
-            },
-            (None, Some(_)) => changes.push(Change::Removed(path)),
-            (None, None) => {}
+        match (String::from_utf8(contents), there) {
+            (Ok(text), Some(_)) => {
+                found.insert(path.clone(), Change::Edited(path, text));
+            }
+            (Ok(text), None) => {
+                found.insert(path.clone(), Change::Added(path, text));
+            }
+            (Err(_), there) => not_text.push((path, there.is_some())),
+        }
+        Ok(())
+    })
+    .map_err(CommandError::Invalid)?;
+    // Said after the walk, which can still refuse the whole root after it handed a file over.
+    for (path, edited) in not_text {
+        match edited {
+            true => tracing::warn!(
+                file = %path.display(),
+                "an edited file is not text, so it is left alone"
+            ),
+            false => tracing::warn!(
+                file = %path.display(),
+                "a new file is not text, so it is left alone"
+            ),
         }
     }
-    Changes { changes, stale }
+
+    for path in running.keys() {
+        if seen.contains(path) || ignored(path) {
+            continue;
+        }
+        if record.matches(path, None) {
+            stale.push(path.clone());
+        } else {
+            found.insert(path.clone(), Change::Removed(path.clone()));
+        }
+    }
+    stale.sort_unstable();
+    Ok(Changes {
+        changes: found.into_values().collect(),
+        stale,
+    })
 }
 
 /// What a person did to one file.
@@ -1250,6 +1285,56 @@ mod tests {
         );
     }
 
+    /// What a pass makes of the config root against the digests of what is running, in the order
+    /// of the paths: an edit and a new file with their text, a file gone, and nothing for a file
+    /// that is what is running. A file that holds what this server last wrote is its own unfinished
+    /// work, and so is a running file that is gone and that the record does not name, which the
+    /// projection puts back.
+    #[test]
+    fn a_pass_compares_the_config_root_with_the_digests_of_what_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("server.toml", "# running\n");
+        write("blocking.toml", "# edited\n");
+        write("clients.toml", "# new\n");
+        write("node.toml", "# ours\n");
+        let running: Digests = [
+            ("server.toml", "# running\n"),
+            ("blocking.toml", "# before\n"),
+            ("gone.toml", "# deleted by a person\n"),
+            ("lost.toml", "# never projected\n"),
+            ("node.toml", "# older\n"),
+        ]
+        .into_iter()
+        .map(|(path, text)| (PathBuf::from(path), digest_of(text.as_bytes())))
+        .collect();
+        let mut record = Projection::default();
+        record.set(Path::new("node.toml"), b"# ours\n");
+        record.set(Path::new("gone.toml"), b"# deleted by a person\n");
+        let found = changes(root, &running, &record).unwrap();
+        let described: Vec<(&str, String, String)> = found
+            .changes
+            .iter()
+            .map(|change| match change {
+                Change::Edited(path, text) => ("edited", path.display().to_string(), text.clone()),
+                Change::Added(path, text) => ("added", path.display().to_string(), text.clone()),
+                Change::Removed(path) => ("removed", path.display().to_string(), String::new()),
+            })
+            .collect();
+        let expected = [
+            ("edited", "blocking.toml", "# edited\n"),
+            ("added", "clients.toml", "# new\n"),
+            ("removed", "gone.toml", ""),
+        ]
+        .map(|(kind, path, text)| (kind, String::from(path), String::from(text)));
+        assert_eq!(described, expected);
+        assert_eq!(
+            found.stale,
+            [PathBuf::from("lost.toml"), PathBuf::from("node.toml")]
+        );
+    }
+
     /// Editor droppings are not configuration.
     #[test]
     fn editor_droppings_are_ignored() {
@@ -1541,6 +1626,70 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), Some(2));
     }
 
+    /// The pass compares the config root with the recorded manifest of what is running, not with
+    /// the files of the generation. A generation file damaged on disk, with the config root holding
+    /// the same damaged bytes, is then an edit, and the command that it makes is refused because
+    /// the running revision does not verify. A fresh hash of the generation would have called the
+    /// damaged bytes what is running, and said nothing.
+    #[test]
+    fn a_damaged_generation_file_is_not_what_is_running() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let damaged = "# damaged on disk\n";
+        let generation = manager.generations().directory(1).join("server.toml");
+        set_writable(&generation);
+        std::fs::write(&generation, damaged).unwrap();
+        std::fs::write(config(&dir).join("server.toml"), damaged).unwrap();
+
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.applied, [], "{done:?}");
+        let [(_, reason)] = done.refused.as_slice() else {
+            panic!("one refused edit: {done:?}");
+        };
+        assert!(
+            reason.contains("does not match what was recorded"),
+            "{reason}"
+        );
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// A damaged generation file is not put back into the config root. Where the record names the
+    /// bytes in the config root and the running copy is damaged, the projection would write the
+    /// damaged copy there on every pass, and nothing said so. The pass puts back nothing, reports
+    /// the file, and the next command meets the damage in the check of the revision it builds on.
+    /// That holds where the config root and the record hold the damaged bytes already, and where
+    /// they hold other bytes, which the damaged copy would have replaced.
+    #[test]
+    fn a_damaged_generation_file_is_not_put_back() {
+        for root_holds in ["# damaged on disk\n", "# written by this server\n"] {
+            let (dir, manager, reconciler) = setup();
+            first_revision(&manager);
+            let generation = manager.generations().directory(1).join("server.toml");
+            set_writable(&generation);
+            std::fs::write(&generation, "# damaged on disk\n").unwrap();
+            let file = config(&dir).join("server.toml");
+            std::fs::write(&file, root_holds).unwrap();
+            let mut kept = record(&manager);
+            kept.set(Path::new("server.toml"), root_holds.as_bytes());
+            kept.write(&manager.roots().state.path).unwrap();
+
+            let done = reconciler.reconcile(200).unwrap();
+            assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
+            assert_eq!(done.restored, Vec::<PathBuf>::new(), "{root_holds:?}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), root_holds);
+
+            std::fs::write(&file, "# an edit\n").unwrap();
+            let done = reconciler.reconcile(300).unwrap();
+            let [(_, reason)] = done.refused.as_slice() else {
+                panic!("one refused edit: {done:?}");
+            };
+            assert!(
+                reason.contains("does not match what was recorded"),
+                "{reason}"
+            );
+        }
+    }
+
     /// A file deleted from the config root, whose deletion is refused, is not put back from a
     /// damaged generation. Review found the put-back reading the running copy and writing it with
     /// no look at the manifest, so the damaged bytes came back as if they were what is running.
@@ -1600,6 +1749,72 @@ mod tests {
             std::fs::read_to_string(notes.join("example.md")).unwrap(),
             "# my edit\n",
             "it wrote over the edit"
+        );
+    }
+
+    /// A link in place of a generation file is not followed. Its target holds what was recorded
+    /// for the file, so a read through the link would pass the digest and write the target into
+    /// the config root, wherever the link points.
+    #[test]
+    fn a_link_in_place_of_a_generation_file_is_not_followed() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let file = leave_unfinished(&dir, &manager);
+        let target = dir.path().join("elsewhere.toml");
+        std::fs::write(&target, "# the beginning\n").unwrap();
+        let generation = manager.generations().directory(1).join("server.toml");
+        std::fs::remove_file(&generation).unwrap();
+        std::os::unix::fs::symlink(&target, &generation).unwrap();
+
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
+        assert_eq!(done.restored, Vec::<PathBuf>::new(), "{done:?}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# written by this server\n",
+            "it wrote what the link points at"
+        );
+    }
+
+    /// A pipe in place of a generation file does not hold the pass. An open that waits for a
+    /// writer would wait forever, holding the lock of the config manager. The pass runs on a thread
+    /// of its own here so that a wait fails the test rather than hanging it.
+    #[test]
+    fn a_pipe_in_place_of_a_generation_file_does_not_hold_the_pass() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let file = leave_unfinished(&dir, &manager);
+        let generation = manager.generations().directory(1).join("server.toml");
+        std::fs::remove_file(&generation).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&generation)
+            .status()
+            .expect("mkfifo runs on every Unix");
+        assert!(made.success(), "mkfifo said {made}");
+
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = send.send(reconciler.reconcile(200));
+        });
+        let done = match receive.recv_timeout(Duration::from_secs(10)) {
+            Ok(done) => done,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // A writer lets the waiting open go, so the worker ends and is joined.
+                let _ = std::fs::OpenOptions::new().write(true).open(&generation);
+                let _ = worker.join();
+                panic!("the pass waited on the pipe");
+            }
+            // No answer and no wait: the worker panicked, so its panic is the failure.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(worker.join().expect_err("the worker panicked"))
+            }
+        };
+        worker.join().expect("the worker answered and ended");
+        let done = done.unwrap();
+        assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# written by this server\n"
         );
     }
 

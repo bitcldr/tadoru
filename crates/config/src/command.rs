@@ -484,6 +484,37 @@ impl ConfigManager {
         &self.generations
     }
 
+    /// The digest of each file of one revision, by its path, from the manifest that was recorded
+    /// for it, which a pass of the watcher compares the config root with.
+    ///
+    /// The manifest rather than a fresh hash of the files of the generation. The record of what
+    /// this server wrote names the same digests, so the watcher and the projection judge a file
+    /// by one answer. A generation file damaged on disk then leaves the config root looking
+    /// edited, rather than looking like what is running, and the command that edit makes meets
+    /// [`ConfigManager::verified_base`], which refuses the damaged revision with its way out.
+    /// So trusting the manifest trusts nothing that a command does not check first. With no
+    /// record of the revision, the pass judges nothing, as a command applies nothing.
+    pub(crate) fn recorded_digests(
+        &self,
+        revision: u64,
+    ) -> Result<crate::generation::Digests, CommandError> {
+        let Some(generation) = self.recorded_generation(revision)? else {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &self.generations.directory(revision),
+                "generation",
+                format!(
+                    "there is no record of revision {revision} to compare the config root \
+                     with. Roll back to a revision that verifies, or restore from a backup"
+                ),
+            )));
+        };
+        Ok(generation
+            .manifest
+            .into_iter()
+            .map(|entry| (entry.path, entry.digest))
+            .collect())
+    }
+
     /// What one revision holds, as a file set.
     pub fn files_of(&self, revision: u64) -> Result<FileSet, CommandError> {
         read_set(&self.generations.directory(revision)).map_err(CommandError::Invalid)
@@ -1478,8 +1509,9 @@ const MAX_FILES: usize = 10_000;
 /// this is a bound on memory. Far past any real installation and far below
 /// anything that hurts.
 ///
-/// `09-authoritative-zones/04-zone-files.md` raises it to 256 MiB once a pass of the watcher no
-/// longer holds two whole sets in memory. Until then a master file of a zone holds a quarter of it.
+/// `09-authoritative-zones/04-zone-files.md` raises it to 256 MiB. A pass of the watcher no longer
+/// holds two whole sets in memory, so only that task is left. Until then a master file of a zone
+/// holds a quarter of it.
 /// The stage step links an unchanged master file already, so kept generations share a zone that
 /// did not change.
 ///
