@@ -377,6 +377,13 @@ impl Updates {
         }
     }
 
+    /// The queue that these updates take their places in.
+    pub(crate) fn queue(&self) -> UpdateQueue {
+        UpdateQueue {
+            waiting: Arc::clone(&self.waiting),
+        }
+    }
+
     /// Send `update` to the command applier and wait for its answer until `deadline`. A failed
     /// SERVFAIL where the queue of the zone is full, where nothing receives the channel, and where
     /// the deadline passes first. An answer that is there when this wakes is the answer, even where
@@ -421,6 +428,40 @@ impl Updates {
             _ => None,
         };
         waiting.finish(got)
+    }
+}
+
+/// The places of the updates that wait for the command applier, across every zone: from before a
+/// request is sent until it is answered or dropped. The timer of the checkpoints reads it, and
+/// gives way to updates while it is not empty.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateQueue {
+    waiting: Arc<Mutex<HashMap<ZoneId, usize>>>,
+}
+
+impl UpdateQueue {
+    /// Whether no update holds a place: none is sent, waits in the channel, or is being applied.
+    pub fn is_empty(&self) -> bool {
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// [`UpdateRequest::new`], with a place in this queue, or `None` where the queue of the zone
+    /// is full: for a test of the other end of the channel that counts what waits.
+    pub fn request(
+        &self,
+        zone: ZoneId,
+        update: Update<'static>,
+        sender: IpAddr,
+        transport: Transport,
+        deadline: Instant,
+    ) -> Option<(UpdateRequest, oneshot::Receiver<UpdateAnswer>)> {
+        let place = Place::take(&self.waiting, &zone)?;
+        let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
+        request.place = Some(place);
+        Some((request, answer))
     }
 }
 

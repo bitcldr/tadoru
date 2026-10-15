@@ -89,3 +89,5 @@ http.workspace = true
 bytes.workspace = true
 # The signed root of `resolver::testing`, for the tests of the anchor task.
 resolver = { workspace = true, features = ["test-signing"] }
+# The hooks of `config` that make a zone due for a checkpoint in the tests of the update loop.
+config = { workspace = true, features = ["test-support"] }

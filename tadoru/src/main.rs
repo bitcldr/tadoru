@@ -61,6 +61,9 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 /// that loses the last answer.
 const STOPPING: Duration = Duration::from_secs(5);
 
+/// How long a stop waits for a checkpoint that runs before it says so. It waits on after that.
+const CHECKPOINTS_STOPPING: Duration = Duration::from_secs(30);
+
 /// Tadoru: a DNS and DHCP server.
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -948,6 +951,14 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // listeners started wait in the channel with their deadlines, and one whose deadline passed is
     // dropped unanswered.
     runtime.spawn(updates::answer(Arc::clone(&manager), update_requests));
+    // The timer of the checkpoints beside it. It gives way while the queue of the query path holds
+    // an update, and it stops before the runtime does.
+    let (stop_checkpoints, checkpoints_stop) = tokio::sync::watch::channel(false);
+    let checkpoints = runtime.spawn(updates::checkpoints(
+        Arc::clone(&manager),
+        service.update_queue().unwrap_or_default(),
+        checkpoints_stop,
+    ));
 
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the
     // file, so it goes through that task's handle (`06-advanced-cache/04-cache-api.md`).
@@ -993,9 +1004,24 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // which stops turning edits into commands. Then the writer, which flushes what
     // it holds. Found by review, which pointed out that the writer was stopped while
     // the listeners were still answering.
+    //
+    // The timer of the checkpoints before the runtime. It looks at the stop before it starts a
+    // checkpoint, so at most one runs, and the stop waits for it to end. A long one is said once.
+    let _ = stop_checkpoints.send(true);
+    runtime.block_on(async {
+        let mut checkpoints = checkpoints;
+        if tokio::time::timeout(CHECKPOINTS_STOPPING, &mut checkpoints)
+            .await
+            .is_err()
+        {
+            tracing::warn!("the stop waits for a checkpoint to finish");
+            let _ = checkpoints.await;
+        }
+    });
     runtime.shutdown_timeout(STOPPING);
     drop(watcher);
-    // Nothing writes the configuration now, so the revision in force is the last one. A revision
+    // Nothing writes the configuration now, so the revision in force is the last one: the timer of
+    // the checkpoints ended above, with the checkpoint it ran. A revision
     // that turned the snapshot off after its task ended still deletes the file.
     snapshots::settle(&live, &roots.state.path);
     drop(telemetry);
