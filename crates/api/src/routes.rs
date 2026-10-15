@@ -1606,18 +1606,39 @@ fn wants_text(headers: &HeaderMap) -> bool {
 /// From the generation and not from the config root. The config root is an editable
 /// checkout, so it can hold an edit nobody adopted; the generation is what the server
 /// runs (ADR-013).
+///
+/// The one file, read alone and held to the manifest recorded for the revision
+/// (`ConfigManager::file_of`). Reading the whole generation for it held up to
+/// `MAX_TOTAL_BYTES` for each request, and served a damaged file as if it were what
+/// runs. Review found the first.
 fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
     let revision = state.live.snapshot().revision;
-    let files = match state.config.files_of(revision) {
-        Ok(files) => files,
+    let contents = match state.config.file_of(revision, std::path::Path::new(name)) {
+        Ok(Some(contents)) => contents,
+        Ok(None) => {
+            return Problem::not_found(format!("revision {revision} has no {name}"))
+                .into_response();
+        }
         Err(error) => {
-            return Problem::storage("The configuration could not be read", error).into_response();
+            // The whole error goes to the log, which is the operator's. The answer names the
+            // file and the way out, and no path of the state root, which is not the caller's
+            // to know. Review found the path in the answer and no way out.
+            tracing::error!(%error, file = name, revision, "a running file could not be read");
+            let problem = match &error {
+                config::CommandError::Invalid(invalid) => format!(": {}.", invalid.problem),
+                _ => String::from(": could not be read."),
+            };
+            return Problem::storage(
+                "The configuration could not be read",
+                format!(
+                    "{name} of revision {revision}{problem} Roll back to a revision that \
+                     verifies, or restore from a backup"
+                ),
+            )
+            .into_response();
         }
     };
-    let Some((contents, _)) = files.get(std::path::Path::new(name)) else {
-        return Problem::not_found(format!("revision {revision} has no {name}")).into_response();
-    };
-    let text = String::from_utf8_lossy(contents).into_owned();
+    let text = String::from_utf8_lossy(&contents).into_owned();
     // The same entity tag a JSON read carries, so a caller that edits this text can
     // send it back as `If-Match` and have the write refused when the revision moved.
     tagged(
