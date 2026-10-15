@@ -5821,6 +5821,89 @@ mod tests {
         assert!(due(&manager), "a listed zone with the anchor of a remake");
     }
 
+    /// A generation that takes away the update policy of `example.test`.
+    fn without_policy(manager: &ConfigManager, now: i64) {
+        generation(
+            manager,
+            "no-policy",
+            super::super::tests::replace(
+                "zones/example-test/zone.toml",
+                "name = \"example.test\"\nkind = \"primary\"\n",
+            ),
+            now,
+        );
+    }
+
+    /// A tick that checkpointed `example-test`, and left its marks with the base at the head.
+    fn quiet_ran(
+        manager: &ConfigManager,
+        ran: Option<(
+            zone::ZoneId,
+            Result<super::super::Checkpointed, crate::CommandError>,
+        )>,
+    ) {
+        assert!(
+            matches!(&ran, Some((zone, Ok(super::super::Checkpointed::Made(_)))) if *zone == example_test()),
+            "{ran:?}"
+        );
+        let (marks, _) = running_record(manager);
+        let marks = marks
+            .iter()
+            .find(|marks| marks.zone == "example-test")
+            .unwrap();
+        assert_eq!(marks.base, marks.head);
+    }
+
+    /// The moment from which `example-test` is due.
+    fn ready_of(manager: &ConfigManager) -> std::time::Instant {
+        manager.checkpoints.lock().unwrap().due[&example_test()].since
+    }
+
+    /// A generation that takes away the policy while transactions wait makes the zone quiet. It
+    /// is checkpointed five minutes after its last change, which can be before the generation,
+    /// and not sooner. A change made long ago is due at once. The wall clock is fixed, and the
+    /// monotonic moments are read around the generation, so a slow machine does not move them.
+    #[test]
+    fn a_zone_without_a_policy_is_checkpointed_five_minutes_after_its_last_change() {
+        let second = std::time::Duration::from_secs(1);
+        let (_dir, manager, live) = serving();
+        manager.set_wall_clock_for_tests(|| 260);
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        assert!(!due(&manager), "a zone with a policy");
+        let before = std::time::Instant::now();
+        without_policy(&manager, 260);
+        let after = std::time::Instant::now();
+        assert!(running_record(&manager).1.is_empty(), "marked, not listed");
+        let ready = ready_of(&manager);
+        let four = std::time::Duration::from_secs(240);
+        assert!(
+            before + four <= ready && ready <= after + four,
+            "five minutes after the change, one minute before the generation"
+        );
+        assert!(
+            manager
+                .run_one_due_checkpoint(499, ready - second, false)
+                .is_none(),
+            "not sooner"
+        );
+        quiet_ran(&manager, manager.run_one_due_checkpoint(500, ready, false));
+        assert!(serves(&live, "h1") && !due(&manager));
+
+        let (_dir, manager, _live) = serving();
+        manager.set_wall_clock_for_tests(|| 1_200);
+        update_n(&manager, 0, 200);
+        let before = std::time::Instant::now();
+        without_policy(&manager, 1_200);
+        let after = std::time::Instant::now();
+        let ready = ready_of(&manager);
+        assert!(before <= ready && ready <= after, "due at once");
+        quiet_ran(
+            &manager,
+            manager.run_one_due_checkpoint(1_210, after, false),
+        );
+    }
+
     /// A zone that keeps its policy takes no quiet checkpoint, after a generation, at the start or
     /// at a tick. A zone noted quiet that a policy covers again loses its entry.
     #[test]
@@ -5845,6 +5928,156 @@ mod tests {
                 .is_none()
         );
         assert!(!due(&manager), "the entry is gone");
+    }
+
+    /// A newer change moves the moment of a quiet zone later, and an older one does not move it
+    /// back. A zone due past a limit stays due as it is.
+    #[test]
+    fn a_newer_change_moves_the_quiet_moment_and_a_limit_stays() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 200);
+        let place = manager.checkpoints.lock().unwrap().due[&example_test()].place;
+        let first = ready_of(&manager);
+        manager.note_quiet(&example_test(), place, at(t0, 200));
+        assert_eq!(ready_of(&manager), first, "the same place stays as it is");
+        // A change past the place, as a producer of quiet changes notes it.
+        let moved = state::JournalPlace {
+            sequence: place.sequence + 1,
+            ..place
+        };
+        manager.note_quiet(&example_test(), moved, at(t0, 200));
+        assert_eq!(ready_of(&manager), at(t0, 500), "the newer change");
+        manager.note_quiet(
+            &example_test(),
+            state::JournalPlace {
+                sequence: place.sequence + 2,
+                ..place
+            },
+            at(t0, 100),
+        );
+        assert_eq!(ready_of(&manager), at(t0, 500), "an older change");
+        let tick = |seconds| manager.run_one_due_checkpoint(seconds, at(t0, seconds), false);
+        assert!(tick(450).is_none());
+        quiet_ran(&manager, tick(510));
+
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live) = serving();
+        manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        let place = manager.checkpoints.lock().unwrap().due[&example_test()].place;
+        manager.note_quiet(&example_test(), place, at(t0, 1_000));
+        assert!(
+            manager
+                .run_one_due_checkpoint(300, at(t0, 100), false)
+                .is_some(),
+            "due past a limit"
+        );
+    }
+
+    /// A quiet zone gives way to waiting updates up to the bound, as a zone past a limit does.
+    /// Its failure is kept, and a note of the same place within the hour does not bring it back.
+    #[test]
+    fn a_quiet_zone_gives_way_and_fails_as_a_zone_past_a_limit() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live, fail) = failing();
+        manager.set_wall_clock_for_tests(|| 1_200);
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        assert!(
+            manager
+                .run_one_due_checkpoint(1_300, at(t0, 100), true)
+                .is_none(),
+            "updates wait"
+        );
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let bound = 100 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap();
+        assert!(matches!(
+            manager.run_one_due_checkpoint(1_200 + bound, at(t0, bound), true),
+            Some((_, Err(_)))
+        ));
+        assert_eq!(failed_checkpoints(&manager), 1);
+        let place = manager.checkpoints.lock().unwrap().failed[&example_test()].place;
+        manager.note_quiet(&example_test(), place, at(t0, bound + 60));
+        assert!(!due(&manager), "the same place within the hour");
+        let later = bound + i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
+        assert!(matches!(
+            manager.run_one_due_checkpoint(1_200 + later, at(t0, later), false),
+            Some((_, Err(_)))
+        ));
+        assert_eq!(
+            failed_checkpoints(&manager),
+            2,
+            "tried again after the hour"
+        );
+    }
+
+    /// Only a generation that takes the policy away notes a zone quiet. A ripe quiet entry keeps
+    /// its moment through a note at the same place and an unrelated generation, so the bound of
+    /// its wait does not move: a busy tick at that bound runs it.
+    #[test]
+    fn an_unrelated_generation_leaves_a_quiet_entry_as_it_is() {
+        let (_dir, manager, _live) = serving();
+        manager.set_wall_clock_for_tests(|| 1_200);
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        let first = ready_of(&manager);
+        let place = manager.checkpoints.lock().unwrap().due[&example_test()].place;
+        manager.note_quiet(&example_test(), place, std::time::Instant::now());
+        generation(&manager, "note", note(), 1_300);
+        assert_eq!(ready_of(&manager), first);
+        let bound = first + std::time::Duration::from_secs(CHECKPOINT_WAIT_SECONDS);
+        quiet_ran(&manager, manager.run_one_due_checkpoint(2_000, bound, true));
+
+        let (_dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        manager.checkpoints.lock().unwrap().due.clear();
+        generation(&manager, "note", note(), 1_300);
+        assert!(!due(&manager), "a generation that took no policy away");
+    }
+
+    /// A checkpoint by hand drops the entry that it reached. After a later change and a
+    /// generation that takes the policy away, nothing runs before five minutes after that change,
+    /// even where a stale entry is due now: the tick reads the moment again and puts it back.
+    #[test]
+    fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
+        let (_dir, manager, _live) = serving();
+        manager.set_wall_clock_for_tests(|| 330);
+        manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        assert!(due(&manager));
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert!(!due(&manager), "the checkpoint by hand drops its entry");
+        manager.set_checkpoint_limits_for_tests(u64::MAX, u64::MAX);
+        update_n(&manager, 2, 300);
+        let before = std::time::Instant::now();
+        without_policy(&manager, 330);
+        let after = std::time::Instant::now();
+        let ready = ready_of(&manager);
+        let left = std::time::Duration::from_secs(270);
+        assert!(before + left <= ready && ready <= after + left);
+        // A stale entry, due now.
+        manager.note_due_for_tests(&example_test());
+        let second = std::time::Duration::from_secs(1);
+        assert!(
+            manager
+                .run_one_due_checkpoint(599, ready - second, false)
+                .is_none(),
+            "one second before five minutes after the change"
+        );
+        assert_eq!(
+            manager.checkpoints.lock().unwrap().due[&example_test()].why,
+            super::super::checkpoint::Why::Quiet,
+            "put back"
+        );
+        quiet_ran(&manager, manager.run_one_due_checkpoint(600, ready, false));
     }
 
     /// A journal made again past a real checkpoint reads as lost past the floor of the remake. The

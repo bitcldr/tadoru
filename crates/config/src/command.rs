@@ -1040,6 +1040,9 @@ impl ConfigManager {
                 // was already over
                 // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
                 // Found by review.
+                // The snapshot that this generation replaces, for the zones whose update policy
+                // it takes away.
+                let before = self.live.as_ref().map(|live| live.snapshot());
                 match (&self.commit, &self.live) {
                     (commit, Some(live)) => {
                         live.publish_after(snapshot.clone(), |snapshot| {
@@ -1059,6 +1062,7 @@ impl ConfigManager {
                 // publish, and a missing journal of a zone still served made again at zero. The
                 // stops and the reasons at the files go the same way.
                 self.forget_gone_zones(&snapshot);
+                self.note_quiet_zones(before.as_deref(), &snapshot);
                 self.heads
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
