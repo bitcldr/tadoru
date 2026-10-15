@@ -1104,6 +1104,10 @@ impl ConfigManager {
                 revision: published.revision,
             },
         );
+        // The checkpoint comes after the answer, as a command of its own.
+        if journal.after.due(self.checkpoint_limits()) {
+            self.note_due(id, std::time::Instant::now());
+        }
         // The transaction is synced and the zone is published, so the update is made. It answers
         // NOERROR, as RFC 2136 asks of a change that happened, only where the ledger witnesses
         // that an answer depended on it: the outcome with its place, or else the place alone as
@@ -1669,6 +1673,10 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| held(id));
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(held);
     }
 
     /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it
@@ -2711,10 +2719,14 @@ impl ConfigManager {
                 .record_in_place(current)
                 .map_err(|error| failed(&error))?;
         }
+        // What the triggers of a checkpoint count: the transactions past the point that the
+        // replay of the zone starts from.
+        let base = super::checkpoint::base_of(chain.as_ref(), marks, reading.header.base);
         Ok(Bound::Journal(OpenJournal {
             journal,
             id: journal_id,
             history,
+            after: super::checkpoint::AfterBase::of(&reading, base),
         }))
     }
 
@@ -2762,6 +2774,7 @@ impl ConfigManager {
             journal,
             id: header.id.octets(),
             history: history_start(&header),
+            after: super::checkpoint::AfterBase::default(),
         })
     }
 
@@ -3333,6 +3346,8 @@ struct OpenJournal {
     id: [u8; 16],
     /// The digest of the journal as it stands ([`history_of`]).
     history: [u8; 32],
+    /// The transactions after the base of the zone, which the triggers of a checkpoint count.
+    after: super::checkpoint::AfterBase,
 }
 
 /// Why an append did not happen.
@@ -3391,6 +3406,7 @@ impl OpenJournal {
                 error => Append::Refused(error.to_string()),
             })?;
         self.history = history_step(self.history, sequence, &checksum);
+        self.after.append(&transaction);
         Ok((
             JournalPlace {
                 journal: self.id,
@@ -3404,6 +3420,7 @@ impl OpenJournal {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use super::super::checkpoint::CHECKPOINT_WAIT_SECONDS;
     use super::super::{CutDecision, Gone, JournalCommandError, RemakeDecision};
     use super::*;
     use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
@@ -5272,6 +5289,197 @@ mod tests {
                 .unwrap(),
             UpdateDone::Applied
         );
+    }
+
+    /// Whether zone `example-test` is due for a checkpoint.
+    fn due(manager: &ConfigManager) -> bool {
+        manager
+            .checkpoints
+            .lock()
+            .unwrap()
+            .due
+            .contains_key(&example_test())
+    }
+
+    /// The moment `seconds` past `t0`, for a tick that a test drives by hand.
+    fn at(t0: std::time::Instant, seconds: i64) -> std::time::Instant {
+        t0 + std::time::Duration::from_secs(u64::try_from(seconds).unwrap())
+    }
+
+    /// The update `u<n>` of `h<n>.example.test`.
+    fn update_n(manager: &ConfigManager, n: usize, now: i64) {
+        manager
+            .submit_update(command(&format!("u{n}"), add(&format!("h{n}"), 1)), now)
+            .unwrap();
+    }
+
+    /// The checkpoint triggers, with the limits of the manager made small. Past the
+    /// limit of transactions after the base, an update makes its zone due, and the next tick
+    /// checkpoints it once. After the checkpoint, the zone is due again only past the limit once
+    /// more. A deleted journal of a
+    /// checkpointed zone comes back on its own: the files hold every transaction that the ledger
+    /// knows, so the zone serves them and the next update makes a new journal.
+    #[test]
+    fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
+        let t0 = std::time::Instant::now();
+        let (dir, manager, live) = serving();
+        manager.set_checkpoint_limits_for_tests(3, u64::MAX);
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        assert!(!due(&manager), "three stand");
+        update_n(&manager, 3, 200);
+        assert!(due(&manager));
+        let ran = manager.run_one_due_checkpoint(300, at(t0, 300), false);
+        assert!(
+            matches!(&ran, Some((zone, Ok(_))) if *zone == example_test()),
+            "{ran:?}"
+        );
+        assert!(
+            manager
+                .run_one_due_checkpoint(310, at(t0, 310), false)
+                .is_none()
+        );
+        assert!(serves(&live, "h3"));
+        for n in 4..7 {
+            update_n(&manager, n, 320);
+        }
+        assert!(!due(&manager), "three past the checkpoint stand");
+        update_n(&manager, 7, 320);
+        assert!(due(&manager));
+        assert!(matches!(
+            manager.run_one_due_checkpoint(330, at(t0, 330), false),
+            Some((_, Ok(_)))
+        ));
+
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty() && serves(&live, "h0"));
+        manager
+            .submit_update(command("again", add("z", 9)), 400)
+            .unwrap();
+        assert!(serves(&live, "z"));
+    }
+
+    /// Past the limit of bytes after the base, an update makes its zone due, whatever the count.
+    /// Updates after a real checkpoint count from its base, so a deleted journal with two of them
+    /// is lost past the checkpoint, and a remake counts the two as gone.
+    #[test]
+    fn a_zone_past_its_limit_of_bytes_is_due_and_counts_from_its_checkpoint() {
+        let t0 = std::time::Instant::now();
+        // The bytes of one frame of these updates, from a zone of its own.
+        let frame = {
+            let (dir, manager, _live) = serving();
+            update_n(&manager, 0, 200);
+            let bytes = std::fs::read(journal(&dir)).unwrap();
+            let (_, header) = Header::read(&bytes).unwrap();
+            u64::try_from(bytes.len() - header).unwrap()
+        };
+        // One frame and a half: the second frame of the same size passes it.
+        let (dir, manager, _live) = serving();
+        manager.set_checkpoint_limits_for_tests(u64::MAX, frame + frame / 2);
+        update_n(&manager, 0, 200);
+        assert!(!due(&manager), "one frame stands");
+        update_n(&manager, 1, 210);
+        assert!(due(&manager));
+        assert!(
+            manager
+                .run_one_due_checkpoint(250, at(t0, 250), false)
+                .is_some()
+        );
+        update_n(&manager, 2, 260);
+        assert!(!due(&manager), "one past the checkpoint stands");
+        update_n(&manager, 3, 270);
+        assert!(due(&manager));
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(
+            replayed.stopped.len(),
+            1,
+            "the journal is lost past the checkpoint"
+        );
+        let RemakeDecision::Remake(remake) = stopped(&dir).decide_remake(&example_test()).unwrap()
+        else {
+            panic!("a remake is decided");
+        };
+        assert_eq!(remake.gone, Gone::PastTheFloor { count: 2 });
+    }
+
+    /// A due zone gives way to waiting updates, until it has waited the bound: then it runs while
+    /// they wait. Two due zones run one a tick, the one due longest first.
+    #[test]
+    fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live) = serving();
+        manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        let meta = ZONE_META.replace("example.test", "other.test");
+        let records = ZONE_RECORDS.replace("example.test", "other.test");
+        generation(
+            &manager,
+            "other",
+            Payload::Batch(vec![
+                files("zone.toml", &meta),
+                files("records.zone", &records),
+            ]),
+            150,
+        );
+        // `other-test` sorts after `example-test`, and is due first.
+        let other = zone::ZoneId::new("other-test").unwrap();
+        for (n, last) in [(0, 1), (1, 2)] {
+            let mut change = command(&format!("o{n}"), other_update(last));
+            if let Payload::ZoneUpdate { zone, .. } = &mut change.payload {
+                *zone = other.clone();
+            }
+            change.origin = ChangeOrigin::DynamicUpdate {
+                zone: "other-test".into(),
+            };
+            manager.submit_update(change, 200).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        update_n(&manager, 0, 210);
+        update_n(&manager, 1, 210);
+        assert_eq!(manager.checkpoints.lock().unwrap().due.len(), 2);
+        assert!(
+            manager
+                .run_one_due_checkpoint(300, at(t0, 300), true)
+                .is_none(),
+            "updates wait"
+        );
+        let first = manager.run_one_due_checkpoint(
+            200 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap(),
+            at(t0, 200 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap()),
+            true,
+        );
+        assert!(
+            matches!(&first, Some((zone, Ok(_))) if *zone == other),
+            "{first:?}"
+        );
+        assert_eq!(
+            manager.checkpoints.lock().unwrap().due.len(),
+            1,
+            "one a tick"
+        );
+        let second = manager.run_one_due_checkpoint(900, at(t0, 900), false);
+        assert!(
+            matches!(&second, Some((zone, Ok(_))) if *zone == example_test()),
+            "{second:?}"
+        );
+    }
+
+    /// The update of `a.other.test`, A 192.0.2.`last`.
+    fn other_update(last: u8) -> Update<'static> {
+        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+        bytes.extend_from_slice(b"\x05other\x04test\x00");
+        bytes.extend_from_slice(&[0, 6, 0, 1]);
+        bytes.extend_from_slice(b"\x01a\x05other\x04test\x00");
+        bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
+        Update::parse(&bytes).unwrap().into_owned()
     }
 
     /// A journal cut to its header, whose id the ledger or this process knows past that header, is
