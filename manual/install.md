@@ -359,8 +359,26 @@ Set `RUST_LOG` to change what is logged. The default is `info`.
 
 `SIGTERM` and `SIGINT` both stop the server through the same path, which writes the cache
 snapshot once more and flushes the query log. The snapshot write has three seconds of its own,
-and one that is not ready by then keeps the previous file. A stop waits up to five seconds for the queries in flight, and then abandons them. A
-stop that never finishes is worse than one that loses the last answer.
+and one that is not ready by then keeps the previous file.
+
+Then the stop waits for each writer of the configuration, in this order:
+
+1. The timer of the checkpoints, and a checkpoint that runs.
+2. The watcher of the config root, which finishes the pass it runs.
+3. The change that holds the lock of the command applier: an API change or an update.
+
+After the third wait, every change is refused and writes nothing. An API change answers 503 with
+the type `stopping`, and an update answers SERVFAIL. A wait that takes longer than 30 seconds logs
+one warning, and then waits on with no bound:
+
+- `the stop waits for a checkpoint to finish`
+- `the stop waits for the watcher to finish a pass`
+- `the stop waits for a change of the configuration to finish`
+
+A writer cut off half way is what the stop exists to avoid. The queries in flight then get up to
+five seconds, and the stop abandons them after that. A stop that never finishes is worse than one
+that loses the last answer. [When something is refused](troubleshooting.md) has the answers a
+stop gives.
 
 ## Metrics
 

@@ -163,6 +163,16 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
                 result: UpdateResult::Refused,
             }
         }
+        // A stop closed the applier, and the update wrote nothing. Each update of a stop would
+        // otherwise be a warning about nothing that went wrong.
+        Err(stopping @ UpdateFailed::Command(config::CommandError::Stopping)) => {
+            let rcode = stopping.rcode();
+            tracing::debug!(%zone, command = %id, %rcode, "an update came while the server stops");
+            UpdateAnswer {
+                rcode,
+                result: UpdateResult::Failed,
+            }
+        }
         Err(failed) => {
             let rcode = failed.rcode();
             tracing::warn!(%zone, command = %id, %rcode, reason = %failed, "an update failed");

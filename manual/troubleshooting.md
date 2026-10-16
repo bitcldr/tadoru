@@ -253,7 +253,8 @@ that failed. Before you send it again, make it safe to repeat: add a prerequisit
 zone first. An add of a record that is already there changes nothing. A zone that is stopped also
 answers SERVFAIL to every update that its rules allow, and the update writes no command row. The
 zone stays stopped until its journal is fixed, so a retry does not help. See "A zone that answers
-SERVFAIL, or takes no update".
+SERVFAIL, or takes no update". An update that comes while the server stops answers SERVFAIL and
+writes nothing. Send it again once the server is back.
 
 An update is also refused, with no code, where it breaks a rule of the zones. An MX at a name that
 is an alias is one such case. These are others:
@@ -1002,14 +1003,14 @@ sqlite3 /path/to/state/control.sqlite \
 
 ## The API refuses
 
-| Answer | Means                                                                                                   | Do                                                                 |
-| ------ | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| 401    | No credentials, or none this server knows                                                               | Log in again, or use a token that exists                           |
-| 403    | A role that is not allowed, or a cookie without its forgery token                                       | Use an account with the role, or send `x-csrf-token`               |
-| 409    | The revision moved, that change was already refused, or the key names a change of the records of a zone | Read again and send the new `If-Match`, or a new `Idempotency-Key` |
-| 422    | A setting the server cannot use                                                                         | Read the `setting` and `line` in the problem document              |
-| 429    | Too many failed attempts with this credential                                                           | Wait the seconds the answer names                                  |
-| 503    | The query log is off, or a change did not settle in time                                                | For a change, read `GET /api/revisions` for the outcome            |
+| Answer | Means                                                                                                   | Do                                                                                                               |
+| ------ | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 401    | No credentials, or none this server knows                                                               | Log in again, or use a token that exists                                                                         |
+| 403    | A role that is not allowed, or a cookie without its forgery token                                       | Use an account with the role, or send `x-csrf-token`                                                             |
+| 409    | The revision moved, that change was already refused, or the key names a change of the records of a zone | Read again and send the new `If-Match`, or a new `Idempotency-Key`                                               |
+| 422    | A setting the server cannot use                                                                         | Read the `setting` and `line` in the problem document                                                            |
+| 429    | Too many failed attempts with this credential                                                           | Wait the seconds the answer names                                                                                |
+| 503    | The query log is off, a change did not settle in time, or the server is stopping (`stopping`)           | For a change, read `GET /api/revisions` for the outcome. After `stopping`, send it again once the server is back |
 
 The blocking routes have six of their own. The `type` in the document says which:
 
