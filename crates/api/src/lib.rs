@@ -1076,6 +1076,126 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), before);
     }
 
+    /// `PATCH /api/server` changes one key of `[zones]` by its dotted name, and refuses the table
+    /// sent whole as an object, the way it refuses a `[[forward]]`, with a problem that names the
+    /// dotted form. `GET /api/server` answers with the table, so a client that sends the object
+    /// it read back meets the refusal rather than a change it did not mean.
+    #[tokio::test]
+    async fn a_patch_changes_one_key_of_the_zone_defaults() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let (_dir, state, manager, token) = testing::served();
+        let patch = |state: ApiState, body: &'static str| {
+            router(state).oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/server")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let running = || manager.generations().current().unwrap().unwrap();
+        let text_of = |revision: u64| {
+            String::from_utf8(
+                manager.files_of(revision).unwrap()[std::path::Path::new("server.toml")]
+                    .0
+                    .clone(),
+            )
+            .unwrap()
+        };
+        let before = running();
+        let shipped = text_of(before);
+
+        let answer = patch(state.clone(), "{\"zones\":{\"default_ttl\":600}}")
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 400);
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("zones.default_ttl"), "{text}");
+        assert_eq!(running(), before, "the refused object made a revision");
+        assert_eq!(text_of(before), shipped);
+
+        let answer = patch(state.clone(), "{\"zones.default_ttl\":600}")
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(running(), before + 1);
+        assert_eq!(
+            state.live.snapshot().server.zone_defaults().default_ttl(),
+            600
+        );
+        let written = text_of(before + 1);
+        assert_eq!(
+            written.lines().next(),
+            shipped.lines().next(),
+            "the banner moved"
+        );
+        assert!(written.contains("\n[zones]\n"), "{written}");
+        assert!(!written.contains("# [zones]"), "{written}");
+        assert!(written.contains("\ndefault_ttl = 600\n"), "{written}");
+
+        // GET answers with every key of the table that has a value.
+        let answer = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/server")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let read: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let zones = read["zones"].as_object().expect("the table is answered");
+        for key in [
+            "default_ttl",
+            "serial",
+            "responsible",
+            "soa_ttl",
+            "refresh",
+            "retry",
+            "expire",
+            "minimum",
+            "query_from",
+        ] {
+            assert!(zones.contains_key(key), "{key} is missing: {read}");
+        }
+        assert_eq!(zones["default_ttl"], 600);
+    }
+
+    /// The body of `PATCH /api/server` has a schema of its own, which lists each key of `[zones]`
+    /// by its dotted name and no `zones` object, so a client built from the schema sends what the
+    /// route takes. `GET` still answers with the object.
+    #[test]
+    fn the_patch_body_names_the_dotted_keys() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let schemas = &document["components"]["schemas"];
+        let patch = schemas["ServerPatch"]["properties"]
+            .as_object()
+            .expect("the PATCH body has properties");
+        assert!(patch.contains_key("zones.default_ttl"), "{patch:?}");
+        assert!(patch.contains_key("zones.query_from"), "{patch:?}");
+        assert!(!patch.contains_key("zones"), "{patch:?}");
+        assert!(patch.contains_key("max_retries"), "{patch:?}");
+        assert!(
+            schemas["Server"]["properties"]
+                .as_object()
+                .expect("the file has properties")
+                .contains_key("zones")
+        );
+    }
+
     /// The socket is served, answers, and carries the mode that keeps it to the
     /// owner and the service group.
     #[tokio::test]
