@@ -1683,19 +1683,16 @@ const MAX_DEPTH: usize = 4;
 /// How many files a configuration may hold.
 const MAX_FILES: usize = 10_000;
 
-/// How large it may be in total. A generation is read into memory whole, so
-/// this is a bound on memory. Far past any real installation and far below
-/// anything that hurts.
+/// How large it may be in total: 256 MiB. A command and a start read a generation into memory
+/// whole, so this is a bound on memory. It holds one million records of about 50 octets each, with
+/// room for the rest of the configuration (`09-authoritative-zones/04-zone-files.md`), and sixteen
+/// master files of a zone at their own bound. A pass of the watcher holds one file of the config
+/// root at a time and the digests of the running set, not two whole sets. The stage step links an
+/// unchanged master file, so kept generations share a zone that did not change.
 ///
-/// `09-authoritative-zones/04-zone-files.md` raises it to 256 MiB. A pass of the watcher no longer
-/// holds two whole sets in memory, so only that task is left. Until then a master file of a zone
-/// holds a quarter of it.
-/// The stage step links an unchanged master file already, so kept generations share a zone that
-/// did not change.
-///
-/// Public because a restore reads a staged generation into memory as well, and it must hold the
-/// same bound (`tadoru::cli::usable`).
-pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+/// Public because a restore reads a staged generation into memory as well, one at a time, and it
+/// must hold the same bound (`tadoru::cli::usable`).
+pub const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 
 /// How large one file in it may be, from the crate root so every reader uses one rule.
 use crate::{kind_of_file, max_bytes_of};
@@ -5826,21 +5823,63 @@ mod tests {
             "{error}"
         );
 
-        // And larger than the reader holds in total, from files that each fit. One batch, so
-        // this is one command that is refused rather than a run of commands that commit.
-        let each = "x".repeat(crate::MAX_FILE_BYTES as usize);
-        let parts = (0..=(MAX_TOTAL_BYTES / crate::MAX_FILE_BYTES))
-            .map(|at| Payload::CreateFile {
-                path: PathBuf::from(format!("part-{at}.toml")),
-                content: each.clone(),
-            })
-            .collect();
-        let error = manager
-            .submit(command("parts", Payload::Batch(parts)), 300)
-            .expect_err("that is larger than the reader holds");
-        assert!(error.to_string().contains("larger than"), "{error}");
-
+        // Larger than the reader holds in total is the test below, at the edge.
         assert_eq!(manager.generations.current().unwrap(), None);
+    }
+
+    /// A generation of exactly `MAX_TOTAL_BYTES` commits through a command, and a command that
+    /// adds one byte to it is refused, so nothing past the bound is written that the next command
+    /// could not read back. The files are notes, which nothing parses, written into the config
+    /// root from one buffer and adopted, so the test holds no payload of that size. The command of
+    /// one byte more builds on the generation at the bound.
+    #[test]
+    fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
+        // The bound `09-authoritative-zones/04-zone-files.md` names, so a change of it is a
+        // change of this line and of that file.
+        assert_eq!(MAX_TOTAL_BYTES, 256 * 1024 * 1024);
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        let base: u64 = read_set(&root)
+            .unwrap()
+            .values()
+            .map(|(contents, _)| contents.len() as u64)
+            .sum();
+        let fill = vec![b'#'; usize::try_from(crate::MAX_FILE_BYTES).unwrap()];
+        let notes = root.join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let mut left = MAX_TOTAL_BYTES - base;
+        for at in 0.. {
+            if left == 0 {
+                break;
+            }
+            let size = left.min(crate::MAX_FILE_BYTES);
+            let part = &fill[..usize::try_from(size).unwrap()];
+            std::fs::write(notes.join(format!("fill-{at}.md")), part).unwrap();
+            left -= size;
+        }
+
+        let revision = manager
+            .adopt(100)
+            .expect("a generation at its bound")
+            .expect("it was adopted");
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
+        let total: u64 = generation.manifest.iter().map(|entry| entry.bytes).sum();
+        assert_eq!(total, MAX_TOTAL_BYTES);
+
+        let one_more = Payload::CreateFile {
+            path: PathBuf::from("notes/one-more.md"),
+            content: "#".into(),
+        };
+        let error = manager
+            .submit(command("one-more", one_more), 200)
+            .expect_err("one byte past the bound");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("would be larger than {MAX_TOTAL_BYTES} bytes")),
+            "{error}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), Some(revision));
     }
 
     /// A master file of exactly 16 MiB commits through a command and reads back from the config
@@ -5887,7 +5926,7 @@ mod tests {
     }
 
     /// The bounds read sizes alone, so a test at their edges needs no file of that size. A master
-    /// file of a zone holds 16 MiB, every other file 4 MiB, and the whole set 64 MiB. The sets
+    /// file of a zone holds 16 MiB, every other file 4 MiB, and the whole set 256 MiB. The sets
     /// here are bytes and paths alone: whether a set is a whole configuration is another check.
     #[test]
     fn the_bounds_hold_at_their_edges() {
