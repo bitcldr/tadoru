@@ -395,8 +395,8 @@ pub struct Server {
     /// The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,
     /// the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.
     /// A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted
-    /// name, such as `zones.default_ttl`. This release reads and checks it. Only `serial` acts yet,
-    /// on each dynamic update, and a later release acts on the rest.
+    /// name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each
+    /// dynamic update and `query_from` on each query, and a later release acts on the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(inline)]
     pub zones: Option<ZoneDefaults>,
