@@ -241,18 +241,43 @@ pub fn update_command(
 /// manager. So the compiler holds the check of the policy under the lock. Review found a test that
 /// could not tell a check under the lock from one just before it.
 pub(super) struct Applying<'a> {
-    _guard: std::sync::MutexGuard<'a, ()>,
+    _guard: std::sync::MutexGuard<'a, super::Gate>,
 }
 
 impl ConfigManager {
-    /// Take the lock of the command applier, as every command does, as the proof of [`Applying`].
-    fn hold_applying(&self) -> Applying<'_> {
-        Applying {
-            _guard: self
-                .applying
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+    /// Take the lock of the command applier, as every writer does, as the proof of [`Applying`].
+    /// The one way to take it, so every writer meets the gate: where [`ConfigManager::close`]
+    /// closed the applier, or has begun to, the lock is let go at once and the writer refuses
+    /// before it reads or writes anything. The flag is read with the lock held, so a close that
+    /// began while this waited is seen.
+    pub(super) fn hold_applying(&self) -> Result<Applying<'_>, super::Closed> {
+        let guard = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard == super::Gate::Closed || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(super::Closed);
         }
+        Ok(Applying { _guard: guard })
+    }
+
+    /// Close the command applier, for a stop of the server.
+    ///
+    /// It says so first, and then takes the lock of the applier, so it returns only once the
+    /// writer that holds the lock has finished: a command, an update, a checkpoint or a pass of
+    /// the watcher. Every writer that gets the lock after the close began, including the ones that
+    /// waited for it before the close, refuses with [`CommandError::Stopping`] before it reads or
+    /// writes anything. After it returns, nothing writes the configuration, a journal or the
+    /// ledger, and nothing publishes `Live`. A second close changes nothing, and nothing opens the
+    /// gate again.
+    pub fn close(&self) {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut gate = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *gate = super::Gate::Closed;
     }
 }
 
@@ -833,7 +858,7 @@ impl ConfigManager {
         now: i64,
         wanted: &dyn Fn() -> bool,
     ) -> Result<UpdateDone, UpdateFailed> {
-        let applying = self.hold_applying();
+        let applying = self.hold_applying().map_err(super::CommandError::from)?;
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
         }
@@ -1879,10 +1904,7 @@ impl ConfigManager {
         unserved: crate::Unserved,
         publish: impl FnOnce(crate::live::Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying().map_err(super::CommandError::from)?;
         let revision = unserved.revision;
         let (mut snapshot, replayed) = self.replay_journals(unserved)?;
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its

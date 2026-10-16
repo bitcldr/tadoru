@@ -196,6 +196,31 @@ pub enum CommandError {
     /// the command's row stays at `staged` for recovery to settle.
     #[error("{0}")]
     Storage(#[from] StoreError),
+
+    /// The server is stopping, and [`ConfigManager::close`] closed the applier. Nothing was read
+    /// or written for the command: no row, no file, no publish. So a retry once the server is back
+    /// gets an answer of its own.
+    #[error("the server is stopping, and takes no change")]
+    Stopping,
+}
+
+/// Whether the command applier still takes commands. Behind its lock, so a writer reads it under
+/// the lock it is about to write with, and [`ConfigManager::close`] closes it when no writer holds
+/// the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Open,
+    Closed,
+}
+
+/// The applier is closed ([`ConfigManager::close`]). Each writer turns it into its own refusal.
+#[derive(Debug)]
+struct Closed;
+
+impl From<Closed> for CommandError {
+    fn from(_: Closed) -> Self {
+        CommandError::Stopping
+    }
 }
 
 mod checkpoint;
@@ -221,7 +246,11 @@ pub struct ConfigManager {
     /// is right here: a configuration change is rare, it takes milliseconds,
     /// and the alternative is a carefully argued interleaving that nobody will
     /// re-derive in two years.
-    applying: Mutex<()>,
+    applying: Mutex<Gate>,
+    /// Set by [`ConfigManager::close`] before it waits for the lock, so a writer that queued on
+    /// the lock before the close, and gets it first, refuses all the same. The gate alone let the
+    /// writers that waited ahead of the close write one after another. Review found it.
+    closing: std::sync::atomic::AtomicBool,
     /// Where an activated generation is published, when the server is running.
     ///
     /// `None` for a command-line tool that only writes files: nothing is serving,
@@ -350,7 +379,8 @@ impl ConfigManager {
             roots: roots.clone(),
             generations,
             control,
-            applying: Mutex::new(()),
+            applying: Mutex::new(Gate::Open),
+            closing: std::sync::atomic::AtomicBool::new(false),
             live: None,
             preflight: None,
             commit: None,
@@ -709,10 +739,7 @@ impl ConfigManager {
         F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
         T: Default,
     {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying()?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             // Nothing is running, so there is nothing to compare against.
@@ -738,10 +765,7 @@ impl ConfigManager {
     /// finish writing. It takes the lock, because a projection and a command
     /// must not run at once.
     pub fn reproject(&self) -> Result<Projected, CommandError> {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying()?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(Projected::default());
@@ -788,10 +812,7 @@ impl ConfigManager {
         if wanted.is_empty() {
             return Ok(projected);
         }
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying()?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(projected);
@@ -922,10 +943,7 @@ impl ConfigManager {
     /// three durability domains. So each step writes where it got to.
     pub fn submit(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
         // Held for the whole command, which is what makes the ordering true.
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying()?;
         self.apply_locked(command, now)
     }
 
@@ -949,10 +967,7 @@ impl ConfigManager {
     /// work even when the content matches, because its work is to make the config root
     /// and the generation agree. All three were found by review or by a test.
     pub fn submit_if_changed(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying()?;
         if let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
@@ -3056,10 +3071,7 @@ impl ConfigManager {
     /// in a journal, the append was its commit, and it finishes `activated` with its places. Where
     /// no journal holds it, it is discarded.
     pub fn recover(&self, now: i64) -> Result<Recovered, CommandError> {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying()?;
 
         let mut recovered = Recovered::default();
         let unfinished = self.control.unfinished()?;
@@ -6241,6 +6253,217 @@ mod tests {
                 .is_some();
             assert_eq!(found, whole, "{payload:?}");
         }
+    }
+
+    /// The close of the applier waits for the writer that holds its lock, and that writer finishes.
+    /// A command stops in its preflight, under the lock, and the close does not return until the
+    /// command goes on. The command then lands, and the next one is refused.
+    #[test]
+    fn close_waits_for_the_writer_that_holds_the_lock() {
+        use std::sync::mpsc;
+        let (_dir, manager) = manager();
+        let (entered, inside) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let manager = Arc::new(manager.with_preflight(Box::new(move |_| {
+            let _ = entered.send(());
+            let _ = released
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv();
+            Ok(())
+        })));
+
+        let writing = Arc::clone(&manager);
+        let writer = std::thread::spawn(move || {
+            writing.submit(command("held", replace("server.toml", "# held\n")), 100)
+        });
+        inside
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the command reached its preflight");
+        let (closed, done) = mpsc::channel();
+        let closing = Arc::clone(&manager);
+        let closer = std::thread::spawn(move || {
+            closing.close();
+            let _ = closed.send(());
+        });
+        assert!(
+            done.recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "the close returned while a command held the lock"
+        );
+        release.send(()).unwrap();
+        done.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the close returned once the command finished");
+        closer.join().unwrap();
+
+        let applied = writer
+            .join()
+            .unwrap()
+            .expect("the command that held the lock landed");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
+        let refused = manager
+            .submit(command("after", replace("server.toml", "# after\n")), 200)
+            .expect_err("a command after the close");
+        assert!(matches!(refused, CommandError::Stopping), "{refused:?}");
+    }
+
+    /// Each writer of a closed applier refuses before it reads or writes anything: no row, no
+    /// revision, no file of the config root and no record of what this server wrote.
+    #[test]
+    fn a_closed_manager_writes_nothing() {
+        let (dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# one\n")), 100)
+            .unwrap();
+        let revision = manager.generations.current().unwrap();
+        let unserved = manager.snapshot_of(revision.unwrap()).unwrap();
+        let rows = manager.audit(0, 1_000).unwrap().len();
+        let root = dir.path().join("config/server.toml");
+        let text = std::fs::read(&root).unwrap();
+        let state = dir.path().join("state").join(crate::projected::FILE);
+        let record = std::fs::read(&state).unwrap();
+        manager.close();
+
+        let stopping = |site: &str, outcome: Result<(), CommandError>| {
+            assert!(
+                matches!(outcome, Err(CommandError::Stopping)),
+                "{site}: {outcome:?}"
+            );
+        };
+        let zone = zone::ZoneId::new("example-test").unwrap();
+        stopping(
+            "submit",
+            manager
+                .submit(command("s", replace("server.toml", "# s\n")), 200)
+                .map(drop),
+        );
+        stopping(
+            "submit_if_changed",
+            manager
+                .submit_if_changed(command("i", replace("server.toml", "# i\n")), 200)
+                .map(drop),
+        );
+        stopping(
+            "apply_all",
+            manager
+                .apply_all(
+                    |_| -> Result<(Vec<Command>, ()), CommandError> {
+                        panic!("a closed applier decided")
+                    },
+                    200,
+                )
+                .map(drop),
+        );
+        stopping("reproject", manager.reproject().map(drop));
+        stopping(
+            "restore_missing",
+            manager
+                .restore_missing(&[PathBuf::from("server.toml")])
+                .map(drop),
+        );
+        stopping("recover", manager.recover(200).map(drop));
+        stopping("checkpoint", manager.checkpoint(&zone, 200).map(drop));
+        stopping(
+            "replay_and_publish",
+            manager
+                .replay_and_publish(unserved, |_| -> Result<(), CommandError> {
+                    panic!("a closed applier published")
+                })
+                .map(drop),
+        );
+        let update = manager.submit_update_while(
+            command("u", replace("server.toml", "# u\n")),
+            200,
+            &|| true,
+        );
+        assert!(
+            matches!(&update, Err(UpdateFailed::Command(CommandError::Stopping))),
+            "{update:?}"
+        );
+        assert_eq!(update.unwrap_err().rcode(), dns_proto::Rcode::SERVFAIL);
+        manager.note_due_for_tests(&zone);
+        assert!(
+            manager
+                .run_one_due_checkpoint(200, std::time::Instant::now(), false)
+                .is_none()
+        );
+
+        assert_eq!(
+            manager.audit(0, 1_000).unwrap().len(),
+            rows,
+            "a row was written"
+        );
+        assert_eq!(manager.generations.current().unwrap(), revision);
+        assert_eq!(std::fs::read(&root).unwrap(), text);
+        assert_eq!(std::fs::read(&state).unwrap(), record);
+    }
+
+    /// A writer that queued on the lock before the close, behind the writer that held it, refuses
+    /// too, even where it gets the lock before the close does. Writer A stops in its preflight
+    /// with the lock, writer B waits for the lock, and then the close begins. Once A goes on, A
+    /// lands and B answers `Stopping`. The gate alone let B write after A. Review found it.
+    #[test]
+    fn a_writer_queued_before_the_close_refuses() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (_dir, manager) = manager();
+        let (entered, inside) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let manager = Arc::new(manager.with_preflight(Box::new(move |_| {
+            let _ = entered.send(());
+            let _ = released
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv_timeout(Duration::from_secs(10));
+            Ok(())
+        })));
+        let submit = |name: &'static str, text: &'static str| {
+            let writing = Arc::clone(&manager);
+            std::thread::spawn(move || {
+                writing.submit(command(name, replace("server.toml", text)), 100)
+            })
+        };
+
+        let a = submit("a", "# a\n");
+        inside
+            .recv_timeout(Duration::from_secs(10))
+            .expect("A reached its preflight");
+        let b = submit("b", "# b\n");
+        // Time for B to queue on the lock, then for the close to begin and queue behind it.
+        std::thread::sleep(Duration::from_millis(200));
+        let closing = Arc::clone(&manager);
+        let closer = std::thread::spawn(move || closing.close());
+        std::thread::sleep(Duration::from_millis(200));
+        release.send(()).unwrap();
+        // B can reach a preflight where it was not refused, and it is let go there too.
+        let _ = release.send(());
+
+        let landed = a.join().unwrap().expect("A held the lock first, and lands");
+        let refused = b.join().unwrap().expect_err("B queued before the close");
+        assert!(matches!(refused, CommandError::Stopping), "{refused:?}");
+        closer.join().unwrap();
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(landed.revision)
+        );
+    }
+
+    /// A second close changes nothing, and nothing opens the applier again.
+    #[test]
+    fn close_is_idempotent_and_stays_closed() {
+        let (_dir, manager) = manager();
+        manager.close();
+        manager.close();
+        let refused = manager
+            .submit(command("c1", replace("server.toml", "# one\n")), 100)
+            .expect_err("a closed applier");
+        assert!(matches!(refused, CommandError::Stopping), "{refused:?}");
+        assert_eq!(manager.generations.current().unwrap(), None);
     }
 
     /// A name the walk skips is no file of a revision to the reader of one file, as it is none to
