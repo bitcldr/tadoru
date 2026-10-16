@@ -234,10 +234,11 @@ it. An update that changes nothing gets NOERROR too. The other answers:
 
 | Answer                               | Why                                                                                   |
 | ------------------------------------ | ------------------------------------------------------------------------------------- |
-| REFUSED, with code 18                | A rule names you, and the update needs a name, type or transport it lacks             |
-| REFUSED, with no code                | No rule names you, or the zone section names no zone here, or the case above over UDP |
+| REFUSED, with code 18                | A rule names you, and the update needs a name, type or transport it lacks. A name outside the zone is such a case, because no rule can name it. The code comes only over a connection, and only with an OPT record |
+| REFUSED, with no code                | No rule names you, or the zone section names no zone here, or the case above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)) |
 | NOTAUTH                              | A rule names you, and the zone section names a name below the apex                    |
 | FORMERR                              | The zone section is not one SOA entry, or a rule names you and a record is broken     |
+| BADVERS                              | The OPT record of the update names an EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) version that this server does not speak    |
 | NXDOMAIN, YXDOMAIN, NXRRSET, YXRRSET | A prerequisite of the update does not hold, and nothing changed                       |
 
 SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already, or
@@ -253,7 +254,22 @@ zone stays stopped until its journal is fixed, so a retry does not help. See "A 
 SERVFAIL, or takes no update".
 
 An update is also refused, with no code, where it breaks a rule of the zones. An MX at a name that
-is an alias is one such case. A zone can hold updates that it does not serve: it is stopped, or the
+is an alias is one such case. These are others:
+
+- The update holds more than 1,000 records in its prerequisite and update sections together. Send
+  it as two updates.
+- The update adds a record of a type that only signing a zone makes, such as RRSIG. Only a rule
+  with `types = ["*"]` lets such an update reach this refusal. A rule that names the type
+  never loads.
+- The update adds a DNAME above names that the zone already holds. This server holds no data below
+  a DNAME owner. Delete the names below first, then add the DNAME.
+- The update adds an A or AAAA record at a name that holds an ANAME.
+- The zone after the update breaks any other rule of a zone, such as a CNAME beside other data.
+
+A rule by address never covers the SOA record or the NS set at the apex. An update that changes
+either gets REFUSED with code 18, whatever `types` says.
+
+A zone can hold updates that it does not serve: it is stopped, or the
 last update of it did not finish. Such a zone counts with those updates where its journal still
 applies. So an update of another zone can be refused for a name of that zone. Where the server
 cannot read the journal of such a zone, the update gets SERVFAIL. Send it again later. The update
