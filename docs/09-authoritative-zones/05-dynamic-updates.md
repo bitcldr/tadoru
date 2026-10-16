@@ -1655,8 +1655,16 @@ until a zone has waited ten minutes (`CHECKPOINT_WAIT_SECONDS`). A tick holds th
 applier from its claim of a zone to what it keeps of the outcome. No update or generation comes
 between them. Just before the checkpoint, the tick reads the zone again. A listed zone with no
 anchor, and a zone no longer past a limit and not quiet, lose their entries and take no checkpoint.
-A panic of the checkpoint puts the zone back as due. A stop of the server stops the timer, and waits for a
-checkpoint that runs. After 30 seconds it warns that it still waits, and waits on.
+A panic of the checkpoint puts the zone back as due.
+
+A stop of the server stops the timer and waits for the checkpoint that runs. It then stops the
+watcher, which finishes its pass, and closes the command applier (`ConfigManager::close`). The
+close waits for the writer that holds the lock of the applier: an API change, an update, or a pass
+of the watcher. Every later writer is refused with `CommandError::Stopping` before it reads or
+writes anything, so no row, no file and no publish come after it, and no revision lands after
+`snapshots::settle`. Each of the three waits warns once after 30 seconds, and waits on. An update
+that comes during a stop answers SERVFAIL, and an API change answers 503 with the problem type
+`stopping`. Review found writers that `shutdown_timeout` left running on its blocking threads.
 
 A quiet zone is a due entry of a second kind, whose moment is five minutes after its last change
 transaction past its base (`CHECKPOINT_QUIET_SECONDS`), and can lie ahead. A tick runs no zone
@@ -2128,7 +2136,7 @@ they run one after another in the first lane.
       base. It clears the zone's entry in `unmarked`. A test holds the lost reading of a remade
       journal past a real checkpoint, and a test of the next update that makes the deleted journal
       of a checkpointed zone again.
-- [ ] The stop joins every writer of the configuration before `snapshots::settle`: the API, the
+- [x] The stop joins every writer of the configuration before `snapshots::settle`: the API, the
       updates and the checkpoint. `shutdown_timeout` can leave a writer on a blocking thread
       running, and it can publish a revision after the comment in `main.rs` says that nothing
       writes. The timer of the checkpoints is joined already. Found by review, and older than the

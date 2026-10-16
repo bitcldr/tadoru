@@ -394,7 +394,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -433,7 +433,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -575,7 +575,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -614,7 +614,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -750,7 +750,7 @@ Role: `operator` or `admin`.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such revision to restore |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \

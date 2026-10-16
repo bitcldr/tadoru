@@ -61,8 +61,34 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 /// that loses the last answer.
 const STOPPING: Duration = Duration::from_secs(5);
 
-/// How long a stop waits for a checkpoint that runs before it says so. It waits on after that.
-const CHECKPOINTS_STOPPING: Duration = Duration::from_secs(30);
+/// How long a stop waits for a writer of the configuration before it says so: the checkpoint
+/// that runs, the pass of the watcher, and the change that holds the lock of the applier. It
+/// waits on after that, because a writer cut off half way is what the stop exists to avoid.
+const WRITERS_STOPPING: Duration = Duration::from_secs(30);
+
+/// Whether a wait of the stop ended before its warning.
+#[derive(Debug, PartialEq, Eq)]
+enum Waited {
+    Promptly,
+    Long,
+}
+
+/// Wait for `waiting`, and say `said` once where it takes longer than `warn_after`. It waits on
+/// after that, with no bound: the writer it waits for is one that must finish.
+async fn wait_for<T>(
+    waiting: impl std::future::Future<Output = T>,
+    said: &str,
+    warn_after: Duration,
+) -> (T, Waited) {
+    let mut waiting = std::pin::pin!(waiting);
+    match tokio::time::timeout(warn_after, waiting.as_mut()).await {
+        Ok(value) => (value, Waited::Promptly),
+        Err(_) => {
+            tracing::warn!("{said}");
+            (waiting.await, Waited::Long)
+        }
+    }
+}
 
 /// Tadoru: a DNS and DHCP server.
 #[derive(Debug, Parser)]
@@ -998,34 +1024,68 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // (`06-advanced-cache/03-persistent-cache.md`). A write that misses it keeps the previous file.
     snapshots.stop(&runtime);
     //
-    // The runtime first, because it owns the tasks that are still writing: a query
-    // being answered puts a row on the query log's queue, and the writer's drain
-    // cannot be the last word while a producer is still running. Then the watcher,
-    // which stops turning edits into commands. Then the writer, which flushes what
-    // it holds. Found by review, which pointed out that the writer was stopped while
-    // the listeners were still answering.
+    // The runtime before the writer of the query log, because it owns the tasks that are still
+    // writing: a query being answered puts a row on the query log's queue, and the writer's drain
+    // cannot be the last word while a producer is still running. Then the writer, which flushes
+    // what it holds. Found by review, which pointed out that the writer was stopped while the
+    // listeners were still answering.
     //
-    // The timer of the checkpoints before the runtime. It looks at the stop before it starts a
-    // checkpoint, so at most one runs, and the stop waits for it to end. A long one is said once.
-    let _ = stop_checkpoints.send(true);
-    runtime.block_on(async {
-        let mut checkpoints = checkpoints;
-        if tokio::time::timeout(CHECKPOINTS_STOPPING, &mut checkpoints)
-            .await
-            .is_err()
-        {
-            tracing::warn!("the stop waits for a checkpoint to finish");
-            let _ = checkpoints.await;
-        }
-    });
+    stop_writers(&runtime, &stop_checkpoints, checkpoints, watcher, &manager);
     runtime.shutdown_timeout(STOPPING);
-    drop(watcher);
-    // Nothing writes the configuration now, so the revision in force is the last one: the timer of
-    // the checkpoints ended above, with the checkpoint it ran. A revision
-    // that turned the snapshot off after its task ended still deletes the file.
+    // Nothing writes the configuration now: the applier is closed, after the timer, the watcher
+    // and the writer that held it. So the revision in force is the last one. A revision that
+    // turned the snapshot off after its task ended still deletes the file.
     snapshots::settle(&live, &roots.state.path);
     drop(telemetry);
     outcome
+}
+
+/// End every writer of the configuration, before the runtime, and in this order.
+///
+/// The timer of the checkpoints first: it looks at the stop before it starts a checkpoint, so at
+/// most one runs, and the stop waits for it. Then the watcher, which finishes the pass it runs and
+/// starts no other. Then the applier is closed (`ConfigManager::close`): the close waits for the
+/// writer that holds its lock, an API change or an update, and every writer after it refuses and
+/// writes nothing. All of it comes before the runtime stops, because the API writes run on its
+/// blocking pool, and the hooks of a writer can use the runtime. Each wait is said once after
+/// `WRITERS_STOPPING`, and waits on. Review found writers that `shutdown_timeout` left running.
+fn stop_writers<T>(
+    runtime: &tokio::runtime::Runtime,
+    stop_checkpoints: &tokio::sync::watch::Sender<bool>,
+    checkpoints: tokio::task::JoinHandle<T>,
+    watcher: config::watcher::Watcher,
+    manager: &Arc<config::ConfigManager>,
+) {
+    let _ = stop_checkpoints.send(true);
+    let _ = runtime.block_on(wait_for(
+        checkpoints,
+        "the stop waits for a checkpoint to finish",
+        WRITERS_STOPPING,
+    ));
+    // In the runtime, which `spawn_blocking` needs, so the future is made inside the block.
+    let (watched, _) = runtime.block_on(async {
+        wait_for(
+            tokio::task::spawn_blocking(move || drop(watcher)),
+            "the stop waits for the watcher to finish a pass",
+            WRITERS_STOPPING,
+        )
+        .await
+    });
+    if let Err(error) = watched {
+        tracing::error!(%error, "the watcher did not stop cleanly");
+    }
+    let closing = Arc::clone(manager);
+    let (closed, _) = runtime.block_on(async {
+        wait_for(
+            tokio::task::spawn_blocking(move || closing.close()),
+            "the stop waits for a change of the configuration to finish",
+            WRITERS_STOPPING,
+        )
+        .await
+    });
+    if let Err(error) = closed {
+        tracing::error!(%error, "the applier did not close cleanly");
+    }
 }
 
 /// Publish how much the cache holds, every ten seconds.
@@ -2338,6 +2398,138 @@ mod tests {
             "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
         );
         assert!(node_refusals(root, &server, &node).is_ok());
+    }
+
+    /// The stop of the writers lets a change that holds the lock land, and refuses the next one.
+    /// A command stops in its preflight with the lock while the stop runs, and is let go a moment
+    /// later: the stop waits for it, its revision is the current one, and a submit after the stop
+    /// answers `Stopping`.
+    #[test]
+    fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| config::Decided {
+            path: dir.path().join(name),
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let (entered, inside) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let manager = Arc::new(config::ConfigManager::open(&roots).unwrap().with_preflight(
+            Box::new(move |_| {
+                let _ = entered.send(());
+                let _ = released
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv_timeout(Duration::from_secs(10));
+                Ok(())
+            }),
+        ));
+        let command = |id: &str, text: &str| config::Command {
+            id: config::CommandId::new(id).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::ReplaceFile {
+                path: PathBuf::from("server.toml"),
+                content: text.into(),
+            },
+        };
+        let writing = Arc::clone(&manager);
+        let held = command("held", "# held\n");
+        let writer = std::thread::spawn(move || writing.submit(held, 100));
+        inside.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let checkpoints = runtime.spawn(async move {
+            let _ = stopped.changed().await;
+        });
+        let watcher = config::watcher::Watcher::start(Arc::clone(&manager), || 100);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = release.send(());
+        });
+        stop_writers(&runtime, &stop, checkpoints, watcher, &manager);
+        releaser.join().unwrap();
+
+        let landed = writer.join().unwrap().expect("the held change landed");
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(landed.revision)
+        );
+        let refused = manager
+            .submit(command("after", "# after\n"), 200)
+            .expect_err("a change after the stop");
+        assert!(
+            matches!(refused, config::CommandError::Stopping),
+            "{refused:?}"
+        );
+    }
+
+    /// What the log said, kept for a test to read.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logged {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logged {
+        /// How many lines of the log hold `text`.
+        fn lines_with(&self, text: &str) -> usize {
+            let kept = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            String::from_utf8_lossy(&kept)
+                .lines()
+                .filter(|line| line.contains(text))
+                .count()
+        }
+    }
+
+    /// A wait of the stop that takes longer than its warning says so once and waits on, and the
+    /// value it waited for comes back. One that ends first says nothing.
+    #[tokio::test]
+    async fn wait_for_warns_once_and_waits_on() {
+        let logged = Logged::default();
+        let writer = logged.clone();
+        let _log = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        );
+        let slow = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            7
+        };
+        assert_eq!(
+            wait_for(slow, "a slow writer", Duration::from_millis(10)).await,
+            (7, Waited::Long)
+        );
+        assert_eq!(logged.lines_with("a slow writer"), 1);
+        assert_eq!(
+            wait_for(async { 8 }, "a ready writer", Duration::from_secs(10)).await,
+            (8, Waited::Promptly)
+        );
+        assert_eq!(logged.lines_with("a ready writer"), 0);
     }
 
     /// The forwarding of a revision, built from `forwarders` with the run values of `walking`.
