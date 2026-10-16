@@ -563,7 +563,16 @@ Role: `operator` or `admin`.
 | body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | body | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | body | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
-| body | `zones` | object | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. This release reads and checks it, and a later release acts on it. |
+| body | `zones.default_ttl` | integer | no | The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and 3600 by default. |
+| body | `zones.expire` | integer | no | How long a secondary serves the zone without a check, in seconds. At least `refresh` plus `retry`, at most 2147483647, and 1209600 (two weeks) by default. |
+| body | `zones.minimum` | integer | no | The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0 to 2147483647, and 300 by default. |
+| body | `zones.name_server` | string | no | The primary name server of a zone that the API creates, which its SOA and its NS set name. A host name: labels of letters, digits and hyphens, with no hyphen at either end. An address, a wildcard and the root are refused. No default, because no name is right for every network. |
+| body | `zones.query_from` | array of string | no | The networks whose clients get answers from a zone. Every address by default. 64 entries at most. |
+| body | `zones.refresh` | integer | no | How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647, and 3600 by default. |
+| body | `zones.responsible` | string | no | The mailbox of the person responsible for a created zone: a local part, which the apex of the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7). |
+| body | `zones.retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
+| body | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
+| body | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -581,7 +590,7 @@ Role: `operator` or `admin`.
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
   -H 'content-type: application/json' \
-  -d '{"max_retries":4}' \
+  -d '{"max_retries":4,"zones.default_ttl":600}' \
   http://localhost/api/server
 ```
 
@@ -2396,6 +2405,69 @@ One revision, as the history shows it.
 | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 | `zones` | object | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. This release reads and checks it, and a later release acts on it. |
+
+<a id="schema-serverpatch"></a>
+
+### ServerPatch
+
+`server.toml`: how this server resolves.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `aggressive_nsec` | boolean | no | Whether a cached, validated NSEC or NSEC3 record answers the other names it proves absent, with no question upstream, as RFC 8198 says. On by default. It does nothing while `dnssec_validation` is off. A name that a zone just added can stay absent here while the proof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off to stop a checked denial answering the names it was not stored under. In the recursive mode, a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps the answer cache. Turning it off drops the ranges that the server holds. |
+| `cache_bytes` | integer | no | How much memory the cache accounts for, in bytes. At least 32768, and 67108864 by default. The cache divides it between shards, so a budget near the floor leaves each shard very little. |
+| `case_randomization` | boolean | no | Whether each outgoing query writes its name in a random mixture of upper and lower case, and refuses a reply whose question comes back in another one. Every server treats the two as one name, so this costs nothing, and each letter is a bit a forged answer has to guess. On by default. A server that rewrites the case is found and asked in plain case for an hour. Turn it off to rule it out while debugging a middlebox. |
+| `delegation_bytes` | integer | no | How much memory the recursive mode's store of zone cuts accounts for, in bytes. At least 524288, and 8388608 by default. Nothing in it is served to a client: it is what the walk learned about which servers hold which zone. |
+| `dnssec_sha1` | string | no | What a zone signed with SHA-1, DNSSEC algorithms 5 and 7, proves. `insecure`, the default, treats the two as unsupported, as RFC 9905 says. Such a zone then answers without the AD bit, as an unsigned zone does, where no other algorithm signs it. `validate` checks them the way the other algorithms are checked, for a zone that has not moved to a stronger algorithm yet. A change empties the cache, because an answer stored under one of the two is not an answer under the other. |
+| `dnssec_validation` | boolean | no | Whether an answer is checked against the DNSSEC signatures of its zone, from the root's keys down. On by default. A name whose chain is broken then answers SERVFAIL rather than with data an attacker can write. Turn it off to rule validation out while debugging, and to get the behavior of a server without it. |
+| `ecs_accept` | string | no | Whether an EDNS Client Subnet option from a sender in `ecs_trust` is honoured, as `"off"` or `"trusted"`. Off by default. An option from anybody else is read and not used. |
+| `ecs_exclude` | array of string | no | Zones whose servers never hear part of a client's address, beside the root, every top-level domain and the common public suffixes such as `co.uk`, which this server already leaves out. A name per entry, up to 64, and empty by default. |
+| `ecs_send` | string | no | Whether queries this server sends carry part of the client's address (RFC 7871), as `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an IPv6 one. Off by default. It gives a server behind one public address nothing, because its clients are on private addresses, which no option carries. |
+| `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
+| `forward` | array of [`Forward`](#schema-forward) | no | The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at most, and none by default. Each is a `[[forward]]` table. |
+| `forwarders` | array of string | no | Where to send a question this server cannot answer, in the `forward` mode. An address with a port after it, or without one to default to 53. A name is refused, because resolving one needs the resolver this list configures. A wildcard address and a port of zero are refused as well: neither is somewhere to send a query, and a wildcard means this machine. An entry that is one of this machine's own listening addresses is refused as the change is applied. Empty by default, which answers NXDOMAIN for every name this server does not hold. |
+| `hedge` | boolean | no | Whether the recursive mode asks a second name server where the first takes three times its own average to reply. On by default. The first reply that is of use wins. Off, every zone gets one query at a time. |
+| `ipv6` | string | no | Whether the recursive mode reaches a name server over IPv6: `"enabled"`, the default, uses whichever family answers and races the two for a server it has not measured. `"disabled"` never uses an IPv6 address, for a network with an IPv6 route and no IPv6 connectivity. `"preferred"` tries IPv6 first for a server it has not measured. |
+| `lame_interval_minutes` | integer | no | How long the recursive mode leaves a name server alone after it answered for a zone as though it did not hold it, in minutes. 30 to 1440, and 30 by default, which is the least RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every server of a zone is marked, the zone is asked anyway. |
+| `latency_alpha` | integer | no | How far one measurement moves an upstream's average round-trip time, in hundredths. 1 to 100, and 20 by default. |
+| `local_zones` | boolean | no | Whether this server answers the 97 reverse zones of RFC 6303 and RFC 7793 itself. They are the reverse names of the addresses that no name on the public internet answers for: the private ranges, the shared address space a carrier hands out, loopback, link-local, the documentation ranges and the broadcast address. On by default, and turning it off sends those queries to the forwarders, which is what a router that knows the names of the addresses it handed out needs. `localhost`, `test`, `invalid`, `home.arpa`, `local` and `onion` are answered here whatever this is set to. |
+| `max_concurrent_resolutions` | integer | no | How many resolutions this server runs at once, across every client. A query past it is answered SERVFAIL. 1 to 1024, and 256 by default: this server holds 1024 query sockets, and a resolution holds two at its worst, so 256 leave half of them for everything else. |
+| `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
+| `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
+| `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
+| `negative_trust_anchor` | array of [`NegativeTrustAnchor`](#schema-negativetrustanchor) | no | The suffixes this server does not validate for a while, because their signatures are broken and their names still have to answer (RFC 7646). 32 at most, and none by default. Each is a `[[negative_trust_anchor]]` table. An entry acts until its `until`, and the cached answers under its suffix go when it starts and when it ends. No entry acts while the server does not trust its clock. |
+| `prefetch_minimum_ttl` | integer | no | The shortest time to live an answer needs, in seconds, to be refreshed before it expires. 1 to 86400, and 10 by default. It must not exceed `maximum_ttl`. |
+| `prefetch_trigger_percent` | integer | no | The share of an answer's time to live left, in percent, where a hit refreshes it before it expires. 0 to 50, and 10 by default. 0 turns prefetch off. |
+| `qname_minimization` | string | no | How much of a name the recursive mode tells each server on the way down (RFC 9156). `relaxed` tells each one only the next label, and where a server denies a name in the middle of a chain, asks the whole name once at that zone. `strict` never sends the whole name to a server that has not earned it, so a zone whose servers answer such a name wrongly stops resolving here while other resolvers still reach it. `off` sends the whole name to every server. `relaxed` by default. The forwarding mode sends whole names whatever this says, because the resolver it forwards to sees the whole name anyway. |
+| `rate_connections` | integer | no | How many TCP connections one client address can hold open at once. Five times as many can be opened in a minute. A connection past either is closed before it is read. 0 to 1000, and 20 by default. Zero turns both limits off. |
+| `rate_queries_per_minute` | integer | no | How many queries one client address can send in a minute before this server drops the rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off. The subnet around the address, a /24 or a /56, is allowed eight times as many. |
+| `rate_resolutions_in_flight` | integer | no | How many resolutions one client address can have running at once. 0 to 1000, and 100 by default. Zero turns the limit off. |
+| `rate_resolutions_per_minute` | integer | no | How many resolutions one client address can start in a minute. A resolution is a question the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A client past it still gets cached answers. |
+| `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
+| `rebind_inside` | array of string | no | Addresses and prefixes this network calls its own, added to the ranges the check already holds. At most 16, and empty by default. Write the global IPv6 prefix your provider delegates to you here, such as `2001:db8:1234::/56`. It reaches the inside of one network only, so no default can name it. An entry can be one address instead of a prefix. Three entries are refused: a prefix of length zero, which holds every address of its family, a range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here. |
+| `rebind_nat64` | array of string | no | The NAT64 prefixes this network reaches IPv4 through, such as `64:ff9b::/96`. At most 4, and empty by default. An address inside one of these carries an IPv4 address (RFC 6052), and that address is what the check reads: a public one is served, and a private one is refused. This is a separate setting from `rebind_inside` because it is a separate rule. An entry has to be an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts the address. |
+| `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
+| `resolution` | string | no | How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to `forwarders`, and `recurse` walks from the root down to the servers that hold the name. `forward` by default, because nobody compared the checks of a walk with those of another validator yet. `recurse` beside a non-empty `forwarders` is refused, because the file then says two things. |
+| `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
+| `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
+| `root_hints` | array of string | no | The addresses the recursive mode asks for the root's servers when it has none, one IP address per entry and no port. At most 64. Left out, the server uses the list built into it, which is the one the root's operator publishes. An empty list is refused, because a recursive server with no way to a root answers nothing. So is an address that is not a host on a network, such as loopback, and an address named twice. |
+| `stale_answer_ttl` | integer | no | The time to live a stale answer goes out with, in seconds. 1 to 300, and 30 by default. |
+| `stale_max_wait_ms` | integer | no | How long a query waits for a refresh before it gets the stale answer, in milliseconds. 0 to 1800, and 1800 by default. 0 sends the stale answer at once and refreshes behind it. |
+| `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
+| `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
+| `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
+| `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
+| `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
+| `zones.default_ttl` | integer | no | The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and 3600 by default. |
+| `zones.expire` | integer | no | How long a secondary serves the zone without a check, in seconds. At least `refresh` plus `retry`, at most 2147483647, and 1209600 (two weeks) by default. |
+| `zones.minimum` | integer | no | The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0 to 2147483647, and 300 by default. |
+| `zones.name_server` | string | no | The primary name server of a zone that the API creates, which its SOA and its NS set name. A host name: labels of letters, digits and hyphens, with no hyphen at either end. An address, a wildcard and the root are refused. No default, because no name is right for every network. |
+| `zones.query_from` | array of string | no | The networks whose clients get answers from a zone. Every address by default. 64 entries at most. |
+| `zones.refresh` | integer | no | How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647, and 3600 by default. |
+| `zones.responsible` | string | no | The mailbox of the person responsible for a created zone: a local part, which the apex of the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7). |
+| `zones.retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
+| `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
+| `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
 
 <a id="schema-serving"></a>
 

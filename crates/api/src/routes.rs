@@ -2299,9 +2299,9 @@ pub struct ChangeAccount {
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     request_body(
-        content = config::raw::Server,
-        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key this server does not know is refused rather than ignored",
-        example = json!({"max_retries": 4}),
+        content = ServerPatch,
+        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key this server does not know is refused rather than ignored. A key of a table, such as `zones`, goes one at a time by its dotted name, such as `zones.default_ttl`: the table sent whole as an object is refused, as `forward` is",
+        example = json!({"max_retries": 4, "zones.default_ttl": 600}),
     ),
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:2644e6b680cedf4d73fba923"})),
@@ -4532,6 +4532,45 @@ pub struct StillStored {
     pub clear_with: String,
 }
 
+/// The body of `PATCH /api/server`: the settings of `server.toml`, with each key of `[zones]` by
+/// its dotted name, such as `zones.default_ttl`, and no `zones` object.
+///
+/// Its own schema, made from the schema of the file, because the route sends a body one setting at
+/// a time and refuses a table sent whole. The schema of the file named a `zones` object and
+/// forbade any other key, so a client built from it sent the one body that is refused. Review
+/// found it.
+pub(crate) struct ServerPatch;
+
+impl utoipa::PartialSchema for ServerPatch {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::RefOr;
+        use utoipa::openapi::schema::Schema;
+        let mut file = <config::raw::Server as utoipa::PartialSchema>::schema();
+        if let RefOr::T(Schema::Object(object)) = &mut file {
+            object.properties.remove("zones");
+            if let RefOr::T(Schema::Object(zones)) =
+                <config::raw::ZoneDefaults as utoipa::PartialSchema>::schema()
+            {
+                for (key, value) in zones.properties {
+                    object.properties.insert(format!("zones.{key}"), value);
+                }
+            }
+        }
+        file
+    }
+}
+
+impl utoipa::ToSchema for ServerPatch {
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <config::raw::Server as utoipa::ToSchema>::schemas(schemas);
+    }
+}
+
 /// Turn a JSON body into one `Set` per setting it names, and apply them together.
 ///
 /// A batch, so several settings become one revision: a client that changes two
@@ -4574,7 +4613,8 @@ async fn patch_file(
             // blaming the file for that.
             return Problem::bad_request(format!(
                 "{setting} was sent as a value this body cannot carry. A table, such as a \
-                 [[forward]] or a [[source]], goes in the whole file sent as text/plain"
+                 [[forward]] or a [[source]], goes in the whole file sent as text/plain. One key \
+                 of a table such as [zones] goes by its dotted name, such as zones.default_ttl"
             ))
             .into_response();
         };
@@ -4876,6 +4916,7 @@ pub(crate) fn now_seconds() -> i64 {
     ),
     components(schemas(
         config::raw::Server,
+        ServerPatch,
         config::raw::Node,
         Health,
         Failure,
