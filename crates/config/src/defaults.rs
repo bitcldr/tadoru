@@ -842,9 +842,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: their own, so uncomment [zones] with them, and keep it below every setting
 #: above: a setting written after [zones] belongs to the table.
 #:
-#: This release reads and checks every value here, and nothing acts on them yet.
-#: A later release creates zones with them, moves serials by the scheme, and
-#: answers a zone only to query_from.
+#: This release reads and checks every value here. Only serial acts yet: it
+#: moves the serial of a zone on each dynamic update. A later release creates
+#: zones with the rest, and answers a zone only to query_from.
 
 # [zones]
 

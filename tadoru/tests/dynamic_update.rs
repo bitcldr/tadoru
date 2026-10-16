@@ -101,14 +101,15 @@ fn stop(mut server: Server) {
     panic!("the server did not stop after SIGTERM");
 }
 
-/// Send an update that adds `a.lab.test A 192.0.2.9` over TCP, and give the code of the answer.
-fn update(listen: &str) -> u8 {
+/// Send an update that adds `a.lab.test A 192.0.2.<last>` over TCP, and give the code of the
+/// answer.
+fn update(listen: &str, last: u8) -> u8 {
     let mut message = vec![0x51, 0x52, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
     message.extend_from_slice(APEX);
     message.extend_from_slice(&[0, 6, 0, 1]);
     message.extend_from_slice(b"\x01a");
     message.extend_from_slice(APEX);
-    message.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 9]);
+    message.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
     let mut stream = TcpStream::connect(listen).expect("the server takes a connection");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -151,12 +152,9 @@ fn serves(listen: &str, id: u16) -> bool {
         && reply[read - 4..read] == [192, 0, 2, 9]
 }
 
-/// An update on the wire answers NOERROR, the next query serves it, and so does the next start.
-/// Before the update the name is not served.
-#[test]
-fn an_update_on_the_wire_is_served_and_survives_a_restart() {
-    let dir = std::env::temp_dir().join(format!("tadoru-dynamic-update-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+/// Write the zone `lab.test` at serial 1, which takes an update of an A record from 127.0.0.1,
+/// under `dir`. Gives the runtime root.
+fn lab_zone(dir: &Path) -> std::path::PathBuf {
     let config = dir.join("config");
     let runtime = dir.join("run");
     let zone = config.join("zones").join("lab-test");
@@ -173,13 +171,124 @@ fn an_update_on_the_wire_is_served_and_survives_a_restart() {
         "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nns IN A 192.0.2.1\n",
     )
     .expect("records.zone can be written");
+    runtime
+}
+
+/// The offset just past the name that starts at `at` in `message`.
+fn past_name(message: &[u8], mut at: usize) -> usize {
+    loop {
+        let length = message[at];
+        if length == 0 {
+            return at + 1;
+        }
+        if length & 0xc0 == 0xc0 {
+            return at + 2;
+        }
+        at += 1 + usize::from(length);
+    }
+}
+
+/// The serial of the SOA of `lab.test` that the server answers.
+fn served_serial(listen: &str) -> u32 {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("a read timeout");
+    let mut query = vec![0x53, 0x4f, 0x00, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    query.extend_from_slice(APEX);
+    query.extend_from_slice(&[0, 6, 0, 1]);
+    socket.send_to(&query, listen).expect("the query goes out");
+    let mut reply = [0u8; 512];
+    let (read, _) = socket.recv_from(&mut reply).expect("an answer comes back");
+    let reply = &reply[..read];
+    assert_eq!(reply[..2], [0x53, 0x4f], "the answer of the query");
+    assert_eq!(reply[3] & 0x0f, 0, "NOERROR");
+    assert_eq!(u16::from_be_bytes([reply[6], reply[7]]), 1, "one answer");
+    // The question, then the owner, type, class, lifetime and length of the answer.
+    let rdata = past_name(reply, past_name(reply, 12) + 4) + 10;
+    let serial = past_name(reply, past_name(reply, rdata));
+    u32::from_be_bytes(reply[serial..serial + 4].try_into().expect("four bytes"))
+}
+
+/// The seconds since 1970, modulo 2^32, as a serial of `unixtime` reads them.
+fn unix_serial() -> u32 {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_secs();
+    u32::try_from(seconds % (1 << 32)).expect("modulo 2^32")
+}
+
+/// Whether serial `a` is ahead of serial `b` by RFC 1982 arithmetic.
+fn ahead(a: u32, b: u32) -> bool {
+    let distance = a.wrapping_sub(b);
+    distance != 0 && distance < 1 << 31
+}
+
+/// Whether `serial` is what `unixtime` writes after `old` at some moment from `before` to
+/// `after`, a window that the clock did not move back in: the time where it is ahead of `old`, or
+/// `old` plus 1 where it is not. The window is a few milliseconds, so either all of it is ahead of
+/// `old` or the test does not tell which, and then both are right.
+fn unixtime_gives(serial: u32, old: u32, before: u32, after: u32) -> bool {
+    let in_window = serial.wrapping_sub(before) <= after.wrapping_sub(before);
+    let all_ahead = ahead(before, old) && ahead(after, old);
+    (in_window && ahead(serial, old)) || (!all_ahead && serial == old.wrapping_add(1))
+}
+
+/// Under `[zones] serial = "unixtime"`, an update on the wire moves the serial to the time of the
+/// update (`09-authoritative-zones/08-zone-defaults.md`).
+#[test]
+fn an_update_moves_the_serial_by_the_scheme_of_server_toml() {
+    let dir = std::env::temp_dir().join(format!("tadoru-update-scheme-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = lab_zone(&dir);
+    std::fs::write(
+        dir.join("config").join("server.toml"),
+        "[zones]\nserial = \"unixtime\"\n",
+    )
+    .expect("server.toml can be written");
+
+    let (server, listen) = started(&dir, &runtime);
+    assert_eq!(served_serial(&listen), 1, "the serial of the file");
+    // A wall clock that moves back during the update leaves no window to hold the serial to, so
+    // that try counts for nothing and the next one adds another record. The first try starts at 1,
+    // which every time is ahead of, so it must give the time and not 2.
+    let mut checked = false;
+    for last in [9, 10] {
+        let old = served_serial(&listen);
+        let before = unix_serial();
+        assert_eq!(update(&listen, last), 0, "the update answers NOERROR");
+        let after = unix_serial();
+        let serial = served_serial(&listen);
+        if !ahead(after, before) && after != before {
+            continue;
+        }
+        assert!(
+            unixtime_gives(serial, old, before, after),
+            "{serial} after {old} is not what unixtime gives between {before} and {after}"
+        );
+        checked = true;
+        break;
+    }
+    assert!(checked, "the clock moved back during both tries");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An update on the wire answers NOERROR, the next query serves it, and so does the next start.
+/// Before the update the name is not served.
+#[test]
+fn an_update_on_the_wire_is_served_and_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("tadoru-dynamic-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = lab_zone(&dir);
 
     let (server, listen) = started(&dir, &runtime);
     assert!(
         !serves(&listen, 1),
         "the name is not there before the update"
     );
-    assert_eq!(update(&listen), 0, "the update answers NOERROR");
+    assert_eq!(update(&listen, 9), 0, "the update answers NOERROR");
     assert!(serves(&listen, 2), "the query path serves the update");
     stop(server);
 

@@ -135,7 +135,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
     let wanted = wanted(&reply, deadline);
     let command = config::command::update_command(zone.clone(), update, sender, transport);
     let id = command.id.clone();
-    let answer = match manager.submit_update_while(command, now, &wanted) {
+    let answer = match manager.submit_update_while(command, now, &wanted, &crate::unix_time) {
         Err(UpdateFailed::Abandoned) => {
             tracing::debug!(%zone, command = %id, "an update that nobody waits for was dropped");
             return None;
