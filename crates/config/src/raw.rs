@@ -419,7 +419,10 @@ pub struct ZoneDefaults {
     /// every network.
     pub name_server: Option<String>,
     /// The mailbox of the person responsible for a created zone: a local part, which the apex of
-    /// the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7).
+    /// the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7). A
+    /// local part is letters, digits, dots and the signs of a plain mailbox, 63 bytes at most, and
+    /// its dots become `\.` in the RNAME: `first.last@example.com` is `first\.last.example.com.`.
+    /// A quoted local part, a space and a mailbox outside ASCII are refused.
     pub responsible: Option<String>,
     /// The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by
     /// default.

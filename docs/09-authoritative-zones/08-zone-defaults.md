@@ -103,6 +103,14 @@ A `responsible` value without `@` is a local part, and the zone's apex completes
 `hostmaster.example.com.`. A value with `@` is a whole address, and its local part keeps its dots
 escaped.
 
+A local part is a dot-atom of ASCII (RFC 5322 section 3.2.3): letters, digits and the signs of
+`atext`, joined by single dots, 63 bytes at most, because it becomes one label of RNAME. A quoted
+local part, a space and a mailbox outside ASCII are refused rather than escaped. RNAME is a domain
+name, and a mailbox such as `"john doe"@example.com` has no plain form in one. An address with a
+second `@`, an empty side, or a domain that is not a name is refused as well. The RNAME of a local
+part depends on the apex, so `Responsible::rname` answers `None` where the two pass 255 bytes, and
+the route that creates a zone refuses that.
+
 `name_server` has no default. `POST /api/zones` without it, and without the setting, is refused with a
 problem that names both. The value of `tls_server_name` is a host name of this server. It is not the
 name of a name server in every network, and a wrong NS set breaks a public zone.
@@ -189,7 +197,7 @@ chain. It never gets the data of the zone that it has no right to ask.
 - [x] `[zones]` in `server.toml`, read and checked by `config`, with each value bounded: lifetimes up
       to 2^31 - 1 (RFC 2181 section 8), `refresh` at least 60, `expire` at least `refresh` plus
       `retry`.
-- [ ] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
+- [x] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
 - [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table.
 - [x] `SerialScheme` and `next`, with a property test.
 - [ ] Every change that the server makes moves the serial by the scheme of its zone.
