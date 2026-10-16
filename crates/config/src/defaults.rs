@@ -836,6 +836,73 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: }}}
 
+#: Zone defaults {{{
+
+#: The values a zone of yours gets where nobody wrote one. They are a table of
+#: their own, so uncomment [zones] with them, and keep it below every setting
+#: above: a setting written after [zones] belongs to the table.
+#:
+#: This release reads and checks every value here, and nothing acts on them yet.
+#: A later release creates zones with them, moves serials by the scheme, and
+#: answers a zone only to query_from.
+
+# [zones]
+
+#: The lifetime of a record that the API adds without one, in seconds. Between
+#: 0 and 2147483647, the largest lifetime a record can carry.
+
+# default_ttl = 3600
+
+#: How the server moves the serial of a zone on each change it makes. increment
+#: adds one. unixtime writes the time, and date writes today as YYYYMMDD00, each
+#: where that is ahead of the old serial, and adds one where it is not. A zone
+#: with more than a hundred changes a day keeps increment, because date then
+#: runs ahead of the calendar.
+
+# serial = "increment"
+
+#: The primary name server of a zone that the API creates, which its SOA and its
+#: NS set name, such as ns1.example.net. No default: no name is right for every
+#: network, and a zone created without one is refused.
+
+#: The mailbox of the person responsible for a created zone. A local part, such
+#: as hostmaster, which the name of the zone completes, or a whole address.
+
+# responsible = "hostmaster"
+
+#: The lifetime of the SOA record of a created zone, in seconds. Between 0 and
+#: 2147483647.
+
+# soa_ttl = 3600
+
+#: How often a secondary checks the serial of a created zone, in seconds.
+#: Between 60 and 2147483647.
+
+# refresh = 3600
+
+#: How long a secondary waits after a failed check, in seconds. Between 0 and
+#: 2147483647.
+
+# retry = 900
+
+#: How long a secondary serves the zone without a check, in seconds. At least
+#: refresh plus retry, and at most 2147483647. Two weeks by default.
+
+# expire = 1209600
+
+#: The lifetime of a negative answer from a created zone, in seconds. Between 0
+#: and 2147483647.
+
+# minimum = 300
+
+#: The networks whose clients get answers from a zone, up to 64 entries. Every
+#: address by default. A zone of private names on a server that also answers the
+#: internet narrows it.
+
+# query_from = ["0.0.0.0/0", "::/0"]
+
+#: }}}
+
 #: Suffix forwarding {{{
 
 #: Keep this section and the next one last in the file, and put every [[forward]]
@@ -1492,14 +1559,32 @@ mod tests {
         // 34, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 34);
-        // `root_hints` is not among the 41. Its default is the list built into the server, which
+        // `root_hints` is not among the 42. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`.
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 42, a table, and its own
+        // keys are counted next: nine, without `name_server`, which has no default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            41
+            42
         );
+        let written: toml::Table =
+            toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");
+        let zones = written["zones"].as_table().expect("[zones] is a table");
+        let mut named: Vec<&String> = zones.keys().collect();
+        named.sort();
+        let from = toml::Value::try_from(raw::Server::from(&Server::default())).unwrap();
+        let mut typed: Vec<&String> = from["zones"]
+            .as_table()
+            .expect("[zones] is a table")
+            .keys()
+            .collect();
+        typed.sort();
+        assert_eq!(
+            named, typed,
+            "[zones] and its type do not name the same settings"
+        );
+        assert_eq!(named.len(), 9);
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
             "server.toml documents root_hints"

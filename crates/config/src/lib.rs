@@ -331,6 +331,22 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 /// prints the default the server is using rather than nothing. TOML syntax,
 /// because that is what the reader would type back in.
 pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigError> {
+    Ok(match setting_value_of(name, text, key)? {
+        Some(value) => toml_text(&value),
+        None => String::from("# not set: the list built into the server"),
+    })
+}
+
+/// One setting's value, as the checked value holds it, for a reader that writes it in another
+/// form, such as `tadoru config show --json`. `key` is a TOML key path, so `zones.default_ttl`
+/// reaches into the `[zones]` table, parsed the way the writer of a setting parses one. `None` for
+/// `root_hints` where the file sets none: its default is the list built into the server, which has
+/// no spelling in the file.
+pub fn setting_value_of(
+    name: &str,
+    text: &str,
+    key: &str,
+) -> Result<Option<toml::Value>, ConfigError> {
     let path = Path::new(name);
     let table: toml::Table = match name {
         node::FILE => {
@@ -356,21 +372,37 @@ pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigErr
         }
     };
 
-    // The one setting whose default has no spelling in the file. Left out, `root_hints` is the
-    // list built into the server, and the checked value writes nothing for it. A comment is TOML
-    // that sets nothing, so a reader who types it back changes nothing. Review found `show`
-    // calling it no such setting.
-    if name == server::FILE && key == "root_hints" && !table.contains_key(key) {
-        return Ok(String::from("# not set: the list built into the server"));
-    }
-    let value = table.get(key).ok_or_else(|| {
+    let missing = || {
         ConfigError::invalid(
             path,
             key,
             format!("there is no such setting. `tadoru config show {name}` lists what there is"),
         )
-    })?;
-    Ok(toml_text(value))
+    };
+    // The path first, so `"root_hints"` in quotes is the setting below, and a quoted key with a
+    // dot in it is one key rather than two. Review found the quoted spelling missing the case.
+    let keys = toml_edit::Key::parse(key).map_err(|_| missing())?;
+    // The one setting whose default has no spelling in the file. Left out, `root_hints` is the
+    // list built into the server, and the checked value writes nothing for it. A comment is TOML
+    // that sets nothing, so a reader who types it back changes nothing. Review found `show`
+    // calling it no such setting.
+    if name == server::FILE
+        && let [only] = keys.as_slice()
+        && only.get() == "root_hints"
+        && !table.contains_key("root_hints")
+    {
+        return Ok(None);
+    }
+    let mut keys = keys.iter();
+    let first = keys.next().ok_or_else(missing)?;
+    let mut value = table.get(first.get()).ok_or_else(missing)?;
+    for inner in keys {
+        value = value
+            .as_table()
+            .and_then(|table| table.get(inner.get()))
+            .ok_or_else(missing)?;
+    }
+    Ok(Some(value.clone()))
 }
 
 /// A serializable value as a TOML table.

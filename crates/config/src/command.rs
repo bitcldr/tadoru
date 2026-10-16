@@ -8002,6 +8002,45 @@ mod tests {
         assert!(!second.replace("\r\n", "").contains('\n'), "{second:?}");
     }
 
+    /// A key of `[zones]` on the file as it ships brings the commented `# [zones]` and the commented
+    /// line of the key to life in place. The banner stays the first line, the table stands where
+    /// the file documents it, the file reads with the value, and a later change of another setting
+    /// still reads. A table added by the document edit landed above the banner, and every setting
+    /// after it fell under the table. Review found it.
+    #[test]
+    fn a_key_of_zones_is_written_in_place_in_the_shipped_file() {
+        let shipped = crate::ConfigFile::Server.default_text();
+        let path = std::path::Path::new("server.toml");
+        let after = set_in_text(path, shipped, "zones.default_ttl", "600").unwrap();
+
+        let before: Vec<&str> = shipped.lines().collect();
+        let lines: Vec<&str> = after.lines().collect();
+        assert_eq!(lines.len(), before.len());
+        assert_eq!(lines[0], before[0], "the banner moved");
+        let header = before
+            .iter()
+            .position(|line| *line == "# [zones]")
+            .expect("the file documents the table");
+        assert_eq!(lines[header], "[zones]");
+        let key = lines
+            .iter()
+            .position(|line| line.starts_with("default_ttl"))
+            .expect("the key is written");
+        assert!(key > header && lines[key] == "default_ttl = 600", "{after}");
+
+        let read = |text: &str| {
+            let raw: crate::raw::Server = toml::from_str(text).unwrap();
+            crate::Server::validate(raw, path).unwrap()
+        };
+        assert_eq!(read(&after).zone_defaults().default_ttl(), 600);
+        let later = set_in_text(path, &after, "store_names", "false").unwrap();
+        let server = read(&later);
+        assert!(!server.store_names());
+        assert_eq!(server.zone_defaults().default_ttl(), 600);
+        let another = set_in_text(path, &later, "zones.retry", "60").unwrap();
+        assert_eq!(read(&another).zone_defaults().soa_times()[2], 60);
+    }
+
     /// A key of a table that the file neither holds nor documents is refused, and so is one whose
     /// commented header would take a setting written below it into the table.
     #[test]

@@ -74,6 +74,7 @@ pub struct Server {
     store_names: bool,
     store_clients: bool,
     retention_days: u32,
+    zone_defaults: crate::zone_defaults::ZoneDefaults,
 }
 
 /// How a question no zone and no `[[forward]]` covers is answered.
@@ -387,6 +388,11 @@ impl Server {
         self.store_clients
     }
 
+    /// The values a zone gets where nobody wrote one (`[zones]`).
+    pub fn zone_defaults(&self) -> &crate::zone_defaults::ZoneDefaults {
+        &self.zone_defaults
+    }
+
     /// How long a query log row is kept.
     pub fn retention_days(&self) -> u32 {
         self.retention_days
@@ -644,6 +650,17 @@ impl Server {
             Self::MAX_RESOLUTIONS.0 as u64,
             Self::MAX_RESOLUTIONS.1 as u64,
         ),
+        // The times of `[zones]` (`crate::zone_defaults`). `expire` has a floor that moves with
+        // `refresh` and `retry`, so the prose states it in words rather than as a number.
+        ("default_ttl", 0, crate::zone_defaults::MAX_LIFETIME as u64),
+        ("soa_ttl", 0, crate::zone_defaults::MAX_LIFETIME as u64),
+        (
+            "refresh",
+            crate::zone_defaults::REFRESH.0 as u64,
+            crate::zone_defaults::REFRESH.1 as u64,
+        ),
+        ("retry", 0, crate::zone_defaults::MAX_LIFETIME as u64),
+        ("minimum", 0, crate::zone_defaults::MAX_LIFETIME as u64),
     ];
 
     /// Read, parse and validate the file.
@@ -1353,6 +1370,7 @@ impl Server {
                     check::in_range(file, "retention_days", days, Self::RETENTION, " days")?
                 }
             },
+            zone_defaults: crate::zone_defaults::ZoneDefaults::validate(raw.zones, file)?,
         })
     }
 }
@@ -1912,6 +1930,7 @@ impl Default for Server {
             store_names: true,
             store_clients: true,
             retention_days: 30,
+            zone_defaults: crate::zone_defaults::ZoneDefaults::default(),
         }
     }
 }
@@ -2241,6 +2260,8 @@ impl From<&Server> for raw::Server {
             store_names: Some(server.store_names),
             store_clients: Some(server.store_clients),
             retention_days: Some(server.retention_days),
+            // Always written, so `GET /api/server` names the defaults a zone gets.
+            zones: Some(raw::ZoneDefaults::from(&server.zone_defaults)),
         }
     }
 }
