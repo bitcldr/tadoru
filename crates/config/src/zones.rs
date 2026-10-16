@@ -1166,6 +1166,16 @@ mod tests {
 
         // `ns.lab` sits inside the cut with no address, beside a server that a resolver reaches.
         let records = format!("{RECORDS_TEXT}lab IN NS ns.lab\nlab IN NS ns.elsewhere.example.\n");
+        // A second dispatcher alive for the whole test binary. With one dispatcher registered,
+        // `tracing` reads the interest of a callsite that it meets for the first time from the
+        // default of the thread that meets it. Another test thread, with no subscriber, can meet a
+        // callsite of this test first while it logs, and the callsite then reads as never wanted.
+        // With two, the interest comes from every dispatcher alive, this one included
+        // (`tadoru/src/aname.rs` has the test that holds it).
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+        });
+        std::sync::LazyLock::force(&SECOND);
         let kept = Kept::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(kept.clone())

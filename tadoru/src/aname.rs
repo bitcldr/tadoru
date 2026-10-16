@@ -660,7 +660,20 @@ mod tests {
         }
 
         /// A subscriber that writes here, from `level` up, with no colors.
+        ///
+        /// It keeps a second dispatcher alive for the whole test binary first. With one dispatcher
+        /// registered, `tracing` reads the interest of a callsite that it meets for the first time
+        /// from the default of the thread that meets it. A test on another thread, with no
+        /// subscriber, can meet a callsite of the task first, while this test runs: the callsite
+        /// then reads as never wanted, and this test logs nothing. With two dispatchers, the
+        /// interest comes from every dispatcher alive, this one included. Found as a test that
+        /// logged nothing in about one full run in twelve.
         fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
+            static SECOND: std::sync::LazyLock<tracing::Dispatch> =
+                std::sync::LazyLock::new(|| {
+                    tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+                });
+            std::sync::LazyLock::force(&SECOND);
             tracing_subscriber::fmt()
                 .with_writer(self.clone())
                 .with_ansi(false)
@@ -1252,6 +1265,23 @@ other IN A 192.0.2.20
         assert_eq!(text.lines().count(), 2, "{text}");
         let last = text.lines().last().unwrap_or_default();
         assert!(last.contains("INFO") && last.contains("failed=3"), "{last}");
+    }
+
+    /// What [`Kept`] keeps does not depend on which thread met a callsite first: a callsite that a
+    /// thread with no subscriber meets first, while a test logs, still logs for that test. This is
+    /// how the two tests of the log above failed in about one full run in twelve.
+    #[test]
+    fn kept_logs_a_callsite_that_another_thread_met_first() {
+        fn warn() {
+            tracing::warn!("a callsite of this test alone");
+        }
+        let kept = Kept::default();
+        tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
+            std::thread::spawn(warn).join().expect("the other thread");
+            warn();
+        });
+        let text = kept.text();
+        assert_eq!(text.lines().count(), 1, "{text}");
     }
 
     /// A panic logs an error of its own, so it does not stand for the warning of the streak: the
