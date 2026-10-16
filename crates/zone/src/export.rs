@@ -7,7 +7,8 @@
 //! type number, and only this server reads its lines (ADR-068).
 //!
 //! This writes a whole zone from its records. It keeps no comment and no layout of the file it was
-//! read from.
+//! read from. A record turned off goes out as its `;off` line (ADR-069), which another server reads
+//! as a comment.
 
 use core::fmt;
 
@@ -27,6 +28,11 @@ impl Zone {
     /// The text holds the ANAME lines of the zone, which another server refuses. A caller that
     /// hands the text on says so, from [`Zone::anames`].
     ///
+    /// Each record turned off is an `;off` line after the records of its owner and type, with its
+    /// data on that one line. Every line names its owner, so the rule of the reader
+    /// that the line after an `;off` line names its owner holds. `$TTL` counts the served records
+    /// alone.
+    ///
     /// Each owner is written relative to the apex. The names inside the data are absolute, as the
     /// `Display` of `RData` writes them, so every reader reads them the same way. A lifetime is
     /// written only where it differs from `$TTL`. A type outside the text list of the reader is
@@ -39,6 +45,8 @@ impl Zone {
 
 /// One line of the export before it is laid out: an owner and the rest of its record.
 struct Line<'z> {
+    /// Whether the line is the record of an `;off` line.
+    off: bool,
     owner: &'z Name<'static>,
     ttl: Ttl,
     /// The type word: the mnemonic of the type, `TYPE` and its number, or `ANAME`.
@@ -80,6 +88,7 @@ impl<'z> Export<'z> {
         let mut lines: Vec<Line<'z>> = zone
             .holds()
             .map(|record| Line {
+                off: false,
                 owner: &record.name,
                 ttl: record.ttl,
                 rtype: record.record_type().to_string(),
@@ -88,22 +97,34 @@ impl<'z> Export<'z> {
             .collect();
         for owner in zone.anames.values() {
             lines.extend(owner.targets().iter().map(|target| Line {
+                off: false,
                 owner: owner.name(),
                 ttl: owner.ttl(),
                 rtype: String::from("ANAME"),
                 data: Data::Aname(target),
             }));
         }
+        // `$TTL` before the records turned off join, so turning one off leaves it as it was.
+        let every_ttl = most_common(lines.iter().map(|line| line.ttl));
+        lines.extend(zone.turned_off().iter().map(|record| Line {
+            off: true,
+            owner: &record.name,
+            ttl: record.ttl,
+            rtype: record.record_type().to_string(),
+            data: Data::Record(record),
+        }));
         // Stable, so the records of one owner and one type keep the order the zone holds them in.
-        // The apex sorts first, because every other name of the zone is below it.
+        // The apex sorts first, because every other name of the zone is below it. A record turned
+        // off follows the served records of its owner and type.
         lines.sort_by(|left, right| {
             left.owner
                 .canonical_cmp(right.owner)
                 .then(left.rank().cmp(&right.rank()))
+                .then(left.off.cmp(&right.off))
         });
         Self {
             apex: &zone.apex,
-            every_ttl: most_common(lines.iter().map(|line| line.ttl)),
+            every_ttl,
             lines,
         }
     }
@@ -167,6 +188,21 @@ impl fmt::Display for Export<'_> {
             .unwrap_or(1);
 
         for (line, owner) in self.lines.iter().zip(&owners) {
+            if line.off {
+                // The mark, then the record on this one line (ADR-069). The reader reads the rest
+                // of the line alone, so the data opens no parentheses here.
+                write!(out, ";off {owner} ")?;
+                let ttl = lifetime(line);
+                if !ttl.is_empty() {
+                    write!(out, "{ttl} ")?;
+                }
+                write!(out, "IN {} ", line.rtype)?;
+                if let Data::Record(record) = &line.data {
+                    write_data(out, record)?;
+                }
+                writeln!(out)?;
+                continue;
+            }
             write!(out, "{owner:<owner_width$} ")?;
             if ttl_width > 0 {
                 write!(out, "{:<ttl_width$} ", lifetime(line))?;
@@ -362,6 +398,85 @@ MiXeD    IN A     192.168.1.33
             content(&first).0.len(),
             RICH.lines().count() - 3,
             "every record line"
+        );
+    }
+
+    /// The records of `zone` turned off, as [`content`] writes the served ones, sorted.
+    fn turned_off(zone: &Zone) -> Vec<String> {
+        let mut records: Vec<String> = zone
+            .turned_off()
+            .iter()
+            .map(|record| {
+                let mut wire = Vec::new();
+                record.rdata.write(&mut wire);
+                format!(
+                    "{} {} {} {wire:02X?}",
+                    record.name,
+                    record.ttl.seconds(),
+                    record.record_type()
+                )
+            })
+            .collect();
+        records.sort();
+        records
+    }
+
+    /// Each record turned off goes out as an `;off` line after the served records of its owner
+    /// and type, its data on the line, and the export reads back into the same records turned off
+    /// (ADR-069). `$TTL` counts the served records alone.
+    #[test]
+    fn a_record_turned_off_goes_out_as_its_off_line() {
+        let off = ";off @ 60 IN NS ns2\n\
+                   ;off nas IN TXT \"a ; b\" \"(c)\"\n\
+                   ;off nas IN A 192.168.1.11\n\
+                   ;off gone 60 IN A 192.168.1.40\n\
+                   ;off gone 60 IN AAAA 2001:db8::40\n\
+                   ;off gone 60 IN MB \\# 3 016100\n\
+                   ;off MiXeD IN TYPE65000 \\# 1 01\n";
+        let first = zone("home.arpa", &format!("{RICH}{off}"));
+        assert_eq!(first.turned_off().len(), 7);
+        let text = first.export();
+        let second = zone("home.arpa", &text);
+        assert_eq!(content(&second), content(&first), "{text}");
+        assert_eq!(turned_off(&second), turned_off(&first), "{text}");
+        assert_eq!(second.export(), text);
+        let few = zone(
+            "home.arpa",
+            "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\
+             ;off a 60 IN A 192.0.2.2\n;off b 60 IN A 192.0.2.3\n;off c 60 IN A 192.0.2.4\n\
+             ;off d 60 IN A 192.0.2.5\n",
+        );
+        let few = few.export();
+        assert_eq!(few.lines().nth(1), Some("$TTL 300"), "{few}");
+        assert!(few.contains(";off a 60 IN A 192.0.2.2\n"), "{few}");
+
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |wanted: &str| {
+            lines
+                .iter()
+                .position(|line| line.starts_with(wanted))
+                .unwrap_or_else(|| panic!("{wanted}\n{text}"))
+        };
+        assert!(lines.contains(&";off nas IN A 192.168.1.11"));
+        assert!(lines.contains(&";off MiXeD IN TYPE65000 \\# 1 01"));
+        let served_ns = lines
+            .iter()
+            .position(|line| line.starts_with('@') && line.contains(" NS "))
+            .unwrap_or_else(|| panic!("the NS set of the apex\n{text}"));
+        assert_eq!(
+            at(";off @ 60 IN NS"),
+            served_ns + 1,
+            "after the NS set of the apex"
+        );
+        assert!(lines.contains(&";off gone 60 IN MB \\# 3 016100"));
+        assert_eq!(
+            at(";off nas IN A"),
+            at("nas ") + 1,
+            "after the A record of nas"
+        );
+        assert!(
+            at(";off nas IN TXT") > at(";off nas IN A"),
+            "in the order of the types"
         );
     }
 

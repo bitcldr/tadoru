@@ -175,8 +175,9 @@ span of each entry and the record that each entry made. It builds one only on re
 `Zone::read_files`, which every generation runs, builds none. Only the entries of `records.zone` are
 entries of it, and it notes whether the text has an `$INCLUDE` line. The span of an entry starts at
 the line of its first word, or at the line of a `(` that opens the entry before its owner. The
-types stay inside the crate until `apply` uses them. `Held::Off` comes with rule 8, because no
-`;off` line exists yet, and an ANAME is held as the `Aname` the reader makes.
+types stay inside the crate until `apply` uses them. `Held::Off` holds each `;off` line. No change
+removes it in this build, it passes no owner and no lifetime on, and an added record goes beside the
+served records. An ANAME is held as the `Aname` the reader makes.
 
 ```rust
 /// A master file as it was written, with each record mapped to the lines that hold it.
@@ -283,8 +284,9 @@ for `$TTL` takes the smaller. The numbers of the SOA carry their names in commen
 the case of its record. A zone keeps one lifetime per ANAME owner, the smallest of its lines, so
 each ANAME line of an owner goes out with that one.
 
-The zone holds no disabled record and no refresh time yet, so the export writes neither. Each comes
-with the feature that adds it to the zone.
+The zone holds no refresh time yet, so the export writes none. It comes with the feature that adds
+it to the zone. Each disabled record goes out as an `;off` line after the records of its owner and
+type, with its data on that one line, and `$TTL` counts the served records alone.
 
 The export reads back into the same zone where it fits the bounds of the reader. It can be larger
 than the files it came from, because the names inside the data are absolute, the columns are padded,
@@ -414,8 +416,11 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] `apply` with rules 4, 6 and 7: the serial in place, a new lifetime of a set, and the
       inherited lifetime written out.
 - [x] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
-- [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of `05-dynamic-updates.md`),
-      and rule 8, the `;off` entry (needs the `;off` line of `07-zone-types.md`).
+- [x] `apply` with rule 8 for a removal: the first kept entry after an `;off` line names its owner.
+      Rule 7 covers an `;off` line too: `apply` writes the inherited lifetime out on it. Turning a
+      record off through the journal comes with the checkpoint task of `07-zone-types.md`.
+- [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of
+      `10-dynamic-updates-later.md`).
 - [x] The reader reads an entry that opens with `(` as BIND does wherever it refused that entry
       before, and reads every file that it read before the same way. A probe,
       `differential/layouts.sh`, reads 93 layouts with BIND and with this server: 52 read the same,
@@ -426,8 +431,9 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       table of all 93 layouts, with the exact message of each refusal, and a guard that fails when
       the display table of types names a type that the frozen list lacks.
 - [x] `Zone::export`.
-- [ ] `Zone::export` writes the `;off` lines and the `;refreshed=` comments (needs the `;off` line of
-      `07-zone-types.md` and the aging of `05-dynamic-updates.md`).
+- [x] `Zone::export` writes the `;off` lines.
+- [ ] `Zone::export` writes the `;refreshed=` comments (needs the aging of
+      `10-dynamic-updates-later.md`).
 - [x] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
 - [ ] `tadoru zone import` against a running server, through the zone routes of `07-zone-types.md`
       (needs `POST /api/zones` and the export route).

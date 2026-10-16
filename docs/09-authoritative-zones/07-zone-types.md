@@ -209,6 +209,14 @@ itself: "added as off" puts a record straight into the list, and "deleted while 
 the list. A deletion of a record that is off goes through the API with the second, and a rollback
 uses both.
 
+As built: the mark stands at the start of the line or after blanks, and the record after it names
+its owner. Its owner and its lifetime do not pass to the lines below, and the line after it names
+its owner, through directives, comments and an `$INCLUDE`. A directive, an ANAME or a SOA after the
+mark is refused. A record turned off must be inside the zone and written once. A record is the same
+record by the identity a set uses: its owner in any case, its type and its canonical data (RFC 4034
+section 6.2), not its lifetime. A journal replay skips an add of a record that is off, as an update
+does. Records turned off count toward the record limit of a zone and the budget of a set.
+
 ### The routes
 
 | Route                                  | Does                                                         | Role     |
@@ -256,7 +264,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [x] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
       refused with a message that names phase 10's feature, without the number.
 - [x] A zone that is off: checked, not served, and its names routed to the next class.
-- [ ] The `;off` line in the reader, the list of records turned off, and the rules they do not
+- [x] The `;off` line in the reader, the list of records turned off, and the rules they do not
       satisfy.
 - [ ] The flag of a removed record in the journal transaction, and the `;off` line in the checkpoint.
 - [ ] The static stub: a `records.zone` with the NS set and the addresses alone.
