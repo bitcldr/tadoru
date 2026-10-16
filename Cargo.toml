@@ -190,3 +190,9 @@ expect_used = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# A debug build hashes about 35 MiB a second without this, and a test of a generation at its
+# 256 MiB bound hashes it six times: 51 seconds rather than 4. Only this crate is optimized, so
+# the code under test keeps its debug checks.
+[profile.dev.package.sha2]
+opt-level = 3
