@@ -281,7 +281,8 @@ impl Zone {
                 })
             })
             .collect();
-        let mut zone = Self::compile(self.id.clone(), self.apex.clone(), records, anames)?;
+        let mut zone = Self::compile(self.id.clone(), self.apex.clone(), records, anames)?
+            .with_off(self.off.clone())?;
         // A warning about the files of the zone stays: the change is of records, not files.
         // `compile` makes the warnings about records again. Review found the others dropped.
         let about_files = self

@@ -1372,7 +1372,15 @@ fn same_records(one: &Zone, other: &Zone) -> bool {
             .map(identity)
             .collect::<std::collections::HashSet<_>>()
     };
-    ids(one) == ids(other) && one.anames() == other.anames()
+    // The records turned off too (ADR-069): a text that lost one, or kept one that the zone no
+    // longer holds, is no checkpoint of the zone.
+    let off = |zone: &Zone| {
+        zone.turned_off()
+            .iter()
+            .map(identity)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    ids(one) == ids(other) && one.anames() == other.anames() && off(one) == off(other)
 }
 
 #[cfg(test)]
@@ -2924,6 +2932,30 @@ mod tests {
             text.contains("( 3 3600") && !text.contains("192.0.2.9"),
             "{text}"
         );
+        assert!(reads_as(&files, &text, &at_head), "{text}");
+    }
+
+    /// A checkpoint keeps the `;off` lines of the text, and the records turned off count toward
+    /// the zone it must read as: a text that keeps a record turned off that the zone at the head
+    /// does not hold is written whole instead (ADR-069).
+    #[test]
+    fn a_checkpoint_keeps_the_records_turned_off() {
+        let off = ";off www IN A 192.0.2.7\n";
+        let files_text = format!("{FILES}{off}");
+        let files = checkpoint_parts(&files_text, &[]);
+        let (text, at_head) = rewrite(&files, &format!("{HEAD}{off}"));
+        let Some(Rewritten::Kept(text)) = text else {
+            panic!("the layout is kept: {text:?}");
+        };
+        assert!(text.contains(off), "{text}");
+        assert_eq!(at_head.turned_off().len(), 1);
+        assert!(reads_as(&files, &text, &at_head), "{text}");
+
+        let (text, at_head) = rewrite(&files, HEAD);
+        let Some(Rewritten::Whole(text)) = text else {
+            panic!("the record turned off is gone at the head: {text:?}");
+        };
+        assert!(!text.contains(";off"), "{text}");
         assert!(reads_as(&files, &text, &at_head), "{text}");
     }
 
