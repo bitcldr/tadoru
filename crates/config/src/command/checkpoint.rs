@@ -1625,8 +1625,7 @@ mod tests {
     /// freeze after it.
     #[test]
     fn the_quiet_timer_counts_from_the_last_change_past_the_base() {
-        let mut freeze = transaction(3);
-        freeze.kind = Kind::Freeze;
+        let freeze = Transaction::freeze(3, 2, 1_791_374_400, [5; 16]);
         let reading = Reading {
             header: Header {
                 zone: zone::ZoneId::new("example-test").unwrap(),

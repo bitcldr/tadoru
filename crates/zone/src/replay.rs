@@ -30,9 +30,31 @@ pub enum ReplayError {
     /// starts from the files of a zone, so this is a guard.
     #[error("the zone {apex} is stopped, and takes no transaction: {reason}")]
     Stopped { apex: Name<'static>, reason: String },
-    /// A freeze, a thaw or a base, which later tasks replay.
-    #[error("transaction {sequence} is a {kind}, which this build does not replay yet")]
+    /// A thaw or a base. The files of the generation hold the zone at its mark, so a replay starts
+    /// after it and never crosses it (`06-freeze-thaw.md`).
+    #[error("transaction {sequence} is a {kind}, a base that no replay crosses")]
     Kind { sequence: u64, kind: Kind },
+    /// A freeze, a thaw or a base that holds a record. The reader never gives one, because the
+    /// writer refuses it.
+    #[error("transaction {sequence} is a {kind}, which changes no record, and it holds one")]
+    MarkHoldsRecords { sequence: u64, kind: Kind },
+    /// A freeze whose serial before and after are not one. The reader never gives one, because the
+    /// writer refuses it.
+    #[error("transaction {sequence} is a freeze that moves the serial from {before} to {after}")]
+    FreezeMovesSerial {
+        sequence: u64,
+        before: u32,
+        after: u32,
+    },
+    /// A freeze whose serial is not the serial of the zone.
+    #[error(
+        "transaction {sequence} freezes the zone at serial {transaction}, and the zone is at {zone}"
+    )]
+    FreezeSerial {
+        sequence: u64,
+        transaction: u32,
+        zone: u32,
+    },
     /// A record turned off or on, which a later task replays (`07-zone-types.md`).
     #[error(
         "transaction {sequence} turns a record off or on, which this build does not replay yet"
@@ -122,6 +144,10 @@ impl Zone {
     /// record of a set keeps its place, and an added record goes after the others. [`Zone::update`]
     /// builds the zone after the same way from its change, so the replay of the change of an
     /// update, onto the zone before it, gives the zone after it, set by set in order.
+    ///
+    /// A freeze changes no record: the zone after it is the same zone, where the freeze holds no
+    /// record and records the serial of the zone. A thaw and a base are refused, because no
+    /// replay crosses a base.
     pub fn replay(&self, transaction: &Transaction) -> Result<Zone, ReplayError> {
         let sequence = transaction.sequence;
         if self.origin != Origin::Operator {
@@ -135,11 +161,41 @@ impl Zone {
                 reason: reason.to_owned(),
             });
         }
-        if transaction.kind != Kind::Change {
-            return Err(ReplayError::Kind {
+        if transaction.kind.is_mark()
+            && !(transaction.removed.is_empty() && transaction.added.is_empty())
+        {
+            return Err(ReplayError::MarkHoldsRecords {
                 sequence,
                 kind: transaction.kind,
             });
+        }
+        match transaction.kind {
+            Kind::Change => {}
+            Kind::Freeze => {
+                if transaction.serial_before != transaction.serial_after {
+                    return Err(ReplayError::FreezeMovesSerial {
+                        sequence,
+                        before: transaction.serial_before,
+                        after: transaction.serial_after,
+                    });
+                }
+                let serial = self.soa().serial;
+                return if transaction.serial_before == serial {
+                    Ok(self.clone())
+                } else {
+                    Err(ReplayError::FreezeSerial {
+                        sequence,
+                        transaction: transaction.serial_before,
+                        zone: serial,
+                    })
+                };
+            }
+            Kind::Thaw | Kind::Base => {
+                return Err(ReplayError::Kind {
+                    sequence,
+                    kind: transaction.kind,
+                });
+            }
         }
         let turned = transaction
             .removed

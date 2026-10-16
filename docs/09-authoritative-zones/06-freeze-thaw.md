@@ -152,6 +152,17 @@ serial does not move, the server logs a warning and imports the file. Phase 04 z
 without a serial for a month, and nothing reads the serial of such a zone today. Phase 10 makes the
 serial rule a refusal for every zone that a secondary transfers.
 
+### The marks in the journal
+
+A freeze, a thaw and a base are the marks of the journal (`zone::journal`). A mark changes no
+record, so it holds none: `Transaction::write` refuses a mark with a record, and the reader reads
+such a frame as damage of its fields, because it does not write again. `Transaction::freeze` holds
+the serial of the zone at the freeze as both its serials, and the writer refuses a freeze that moves
+the serial. `Transaction::thaw` starts from the serial of its freeze and ends at the serial of the
+edited file. A freeze replays as the same zone, at the serial of the zone and no other. A thaw is a
+base, so no replay crosses it: the files of its generation hold the zone at its mark, and a replay
+starts after it.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
