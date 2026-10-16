@@ -1,0 +1,420 @@
+//! `[zones]` of `server.toml`: the values a zone gets where nobody wrote one.
+//!
+//! The lifetime of a record that the API adds without one, the SOA of a zone that the API creates,
+//! the scheme of the serial, and the networks whose clients a zone answers. Each value is read and
+//! bounded here, so a revision that holds one out of its range is refused with the setting it
+//! names. See `09-authoritative-zones/08-zone-defaults.md`.
+
+use std::path::Path;
+
+use crate::check;
+use crate::error::ConfigError;
+use crate::raw;
+
+/// The largest lifetime a record can carry: RFC 2181 section 8 reads a TTL as an unsigned number
+/// of 31 bits. The timers of a SOA, `refresh`, `retry` and `expire`, are fields of 32 bits in RFC
+/// 1035, and no RFC bounds them at 31. Holding them to the same bound is a choice of
+/// `08-zone-defaults.md`: one rule for every time of the table, and no timer past what a secondary
+/// reads as a lifetime.
+pub const MAX_LIFETIME: u32 = (1 << 31) - 1;
+
+/// What the table allows for each time, in seconds, as the default file writes it.
+pub const LIFETIME: (u32, u32) = (0, MAX_LIFETIME);
+
+/// `refresh` has a floor: a secondary that asks more often than once a minute asks for nothing.
+pub const REFRESH: (u32, u32) = (60, MAX_LIFETIME);
+
+/// The words of `serial`, in the order the file and the manual name them.
+pub const SERIAL_WORDS: [&str; 3] = ["increment", "unixtime", "date"];
+
+/// The checked `[zones]` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneDefaults {
+    default_ttl: u32,
+    serial: zone::SerialScheme,
+    name_server: Option<dns_proto::Name<'static>>,
+    responsible: String,
+    soa_ttl: u32,
+    refresh: u32,
+    retry: u32,
+    expire: u32,
+    minimum: u32,
+    query_from: Vec<dns_proto::IpNet>,
+}
+
+impl Default for ZoneDefaults {
+    fn default() -> Self {
+        Self {
+            default_ttl: 3600,
+            serial: zone::SerialScheme::Increment,
+            name_server: None,
+            responsible: String::from("hostmaster"),
+            soa_ttl: 3600,
+            refresh: 3600,
+            retry: 900,
+            expire: 1_209_600,
+            minimum: 300,
+            query_from: ["0.0.0.0/0", "::/0"]
+                .iter()
+                .filter_map(|net| dns_proto::IpNet::parse(net))
+                .collect(),
+        }
+    }
+}
+
+impl ZoneDefaults {
+    /// The lifetime of a record that the API adds without one, in seconds.
+    pub fn default_ttl(&self) -> u32 {
+        self.default_ttl
+    }
+
+    /// How the server moves the serial of a zone.
+    pub fn serial(&self) -> zone::SerialScheme {
+        self.serial
+    }
+
+    /// The name server of a created zone, where the table names one.
+    pub fn name_server(&self) -> Option<&dns_proto::Name<'static>> {
+        self.name_server.as_ref()
+    }
+
+    /// The mailbox of a created zone, as the table wrote it.
+    pub fn responsible(&self) -> &str {
+        &self.responsible
+    }
+
+    /// The times of the SOA of a created zone, in seconds: its own lifetime, then REFRESH, RETRY,
+    /// EXPIRE and MINIMUM.
+    pub fn soa_times(&self) -> [u32; 5] {
+        [
+            self.soa_ttl,
+            self.refresh,
+            self.retry,
+            self.expire,
+            self.minimum,
+        ]
+    }
+
+    /// The networks whose clients get answers from a zone.
+    pub fn query_from(&self) -> &[dns_proto::IpNet] {
+        &self.query_from
+    }
+
+    /// Apply the defaults to what the file holds, and check every value. A setting is named as
+    /// `zones.<key>`, the dotted path of the file.
+    pub fn validate(raw: Option<raw::ZoneDefaults>, file: &Path) -> Result<Self, ConfigError> {
+        let defaults = Self::default();
+        let Some(raw) = raw else {
+            return Ok(defaults);
+        };
+        let lifetime = |setting: &str, value: Option<u32>, default: u32, range: (u32, u32)| {
+            value.map_or(Ok(default), |value| {
+                check::in_range(file, &format!("zones.{setting}"), value, range, " seconds")
+            })
+        };
+        let serial = match raw.serial.as_deref() {
+            None => defaults.serial,
+            Some("increment") => zone::SerialScheme::Increment,
+            Some("unixtime") => zone::SerialScheme::UnixTime,
+            Some("date") => zone::SerialScheme::Date,
+            Some(other) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "zones.serial",
+                    format!(
+                        "is {other:?}, and the schemes are {}",
+                        SERIAL_WORDS.join(", ")
+                    ),
+                ));
+            }
+        };
+        let name_server = match raw.name_server.as_deref() {
+            None => None,
+            Some(text) => {
+                let name = dns_proto::Name::from_text(text).ok_or_else(|| {
+                    ConfigError::invalid(file, "zones.name_server", format!("{text} is not a name"))
+                })?;
+                if name.is_root() {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "zones.name_server",
+                        "is the root, and a name server has a name of its own",
+                    ));
+                }
+                host_name(file, text, &name)?;
+                Some(name)
+            }
+        };
+        let responsible = match raw.responsible {
+            None => defaults.responsible,
+            Some(text) if text.is_empty() || text.chars().any(char::is_control) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "zones.responsible",
+                    "is empty or holds a control character, and it is the mailbox of a person",
+                ));
+            }
+            Some(text) => text,
+        };
+        let refresh = lifetime("refresh", raw.refresh, defaults.refresh, REFRESH)?;
+        let retry = lifetime("retry", raw.retry, defaults.retry, LIFETIME)?;
+        let expire = lifetime("expire", raw.expire, defaults.expire, LIFETIME)?;
+        // A secondary that stops serving before its next check and the retry after it never
+        // gets the chance to refresh: the zone expires while it waits. Where the file wrote no
+        // expire, the refusal says that the default is what fails, and which keys to change.
+        if u64::from(expire) < u64::from(refresh) + u64::from(retry) {
+            let problem = match raw.expire {
+                Some(_) => format!(
+                    "is {expire} seconds, below refresh plus retry ({refresh} + {retry}), so a \
+                     secondary stops serving the zone before it checks it again"
+                ),
+                None => format!(
+                    "is not written, and its default of {expire} seconds is below refresh plus \
+                     retry ({refresh} + {retry}). Write an expire of at least {}, or a lower \
+                     refresh or retry",
+                    u64::from(refresh) + u64::from(retry)
+                ),
+            };
+            return Err(ConfigError::invalid(file, "zones.expire", problem));
+        }
+        let query_from = match raw.query_from {
+            None => defaults.query_from,
+            Some(entries) => crate::node::client_ranges(file, "zones.query_from", &entries)?,
+        };
+        Ok(Self {
+            default_ttl: lifetime(
+                "default_ttl",
+                raw.default_ttl,
+                defaults.default_ttl,
+                LIFETIME,
+            )?,
+            serial,
+            name_server,
+            responsible,
+            soa_ttl: lifetime("soa_ttl", raw.soa_ttl, defaults.soa_ttl, LIFETIME)?,
+            refresh,
+            retry,
+            expire,
+            minimum: lifetime("minimum", raw.minimum, defaults.minimum, LIFETIME)?,
+            query_from,
+        })
+    }
+}
+
+/// Refuse a name server whose name is no host name: an IP address written as a name, a wildcard
+/// label, or a label that is not letters, digits and hyphens with neither end a hyphen (RFC 952,
+/// RFC 1123 section 2.1). An NS record names a host, and a secondary that looks up such a name
+/// finds no address for it.
+fn host_name(file: &Path, text: &str, name: &dns_proto::Name<'_>) -> Result<(), ConfigError> {
+    let refuse = |problem: String| Err(ConfigError::invalid(file, "zones.name_server", problem));
+    if text
+        .trim_end_matches('.')
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+    {
+        return refuse(format!(
+            "{text} is an address, and a name server is named by a host name"
+        ));
+    }
+    for label in name.labels() {
+        if label == b"*" {
+            return refuse(format!("{text} has a wildcard label, which names no host"));
+        }
+        let host = label
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+            && label.first() != Some(&b'-')
+            && label.last() != Some(&b'-');
+        if !host {
+            return refuse(format!(
+                "{text} has the label {:?}, and a host name has letters, digits and hyphens, \
+                 with no hyphen at either end",
+                String::from_utf8_lossy(label)
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl From<&ZoneDefaults> for raw::ZoneDefaults {
+    fn from(zones: &ZoneDefaults) -> Self {
+        Self {
+            default_ttl: Some(zones.default_ttl),
+            serial: Some(String::from(match zones.serial {
+                zone::SerialScheme::Increment => SERIAL_WORDS[0],
+                zone::SerialScheme::UnixTime => SERIAL_WORDS[1],
+                zone::SerialScheme::Date => SERIAL_WORDS[2],
+            })),
+            // No default, so the default file names it in prose and writes no key.
+            name_server: zones.name_server.as_ref().map(ToString::to_string),
+            responsible: Some(zones.responsible.clone()),
+            soa_ttl: Some(zones.soa_ttl),
+            refresh: Some(zones.refresh),
+            retry: Some(zones.retry),
+            expire: Some(zones.expire),
+            minimum: Some(zones.minimum),
+            query_from: Some(zones.query_from.iter().map(ToString::to_string).collect()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A file that holds the table and nothing else.
+    #[derive(serde::Deserialize)]
+    struct File {
+        zones: Option<raw::ZoneDefaults>,
+    }
+
+    /// The table of `text` read and checked, or why not: the parse of the file, then the check.
+    fn read(text: &str) -> Result<ZoneDefaults, String> {
+        let file: File = toml::from_str(text).map_err(|error| error.to_string())?;
+        ZoneDefaults::validate(file.zones, Path::new("server.toml")).map_err(|e| e.to_string())
+    }
+
+    fn refused(text: &str) -> String {
+        read(text).expect_err("refused")
+    }
+
+    /// A file without the table, and an empty table, give the defaults of the design.
+    #[test]
+    fn no_table_gives_the_defaults() {
+        assert_eq!(read("").unwrap(), ZoneDefaults::default());
+        assert_eq!(read("[zones]\n").unwrap(), ZoneDefaults::default());
+        let defaults = ZoneDefaults::default();
+        assert_eq!(defaults.soa_times(), [3600, 3600, 900, 1_209_600, 300]);
+        assert_eq!(defaults.serial(), zone::SerialScheme::Increment);
+        assert_eq!(defaults.name_server(), None);
+        assert_eq!(defaults.query_from().len(), 2);
+    }
+
+    /// Every value of the table is read, and reads back the way the file wrote it.
+    #[test]
+    fn every_value_is_read() {
+        let text = "[zones]\ndefault_ttl = 600\nserial = \"date\"\n\
+                    name_server = \"ns1.example.net\"\nresponsible = \"first.last@example.com\"\n\
+                    soa_ttl = 7200\nrefresh = 60\nretry = 30\nexpire = 90\nminimum = 0\n\
+                    query_from = [\"192.168.1.0/24\", \"fd00::/8\"]\n";
+        let zones = read(text).unwrap();
+        assert_eq!(zones.default_ttl(), 600);
+        assert_eq!(zones.serial(), zone::SerialScheme::Date);
+        assert_eq!(zones.name_server().unwrap().to_string(), "ns1.example.net.");
+        assert_eq!(zones.responsible(), "first.last@example.com");
+        assert_eq!(zones.soa_times(), [7200, 60, 30, 90, 0]);
+        let back = raw::ZoneDefaults::from(&zones);
+        assert_eq!(
+            back.query_from.unwrap(),
+            vec![String::from("192.168.1.0/24"), String::from("fd00::/8")]
+        );
+        assert_eq!(back.serial.as_deref(), Some("date"));
+    }
+
+    /// Each time stops at 2^31 - 1, the largest TTL (RFC 2181 section 8), and the refusal names the
+    /// setting and both ends. `retry` at the bound meets the rule of `expire` first, because no
+    /// `expire` holds a refresh of a minute and that retry.
+    #[test]
+    fn every_time_is_held_to_31_bits() {
+        let max = MAX_LIFETIME;
+        for at in [
+            format!("[zones]\ndefault_ttl = {max}\n"),
+            format!("[zones]\nsoa_ttl = {max}\n"),
+            format!("[zones]\nminimum = {max}\n"),
+            format!("[zones]\nexpire = {max}\n"),
+            format!("[zones]\nrefresh = {max}\nretry = 0\nexpire = {max}\n"),
+        ] {
+            read(&at).unwrap_or_else(|error| panic!("{at}: {error}"));
+        }
+        let why = refused(&format!(
+            "[zones]\nrefresh = 60\nretry = {max}\nexpire = {max}\n"
+        ));
+        assert!(why.contains("zones.expire"), "{why}");
+        for setting in [
+            "default_ttl",
+            "soa_ttl",
+            "refresh",
+            "retry",
+            "expire",
+            "minimum",
+        ] {
+            let past = format!("[zones]\n{setting} = {}\n", u64::from(max) + 1);
+            let why = refused(&past);
+            assert!(why.contains(&format!("zones.{setting}")), "{why}");
+            assert!(why.contains("2147483647"), "{why}");
+        }
+    }
+
+    /// `refresh` is a minute at least, and `expire` is at least `refresh` plus `retry`.
+    #[test]
+    fn refresh_and_expire_are_held_to_each_other() {
+        read("[zones]\nrefresh = 60\nretry = 0\nexpire = 60\n").unwrap();
+        let why = refused("[zones]\nrefresh = 59\n");
+        assert!(
+            why.contains("zones.refresh") && why.contains("60 to"),
+            "{why}"
+        );
+        let why = refused("[zones]\nrefresh = 3600\nretry = 900\nexpire = 4499\n");
+        assert!(
+            why.contains("zones.expire") && why.contains("3600 + 900"),
+            "{why}"
+        );
+        // The default expire against a written refresh says that the default is what fails.
+        let why = refused("[zones]\nrefresh = 1209600\n");
+        assert!(
+            why.contains("is not written") && why.contains("at least 1210500"),
+            "{why}"
+        );
+        read("[zones]\nrefresh = 3600\nretry = 900\nexpire = 4500\n").unwrap();
+        // The sum of two times at their bound does not wrap.
+        let why = refused(&format!(
+            "[zones]\nrefresh = {MAX_LIFETIME}\nretry = {MAX_LIFETIME}\nexpire = {MAX_LIFETIME}\n"
+        ));
+        assert!(why.contains("zones.expire"), "{why}");
+    }
+
+    /// A word that is no scheme, a name that is no name or the root, an empty mailbox, and a list
+    /// of networks with a mistake in it are each refused with the setting they name.
+    #[test]
+    fn a_wrong_word_name_or_network_is_refused() {
+        let why = refused("[zones]\nserial = \"daily\"\n");
+        assert!(
+            why.contains("zones.serial") && why.contains("increment, unixtime, date"),
+            "{why}"
+        );
+        let why = refused("[zones]\nname_server = \"a..b\"\n");
+        assert!(why.contains("zones.name_server"), "{why}");
+        let why = refused("[zones]\nname_server = \".\"\n");
+        assert!(why.contains("is the root"), "{why}");
+        let why = refused("[zones]\nresponsible = \"\"\n");
+        assert!(why.contains("zones.responsible"), "{why}");
+        let why = refused("[zones]\nquery_from = [\"192.168.1.0/33\"]\n");
+        assert!(why.contains("zones.query_from"), "{why}");
+        let why = refused("[zones]\nquery_from = [\"10.0.0.0/8\", \"10.0.0.0/8\"]\n");
+        assert!(why.contains("named twice"), "{why}");
+        for (text, says) in [
+            ("192.0.2.1", "is an address"),
+            ("2001:db8::1", "is an address"),
+            ("*.example.net", "wildcard label"),
+            ("ns_1.example.net", "the label"),
+            ("-ns.example.net", "the label"),
+            ("ns-.example.net", "the label"),
+        ] {
+            let why = refused(&format!("[zones]\nname_server = \"{text}\"\n"));
+            assert!(
+                why.contains("zones.name_server") && why.contains(says),
+                "{text}: {why}"
+            );
+        }
+        read("[zones]\nname_server = \"ns-1.example.net\"\n").unwrap();
+        let many: Vec<String> = (0..65).map(|at| format!("\"10.{at}.0.0/16\"")).collect();
+        let why = refused(&format!("[zones]\nquery_from = [{}]\n", many.join(", ")));
+        assert!(
+            why.contains("zones.query_from") && why.contains("65 entries"),
+            "{why}"
+        );
+        let why = refused("[zones]\nexpiry = 3600\n");
+        assert!(why.contains("expiry"), "{why}");
+    }
+}

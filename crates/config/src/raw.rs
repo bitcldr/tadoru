@@ -394,6 +394,45 @@ pub struct Server {
     pub negative_trust_anchor: Option<Vec<NegativeTrustAnchor>>,
 }
 
+/// `[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`).
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneDefaults {
+    /// The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and
+    /// 3600 by default.
+    pub default_ttl: Option<u32>,
+    /// How the server moves the serial of a zone on each change it makes: `increment`, `unixtime`
+    /// or `date`. `increment` by default, which never runs ahead of a date however many changes a
+    /// day brings.
+    pub serial: Option<String>,
+    /// The primary name server of a zone that the API creates, which its SOA and its NS set name.
+    /// A host name: labels of letters, digits and hyphens, with no hyphen at either end. An
+    /// address, a wildcard and the root are refused. No default, because no name is right for
+    /// every network.
+    pub name_server: Option<String>,
+    /// The mailbox of the person responsible for a created zone: a local part, which the apex of
+    /// the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7).
+    pub responsible: Option<String>,
+    /// The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by
+    /// default.
+    pub soa_ttl: Option<u32>,
+    /// How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,
+    /// and 3600 by default.
+    pub refresh: Option<u32>,
+    /// How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by
+    /// default.
+    pub retry: Option<u32>,
+    /// How long a secondary serves the zone without a check, in seconds. At least `refresh` plus
+    /// `retry`, at most 2147483647, and 1209600 (two weeks) by default.
+    pub expire: Option<u32>,
+    /// The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0
+    /// to 2147483647, and 300 by default.
+    pub minimum: Option<u32>,
+    /// The networks whose clients get answers from a zone. Every address by default. 64 entries
+    /// at most.
+    pub query_from: Option<Vec<String>>,
+}
+
 /// One `[[forward]]`: a suffix, and where the names inside it go.
 ///
 /// It is how a house gets names for the machines the router knows about. The router holds the
