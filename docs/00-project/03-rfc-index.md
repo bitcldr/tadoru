@@ -15,7 +15,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 09, 10 | partial |
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 10         | planned |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 10         | planned |
-| [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09         | partial |
+| [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09, 10     | partial |
 | [2181](https://datatracker.ietf.org/doc/html/rfc2181)                                              | Clarifications to the DNS Specification                | 01, 04, 05, 09 | partial |
 | [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04, 05 | partial |
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                              | DNS SRV record                                         | 01         | partial |
@@ -37,6 +37,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                              | Wildcards in the DNS                                   | 04, 07, 09 | partial |
 | [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                              | HMAC SHA TSIG Algorithm Identifiers                    | 10         | planned |
 | [4701](https://datatracker.ietf.org/doc/html/rfc4701)                                              | DHCID record                                           | 09, 13     | partial |
+| [4703](https://datatracker.ietf.org/doc/html/rfc4703)                                              | Resolution of FQDN Conflicts among DHCP Clients        | 09, 13     | partial |
 | [4074](https://datatracker.ietf.org/doc/html/rfc4074)                                              | Common Misbehavior Against DNS Queries for IPv6 Addresses | 05         | planned |
 | [4697](https://datatracker.ietf.org/doc/html/rfc4697)                                              | Observed DNS Resolution Misbehavior                    | 05         | partial |
 | [5155](https://datatracker.ietf.org/doc/html/rfc5155)                                              | NSEC3 Hashed Authenticated Denial of Existence         | 07, 11     | partial |

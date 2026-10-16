@@ -125,6 +125,25 @@ rollback appends a transaction rather than truncating the journal. A dynamic cha
 generation. `09-authoritative-zones/05-dynamic-updates.md` holds the design that replaces the
 paragraphs below, which stay as the record of the first plan.
 
+What phase 09 built, in short (ADR-070 to ADR-080):
+
+- A dynamic update is a command that appends one transaction to the journal of a zone. It makes no
+  generation (ADR-070) and no revision (ADR-075). An update that changes nothing appends no
+  transaction, and the server marks its command `activated` at once. Only the checkpoint below
+  makes a generation.
+- A checkpoint makes a generation of origin `DynamicUpdate`, with the zone. Its `records.zone` holds
+  the zone at the head of the journal, so the base and the head of that zone are the same mark. A
+  checkpoint runs when the journal of a zone grows past a limit, or five minutes after the last
+  change of a zone without an update policy. `09-authoritative-zones/05-dynamic-updates.md` has
+  the numbers.
+- A generation does not always have a mark for a journal. ADR-074 lets it list the zone in
+  `unmarked`. ADR-076 first-marks a journal with history only when the applier made it under the
+  parent revision, which `journal_first_revision` in `control.sqlite` records. ADR-077 gives an
+  empty journal the same rules once something knows a sequence past its base. ADR-078 makes the
+  start stop a zone whose files are behind its journal. ADR-079 stops a zone whose journal is lost,
+  until the journal comes back or an operator cuts or makes it again. ADR-080 narrows this: where
+  the ledger cannot be read, a missing file stops only a zone that had a journal.
+
 `updates.jnl` is replicated zone state that lives outside the generation,
 because it is append-only and can be large. That leaves a hole the first version
 of this file did not see: rolling `records.zone` back to an older revision

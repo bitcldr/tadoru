@@ -521,12 +521,92 @@ where a zone holds it. The query log row names the rule, as long as the log stor
 [Blocking](blocking.md) has the lists and the allow entries, and an allow entry for that
 name gives the zone its answer back.
 
+## Changing a zone with updates
+
+A program can change the records of a zone with a DNS message, an update
+([RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)). A DHCP (Dynamic Host Configuration
+Protocol) server sends one to register the name of a laptop. `nsupdate` sends one from a script.
+A zone takes no update until its `zone.toml` allows it. Without a rule, the server refuses every
+update.
+
+### Allow updates
+
+Write one `[[update.allow]]` rule for each sender. A rule names the networks the sender comes
+from, the names it can change, and the types of record it can change. [Configuration](configuration.md)
+has every key, its range, and the checks on the rule.
+
+```toml
+# zones/home-arpa/zone.toml, below the name and the kind of the zone
+[[update.allow]]
+from = ["192.168.1.2/32"]          # the DHCP server
+names = ["*.dhcp.home.arpa"]
+types = ["A", "AAAA", "TXT", "DHCID"]
+udp = true
+```
+
+- `udp` is `false` unless the rule says `true`. A rule without it takes an update over TCP
+  (Transmission Control Protocol, [RFC 9293](https://datatracker.ietf.org/doc/html/rfc9293)), DNS
+  over TLS and DNS over QUIC alone. An update over DNS over HTTPS is always refused.
+- Kea, ISC dhcpd and Windows DHCP send updates over UDP (User Datagram Protocol,
+  [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)), so the rule of a DHCP server needs
+  `udp = true`. Keep such a rule to one address and to the names below one name, as the example does.
+- Every record of the update must be inside a rule that names the sender. A deletion of every set
+  at a name needs a rule for each type that the name holds.
+- No rule by address covers the SOA record or the NS set at the apex, whatever `types` says.
+
+The server checks the rules again when the update reaches its zone. A rule that you narrow while
+an update waits refuses that update.
+
+### What the server answers
+
+An update is applied whole or not at all. The answer repeats the zone section of the update and
+carries a response code. NOERROR means that the change is in the journal on the disk, and an update
+that changes nothing gets it too. Any other code means that nothing changed.
+[When something is refused](troubleshooting.md) has the table of every code, what it means, and what
+to do about it.
+
+A sender that no rule names gets REFUSED, never NOTAUTH or code 18. So a stranger cannot learn
+which zones this server holds. A serial that the update did not set moves forward by itself, once
+for each update that changes the zone.
+
+The query log holds a row for each update, with `kind` set to `update`
+([The query log](query-log.md)).
+
+### The journal
+
+Each update that changes a zone is one transaction in the file `zones/<zone-id>/updates.jnl` in the
+state root. The server writes it to the disk before it answers NOERROR, so a crash a moment later
+loses nothing. The journal is not text for you to edit. A backup archive carries no journal
+([Backup and restore](backup.md)). If the journal is lost or damaged, the zone stops, and
+[When something is refused](troubleshooting.md) says how to bring it back.
+
+### The checkpoint
+
+`records.zone` does not change on every update. A checkpoint runs when the journal of a zone grows
+past a limit, or five minutes after the last change of a zone without an update policy. It writes the
+zone into `records.zone` as a new revision. [When something is refused](troubleshooting.md) has the
+numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it
+cannot, it writes the zone whole, and the log says that the layout was not kept. An update that
+arrives while the checkpoint runs waits for it. A hand edit of `records.zone` that does not fit the
+updates in the journal is refused.
+
+### What a policy by address does not prove
+
+A rule by address trusts a network. It does not prove who sent the update. Over UDP a sender can
+forge its address. Over TCP the connection proves only that the reply reaches that address, and any
+program on that machine, or behind the same NAT (Network Address Translation,
+[RFC 3022](https://datatracker.ietf.org/doc/html/rfc3022)), can send an update. A forged update from the
+address of your DHCP server can write every name that the rule covers. So keep each rule narrow, and
+allow UDP only for a sender that needs it. This build has no TSIG (transaction signatures), which
+would prove the sender with a shared key. TSIG comes in a later version.
+
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
 - No secondary zones. `kind` takes `primary` only, so every record is here.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
+- No aging of records. A record that an update added stays until another update removes it.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
 - Nothing acts on the serial. This server reads it and sends it in a negative answer, and no
   other behavior depends on the number.

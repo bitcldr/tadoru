@@ -261,6 +261,18 @@ together, so a batch that would leave the set disagreeing is refused whole.
 each journal stood. A dynamic update that changed the zone without moving the
 mark would make a rollback replay transactions the master never saw.
 
+Phase 09 changed this payload (ADR-070, ADR-075). `Payload::ZoneUpdate` is a command that
+appends one transaction to the journal of a zone, under the same lock as every other command.
+It makes no generation and no revision, so its row in `control.sqlite` holds no revision. Its
+states are the ones above, but the work is not the stage and the flip. A transaction in the
+journal, or a journal recorded in the ledger, is what makes it `activated`. An update that changes
+nothing appends no transaction, and its command is `activated` at once. The one command of
+origin `DynamicUpdate` that makes a generation is `Payload::Checkpoint`. It writes the zone at
+the head of the journal into `records.zone`, and the generation records the new base and head
+(ADR-070). A generation lists a zone in `unmarked` where it cannot mark its journal
+(ADR-074). ADR-076 to ADR-080 set the rules for the marks, and for a journal that is lost.
+`09-authoritative-zones/05-dynamic-updates.md` has the design.
+
 ### Errors say what to do next
 
 ```rust
@@ -305,9 +317,10 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       Staging compares bytes and hashes, which says the directory holds what was
       meant to be written and nothing about whether it parses.
 - [x] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
-- [x] `ZoneUpdate` appends a zone change to its journal through the command write path. Its
-      outcome records the journal mark. ADR-070 gives it no generation, and ADR-075 gives it no
-      revision. `09-authoritative-zones/05-dynamic-updates.md` owns the implementation.
+- [x] `ZoneUpdate`, carrying the journal mark. Needs the zone engine and its
+      journal, which is phase 09. ADR-070 makes it a command that appends to the journal and makes
+      no generation, and ADR-075 makes it a command that makes no revision.
+      `09-authoritative-zones/05-dynamic-updates.md` owns the task.
 - [ ] Refuse a command that creates or replaces a file under a name that the walk of the config
       root skips (`watcher::ignored`: a name that ends in `~` or `.tmp` or starts with `.`, and
       `bootstrap.toml` at the top). Today the stage writes it and the manifest records it, and the
