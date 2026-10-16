@@ -27,6 +27,8 @@
 //! - The export of the zone after reads back into the same records and the same ANAME sets, where
 //!   it fits the text one zone reads (`09-authoritative-zones/05-dynamic-updates.md`).
 //! - The same update of the same zone gives the same zone and the same change.
+//! - An add of a record that the zone holds turned off changes nothing, and the records turned off
+//!   stay as they were (ADR-069).
 //! - The update explains the change, by a second reading of RFC 2136 that shares no code with
 //!   `Zone::update`. Each added record comes from an add, or is a record the zone held. Each set
 //!   holds the lifetime of its last add. Each removed record is at an owner and a type that the
@@ -338,6 +340,31 @@ fn same(left: &Record<'_>, right: &Record<'_>) -> bool {
         && canonical(&left.rdata) == canonical(&right.rdata)
 }
 
+/// A record as [`same`] compares it: the owner without case, the type, and the canonical data.
+type Identified = (Vec<u8>, RecordType, Vec<u8>);
+
+/// The records that the zone holds turned off, as [`same`] compares them, read once per input so
+/// the model costs the records and the update, not their product.
+fn off_identities(zone: &Zone) -> HashSet<Identified> {
+    zone.turned_off()
+        .iter()
+        .map(|record| {
+            (
+                key(&record.name),
+                record.record_type(),
+                canonical(&record.rdata),
+            )
+        })
+        .collect()
+}
+
+/// Whether `change` adds a record that the zone holds turned off, which changes nothing: only
+/// turning it on brings it back (`09-authoritative-zones/07-zone-types.md`, ADR-069).
+fn turned_off(off: &HashSet<Identified>, change: &UpdateRecord<'_>) -> bool {
+    matches!(change, UpdateRecord::Add(record)
+        if off.contains(&(key(&record.name), record.record_type(), canonical(&record.rdata))))
+}
+
 /// The code that one condition fails with against the zone before, or `None`. A name is in use
 /// where it owns a record or an ANAME. The conditions that hold records are read by [`sets_differ`].
 fn fails_with(
@@ -542,9 +569,16 @@ fn change_explained(
     apex: &Name<'_>,
     after: &Zone,
     change: &Change,
+    off: &HashSet<Identified>,
 ) {
-    let adds: Vec<&Record<'_>> = update
+    // The section without the adds of records turned off, which apply as if they were not there.
+    let section: Vec<UpdateRecord<'_>> = update
         .updates()
+        .iter()
+        .filter(|change| !turned_off(off, change))
+        .cloned()
+        .collect();
+    let adds: Vec<&Record<'_>> = section
         .iter()
         .filter_map(|change| match change {
             UpdateRecord::Add(record) => Some(record),
@@ -575,7 +609,7 @@ fn change_explained(
                 || add.ttl != removed.ttl)
     };
     for removed in change.removed.iter().filter(|record| !serial(record)) {
-        let named = update.updates().iter().any(|change| match change {
+        let named = section.iter().any(|change| match change {
             UpdateRecord::DeleteName(name) => key(name) == key(&removed.name),
             UpdateRecord::DeleteSet { name, rtype } => {
                 key(name) == key(&removed.name) && *rtype == removed.record_type()
@@ -596,7 +630,7 @@ fn change_explained(
     let kept = |owner: &[u8], rtype: RecordType| {
         rtype == RecordType::SOA || (owner == apex.as_slice() && rtype == RecordType::NS)
     };
-    let changes = update.updates();
+    let changes = section.as_slice();
     for (at, change) in changes.iter().enumerate() {
         let (earlier, later) = (&changes[..at], &changes[at + 1..]);
         let later_adds = || {
@@ -906,7 +940,13 @@ fuzz_target!(|data: &[u8]| {
         None,
         "applied, and the reading in order refuses"
     );
-    change_explained(&zone, &update, &apex, after, change);
+    let off = off_identities(&zone);
+    change_explained(&zone, &update, &apex, after, change, &off);
+    assert_eq!(
+        after.turned_off(),
+        zone.turned_off(),
+        "an update changed the records turned off"
+    );
     if allowed {
         policy_explained(&update, &apex, change);
     }
@@ -967,6 +1007,9 @@ fuzz_target!(|data: &[u8]| {
         let UpdateRecord::Add(add) = change else {
             continue;
         };
+        if turned_off(&off, change) {
+            continue;
+        }
         let (RData::Soa(new), RData::Soa(held)) = (&add.rdata, &soa.rdata) else {
             continue;
         };
@@ -998,10 +1041,20 @@ fuzz_target!(|data: &[u8]| {
         identity(held) == identity(&soa),
         "the SOA after is {held}, and the reading of the update gives {soa}"
     );
+    // Every record that the zone charges toward the limit: its records, each ANAME target, and each
+    // record turned off.
+    let charged = |zone: &Zone| {
+        let targets: usize = zone
+            .anames()
+            .iter()
+            .map(|owner| owner.targets().len())
+            .sum();
+        zone.records() + targets + zone.turned_off().len()
+    };
     assert!(
-        after.records() <= MAX_RECORDS,
+        charged(after) <= MAX_RECORDS,
         "{} records passed the limit",
-        after.records()
+        charged(after)
     );
     assert_eq!(
         after.check_targets(),
