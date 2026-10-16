@@ -649,6 +649,41 @@ answers when you hold none. Records of a zone above it that the zone hid are ser
 they must pass the rules of the zones, such as no MX target at an alias. `tadoru health` names a
 zone turned off.
 
+## Turning a record off
+
+Write `;off` and a space before a record to turn it off without deleting it:
+
+```
+nas  IN A  192.168.1.10
+;off nas IN A 192.168.1.11
+www  IN A  192.168.1.80
+```
+
+The server reads the record after the mark and keeps it, but does not serve it. The record answers
+no question and makes no name exist. It also counts for no rule: an NS record turned off at the apex
+is no NS record of the zone, and a CNAME turned off is no alias. It still counts toward the limit of
+records of a zone. BIND and other servers read the line as a comment, so the record is off there
+too. To turn the record on again, delete `;off` and the space at the start of the line.
+
+The mark is the exact text `;off` and a space, at the start of the line or after blanks. `;OFF`,
+`; off`, and an `;off` after a record on the same line are comments. The rest of the line holds one
+whole record: write its owner, and close a parenthesis on the same line. A lifetime on the line
+does not pass to the lines below it.
+
+A line that starts with a space takes the owner of the line above it, and another server skips the
+`;off` line. So the line after an `;off` line must name its owner, and a line there that starts with
+a space is refused. Where an `$INCLUDE` follows the `;off` line, the same holds for the first line
+of the file that it reads. A directive after the mark is refused, and so is an ANAME record, which this
+build does not turn off. A SOA record after the mark is refused, because a zone holds one SOA. A
+record turned off follows the rules of its own line: it is inside the zone, and it is written once.
+One record that is both served and turned off is refused as well. A record with its owner in
+another case, or with another lifetime, counts as the same record, and so does a name inside the
+data that differs in case alone, where the type folds it.
+
+An update that adds a record turned off changes nothing, and the record stays off. A checkpoint
+keeps each `;off` line where it is. [When something is refused](troubleshooting.md) has the
+messages.
+
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
@@ -658,6 +693,7 @@ zone turned off.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No aging of records. A record that an update added stays until another update removes it.
+- No command turns a record off or on. Edit the `;off` line in the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
 - Nothing acts on the serial. This server reads it and sends it in a negative answer, and no
   other behavior depends on the number.

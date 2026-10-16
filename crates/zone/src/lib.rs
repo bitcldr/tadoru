@@ -2447,6 +2447,16 @@ impl Zone {
         Ok(self)
     }
 
+    /// The [`RecordKey`] of each record turned off whose type is one of `types`, so a check of
+    /// records of those types against the list reads each record of it once.
+    pub(crate) fn turned_off_keys(&self, types: &HashSet<RecordType>) -> HashSet<RecordKey> {
+        self.off
+            .iter()
+            .filter(|record| types.contains(&record.record_type()))
+            .map(record_key)
+            .collect()
+    }
+
     /// The records turned off, each an `;off` line of the file, in the order of the files
     /// (ADR-069). No lookup reads them.
     pub fn turned_off(&self) -> &[Record<'static>] {

@@ -7,13 +7,15 @@
 //! replay of the journal gives the zone that the update served. A transaction that does not fit
 //! gives no zone at all, so a caller cannot serve half of one.
 
+use std::collections::HashSet;
+
 use dns_proto::{Class, Name, Record, RecordType};
 
 use crate::journal::{Addition, Kind, Removal, Transaction};
 use crate::master::not_record_data;
 use crate::serial::is_ahead;
 use crate::update::Replaying;
-use crate::{Origin, Zone, ZoneError, made_by_a_signer};
+use crate::{Origin, Zone, ZoneError, made_by_a_signer, record_key};
 
 /// Why a transaction of the journal does not replay onto a zone.
 ///
@@ -204,7 +206,19 @@ impl Zone {
                 return Err(not_held(sequence, &removed.record));
             }
         }
+        // An add of a record that the files hold turned off changes nothing, as in an update
+        // (`07-zone-types.md`, ADR-069): the record stays off. A SOA is never turned off, so the
+        // serial still moves.
+        let types: HashSet<RecordType> = transaction
+            .added
+            .iter()
+            .map(|added| added.record.record_type())
+            .collect();
+        let off = self.turned_off_keys(&types);
         for added in &transaction.added {
+            if off.contains(&record_key(&added.record)) {
+                continue;
+            }
             if !replaying.insert_new(added.record.clone()) {
                 return Err(held(sequence, &added.record));
             }

@@ -232,8 +232,13 @@ impl Zone {
                 });
             }
         }
-        for change in update.updates() {
-            working.apply(change, &self.apex);
+        // An add of a record that the zone holds turned off changes nothing: the operator turned
+        // it off, and only turning it on brings it back (`07-zone-types.md`, ADR-069).
+        let off = self.turned_off_among(update.updates());
+        for (at, change) in update.updates().iter().enumerate() {
+            if !off.contains(&at) {
+                working.apply(change, &self.apex);
+            }
         }
         working.move_serial(&self.apex, scheme, now);
 
@@ -260,6 +265,30 @@ impl Zone {
         let records = replaying.into_records();
         let zone = self.with_records(records).map_err(UpdateError::Broken)?;
         Ok(Applied { zone, change })
+    }
+
+    /// The places in `changes` of each add of a record that the zone holds turned off, by its
+    /// [`crate::RecordKey`], as in the rule that a record is served or off, never both.
+    fn turned_off_among(&self, changes: &[UpdateRecord<'_>]) -> HashSet<usize> {
+        if self.off.is_empty() {
+            return HashSet::new();
+        }
+        let types: HashSet<RecordType> = changes
+            .iter()
+            .filter_map(|change| match change {
+                UpdateRecord::Add(record) => Some(record.record_type()),
+                _ => None,
+            })
+            .collect();
+        let off = self.turned_off_keys(&types);
+        changes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, change)| match change {
+                UpdateRecord::Add(record) if off.contains(&crate::record_key(record)) => Some(at),
+                _ => None,
+            })
+            .collect()
     }
 
     /// This zone with `records` in place of its own: the same id, apex, ANAME sets, warnings about
@@ -866,12 +895,7 @@ fn wks_head(record: &Record<'_>) -> Option<Vec<u8>> {
 /// records of a set are the same, as `Zone::read` decides it. A payload that does not read by its
 /// layout compares by its bytes.
 fn data_of(record: &Record<'_>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if record.rdata.write_canonical(&mut bytes).is_err() {
-        bytes.clear();
-        record.rdata.write(&mut bytes);
-    }
-    bytes
+    crate::canonical_data(&record.rdata)
 }
 
 /// The records of `before` that `after` lacks, in the order of `before`, and the records of `after`
@@ -2083,6 +2107,101 @@ a.b.deep A     192.0.2.60
         assert_eq!(applied.zone.soa().serial, 2_026_100_700);
     }
 
+    /// An add of a record that the zone holds turned off changes nothing, whatever the case of its
+    /// owner and its lifetime: only turning it on brings it back (`07-zone-types.md`). An add of
+    /// other data at the owner, and the other adds of the update, apply.
+    #[test]
+    fn an_add_of_a_record_turned_off_changes_nothing() {
+        let text = format!("{ZONE};off printer A 192.0.2.20\n;off nas A 192.0.2.11\n");
+        let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+        let update_of = |updates: &[Vec<u8>]| {
+            let bytes = message(&[], updates);
+            let update = Update::parse(&bytes).unwrap();
+            zone.update(&update, SerialScheme::Increment, now())
+                .unwrap()
+        };
+
+        let applied = update_of(&[data("PRINTER", IN, 60, a(20))]);
+        assert!(applied.change.is_empty(), "{:?}", applied.change);
+        assert_eq!(applied.zone, zone);
+        assert!(set(&applied.zone, "printer", RecordType::A).is_empty());
+
+        let applied = update_of(&[
+            data("nas", IN, 60, a(11)),
+            data("printer", IN, 300, a(21)),
+            data("printer", IN, 300, a(20)),
+        ]);
+        let added: Vec<(Name<'static>, RData<'static>)> = applied
+            .change
+            .added
+            .iter()
+            .filter(|record| record.record_type() == RecordType::A)
+            .map(|record| (record.name.clone(), record.rdata.clone()))
+            .collect();
+        assert_eq!(added, [(at("printer"), a(21))]);
+        assert_eq!(
+            set(&applied.zone, "nas", RecordType::A)[0].ttl.seconds(),
+            300
+        );
+        assert_eq!(applied.zone.turned_off(), zone.turned_off());
+    }
+
+    /// An add is a record turned off by the identity of a set: a legacy TYPE18 whose name differs
+    /// in case alone is the record turned off, and an HTTPS whose target differs in case alone is
+    /// another record, which the add puts in. Review found the data compared as values.
+    #[test]
+    fn an_add_is_turned_off_by_the_identity_of_a_set() {
+        let text = format!(
+            "{ZONE};off host TYPE18 \\# 6 0001026E7300\n;off www2 HTTPS 1 svc.example.com.\n"
+        );
+        let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+        let raw = |owner: &str, rtype: RecordType, rdata: &[u8]| {
+            let mut out = Vec::new();
+            at(owner).write(&mut out);
+            out.extend_from_slice(&rtype.value().to_be_bytes());
+            out.extend_from_slice(&IN.value().to_be_bytes());
+            out.extend_from_slice(&300u32.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(rdata.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(rdata);
+            out
+        };
+        let bytes = message(
+            &[],
+            &[raw("host", RecordType::new(18), b"\x00\x01\x02NS\x00")],
+        );
+        let update = Update::parse(&bytes).unwrap();
+        let applied = zone
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap();
+        assert!(applied.change.is_empty(), "{:?}", applied.change);
+
+        let mut https = vec![0, 1];
+        name("Svc.example.com").write(&mut https);
+        let bytes = message(&[], &[raw("www2", RecordType::HTTPS, &https)]);
+        let update = Update::parse(&bytes).unwrap();
+        let applied = zone
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap();
+        assert_eq!(set(&applied.zone, "www2", RecordType::HTTPS).len(), 1);
+    }
+
+    /// A start replays a journal that adds a record which the files now hold turned off: the add
+    /// changes nothing, the record stays off, and the serial moves as the transaction says. Review
+    /// found the zone stopped at the replay.
+    #[test]
+    fn a_restart_replays_an_add_of_a_record_turned_off_as_no_change() {
+        let before = zone();
+        let applied = apply(&[], &[data("printer", IN, 300, a(20))]).unwrap();
+        let transaction = transaction_of(&before, &applied);
+        let text = format!("{ZONE};off PRINTER 60 A 192.0.2.20\n");
+        let files =
+            Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+        let replayed = files.replay(&transaction).expect("the transaction replays");
+        assert!(set(&replayed, "printer", RecordType::A).is_empty());
+        assert_eq!(replayed.turned_off(), files.turned_off());
+        assert_eq!(replayed.soa().serial, transaction.serial_after);
+    }
+
     /// The seeds of the fuzz target `zone_update`: the zone of these tests with two WKS records, then
     /// a NUL, the two counts, and the records of an update of each kind. The tests above hold what
     /// each kind does. Written by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
@@ -2252,6 +2371,21 @@ a.b.deep A     192.0.2.60
                     ],
                 ),
             ),
+            // Adds of records turned off, which change nothing, beside an add of other data.
+            ("add-turned-off", {
+                let mut bytes = seed(
+                    &[],
+                    &[
+                        data("PRINTER", IN, 60, a(20)),
+                        data("printer", IN, 300, a(21)),
+                        data("nas", IN, 300, a(11)),
+                    ],
+                );
+                let end = bytes.iter().position(|byte| *byte == 0).unwrap();
+                let off = b";off printer A 192.0.2.20\n;off nas A 192.0.2.11\n";
+                bytes.splice(end..end, off.iter().copied());
+                bytes
+            }),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_update");
         for (label, bytes) in seeds {
