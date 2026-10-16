@@ -24,6 +24,10 @@
 //! - Each sequence number is one more than the one before, from the base of the header.
 //! - A freeze, a thaw and a base that read hold no record, and a freeze that reads records one
 //!   serial: the writer refuses any other, so the reader reads it as damage of its fields.
+//! - The order of the marks reads as `state` says, and as a second reading of the marks gives,
+//!   the kind and the fields of a refusal included: a freeze stands until the thaw that follows it
+//!   at once from its serial, and a thaw that is the first transaction is in order only past a
+//!   header base of 0, where a prune dropped its freeze.
 //! - The reading stops where it says, and for the reason a second reading of the frame gives:
 //!   `Whole` reads every octet. A frame shorter than its length and its check, or whose length
 //!   passes its check, says a size a transaction has, and asks for more octets than the file
@@ -41,8 +45,8 @@ use zone::ZoneId;
 
 use dns_proto::{Class, Name, RData, Record, Ttl};
 use zone::journal::{
-    Added, Addition, Damage, End, Header, HeaderError, JournalId, Kind, Reading, Removal, Removed,
-    Transaction, read,
+    Added, Addition, Damage, End, Freezing, Header, HeaderError, JournalId, Kind, OrderError,
+    Reading, Removal, Removed, Transaction, read, state,
 };
 
 /// The magic of the format, written here a second time.
@@ -181,9 +185,54 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
     (header, transactions)
 }
 
-/// `read` held to the rule of the marks.
+/// What the order of the marks of `transactions` after the header base `base` says, read a second
+/// time: the freeze that stands, as its sequence, serial and time, or the order that no writer makes,
+/// with its fields. A first thaw is in order only past a base of 0, where a prune dropped its freeze.
+fn order(transactions: &[Transaction], base: u64) -> Result<Option<(u64, u32, u64)>, OrderError> {
+    let mut frozen: Option<&Transaction> = None;
+    for (at, transaction) in transactions.iter().enumerate() {
+        let sequence = transaction.sequence;
+        match (transaction.kind, frozen) {
+            (Kind::Freeze, None) => frozen = Some(transaction),
+            (Kind::Freeze, Some(freeze)) => {
+                return Err(OrderError::FrozenTwice {
+                    sequence,
+                    freeze: freeze.sequence,
+                });
+            }
+            (Kind::Thaw, Some(freeze)) if freeze.serial_before == transaction.serial_before => {
+                frozen = None;
+            }
+            (Kind::Thaw, Some(freeze)) => {
+                return Err(OrderError::ThawSerial {
+                    sequence,
+                    thaw: transaction.serial_before,
+                    freeze: freeze.serial_before,
+                });
+            }
+            (Kind::Thaw, None) if at == 0 && base > 0 => {}
+            (Kind::Thaw, None) => return Err(OrderError::ThawWithoutFreeze { sequence }),
+            (kind, Some(freeze)) => {
+                return Err(OrderError::WhileFrozen {
+                    sequence,
+                    kind,
+                    freeze: freeze.sequence,
+                });
+            }
+            (_, None) => {}
+        }
+    }
+    Ok(frozen.map(|freeze| (freeze.sequence, freeze.serial_before, freeze.time)))
+}
+
+/// `state` of `read`, held to [`order`] and to the rule of the marks.
 fn check_marks(read: &Reading) {
-    for (transaction, _) in &read.transactions {
+    let transactions: Vec<Transaction> = read
+        .transactions
+        .iter()
+        .map(|(transaction, _)| transaction.clone())
+        .collect();
+    for transaction in &transactions {
         if transaction.kind.is_mark() {
             assert!(
                 transaction.removed.is_empty() && transaction.added.is_empty(),
@@ -194,6 +243,19 @@ fn check_marks(read: &Reading) {
             assert_eq!(transaction.serial_before, transaction.serial_after);
         }
     }
+    let said = state(read).map(|freezing| match freezing {
+        Freezing::Thawed => None,
+        Freezing::Frozen {
+            sequence,
+            serial,
+            since,
+        } => Some((sequence, serial, since)),
+    });
+    assert_eq!(
+        said,
+        order(&transactions, read.header.base),
+        "the order of the marks"
+    );
 }
 
 /// Why the frame at `rest` stops a reading, by the layout alone: `None` for short, the damage of
