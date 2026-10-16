@@ -305,10 +305,9 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       Staging compares bytes and hashes, which says the directory holds what was
       meant to be written and nothing about whether it parses.
 - [x] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
-- [ ] `ZoneUpdate`, carrying the journal mark. Needs the zone engine and its
-      journal, which is phase 09. ADR-070 makes it a command that appends to the journal and makes
-      no generation, and ADR-075 makes it a command that makes no revision.
-      `09-authoritative-zones/05-dynamic-updates.md` owns the task.
+- [x] `ZoneUpdate` appends a zone change to its journal through the command write path. Its
+      outcome records the journal mark. ADR-070 gives it no generation, and ADR-075 gives it no
+      revision. `09-authoritative-zones/05-dynamic-updates.md` owns the implementation.
 - [ ] Refuse a command that creates or replaces a file under a name that the walk of the config
       root skips (`watcher::ignored`: a name that ends in `~` or `.tmp` or starts with `.`, and
       `bootstrap.toml` at the top). Today the stage writes it and the manifest records it, and the
