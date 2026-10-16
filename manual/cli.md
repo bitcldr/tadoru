@@ -623,13 +623,15 @@ them and set the clock. With `clock wrong`, other signed names fail until the cl
 exit code stays zero in both cases, because a restart does not set a clock. The `clock` object of
 `--json` holds the whole report.
 
-The line also counts each zone that takes no dynamic update as its journal says:
+The line also counts each zone turned off, and each zone that takes no dynamic update as its
+journal says:
 
 ```
 ok, revision 12, 3 of 3 blocklists serving, 1 zone stopped
 ```
 
-A stopped zone answers SERVFAIL for every name in it. A zone that the line names as serving files
+A zone turned off answers no name, because its `zone.toml` sets `enabled = false`. A stopped zone
+answers SERVFAIL for every name in it. A zone that the line names as serving files
 answers from its files, and the answers of an unsettled zone can hold an update that did not
 finish. None of them takes a dynamic update. The `zones` list of `--json` names each
 zone and the reason. The exit code stays zero, because the rest of the server answers.

@@ -363,7 +363,11 @@ fn every_aname_target_has_a_route(
     if !server.forwarders().is_empty() || *server.resolving() == crate::server::Resolving::Recurse {
         return Ok(());
     }
-    for zone in zones.iter().filter(|zone| zone.stopped().is_none()) {
+    // A zone turned off answers no name, so its ANAMEs flatten nothing and need no route.
+    for zone in zones
+        .iter()
+        .filter(|zone| zone.stopped().is_none() && zone.enabled())
+    {
         for owner in zone.anames() {
             // A deeper zone that answers for the owner answers its address questions too, so this
             // zone never flattens it. The check reads the owner as the query path does, so an
@@ -1335,6 +1339,27 @@ mod tests {
         }
     }
 
+    /// A forward at the name of a zone turned off passes, because the zone answers no name. The
+    /// zone turned on again is refused with it.
+    #[test]
+    fn a_forward_at_the_name_of_a_zone_turned_off_passes() {
+        let zones = with_zone("home.arpa");
+        let forward = "[[forward]]\nsuffix = \"home.arpa\"\nto = [\"192.168.1.1\"]\n";
+        let off: Vec<zone::Zone> = zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| zone.clone().with_enabled(false))
+            .collect();
+        let off = Zones::new(off, zone::Served::Upstream).expect("the zone turned off");
+        let checked = zones_with(forward, &off);
+        assert!(checked.is_ok(), "{checked:?}");
+        let error = zones_with(forward, &zones).expect_err("the zone turned on");
+        assert!(
+            error.to_string().contains("cannot both answer one name"),
+            "{error}"
+        );
+    }
+
     /// A negative trust anchor inside a stopped zone is refused as for a served one. The zone
     /// answers SERVFAIL there, so the entry never acts either way.
     #[test]
@@ -1359,6 +1384,22 @@ mod tests {
         let error = zones_with("", &zones).expect_err("no route reaches the target");
         assert!(error.problem.contains("No route reaches"), "{error}");
         let checked = zones_with("", &stopped(&zones, "home-arpa"));
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    /// An ANAME of a zone turned off needs no route, because the zone answers no name. The zone
+    /// that answers in its place, the built-in `home.arpa`, holds its apex, so the check reads the
+    /// zone itself rather than the apex.
+    #[test]
+    fn an_aname_of_a_zone_turned_off_needs_no_route() {
+        let zones = home_with("@ IN ANAME lb.example.net.\n");
+        let off: Vec<zone::Zone> = zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| zone.clone().with_enabled(false))
+            .collect();
+        let off = Zones::new(off, zone::Served::Upstream).expect("the zone turned off");
+        let checked = zones_with("", &off);
         assert!(checked.is_ok(), "{checked:?}");
     }
 

@@ -153,29 +153,35 @@ pub struct Health {
     /// `node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovery: Option<DiscoveryHealth>,
-    /// Each zone that takes no dynamic update as its journal says, with the reason. A stopped zone
-    /// answers SERVFAIL for every name in it, a zone at its files answers from its files, and the
-    /// answers of an unsettled zone can hold an update that did not finish. None of them takes a
-    /// dynamic update. Absent where every zone takes updates.
+    /// Each zone that takes no dynamic update as its journal says, with the reason, and each zone
+    /// turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every
+    /// name in it, a zone at its files answers from its files, and the answers of an unsettled zone
+    /// can hold an update that did not finish. None of them takes a dynamic update. Absent where
+    /// every zone takes updates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
 }
 
-/// A zone that takes no dynamic update as its journal says.
+/// A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ZoneHealth {
     /// The id of the zone, the name of its directory under `zones/`.
     pub zone: String,
-    /// What the zone answers, and why it takes no update.
+    /// What the zone answers, and why it takes no update: its journal, or `zone.toml` that turns it
+    /// off.
     pub state: ZoneState,
     /// Why, in plain words.
     pub reason: String,
 }
 
-/// What a zone that takes no dynamic update as its journal says answers, and why.
+/// What a zone that takes no dynamic update as its journal says answers, and why, or a zone that
+/// `zone.toml` turns off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ZoneState {
+    /// No name: `zone.toml` turns the zone off, and a name of it goes to the zone above it, a
+    /// forward, a zone that this server holds itself, or the upstream.
+    Off,
     /// SERVFAIL for every name in the zone: its files are known to be behind its journal.
     Stopped,
     /// Its files, as they are: nothing says which updates of its journal they hold, or a change of
@@ -196,6 +202,7 @@ fn zone_health<I: ToString>(
         .map(|(zone, status, reason)| ZoneHealth {
             zone: zone.to_string(),
             state: match status {
+                config::ZoneState::Off => ZoneState::Off,
                 config::ZoneState::Stopped => ZoneState::Stopped,
                 config::ZoneState::AtFiles => ZoneState::AtFiles,
                 config::ZoneState::Unsettled => ZoneState::Unsettled,

@@ -1609,10 +1609,16 @@ and this server knows their names. A stub takes its name servers from `primaries
 `primaries`, `dnssec` and `rebind_protection` are keys of a stub alone, and `[[update.allow]]`
 is a key of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
 
-This build reads and checks a stub and `enabled = false`, and it does not serve them yet. So a
-stub is refused after every key is checked, and a zone turned off is refused after its records
-are read too. `kind = "secondary"` is refused as well: zone replication brings it in a later
+This build reads and checks a stub, and it does not serve one yet. So a stub is refused after
+every key is checked. `kind = "secondary"` is refused too: zone replication brings it in a later
 release.
+
+A zone with `enabled = false` stays in the configuration with its journal. Its own records are
+read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,
+so turning it on can be refused. It answers no name, and it takes no update. A name of it goes to the next
+zone or route that holds the name: a zone of yours above it, a `[[forward]]`, a zone that this
+server holds itself, such as `home.arpa`, or the upstream. `tadoru health` names the zone as
+turned off. Set `enabled = true`, or delete the line, to serve the zone again.
 
 The directory name is the zone's identity, and `name` is what the zone answers for. They are
 not the same string. `home-arpa` holds `home.arpa` above, and the directory is what a rollback

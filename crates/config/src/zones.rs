@@ -640,10 +640,9 @@ fn one_read(
         Zone::read_files(id.clone(), apex, &files).map(|zone| (zone, None))
     }
     .map_err(|error| refused(&records_path, &error))?;
-    // A zone turned off is refused once its records read, so a line of them that does not read is
-    // the refusal that the operator meets. Review found the records of a zone turned off unread.
-    refuse_a_zone_turned_off(&checked, &meta_path)?;
-    let zone = zone.with_policy(policy);
+    // A zone turned off is read and checked as any zone, so a line of it that does not read is
+    // refused, and it stays in the set, out of the answers (`09-authoritative-zones/07-zone-types.md`).
+    let zone = zone.with_policy(policy).with_enabled(checked.enabled());
     // The zone is served, and the operator learns what it does not do.
     for warning in zone.warnings() {
         tracing::warn!(path = %records_path.display(), "{warning}");
@@ -864,23 +863,6 @@ pub fn refuse_a_stub(checked: &ZoneMeta, meta: &Path) -> Result<(), ConfigError>
                 "is {STUB:?}. This build reads the keys of a stub zone, and it does not serve one \
                  yet"
             ),
-        ));
-    }
-    Ok(())
-}
-
-/// Refuse a zone turned off, which this build reads and does not leave out of the set yet.
-///
-/// After the records of the zone read, so the read of a zone turned off checks what it holds. The
-/// task that leaves such a zone out of the answers takes it out
-/// (`09-authoritative-zones/07-zone-types.md`).
-fn refuse_a_zone_turned_off(checked: &ZoneMeta, meta: &Path) -> Result<(), ConfigError> {
-    if !checked.enabled {
-        return Err(ConfigError::invalid(
-            meta,
-            "enabled",
-            "is false. This build reads the keys of a zone turned off, and it does not leave one \
-             out of the set yet. Delete the zone, or set enabled = true",
         ));
     }
     Ok(())
@@ -1653,23 +1635,25 @@ mod tests {
         assert_eq!(stub_file.to_string(), alone.to_string());
     }
 
-    /// A zone turned off is refused once its records read, so a record that does not read is the
-    /// refusal of such a zone. `check_file` holds `zone.toml` alone, and reads no records, so it
-    /// passes the file.
+    /// A zone turned off is read and checked as any zone, and stays in the set turned off: its
+    /// records are there, and a record that does not read is refused.
     #[test]
-    fn a_zone_turned_off_is_refused_after_its_records() {
+    fn a_zone_turned_off_is_read_and_kept_turned_off() {
         let off = "name = \"home.arpa\"\nenabled = false\n";
         let meta = format!("{DIR}/home/{META}");
         let records = format!("{DIR}/home/{RECORDS}");
-        let refused = set(&[(&meta, off), (&records, RECORDS_TEXT)]).expect_err("a refusal");
+        let zones = set(&[(&meta, off), (&records, RECORDS_TEXT)]).expect("a zone turned off");
+        let home = zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "home")
+            .expect("the zone stays in the set");
+        assert!(!home.enabled());
+        assert_eq!(home.records(), 4, "with its records");
+        let nas = dns_proto::Name::from_text("nas.home.arpa").expect("a name");
         assert_eq!(
-            (refused.file.as_path(), refused.setting.as_deref()),
-            (Path::new(&meta), Some("enabled")),
-            "{refused}"
-        );
-        assert!(
-            refused.to_string().contains("This build reads"),
-            "{refused}"
+            zones.covering(&nas).map(Zone::origin),
+            Some(zone::Origin::BuiltIn),
+            "the built-in home.arpa answers"
         );
         let broken = format!("{RECORDS_TEXT}printer IN A 300.1.1.1\n");
         let refused = set(&[(&meta, off), (&records, &broken)]).expect_err("a refusal");

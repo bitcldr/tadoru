@@ -2096,6 +2096,10 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
             1 => String::from("1 zone"),
             more => format!("{more} zones"),
         };
+        match count("off") {
+            0 => {}
+            off => said.push_str(&format!(", {} turned off", zones_of(off))),
+        }
         match count("stopped") {
             0 => {}
             stopped => said.push_str(&format!(", {} stopped", zones_of(stopped))),
@@ -4908,6 +4912,7 @@ mod tests {
             certificates: Vec::new(),
             discovery: None,
             zones: vec![
+                zone(api::routes::ZoneState::Off),
                 zone(api::routes::ZoneState::Stopped),
                 zone(api::routes::ZoneState::AtFiles),
                 zone(api::routes::ZoneState::Unsettled),
@@ -4916,8 +4921,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::health_line(12, &health),
-            "ok, revision 12, 1 zone stopped, 1 zone serving files and taking no update, 1 zone \
-             unsettled and taking no update"
+            "ok, revision 12, 1 zone turned off, 1 zone stopped, 1 zone serving files and taking \
+             no update, 1 zone unsettled and taking no update"
         );
     }
 
