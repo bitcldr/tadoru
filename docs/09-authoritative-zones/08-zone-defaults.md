@@ -115,6 +115,31 @@ the route that creates a zone refuses that.
 problem that names both. The value of `tls_server_name` is a host name of this server. It is not the
 name of a name server in every network, and a wrong NS set breaks a public zone.
 
+What is built: `ZoneDefaults::new_zone_text` writes the `records.zone` of a new primary, which the
+route of `07-zone-types.md` puts in its `Batch`. It writes `$TTL` of `default_ttl`, the SOA with
+its own lifetime `soa_ttl`, an NS set of one name server, and the A and AAAA records of that server
+where it is inside the zone. The name server of the request wins over the table. The addresses come
+as `&[IpAddr]`, and the route maps its body to them. The first serial is `serial.next(0, now)`, the
+step of the scheme from 0: 1 under `increment`, today's `YYYYMMDD00` under `date`, and the time
+under `unixtime`. Every name is written absolute with its escapes, and a test reads the text back
+through the reader of `records.zone`.
+
+`NewZoneError` names seven refusals:
+
+- no name server in the request or the table;
+- a name server that is no host name: the root, an address, a wildcard, or a label of other signs
+  than letters, digits and hyphens. The name of a request goes through the checks of
+  `zones.name_server`, so the NS set never names a wildcard;
+- more than `MAX_ADDRESSES` (16) addresses, checked before anything reads the list;
+- a name server inside the zone, the apex included, with no address;
+- an address for a name server outside the zone, which would be data outside it;
+- an address named twice, found with a set;
+- an RNAME past 255 bytes.
+
+The route turns each into a problem. A zone at the root gets the RNAME `hostmaster.`, the local
+part alone. Review found the request's name server unchecked, no bound on the addresses, and
+`hostmaster..` at the root.
+
 The manual page of `server.toml` lists the table, and its test holds it to `raw.rs`.
 
 ### The keys in `zone.toml`
@@ -214,10 +239,11 @@ chain. It never gets the data of the zone that it has no right to ask.
 - [x] An update moves the serial by the scheme of `[zones]`.
 - [ ] Every other change that the server makes moves the serial by the scheme of its zone (needs the
       producers of 06, 07, 09 and 10).
-- [ ] `POST /api/zones` writes the SOA and the NS set from the defaults, and refuses a zone without a
-      name server. A `name_server` inside the new zone needs its address in the request. BIND
-      refuses to load a primary zone whose in-zone server has no address. The route refuses it
-      otherwise.
+- [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
+      server, and a `name_server` inside the new zone without its address in the request. BIND
+      refuses to load a primary zone whose in-zone server has no address.
+- [ ] `POST /api/zones` writes that text, and turns each refusal into a problem (needs the routes
+      of 07).
 - [ ] `query_from` in `answer_in_zone`, with REFUSED, code 18 over a connection alone, and the chase into
       another zone.
 - [ ] `manual/configuration.md` and `manual/zones.md`: the table, the schemes, the note on `date`
