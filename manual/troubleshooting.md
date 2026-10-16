@@ -500,6 +500,30 @@ No record holds these as data. Delete the line. Any other type with no text form
 `has no text form in this build`. Write its data in the generic form, `\#` with the length of the data
 and its bytes in hex, as `dig` prints a type it does not know.
 
+## An `;off` line that is refused
+
+A line that starts with `;off` and a space holds a record turned off. The server reads that record,
+so a fault in it is a refused revision, as the fault of any other record is. The message names the
+file and the line:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, line 7: it starts with a space after an ;off line, so it takes the owner of the line above the ;off line and not the owner of the record turned off. Write its owner
+```
+
+| The refusal says                                | What to change                                                |
+| ----------------------------------------------- | ------------------------------------------------------------- |
+| `holds no record`                               | Write the record after the mark, or delete the line           |
+| `starts with a space. A record turned off`      | Write the owner of the record after the mark                  |
+| `holds a directive`                             | Delete the mark. Only a record is turned off                  |
+| `turns no ANAME off`                            | Delete the line, or write the ANAME record without the mark   |
+| `holds a SOA record`                            | Delete the line, and change the SOA record itself              |
+| `starts with a space after an ;off line`        | Write the owner at the start of the line                      |
+
+The last refusal is for the line after an `;off` line. Another server reads the `;off` line as a
+comment and gives the next line the owner of the line above it. The line looks like it belongs to the
+record turned off, so name its owner. A record that does not read after the mark gets the message of
+that record, such as `is not a record type`.
+
 ## A target that is an alias
 
 An NS, MX, SRV or PTR record names a host. A target that is an alias in your zones is refused: a
