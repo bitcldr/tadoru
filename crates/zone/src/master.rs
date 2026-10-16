@@ -215,6 +215,22 @@ pub enum Problem {
     /// A backslash before the end of a line. A word does not carry the line end, so escaping it
     /// would let one word run into the next line and leave the line count behind.
     EscapedLineEnd,
+    /// An `;off` line that holds no record.
+    OffEmpty,
+    /// An `;off` line whose record starts with a blank and so names no owner. A record turned off
+    /// names its own owner (ADR-069).
+    OffWithoutOwner,
+    /// An `;off` line that holds a directive. Only a record is turned off.
+    OffDirective,
+    /// An `;off` line that holds an ANAME, which this build does not turn off.
+    OffAname,
+    /// An `;off` line that holds a SOA. A zone holds one SOA, and an update moves its serial, so a
+    /// SOA turned off could never be turned on beside the served one.
+    OffSoa,
+    /// A line after a record turned off that starts with a blank. It takes the owner of the line
+    /// above the `;off` line, as in a tool that reads the mark as a comment, and a person reads it
+    /// as a line of the record turned off (ADR-069).
+    OwnerAfterOff,
 }
 
 impl core::fmt::Display for Problem {
@@ -363,6 +379,31 @@ impl core::fmt::Display for Problem {
             }
             Self::JoinedWords => write!(out, "two words have no space between them"),
             Self::EscapedLineEnd => write!(out, "a backslash escapes the end of the line"),
+            Self::OffEmpty => write!(out, "the ;off line holds no record"),
+            Self::OffWithoutOwner => write!(
+                out,
+                "the record of the ;off line starts with a space. A record turned off names its \
+                 owner"
+            ),
+            Self::OffDirective => write!(
+                out,
+                "the ;off line holds a directive, and only a record is turned off"
+            ),
+            Self::OffAname => write!(
+                out,
+                "the ;off line holds an ANAME record, and this build turns no ANAME off. Delete \
+                 the line, or write the record without the mark"
+            ),
+            Self::OffSoa => write!(
+                out,
+                "the ;off line holds a SOA record, and a zone holds one SOA. Change the SOA \
+                 record itself"
+            ),
+            Self::OwnerAfterOff => write!(
+                out,
+                "it starts with a space after an ;off line, so it takes the owner of the line \
+                 above the ;off line and not the owner of the record turned off. Write its owner"
+            ),
         }
     }
 }
@@ -422,6 +463,8 @@ struct Entry {
     /// stands at the start of its line and the first word can be no lifetime, class or type
     /// ([`names_an_owner`]).
     indented: bool,
+    /// Whether the entry is the record of an `;off` line (ADR-069).
+    off: bool,
     words: Vec<Word>,
     /// The bytes of each word in its text, a quoted word with its quotes.
     places: Vec<Range<usize>>,
@@ -432,6 +475,8 @@ struct Entry {
 pub struct File {
     pub records: Vec<Record<'static>>,
     pub anames: Vec<crate::Aname>,
+    /// The records turned off, each written after the mark `;off ` (ADR-069).
+    pub off: Vec<Record<'static>>,
     /// The files of the map that no `$INCLUDE` reached, by name.
     pub unread: Vec<String>,
 }
@@ -566,6 +611,7 @@ fn read_into(
         start,
         apex.clone().into_owned(),
         None,
+        false,
         &mut chain,
     )?;
     let mut file = reader.file;
@@ -606,6 +652,7 @@ impl<'a> Reader<'_, 'a, '_> {
         text: &str,
         mut origin: Name<'static>,
         mut owner: Option<Name<'static>>,
+        mut after_off: bool,
         chain: &mut Vec<&'a str>,
     ) -> Result<(), InFile> {
         let in_file = |refused: Refused| InFile {
@@ -615,7 +662,21 @@ impl<'a> Reader<'_, 'a, '_> {
         // The start is the one file of the document, and no include reads it again.
         let in_start = name == Files::START;
         let mut cut = Cut::new(text);
+        // Whether an `;off` record came last, with no record since. A directive does not end it,
+        // and an `$INCLUDE` passes it into the file it reads, whose first line comes next.
         while let Some(entry) = cut.next_entry().map_err(in_file)? {
+            let directive = !entry.indented
+                && entry
+                    .words
+                    .first()
+                    .is_some_and(|word| word.text().starts_with('$'));
+            if after_off && entry.indented && !entry.off {
+                return Err(in_file(Refused {
+                    line: entry.line,
+                    problem: Problem::OwnerAfterOff,
+                }));
+            }
+            after_off = entry.off || (after_off && directive);
             let Some(include) = self
                 .entry(&entry, &mut origin, &mut owner, in_start)
                 .map_err(in_file)?
@@ -627,7 +688,7 @@ impl<'a> Reader<'_, 'a, '_> {
             }
             let (file, text) = self.included(&include, chain).map_err(in_file)?;
             chain.push(file);
-            self.read_file(file, text, include.origin, owner.clone(), chain)?;
+            self.read_file(file, text, include.origin, owner.clone(), after_off, chain)?;
             chain.pop();
         }
         if let Some(document) = self.document.as_mut().filter(|_| in_start) {
@@ -702,6 +763,12 @@ impl<'a> Reader<'_, 'a, '_> {
         let Some(first) = entry.words.first() else {
             return Ok(None);
         };
+        if entry.off && entry.indented {
+            return Err(refuse(Problem::OffWithoutOwner));
+        }
+        if entry.off && first.text().starts_with('$') {
+            return Err(refuse(Problem::OffDirective));
+        }
 
         if !entry.indented && first.text().starts_with('$') {
             let Some(value) = entry.words.get(1) else {
@@ -752,7 +819,11 @@ impl<'a> Reader<'_, 'a, '_> {
                 name_of(first, origin, line)?
             }
         };
-        *owner = Some(at.clone());
+        // A record turned off leaves the owner of the lines below as it was, as a reader that
+        // reads the mark as a comment leaves it.
+        if !entry.off {
+            *owner = Some(at.clone());
+        }
 
         // One lifetime and one class at most, in either order (RFC 1035 section 5.1). A second
         // class word is the type, so `IN ANY` names the type ANY.
@@ -812,7 +883,8 @@ impl<'a> Reader<'_, 'a, '_> {
             .or(self.every_ttl)
             .or(self.last_ttl)
             .ok_or_else(|| refuse(Problem::NoTtl))?;
-        if stated.is_some() {
+        // The same for the last lifetime that a record stated.
+        if stated.is_some() && !entry.off {
             self.last_ttl = stated;
         }
 
@@ -823,6 +895,9 @@ impl<'a> Reader<'_, 'a, '_> {
         // ANAME has no type number (ADR-068), so its word names it here rather than a type. Its
         // data is one name, the target, and the generic form of RFC 3597 has no number to write.
         if word.text().eq_ignore_ascii_case("ANAME") {
+            if entry.off {
+                return Err(refuse(Problem::OffAname));
+            }
             let target = match rest {
                 [first, ..] if generic(first) => {
                     return Err(refuse(Problem::AnameGeneric));
@@ -830,7 +905,7 @@ impl<'a> Reader<'_, 'a, '_> {
                 [target] => name_of(target, origin, line)?,
                 _ => return Err(refuse(Problem::AnameWords)),
             };
-            if self.file.records.len() + self.file.anames.len() >= crate::MAX_RECORDS {
+            if self.records() >= crate::MAX_RECORDS {
                 return Err(refuse(Problem::TooManyRecords {
                     limit: crate::MAX_RECORDS,
                 }));
@@ -860,6 +935,9 @@ impl<'a> Reader<'_, 'a, '_> {
         if SIGNED.contains(&rtype) {
             return Err(refuse(Problem::SignedType { rtype }));
         }
+        if entry.off && rtype == RecordType::SOA {
+            return Err(refuse(Problem::OffSoa));
+        }
         // A type with no text form here reads from the generic form alone, as its bytes, or as
         // its variant where `dns-proto` decodes the type (ADR-066). Its text form is refused, and
         // the message names the generic form.
@@ -872,12 +950,19 @@ impl<'a> Reader<'_, 'a, '_> {
         // The limit stops the reader here, at the line that passes it, rather than after the
         // whole file is records in memory. A file of any size then costs the text and one
         // entry, which is what review asked for.
-        if self.file.records.len() + self.file.anames.len() >= crate::MAX_RECORDS {
+        if self.records() >= crate::MAX_RECORDS {
             return Err(refuse(Problem::TooManyRecords {
                 limit: crate::MAX_RECORDS,
             }));
         }
         let record = Record::new(at, Class::IN, ttl, rdata);
+        // The document holds a record turned off as an entry of its own, which no change removes,
+        // and whose inherited lifetime and the owner below it `apply` keeps.
+        if entry.off {
+            self.kept(entry, origin, in_start, words, || Held::Off(record.clone()));
+            self.file.off.push(record);
+            return Ok(None);
+        }
         let words = document::Words {
             // A SOA in the generic form has no serial word to change.
             serial: words
@@ -890,6 +975,12 @@ impl<'a> Reader<'_, 'a, '_> {
         });
         self.file.records.push(record);
         Ok(None)
+    }
+
+    /// The records read so far, the ANAME records and the records turned off included, which
+    /// count toward [`crate::MAX_RECORDS`] together.
+    fn records(&self) -> usize {
+        self.file.records.len() + self.file.anames.len() + self.file.off.len()
     }
 
     /// Note what `entry` holds in the document, where there is one and the entry is of its text.
@@ -1047,6 +1138,8 @@ struct Cut<'a> {
     indented: bool,
     /// Whether a blank came before the `(` of `opened_at` on its line.
     blank_before_paren: bool,
+    /// Whether this cuts the record of an `;off` line, where no mark is read again.
+    nested: bool,
 }
 
 impl<'a> Cut<'a> {
@@ -1061,7 +1154,67 @@ impl<'a> Cut<'a> {
             current: None,
             indented: false,
             blank_before_paren: false,
+            nested: false,
         }
+    }
+
+    /// The cut of the record of an `;off` line: `raw` is the text after the mark, to the end of the
+    /// line, which is line `line` of the file.
+    fn nested(raw: &'a [u8], line: usize) -> Self {
+        Self {
+            raw,
+            pos: 0,
+            open: 0,
+            line,
+            line_start: 0,
+            opened_at: None,
+            current: None,
+            indented: false,
+            blank_before_paren: false,
+            nested: true,
+        }
+    }
+
+    /// The record of the `;off` line at `self.pos`, where the mark stands at the start of the
+    /// comment of a line that holds nothing else before it (ADR-069). `None` where no mark is
+    /// there, and the comment is a comment.
+    fn off_entry(&self) -> Result<Option<(Entry, usize)>, Refused> {
+        const MARK: &[u8] = b";off ";
+        let rest = self.raw.get(self.pos..).unwrap_or_default();
+        let alone =
+            !self.nested && self.current.is_none() && self.open == 0 && self.opened_at.is_none();
+        if !alone || !rest.starts_with(MARK) {
+            return Ok(None);
+        }
+        let end = rest
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(self.raw.len(), |at| self.pos + at);
+        // The line end goes into the cut as on a served line, so a backslash before it is refused
+        // there too. The outer cut reads the line end itself after the entry.
+        let from = self.pos + MARK.len();
+        let body = self
+            .raw
+            .get(from..(end + 1).min(self.raw.len()))
+            .unwrap_or_default();
+        let mut cut = Cut::nested(body, self.line);
+        // Every refusal of the cut is on this one line, the line end that it reads included.
+        let on_this_line = |refused: Refused| Refused {
+            line: self.line,
+            ..refused
+        };
+        let Some(mut entry) = cut.next_entry().map_err(on_this_line)? else {
+            return Err(Refused {
+                line: self.line,
+                problem: Problem::OffEmpty,
+            });
+        };
+        entry.off = true;
+        entry.span = self.line_start..end;
+        for place in &mut entry.places {
+            *place = place.start + from..place.end + from;
+        }
+        Ok(Some((entry, end)))
     }
 
     /// The next entry, or `None` at the end of the text.
@@ -1089,6 +1242,12 @@ impl<'a> Cut<'a> {
                     }
                 }
                 b';' => {
+                    if let Some((entry, end)) = self.off_entry()? {
+                        // The record of the line is the entry, which the line end hands over.
+                        self.current = Some(entry);
+                        self.pos = end;
+                        continue;
+                    }
                     while self.pos < self.raw.len() && self.raw.get(self.pos) != Some(&b'\n') {
                         self.pos += 1;
                     }
@@ -1320,6 +1479,7 @@ fn push_word(
             Indent::Line => true,
             Indent::AfterParen => !names_an_owner(&word),
         },
+        off: false,
         words: Vec::new(),
         places: Vec::new(),
     });
@@ -1445,6 +1605,193 @@ mod tests {
 
     fn refusal(text: &str) -> Refused {
         records(&format!("$TTL 300\n{text}\n")).expect_err("a refusal")
+    }
+
+    /// The file of `text` after a `$TTL` line, read against `home.arpa`.
+    fn file_of(text: &str) -> Result<File, Refused> {
+        read(&format!("$TTL 300\n{text}\n"), &name("home.arpa"))
+    }
+
+    /// A line whose comment starts with the exact mark `;off ` and holds nothing before it is a
+    /// record turned off (ADR-069), also with blanks before the mark. Every other comment is a
+    /// comment: after a record, with another case, without the space, or with a space inside.
+    #[test]
+    fn an_off_line_is_a_record_turned_off() {
+        let file = file_of(
+            "nas IN A 192.168.1.10\n\
+             ;off www IN A 192.0.2.1\n\
+             \t ;off old 60 IN TXT \"a ; b\"\n\
+             nas IN A 192.168.1.11 ;off x IN A 192.0.2.2\n\
+             ; off y IN A 192.0.2.3\n\
+             ;OFF z IN A 192.0.2.4\n\
+             ;offw IN A 192.0.2.5\n\
+             ;off\n",
+        )
+        .expect("a file with records turned off");
+        let off: Vec<(String, RecordType, u32)> = file
+            .off
+            .iter()
+            .map(|record| {
+                (
+                    record.name.to_string(),
+                    record.record_type(),
+                    record.ttl.seconds(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            off,
+            [
+                (String::from("www.home.arpa."), RecordType::A, 300),
+                (String::from("old.home.arpa."), RecordType::TXT, 60),
+            ]
+        );
+        assert_eq!(file.records.len(), 2, "{:?}", file.records);
+        let RData::Txt(text) = &file.off[1].rdata else {
+            panic!("a TXT record");
+        };
+        assert_eq!(text, &TxtData::new(b"\x05a ; b").expect("a text"));
+    }
+
+    /// A record turned off leaves the last lifetime a record stated as it was, as a reader that
+    /// reads the mark as a comment leaves it. The owner in force is the same, and the test of an
+    /// included file holds it, because a line that takes it cannot follow an `;off` line.
+    #[test]
+    fn an_off_record_leaves_the_lifetime_as_it_was() {
+        let file = read(
+            "@ 60 IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+             a IN A 192.0.2.1\n\
+             ;off b 999 IN A 192.0.2.2\n\
+             c IN A 192.0.2.3\n\
+             \x20 IN A 192.0.2.4\n",
+            &name("home.arpa"),
+        )
+        .expect("a file");
+        let seen: Vec<(String, u32)> = file
+            .records
+            .iter()
+            .map(|record| (record.name.to_string(), record.ttl.seconds()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (String::from("home.arpa."), 60),
+                (String::from("a.home.arpa."), 60),
+                (String::from("c.home.arpa."), 60),
+                (String::from("c.home.arpa."), 60),
+            ]
+        );
+    }
+
+    /// The line after a record turned off names its owner: a line that starts with a blank would
+    /// take the owner of the line above the mark, and not the one it seems to. A directive or a
+    /// comment between them does not end the rule, and a record does.
+    #[test]
+    fn the_line_after_an_off_record_names_its_owner() {
+        for between in ["", "; a note\n", "$ORIGIN home.arpa.\n", "\n"] {
+            let refused = file_of(&format!(
+                "a IN A 192.0.2.1\n;off b IN A 192.0.2.2\n{between}  IN A 192.0.2.3"
+            ))
+            .expect_err("a line that takes an owner");
+            assert_eq!(refused.problem, Problem::OwnerAfterOff, "{between:?}");
+        }
+        let file = file_of("a IN A 192.0.2.1\n;off b IN A 192.0.2.2\nc IN A 192.0.2.3\n  IN TXT x")
+            .expect("a record between");
+        assert_eq!(file.records.len(), 3);
+    }
+
+    /// An `;off` line that holds no record is refused, with its line: nothing after the mark, a
+    /// record with no owner, a directive, an ANAME, a SOA in either form, a parenthesis with no
+    /// partner on the line, a backslash before the line end as on a served line, and a record that
+    /// does not read.
+    #[test]
+    fn an_off_line_that_is_no_record_is_refused() {
+        for (line, problem) in [
+            (";off ", Problem::OffEmpty),
+            (";off ;off www IN A 192.0.2.1", Problem::OffEmpty),
+            (";off  IN A 192.0.2.1", Problem::OffWithoutOwner),
+            (";off $TTL 60", Problem::OffDirective),
+            (";off www IN ANAME lb.example.net.", Problem::OffAname),
+            (";off www IN A ( 192.0.2.1", Problem::UnmatchedParenthesis),
+            (
+                ";off www IN A ( 192.0.2.1 ;)",
+                Problem::UnmatchedParenthesis,
+            ),
+            (";off www IN TXT a\\", Problem::EscapedLineEnd),
+            (
+                ";off @ IN SOA ns admin 2 3600 600 604800 300",
+                Problem::OffSoa,
+            ),
+            (
+                ";off @ IN TYPE6 \\# 31 026E7300 0561646D696E00 00000002 00000E10 00000258 \
+                 00093A80 0000012C",
+                Problem::OffSoa,
+            ),
+            (
+                ";off www IN WHATEVER 1",
+                Problem::UnknownType {
+                    word: String::from("WHATEVER"),
+                },
+            ),
+            (
+                ";off www IN RRSIG A 8 2 300 1 2 3 example.org. AAAA",
+                Problem::SignedType {
+                    rtype: RecordType::RRSIG,
+                },
+            ),
+        ] {
+            let refused = file_of(&format!("nas IN A 192.168.1.10\n{line}")).expect_err(line);
+            assert_eq!((refused.line, &refused.problem), (3, &problem), "{line}");
+        }
+        let refused = file_of("nas IN A 192.168.1.10\n;off www IN A 300.1.1.1").expect_err("data");
+        assert_eq!(refused.line, 3, "{refused}");
+    }
+
+    /// A record turned off counts toward [`crate::MAX_RECORDS`] with the records of the file.
+    #[test]
+    fn an_off_record_counts_toward_the_limit() {
+        let mut text = String::new();
+        for step in 0..crate::MAX_RECORDS - 1 {
+            text.push_str(&format!("h{step} IN A 192.0.2.1\n"));
+        }
+        text.push_str(";off last IN A 192.0.2.2\n");
+        let file = file_of(&text).expect("the limit itself");
+        assert_eq!(file.records.len() + file.off.len(), crate::MAX_RECORDS);
+        text.push_str(";off past IN A 192.0.2.3\n");
+        let refused = file_of(&text).expect_err("one past the limit");
+        assert_eq!(
+            refused.problem,
+            Problem::TooManyRecords {
+                limit: crate::MAX_RECORDS
+            }
+        );
+    }
+
+    /// An `;off` line reads in a file that an `$INCLUDE` names, as in the start. The rule of the
+    /// line after an `;off` line reaches into the included file, whose first line comes next, so
+    /// a first line there that takes the owner above is refused. Review found it read.
+    #[test]
+    fn an_off_line_reads_in_an_included_file() {
+        let start = "$TTL 300\nnas IN A 192.168.1.10\n;off b IN A 192.0.2.2\n$INCLUDE hosts.zone\n";
+        let mut files = Files::one(start);
+        files.insert(
+            "hosts.zone",
+            "; the printers\n  IN TXT inherited\n;off printer IN A 192.168.1.20\n",
+        );
+        let refused = read_files(&files, &name("home.arpa")).expect_err("an inherited owner");
+        assert_eq!(refused.file, "hosts.zone");
+        assert_eq!(
+            (refused.refused.line, refused.refused.problem),
+            (2, Problem::OwnerAfterOff)
+        );
+
+        files.insert(
+            "hosts.zone",
+            "printer IN TXT named\n  IN TXT inherited\n;off printer IN A 192.168.1.20\n",
+        );
+        let file = read_files(&files, &name("home.arpa")).expect("two files");
+        let off: Vec<Name<'static>> = file.off.iter().map(|record| record.name.clone()).collect();
+        assert_eq!(off, [name("b.home.arpa"), name("printer.home.arpa")]);
     }
 
     /// An ANAME reads apart from the records, with its owner, its lifetime and a target read

@@ -20,7 +20,8 @@ use crate::Change;
 pub struct Document {
     /// The text of [`crate::Files::START`], byte for byte.
     text: String,
-    /// The entries of that text that hold a record or an ANAME, in the order of the text.
+    /// The entries of that text that hold a record, an ANAME or a record turned off, in the order
+    /// of the text.
     entries: Vec<Entry>,
     /// Whether the text holds an `$INCLUDE` line. The records of an included file have no entry
     /// here, so a change to such a zone cannot be mapped onto this text alone.
@@ -91,12 +92,15 @@ pub(crate) enum Held {
     Record(Record<'static>),
     /// An ANAME, which has no wire form (`03-aname.md`).
     Aname(crate::Aname),
+    /// A record turned off, an `;off` line (ADR-069). No change removes it in this build, its owner
+    /// passes to no line below, and its lifetime does not count as stated.
+    Off(Record<'static>),
 }
 
 impl Held {
     fn owner(&self) -> &Name<'static> {
         match self {
-            Self::Record(record) => &record.name,
+            Self::Record(record) | Self::Off(record) => &record.name,
             Self::Aname(aname) => &aname.owner,
         }
     }
@@ -188,6 +192,12 @@ impl Document {
     /// after a removal, an add or a new lifetime above it. So it keeps its lifetime. It stops at
     /// the next entry that states one.
     ///
+    /// Rule 8: an entry that took its owner from the entry above gets its owner written out where
+    /// a removal leaves an `;off` line right above it, because the reader refuses a line there
+    /// that takes the owner of another (ADR-069). An `;off` entry takes rule 7 as a record does: it
+    /// gets its inherited lifetime written out where the text above it now states another. It
+    /// passes no owner and no lifetime on, as the reader reads it.
+    ///
     /// The records go in the order of `change`, and an added line ends as the lines of the text
     /// end. A change that does not map gives [`Rewrite::Canonical`]: a removed record that no
     /// entry holds, and any change to a text that it cannot keep the meaning of. That is a zone
@@ -205,13 +215,26 @@ impl Document {
         let mut last: Option<&Name<'static>> = None;
         // The last lifetime that the text so far states, which an entry of `Lifetime::Last` takes.
         let mut stated: Option<Ttl> = None;
+        // Whether the text so far ends in an `;off` line and no line of a record after it.
+        let mut off_above = false;
         for (at, entry) in self.entries.iter().enumerate() {
             out.push_str(self.slice(cursor..entry.span.start)?);
             cursor = entry.span.end;
+            if let Held::Off(record) = &entry.held {
+                let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+                if entry.words.lifetime == Lifetime::Last && stated != Some(record.ttl) {
+                    let insert = entry.words.after_owner..entry.words.after_owner;
+                    edits.push((insert, format!("{} ", record.ttl.seconds())));
+                }
+                self.write_entry(&mut out, entry, edits)?;
+                off_above = true;
+                continue;
+            }
             if !plan.gone.get(at).copied().unwrap_or(false) {
                 let mut edits: Vec<(Range<usize>, String)> = Vec::new();
                 let owner = entry.held.owner();
-                let inherits = last.is_some_and(|last| last.eq_exact(owner));
+                let inherits = !off_above && last.is_some_and(|last| last.eq_exact(owner));
+                off_above = false;
                 if !entry.owner_written && !inherits {
                     let mut written = String::new();
                     write_owner(&mut written, owner, &entry.origin)?;
@@ -219,7 +242,7 @@ impl Document {
                 }
                 last = Some(owner);
                 let ttl = match &entry.held {
-                    Held::Record(record) => record.ttl,
+                    Held::Record(record) | Held::Off(record) => record.ttl,
                     Held::Aname(aname) => aname.ttl,
                 };
                 let insert = entry.words.after_owner..entry.words.after_owner;
@@ -249,6 +272,7 @@ impl Document {
                 write_record(&mut out, record, &entry.origin, self.line_end)?;
                 last = Some(&record.name);
                 stated = Some(record.ttl);
+                off_above = false;
             }
         }
         out.push_str(self.slice(cursor..self.text.len())?);
@@ -386,6 +410,9 @@ impl Document {
             let rtype = match &entry.held {
                 Held::Record(record) => Some(record.record_type().value()),
                 Held::Aname(_) => None,
+                // An added record goes beside the served records, as it did before the document
+                // held `;off` lines.
+                Held::Off(_) => continue,
             };
             by_type.insert((owner.clone(), rtype), at);
             by_owner.insert(owner, at);
@@ -465,6 +492,7 @@ mod tests {
         let held = |held: &Held| match held {
             Held::Record(record) => record.record_type().to_string(),
             Held::Aname(_) => String::from("ANAME"),
+            Held::Off(record) => format!("off {}", record.record_type()),
         };
         let text = |entry: &Entry| document.text.get(entry.span.clone()).unwrap();
         let entries = document.entries.iter();
@@ -516,7 +544,7 @@ mod tests {
         let (file, document) = read(text);
         assert_eq!(
             document.entries.len(),
-            file.records.len() + file.anames.len(),
+            file.records.len() + file.anames.len() + file.off.len(),
             "{text:?}"
         );
         let mut outside = String::new();
@@ -537,7 +565,7 @@ mod tests {
             after = end;
 
             let (owner, ttl) = match &entry.held {
-                Held::Record(record) => (&record.name, record.ttl),
+                Held::Record(record) | Held::Off(record) => (&record.name, record.ttl),
                 Held::Aname(aname) => (&aname.owner, aname.ttl),
             };
             let written = match entry.owner_written {
@@ -554,17 +582,18 @@ mod tests {
             let got = match &entry.held {
                 Held::Record(_) => format!("{:?}", one.records),
                 Held::Aname(_) => format!("{:?}", one.anames),
+                Held::Off(_) => format!("{:?}", one.off),
             };
             let want = match &entry.held {
-                Held::Record(record) => format!("{:?}", [record]),
+                Held::Record(record) | Held::Off(record) => format!("{:?}", [record]),
                 Held::Aname(aname) => format!("{:?}", [aname]),
             };
             assert_eq!(got, want, "{alone:?}");
         }
         outside.push_str(text.get(after..).unwrap());
         let (left, _) = read(&outside);
-        let left = (left.records.len(), left.anames.len());
-        assert_eq!(left, (0, 0), "{outside:?}");
+        let left = (left.records.len(), left.anames.len(), left.off.len());
+        assert_eq!(left, (0, 0, 0), "{outside:?}");
     }
 
     /// Texts written by hand, each with a layout that a span can miss.
@@ -581,6 +610,8 @@ mod tests {
              ( ; note\n IN AAAA 2001:db8::1 )\n",
             "$TTL 300\r\n@ IN SOA ns admin 1 3600 600 604800 300\r\nwww IN A 192.0.2.1\r\n\
              (\r\n IN AAAA 2001:db8::1 )\r\n",
+            "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\n;off www IN A 192.0.2.9\n\
+             \t;off www 60 IN TXT \"a ; b\" ; note\r\nwww IN A 192.0.2.1\n;off x IN A 192.0.2.2",
         ];
         for text in texts {
             hold(text);
@@ -954,6 +985,20 @@ mod tests {
                 "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\nwww 60 IN A 192.0.2.1\n\
                  \x20IN AAAA 2001:db8::1\nmail IN A 192.0.2.25\n",
             ),
+            // Records turned off between the records of an owner, after the last one, and at the
+            // end of the text (ADR-069).
+            format!(
+                "{HEAD}www IN A 192.0.2.1\n;off www IN A 192.0.2.9\nwww IN AAAA 2001:db8::1\n\
+                 \x20IN TXT \"t\"\n;off old 60 IN TXT \"a ; b\"\nmail IN A 192.0.2.25\n\
+                 ;off mail IN MX 10 mail\n"
+            ),
+            // No `$TTL`, and `;off` lines that take the lifetime stated above them, which a change
+            // above them must write out (rule 7).
+            String::from(
+                "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\nwww 60 IN A 192.0.2.1\n\
+                 ;off www IN AAAA 2001:db8::9\nmail 30 IN A 192.0.2.25\n;off mail IN TXT \"off\"\n\
+                 nas IN A 192.0.2.5\n",
+            ),
         ];
         for seed in 0..60 {
             let text = layout(seed);
@@ -968,7 +1013,7 @@ mod tests {
 
     /// For each text and each change of [`changes_of`], the text that `apply` gives reads back as
     /// the changed zone: the records of the text, less the removed, with the added. The ANAMEs
-    /// stay. The fuzz target `zone_rewrite` is to hold the same rule.
+    /// and the records turned off stay. The fuzz target `zone_rewrite` is to hold the same rule.
     #[test]
     fn the_applied_text_reads_back_as_the_changed_zone() {
         for text in &rewrite_texts() {
@@ -991,6 +1036,7 @@ mod tests {
                     "{text:?}\n{change:?}\n{result}"
                 );
                 assert_eq!(read(&result).0.anames, file.anames, "{result}");
+                assert_eq!(read(&result).0.off, file.off, "{result}");
                 keeps_the_rest(&document, &change, &result);
             }
         }
@@ -1035,6 +1081,40 @@ mod tests {
             let lines = |text: &str| text.matches('\n').count();
             assert_eq!(lines(result), lines(text), "{result:?}");
         }
+    }
+
+    /// A removal that leaves an `;off` line right above an entry that took its owner writes the
+    /// owner into that entry (rule 8), so the text still reads. An entry that the removal leaves
+    /// below a record keeps taking its owner.
+    #[test]
+    fn a_removal_below_an_off_line_writes_the_owner_of_the_next_entry() {
+        let text = format!(
+            "{HEAD}www IN A 192.0.2.1\n;off www IN A 192.0.2.9\nwww IN AAAA 2001:db8::1\n\
+             \x20IN TXT \"t\"\n IN MX 10 mail\n"
+        );
+        let (file, document) = read(&text);
+        assert_eq!(file.off.len(), 1);
+        let result = document.apply(&removing(&["www IN AAAA 2001:db8::1"]));
+        let expected = format!(
+            "{HEAD}www IN A 192.0.2.1\n;off www IN A 192.0.2.9\nwww IN TXT \"t\"\n IN MX 10 mail\n"
+        );
+        assert_eq!(result, Ok(expected.clone()));
+        assert_eq!(read(&expected).0.off, file.off);
+    }
+
+    /// Without `$TTL`, an `;off` line that takes the lifetime stated above it gets that lifetime
+    /// written out where a removal above it leaves another stated (rule 7), and it passes no
+    /// lifetime on to the line below. Review found its lifetime moved by a checkpoint.
+    #[test]
+    fn an_off_line_keeps_its_inherited_lifetime() {
+        let text = "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\n\
+                    www 60 IN A 192.0.2.1\n;off www IN AAAA 2001:db8::9\nmail IN A 192.0.2.25\n";
+        let (file, document) = read(text);
+        let result = document.apply(&removing(&["www 60 IN A 192.0.2.1"]));
+        let expected = "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\n\
+                        ;off www 60 IN AAAA 2001:db8::9\nmail 60 IN A 192.0.2.25\n";
+        assert_eq!(result.as_deref(), Ok(expected));
+        assert_eq!(read(expected).0.off, file.off);
     }
 
     /// An ANAME written twice at one owner is two entries, and both lines stay where a change
