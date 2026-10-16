@@ -27,6 +27,12 @@ pub const REFRESH: (u32, u32) = (60, MAX_LIFETIME);
 /// The words of `serial`, in the order the file and the manual name them.
 pub const SERIAL_WORDS: [&str; 3] = ["increment", "unixtime", "date"];
 
+/// The most addresses that a request gives for the name server of a new zone
+/// ([`ZoneDefaults::new_zone_text`]). One host needs one or two, and a few more for a host with an
+/// address on each of several networks. The bound is checked before anything reads the list, so the
+/// text of a new zone stays a few lines long.
+pub const MAX_ADDRESSES: usize = 16;
+
 /// The checked `[zones]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneDefaults {
@@ -141,7 +147,13 @@ impl ZoneDefaults {
                         "is the root, and a name server has a name of its own",
                     ));
                 }
-                host_name(file, text, &name)?;
+                if let Some(why) = host_problem(&name) {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "zones.name_server",
+                        format!("{text} {why}"),
+                    ));
+                }
                 Some(name)
             }
         };
@@ -192,6 +204,136 @@ impl ZoneDefaults {
             query_from,
         })
     }
+
+    /// The `records.zone` of a new primary zone at `apex`, for `POST /api/zones`
+    /// (`09-authoritative-zones/08-zone-defaults.md`): `$TTL` of `default_ttl`, the SOA of the
+    /// table, an NS set of one name server, and the addresses of that server where it is inside
+    /// the zone.
+    ///
+    /// The name server is `name_server` from the request, or else the one of the table. The first
+    /// serial is the step of the scheme from 0 at `now`: 1 under `increment`, today's
+    /// `YYYYMMDD00` under `date`, and the time under `unixtime`. Every name is written absolute
+    /// and with its escapes, so the reader reads back the same names.
+    pub fn new_zone_text(
+        &self,
+        apex: &dns_proto::Name<'_>,
+        name_server: Option<&dns_proto::Name<'static>>,
+        addresses: &[std::net::IpAddr],
+        now: std::time::SystemTime,
+    ) -> Result<String, NewZoneError> {
+        use std::fmt::Write as _;
+        let server = name_server
+            .or(self.name_server.as_ref())
+            .ok_or(NewZoneError::NoNameServer)?;
+        if let Some(why) = host_problem(server) {
+            return Err(NewZoneError::NotAHost {
+                server: server.clone(),
+                why,
+            });
+        }
+        // Before anything reads the list, so a long one costs one comparison.
+        if addresses.len() > MAX_ADDRESSES {
+            return Err(NewZoneError::TooManyAddresses {
+                count: addresses.len(),
+            });
+        }
+        let at = || (server.clone(), apex.clone().into_owned());
+        // A secondary cannot look up the address of a name that only the zone it lacks holds, so
+        // a name server inside the zone needs its address in the zone. BIND refuses to load a
+        // primary zone without it. An address of a server outside the zone is data outside it.
+        match (server.is_subdomain_of(apex), addresses.is_empty()) {
+            (true, true) => {
+                let (server, apex) = at();
+                return Err(NewZoneError::NoAddress { server, apex });
+            }
+            (false, false) => {
+                let (server, apex) = at();
+                return Err(NewZoneError::AddressOutside { server, apex });
+            }
+            _ => {}
+        }
+        let mut seen = std::collections::HashSet::with_capacity(addresses.len());
+        if let Some(address) = addresses.iter().find(|address| !seen.insert(**address)) {
+            return Err(NewZoneError::AddressTwice { address: *address });
+        }
+        let rname = self
+            .responsible
+            .rname(apex)
+            .ok_or_else(|| NewZoneError::LongRname {
+                responsible: self.responsible.to_string(),
+                apex: apex.clone().into_owned(),
+            })?;
+        let serial = self.serial.next(0, now);
+        let [soa_ttl, refresh, retry, expire, minimum] = self.soa_times();
+        let mut text = format!(
+            "$TTL {ttl}\n\
+             @ {soa_ttl} IN SOA {server} {rname} ( {serial} {refresh} {retry} {expire} {minimum} )\n\
+             @ IN NS {server}\n",
+            ttl = self.default_ttl,
+        );
+        for address in addresses {
+            let rtype = match address {
+                std::net::IpAddr::V4(_) => "A",
+                std::net::IpAddr::V6(_) => "AAAA",
+            };
+            // Writing to a `String` does not fail.
+            let _ = writeln!(text, "{server} IN {rtype} {address}");
+        }
+        Ok(text)
+    }
+}
+
+/// Why the defaults write no new zone ([`ZoneDefaults::new_zone_text`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NewZoneError {
+    /// The name server is no host name: the root, an address, a wildcard, or a label of other
+    /// signs than letters, digits and hyphens.
+    #[error("the name server {server} {why}")]
+    NotAHost {
+        server: dns_proto::Name<'static>,
+        why: String,
+    },
+    /// The request gives more addresses than [`MAX_ADDRESSES`].
+    #[error(
+        "the request gives {count} addresses for the name server, and {MAX_ADDRESSES} is the most"
+    )]
+    TooManyAddresses { count: usize },
+    /// Neither the request nor the table names a name server.
+    #[error(
+        "the zone has no name server: the request names none, and server.toml has no \
+         zones.name_server. Name one in either place"
+    )]
+    NoNameServer,
+    /// The name server is inside the zone, and the request gave no address for it.
+    #[error(
+        "the name server {server} is inside the zone {apex}, so the zone must hold its address. \
+         Send the address with the request"
+    )]
+    NoAddress {
+        server: dns_proto::Name<'static>,
+        apex: dns_proto::Name<'static>,
+    },
+    /// The request gave addresses for a name server outside the zone.
+    #[error(
+        "the name server {server} is outside the zone {apex}, so the zone holds no address of it. \
+         Send no address, or name a server inside the zone"
+    )]
+    AddressOutside {
+        server: dns_proto::Name<'static>,
+        apex: dns_proto::Name<'static>,
+    },
+    /// The request gave one address twice.
+    #[error("the address {address} is named twice")]
+    AddressTwice { address: std::net::IpAddr },
+    /// The RNAME of `responsible` on this apex passes 255 bytes.
+    #[error(
+        "the RNAME of {responsible} in the zone {apex} is longer than the 255 bytes a name holds. \
+         Write a shorter zones.responsible"
+    )]
+    LongRname {
+        responsible: String,
+        apex: dns_proto::Name<'static>,
+    },
 }
 
 /// The mailbox of the person responsible for a zone, which a SOA writes as its RNAME (RFC 1035
@@ -301,29 +443,46 @@ fn local_part(local: &str) -> Result<(), &'static str> {
 }
 
 /// The local part as one label, with its dots escaped, in front of `domain`.
+///
+/// `domain` is a name as `Display` writes it, so the root is `.`, and the local part is then the
+/// whole name. Review found `hostmaster..` for a zone at the root.
 fn joined(local: &str, domain: &str) -> Option<dns_proto::Name<'static>> {
     let label = local.replace('.', "\\.");
-    dns_proto::Name::from_text(&format!("{label}.{domain}"))
+    let text = match domain {
+        "." => format!("{label}."),
+        domain => format!("{label}.{domain}"),
+    };
+    dns_proto::Name::from_text(&text)
 }
 
 /// Refuse a name server whose name is no host name: an IP address written as a name, a wildcard
 /// label, or a label that is not letters, digits and hyphens with neither end a hyphen (RFC 952,
 /// RFC 1123 section 2.1). An NS record names a host, and a secondary that looks up such a name
 /// finds no address for it.
-fn host_name(file: &Path, text: &str, name: &dns_proto::Name<'_>) -> Result<(), ConfigError> {
-    let refuse = |problem: String| Err(ConfigError::invalid(file, "zones.name_server", problem));
-    if text
+///
+/// The same checks hold the name server of `[zones]` and the one that a request names for a new
+/// zone, so an NS set never names something that no host is. `None` for a host name, and otherwise
+/// what is wrong, to follow the name. Review found the name of a request taken unchecked, where a
+/// wildcard became an NS record and a wildcard address.
+fn host_problem(name: &dns_proto::Name<'_>) -> Option<String> {
+    if name.is_root() {
+        return Some(String::from(
+            "is the root, and a name server has a name of its own",
+        ));
+    }
+    if name
+        .to_string()
         .trim_end_matches('.')
         .parse::<std::net::IpAddr>()
         .is_ok()
     {
-        return refuse(format!(
-            "{text} is an address, and a name server is named by a host name"
+        return Some(String::from(
+            "is an address, and a name server is named by a host name",
         ));
     }
     for label in name.labels() {
         if label == b"*" {
-            return refuse(format!("{text} has a wildcard label, which names no host"));
+            return Some(String::from("has a wildcard label, which names no host"));
         }
         let host = label
             .iter()
@@ -331,14 +490,14 @@ fn host_name(file: &Path, text: &str, name: &dns_proto::Name<'_>) -> Result<(), 
             && label.first() != Some(&b'-')
             && label.last() != Some(&b'-');
         if !host {
-            return refuse(format!(
-                "{text} has the label {:?}, and a host name has letters, digits and hyphens, \
-                 with no hyphen at either end",
+            return Some(format!(
+                "has the label {:?}, and a host name has letters, digits and hyphens, with no \
+                 hyphen at either end",
                 String::from_utf8_lossy(label)
             ));
         }
     }
-    Ok(())
+    None
 }
 
 impl From<&ZoneDefaults> for raw::ZoneDefaults {
@@ -647,5 +806,316 @@ mod tests {
         );
         let why = refused("[zones]\nexpiry = 3600\n");
         assert!(why.contains("expiry"), "{why}");
+    }
+
+    /// 2026-10-16 12:00:00 UTC.
+    fn noon() -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_792_152_000)
+    }
+
+    fn name(text: &str) -> dns_proto::Name<'static> {
+        dns_proto::Name::from_text(text).unwrap()
+    }
+
+    /// `text` read back as the zone `apex`, by the reader that `config` runs on `records.zone`.
+    fn zone_of(apex: &str, text: &str) -> zone::Zone {
+        zone::Zone::read(zone::ZoneId::new("new").unwrap(), name(apex), text)
+            .unwrap_or_else(|error| panic!("{error}:\n{text}"))
+    }
+
+    /// The record set of `rtype` at `owner` in `zone`, as lifetimes and data.
+    fn set_of(
+        zone: &zone::Zone,
+        owner: &str,
+        rtype: dns_proto::RecordType,
+    ) -> Vec<(u32, dns_proto::RData<'static>)> {
+        let owner = name(owner);
+        let mut set: Vec<(u32, dns_proto::RData<'static>)> = zone
+            .holds()
+            .filter(|record| record.name == owner && record.record_type() == rtype)
+            .map(|record| (record.ttl.seconds(), record.rdata.clone()))
+            .collect();
+        set.sort_by_key(|(_, rdata)| rdata.to_string());
+        set
+    }
+
+    /// A zone created from a name alone gets the SOA and the NS set of the table, and reads back
+    /// through the reader of `records.zone` with every value in place: the escaped RNAME of an
+    /// address, the times, and the lifetimes of `soa_ttl` and `default_ttl`.
+    #[test]
+    fn a_created_zone_gets_the_defaults() {
+        let defaults = read(
+            "[zones]\ndefault_ttl = 1800\nname_server = \"ns1.example.net\"\n\
+             responsible = \"first.last@example.net\"\nsoa_ttl = 600\nrefresh = 7200\n\
+             retry = 600\nexpire = 864000\nminimum = 60\n",
+        )
+        .unwrap();
+        let text = defaults
+            .new_zone_text(&name("example.com"), None, &[], noon())
+            .unwrap();
+        let zone = zone_of("example.com", &text);
+        let soa = zone.soa();
+        assert_eq!(soa.mname, name("ns1.example.net"));
+        assert_eq!(soa.rname.to_string(), "first\\.last.example.net.");
+        assert_eq!(
+            [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum],
+            [1, 7200, 600, 864_000, 60]
+        );
+        let soa_ttl: Vec<u32> = set_of(&zone, "example.com", dns_proto::RecordType::SOA)
+            .iter()
+            .map(|(ttl, _)| *ttl)
+            .collect();
+        assert_eq!(soa_ttl, [600]);
+        assert_eq!(
+            set_of(&zone, "example.com", dns_proto::RecordType::NS),
+            [(1800, dns_proto::RData::Ns(name("ns1.example.net")))]
+        );
+        assert_eq!(
+            zone.holds().count(),
+            2,
+            "the SOA and the NS set alone:\n{text}"
+        );
+    }
+
+    /// The first serial is the step of the scheme from 0: 1, today as `YYYYMMDD00`, or the time.
+    #[test]
+    fn the_first_serial_is_the_step_of_the_scheme_from_0() {
+        for (scheme, serial) in [
+            ("increment", 1),
+            ("date", 2_026_101_600),
+            ("unixtime", 1_792_152_000),
+        ] {
+            let defaults = read(&format!(
+                "[zones]\nserial = \"{scheme}\"\nname_server = \"ns1.example.net\"\n"
+            ))
+            .unwrap();
+            let text = defaults
+                .new_zone_text(&name("example.com"), None, &[], noon())
+                .unwrap();
+            assert_eq!(
+                zone_of("example.com", &text).soa().serial,
+                serial,
+                "{scheme}"
+            );
+        }
+    }
+
+    /// A name server of the request wins over the table. One inside the zone gets its addresses
+    /// beside the NS set, both families, and a local part of `responsible` takes the apex.
+    #[test]
+    fn a_name_server_inside_the_zone_gets_its_addresses() {
+        let defaults = read("[zones]\nname_server = \"ns1.example.net\"\n").unwrap();
+        let four: std::net::IpAddr = "192.0.2.53".parse().unwrap();
+        let six: std::net::IpAddr = "2001:db8::53".parse().unwrap();
+        let text = defaults
+            .new_zone_text(
+                &name("home.example"),
+                Some(&name("ns.home.example")),
+                &[four, six],
+                noon(),
+            )
+            .unwrap();
+        let zone = zone_of("home.example", &text);
+        assert_eq!(zone.soa().mname, name("ns.home.example"));
+        assert_eq!(zone.soa().rname, name("hostmaster.home.example"));
+        assert_eq!(
+            set_of(&zone, "home.example", dns_proto::RecordType::NS),
+            [(3600, dns_proto::RData::Ns(name("ns.home.example")))]
+        );
+        assert_eq!(
+            set_of(&zone, "ns.home.example", dns_proto::RecordType::A),
+            [(3600, dns_proto::RData::A("192.0.2.53".parse().unwrap()))]
+        );
+        assert_eq!(
+            set_of(&zone, "ns.home.example", dns_proto::RecordType::AAAA),
+            [(
+                3600,
+                dns_proto::RData::Aaaa("2001:db8::53".parse().unwrap())
+            )]
+        );
+    }
+
+    /// The refusals: no name server anywhere, a server inside the zone without an address, an
+    /// address for a server outside it, an address twice, and an RNAME past 255 bytes. Each
+    /// beside the same request that passes.
+    #[test]
+    fn a_zone_that_cannot_be_written_is_refused() {
+        let apex = name("example.com");
+        let address: std::net::IpAddr = "192.0.2.53".parse().unwrap();
+        let none = ZoneDefaults::default();
+        assert_eq!(
+            none.new_zone_text(&apex, None, &[], noon()),
+            Err(NewZoneError::NoNameServer)
+        );
+        let why = NewZoneError::NoNameServer.to_string();
+        assert!(
+            why.contains("request") && why.contains("zones.name_server"),
+            "{why}"
+        );
+        let named = none
+            .new_zone_text(&apex, Some(&name("ns1.example.net")), &[], noon())
+            .unwrap();
+        assert_control(&named, "example.com", "ns1.example.net", &[]);
+
+        let inside = name("ns.example.com");
+        assert_eq!(
+            none.new_zone_text(&apex, Some(&inside), &[], noon()),
+            Err(NewZoneError::NoAddress {
+                server: inside.clone(),
+                apex: apex.clone(),
+            })
+        );
+        let glued = none
+            .new_zone_text(&apex, Some(&inside), &[address], noon())
+            .unwrap();
+        assert_control(&glued, "example.com", "ns.example.com", &[address]);
+        // The apex itself is inside the zone.
+        assert!(matches!(
+            none.new_zone_text(&apex, Some(&apex), &[], noon()),
+            Err(NewZoneError::NoAddress { .. })
+        ));
+
+        let outside = name("ns1.example.net");
+        assert_eq!(
+            none.new_zone_text(&apex, Some(&outside), &[address], noon()),
+            Err(NewZoneError::AddressOutside {
+                server: outside,
+                apex: apex.clone(),
+            })
+        );
+        assert_eq!(
+            none.new_zone_text(&apex, Some(&inside), &[address, address], noon()),
+            Err(NewZoneError::AddressTwice { address })
+        );
+
+        let long = [
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61),
+        ]
+        .join(".");
+        let long_apex = name(&long);
+        let local = read("[zones]\nresponsible = \"hostmaster\"\n").unwrap();
+        assert!(matches!(
+            local.new_zone_text(&long_apex, Some(&outside_server()), &[], noon()),
+            Err(NewZoneError::LongRname { .. })
+        ));
+        let short = local
+            .new_zone_text(&apex, Some(&outside_server()), &[], noon())
+            .unwrap();
+        assert_control(&short, "example.com", "ns1.example.net", &[]);
+    }
+
+    fn outside_server() -> dns_proto::Name<'static> {
+        name("ns1.example.net")
+    }
+
+    /// `text` reads back as the zone `apex` with `server` as MNAME and as its NS set, the RNAME of
+    /// `hostmaster` at the apex, and `addresses` at `server` and nothing else beside them.
+    fn assert_control(text: &str, apex: &str, server: &str, addresses: &[std::net::IpAddr]) {
+        let zone = zone_of(apex, text);
+        assert_eq!(zone.soa().mname, name(server), "{text}");
+        assert_eq!(
+            zone.soa().rname,
+            ZoneDefaults::default()
+                .responsible()
+                .rname(&name(apex))
+                .unwrap()
+        );
+        assert_eq!(
+            set_of(&zone, apex, dns_proto::RecordType::NS),
+            [(3600, dns_proto::RData::Ns(name(server)))]
+        );
+        let mut held: Vec<std::net::IpAddr> = zone
+            .holds()
+            .filter(|record| record.name == name(server))
+            .filter_map(|record| match &record.rdata {
+                dns_proto::RData::A(four) => Some(std::net::IpAddr::V4(*four)),
+                dns_proto::RData::Aaaa(six) => Some(std::net::IpAddr::V6(*six)),
+                _ => None,
+            })
+            .collect();
+        held.sort();
+        let mut wanted = addresses.to_vec();
+        wanted.sort();
+        assert_eq!(held, wanted, "{text}");
+        assert_eq!(zone.holds().count(), 2 + addresses.len(), "{text}");
+    }
+
+    /// The addresses are bounded at [`MAX_ADDRESSES`] before anything reads them: that many
+    /// reads back as that many records, one more is refused, and one named twice among them is
+    /// refused too.
+    #[test]
+    fn the_addresses_of_a_name_server_are_bounded() {
+        let defaults = ZoneDefaults::default();
+        let apex = name("example.com");
+        let server = name("ns.example.com");
+        let addresses: Vec<std::net::IpAddr> = (1..=MAX_ADDRESSES + 1)
+            .map(|last| std::net::IpAddr::from([192, 0, 2, u8::try_from(last).unwrap()]))
+            .collect();
+        let most = &addresses[..MAX_ADDRESSES];
+        let text = defaults
+            .new_zone_text(&apex, Some(&server), most, noon())
+            .unwrap();
+        assert_control(&text, "example.com", "ns.example.com", most);
+        assert_eq!(
+            defaults.new_zone_text(&apex, Some(&server), &addresses, noon()),
+            Err(NewZoneError::TooManyAddresses {
+                count: MAX_ADDRESSES + 1
+            })
+        );
+        let mut twice = most.to_vec();
+        twice[MAX_ADDRESSES - 1] = twice[0];
+        assert_eq!(
+            defaults.new_zone_text(&apex, Some(&server), &twice, noon()),
+            Err(NewZoneError::AddressTwice { address: twice[0] })
+        );
+    }
+
+    /// The name server of a request is held to a host name, as `zones.name_server` is: the root,
+    /// an address, a wildcard and a label with an underscore are refused, and a host name passes.
+    #[test]
+    fn a_name_server_of_the_request_is_held_to_a_host_name() {
+        let defaults = ZoneDefaults::default();
+        let apex = name("example.com");
+        let address: std::net::IpAddr = "192.0.2.53".parse().unwrap();
+        for (server, why) in [
+            (".", "is the root"),
+            ("192.0.2.1", "is an address"),
+            ("*.example.com", "wildcard"),
+            ("ns_1.example.net", "the label"),
+        ] {
+            let refused = defaults
+                .new_zone_text(&apex, Some(&name(server)), &[address], noon())
+                .expect_err(server);
+            assert!(
+                matches!(&refused, NewZoneError::NotAHost { why: said, .. } if said.contains(why)),
+                "{server}: {refused}"
+            );
+        }
+        let text = defaults
+            .new_zone_text(&apex, Some(&name("ns1.example.net")), &[], noon())
+            .unwrap();
+        assert_control(&text, "example.com", "ns1.example.net", &[]);
+    }
+
+    /// A zone at the root gets the RNAME `hostmaster.`, with no second dot, and its text reads
+    /// back. Every name is inside the root, so the name server needs its address.
+    #[test]
+    fn a_zone_at_the_root_gets_its_rname() {
+        let root = dns_proto::Name::root();
+        assert_eq!(
+            ZoneDefaults::default().responsible().rname(&root),
+            Some(name("hostmaster."))
+        );
+        let address: std::net::IpAddr = "192.0.2.53".parse().unwrap();
+        let text = ZoneDefaults::default()
+            .new_zone_text(&root, Some(&name("ns1.example.net")), &[address], noon())
+            .unwrap();
+        assert!(!text.contains(".."), "{text}");
+        let zone = zone_of(".", &text);
+        assert_eq!(zone.soa().rname, name("hostmaster."));
+        assert_eq!(zone.soa().mname, name("ns1.example.net"));
     }
 }
