@@ -19,7 +19,14 @@ mod spans;
 pub mod telemetry;
 
 use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
+/// The hasher of names, which picks the shard and the counters of the sketch. Seeded at random,
+/// for the reason on [`Cache`]'s field. The tests of this crate use one fixed seed instead, so a
+/// test about which name the sketch counts as what gets the same counters on every run: a random
+/// seed made one test fail about one run in seventy, through names that shared counters by chance.
+#[cfg(not(test))]
+type NameHasher = std::collections::hash_map::RandomState;
+#[cfg(test)]
+type NameHasher = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
 use std::hash::BuildHasher;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -966,7 +973,7 @@ pub struct Cache {
     /// that all land on one shard and turn a sharded cache back into a single
     /// lock. The maps inside the shards randomize their own hashing; this is
     /// the choice of shard, which they do not cover.
-    hasher: RandomState,
+    hasher: NameHasher,
     /// The NSEC and NSEC3 spans of proven denials, by zone
     /// (`07-dnssec-validation/03-denial-of-existence.md`). A sixteenth of the bytes, beside the
     /// shards of answers rather than inside them, because a span answers names that no entry holds.
@@ -1043,7 +1050,7 @@ impl Cache {
             limits: AtomicU64::new(limits.to_bits()),
             stale_limits: AtomicU64::new(stale.to_bits()),
             origin: Instant::now(),
-            hasher: RandomState::new(),
+            hasher: NameHasher::default(),
             spans: spans::Spans::new(span_bytes),
         }
     }
@@ -1957,6 +1964,17 @@ impl Cache {
     /// part of the key inside the shard, not part of where it lives.
     fn shard_for(&self, key: &CacheKey) -> &RwLock<Shard> {
         &self.shards[self.shard_index(key)]
+    }
+
+    /// What admission would weigh for `set`, as [`Cache::insert`] would hand it to its shard.
+    #[cfg(test)]
+    fn pricing(&self, generation: Generation, set: &RecordSet) -> shard::Pricing {
+        let key = CacheKey::new(set.name().clone(), set.class(), generation);
+        let shard = match self.shard_for(&key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        shard.pricing(&key, set)
     }
 
     fn shard_index(&self, key: &CacheKey) -> usize {
@@ -3225,6 +3243,24 @@ mod tests {
     ///
     /// This is the rule the flood test relies on, isolated from the eviction
     /// order that also protects the working set there.
+    ///
+    /// The rule compares the counts of the sketch. Seeded at random, as the
+    /// server seeds it, the names that share its counters changed from run to
+    /// run: a name asked for once could count two or more and beat a resident
+    /// that ageing brought down to one, which is the sketch over-counting as it
+    /// may. The test failed about one run in seventy for that. The tests of this
+    /// crate seed the hasher with one fixed value (`NameHasher`), so the counters
+    /// are the same on every run, and the test still says what it relies on:
+    /// the newcomer asked once counts one, every resident counts at least one,
+    /// and the name that must enter counts more than every resident.
+    ///
+    /// The rule also runs only where the newcomer does not fit. The residents
+    /// differ in size, so the room that the last eviction left differed, and a
+    /// newcomer of one address fitted in it about one run in two hundred and went
+    /// in with no comparison at all. The newcomers here carry four addresses, and
+    /// the test asks the shard what admission itself will weigh for each: a new
+    /// name, small enough to keep, with no room for it. The rule is then the only
+    /// thing that decides.
     #[test]
     fn a_name_nobody_asked_for_cannot_enter_a_full_cache() {
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
@@ -3246,33 +3282,68 @@ mod tests {
             );
         }
         assert!(!cache.is_empty());
+        let residents: Vec<Vec<u8>> = (0..200)
+            .map(host)
+            .filter(|wire| cache.get(&key(wire), RecordType::A, now).is_some())
+            .collect();
+        let coldest = residents
+            .iter()
+            .map(|wire| cache.times_asked(&key(wire)))
+            .min()
+            .expect("the cache holds names");
+        assert!(
+            coldest >= 1,
+            "a resident asked for thirty times counts {coldest}, so ageing took more than it may"
+        );
 
-        // Asked once, which is what a flooded name looks like.
-        let once = host(900);
+        // Asked once, which is what a flooded name looks like. The first name the sketch has
+        // no count for yet, so its one ask counts one and no more.
+        let once = (900..1_000)
+            .map(host)
+            .find(|wire| cache.times_asked(&key(wire)) == 0)
+            .expect("a name that shares no counter with all four rows of others");
         let _ = ask(&cache, &key(&once), RecordType::A, now);
+        assert_eq!(cache.times_asked(&key(&once)), 1);
+        // What admission itself weighs for it: a new name, small enough to keep, with no room.
+        let pricing = cache.pricing(Generation::INITIAL, &addresses(&once, 3_600, 4));
+        assert!(pricing.asks_the_rule(), "no rule is asked: {pricing:?}");
         assert!(
             !cache.insert(
                 Generation::INITIAL,
-                addresses(&once, 3_600, 1),
+                addresses(&once, 3_600, 4),
                 Kept::UNCHECKED,
                 now
             ),
-            "a name asked for once took the place of one asked for thirty times"
+            "a name asked for once took the place of one asked thirty times"
         );
 
-        // Asked more often than anything here, which is a name becoming real.
-        let wanted = host(901);
-        for _ in 0..60 {
+        // Asked more often than anything here, which is a name becoming real: until it counts
+        // more than every resident, so it beats whichever one the shard offers.
+        let wanted = host(1_901);
+        let warmest = || {
+            residents
+                .iter()
+                .map(|wire| cache.times_asked(&key(wire)))
+                .max()
+                .unwrap_or(0)
+        };
+        for _ in 0..u8::MAX {
+            if cache.times_asked(&key(&wanted)) > warmest() {
+                break;
+            }
             let _ = ask(&cache, &key(&wanted), RecordType::A, now);
         }
+        assert!(cache.times_asked(&key(&wanted)) > warmest());
+        let pricing = cache.pricing(Generation::INITIAL, &addresses(&wanted, 3_600, 4));
+        assert!(pricing.asks_the_rule(), "no rule is asked: {pricing:?}");
         assert!(
             cache.insert(
                 Generation::INITIAL,
-                addresses(&wanted, 3_600, 1),
+                addresses(&wanted, 3_600, 4),
                 Kept::UNCHECKED,
                 now
             ),
-            "a name asked for sixty times could not enter"
+            "a name asked for more often than every resident could not enter"
         );
     }
 
@@ -4662,6 +4733,16 @@ mod tests {
 
     /// Every kind of value survives a write and a restore, with the time it had left, and the name
     /// keeps the admission count it earned.
+    ///
+    /// The set of addresses is a hundred seconds older in the file than when it was stored, so it
+    /// has 200 seconds of its 300 left, and a restore that gave it its whole lifetime again would
+    /// show. Its expiry is moved in the decoded snapshot, in seconds of the wall clock, so no
+    /// `Instant` goes back before the boot of the machine, and the other entries keep their time.
+    /// What is left is bounded by the time the test took, in whole seconds rounded up, not by a
+    /// fixed two seconds. Two seconds of rounding stay on top of it, because the file holds whole
+    /// seconds of the wall clock and the answer whole seconds of what is left. A loaded machine took
+    /// part of a second between the store and the read, and the fixed bound refused that about one
+    /// run in ten.
     #[test]
     fn a_snapshot_restores_every_kind_of_value() {
         let cache = snapshot_cache();
@@ -4669,13 +4750,38 @@ mod tests {
         filled(&cache, now);
         let bytes =
             cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
-        let (fresh, restored) = restore_into(&bytes);
+        let mut read = snapshot::decode(&bytes).expect("a file this build wrote");
+        let addresses = read
+            .blocks
+            .iter_mut()
+            .filter(|block| block.name == name(EXAMPLE))
+            .flat_map(|block| block.values.iter_mut())
+            .find(|saved| {
+                matches!(&saved.held, snapshot::Held::Records(set) if set.rtype() == RecordType::A)
+            })
+            .expect("the set of addresses is in the file");
+        addresses.expires -= 100;
+        let fresh = snapshot_cache();
+        let restored = fresh
+            .restore(read, Generation::INITIAL, || true)
+            .expect("the clock is not behind");
         assert_eq!(restored.filed, 3, "{restored:?}");
         let later = Instant::now();
         let a = fresh
             .get(&key(EXAMPLE), RecordType::A, later)
             .expect("the set");
-        assert!(a.set().is_some() && a.ttl.seconds() >= 298, "{a:?}");
+        // In whole seconds, rounded up from the whole duration: the part of a second the test
+        // took is lost as well.
+        let elapsed = later.duration_since(now);
+        let taken = elapsed.as_secs() + u64::from(elapsed.subsec_nanos() > 0);
+        let taken = u32::try_from(taken).unwrap_or(u32::MAX);
+        let left = a.ttl.seconds();
+        assert!(a.set().is_some(), "{a:?}");
+        assert!(
+            left <= 200 && left >= 198u32.saturating_sub(taken),
+            "{left} seconds left of the 200 a set of 300 aged a hundred seconds has, {taken} \
+             seconds after the snapshot: {a:?}"
+        );
         let mx = fresh
             .get(&key(EXAMPLE), RecordType::MX, later)
             .expect("the NODATA");
