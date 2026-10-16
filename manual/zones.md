@@ -684,6 +684,41 @@ An update that adds a record turned off changes nothing, and the record stays of
 keeps each `;off` line where it is. [When something is refused](troubleshooting.md) has the
 messages.
 
+## A static stub zone
+
+A stub zone is a zone on other servers, such as an Active Directory domain. This server knows the
+names and the addresses of those servers. A static stub has no `primaries` in `zone.toml`, and its
+`records.zone` holds the NS records of its name and the addresses of its servers:
+
+```
+# zones/corp/records.zone, beside kind = "stub" in zone.toml
+$TTL 300
+@    IN NS   dc1
+@    IN NS   dc2
+@    IN NS   ns.elsewhere.example.
+dc1  IN A    10.0.0.53
+dc1  IN AAAA 2001:db8::53
+dc2  IN A    10.0.0.54
+```
+
+The file holds nothing else. It holds no SOA and no other type. It holds no NS record below the
+name of the zone, and no address of a name that no NS record names. Every record is inside the
+zone. The file names one to eight servers, with eight addresses at most for each. A server under
+`localhost` is refused, because it is this machine.
+
+A server inside the zone is reached by its address in the file alone, because its name resolves
+through the stub itself. A server outside the zone has no address here, because a zone file holds
+no name outside its zone. One server at least must be reachable: inside the zone with an address,
+or outside it. Each further server inside the zone without an address gives a warning in the log.
+
+A stub reads no `$INCLUDE` line and no `;off` line. It reads no other `*.zone` file beside
+`records.zone`. The lines and the lifetimes read as in any zone file, and a stub keeps no lifetime.
+
+This build reads and checks the file, and then refuses the stub, until a later version serves it.
+So `tadoru config validate zones/corp` reports a mistake in `records.zone` first, with its line,
+and then the refusal of the kind. [When something is refused](troubleshooting.md) has the
+messages.
+
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.

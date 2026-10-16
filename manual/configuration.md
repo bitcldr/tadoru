@@ -1631,7 +1631,8 @@ and this server knows their names. A stub takes its name servers from `primaries
 is a key of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
 
 This build reads and checks a stub, and it does not serve one yet. So a stub is refused after
-every key is checked. `kind = "secondary"` is refused too: zone replication brings it in a later
+every key is checked, and for a static stub after its `records.zone` is read and checked
+([Local Zones](zones.md)). `kind = "secondary"` is refused too: zone replication brings it in a later
 release.
 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
