@@ -107,9 +107,11 @@ A cached answer needs the list as much as an upstream one does. It is the same w
 the cost already paid. Answering it for a stranger answers a question they had no right to
 ask. Review found the first draft leaving that boundary unclear.
 
-Local zone data is different. This server holds it, and refusing it protects nothing.
+Local zone data is different. This server holds it, and refusing it protects nothing. The
+exception is `query_from` of `[zones]`, which narrows who reads the zones of an operator at all
+(`09-authoritative-zones/08-zone-defaults.md`).
 
-A client outside the list reads that zone data and nothing else. The blocking test does not run
+A client outside the list reads that zone data, where `query_from` holds it, and nothing else. The blocking test does not run
 for it, and neither do the two built-in answers. The second review found the hole the first fix
 left: a name a zone covers passed the access list, and the blocking test sat between that gate and
 the zone lookup. An operator whose zone covers a blocked name handed a stranger a synthesized

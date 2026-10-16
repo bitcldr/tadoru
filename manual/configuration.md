@@ -986,9 +986,9 @@ The `[zones]` table holds the values that a zone of yours gets where nobody wrot
 table, so write it below every setting of the file: a setting written after `[zones]` belongs to
 the table.
 
-This release reads and checks every value of the table. Of them, only `serial` acts yet: it moves
-the serial of a zone on each dynamic update. A later release creates zones with the rest through
-the API, and answers a zone only to the clients of `query_from`. A value out of its range is
+This release reads and checks every value of the table. Two of them act: `serial` moves the
+serial of a zone on each dynamic update, and `query_from` decides who gets answers from your
+zones. A later release creates zones with the rest through the API. A value out of its range is
 refused now, so a file that this release accepts is one the later release reads.
 
 ```toml
@@ -1039,6 +1039,27 @@ mailbox outside ASCII are refused, because a domain name has no plain form for t
 `name_server` has no default: no name is right for every network, and a wrong NS set breaks a
 public zone. `query_from` takes addresses and subnets, as `allow_recursion` does. An entry named
 twice is refused.
+
+`query_from` covers every zone of yours under `zones/`, and every answer of it: data, a name with
+nothing of the type, a name that does not exist, and a referral below a cut. A client outside the
+list gets REFUSED for all of them, with no records, also where it is on `allow_recursion`. Over TCP,
+TLS, HTTPS and QUIC, a query with an OPT record also gets Extended DNS Error 18 (Prohibited). Over
+UDP the refusal carries no code, so it looks the same as the refusal of a client outside
+`allow_recursion`. A name of your zone is never sent to your forwarders for such a client, so the
+names stay inside your network. `query_from = []` refuses everybody.
+
+Two answers are not refusals, and both are the answers that the server gives where you wrote no
+zone:
+
+- A name that a `[[forward]]` covers goes to that forward, for a client on `allow_recursion`. A
+  client outside `allow_recursion` gets REFUSED there, as for any forwarded name.
+- A name that a zone of the server's own covers gets the answer of that zone, unless a `[[forward]]`
+  covers it. That is a zone of yours under `home.arpa`, `test` or a private reverse range. The zones
+  that the server answers itself, such as `localhost`, answer everybody.
+
+An update from a sender outside the list gets REFUSED with no code, as a sender that no rule names
+does. A change counts from the next query, with no restart. [Zones](zones.md) says what the list
+does not hide.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
 `{"zones.default_ttl": 600}`. The table sent whole as an object is refused, as a `[[forward]]` is.

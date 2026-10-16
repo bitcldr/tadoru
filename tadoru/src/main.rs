@@ -1586,9 +1586,14 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // about the networks this machine is plugged into. A cluster shares it
         // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
         rebinding: settings.rebinding().clone(),
-        // Every client reads the zones of an operator, and no built-in zone answers in their place.
-        zone_query_from: pipeline::Settings::default().zone_query_from,
-        built_in_zones: std::sync::Arc::default(),
+        // Who gets answers from a zone, from `[zones]` of `server.toml` for the same reason
+        // (`09-authoritative-zones/08-zone-defaults.md`).
+        zone_query_from: settings.zone_defaults().query_from().to_vec(),
+        // The built-in zones alone, for a client outside that list: no zone of an operator
+        // shadows them here. A set of no zone of an operator is never refused.
+        built_in_zones: std::sync::Arc::new(
+            zone::Zones::new(Vec::new(), settings.local_zones()).unwrap_or_default(),
+        ),
         // What each group blocks, with the source ids it named turned into keys
         // (`04-blocking-and-first-deploy/06-client-groups.md`).
         groups: std::sync::Arc::new(build_groups(snapshot)),

@@ -99,7 +99,7 @@ does not carry which address gave it, and reporting that is still to be built.
 
 A dynamic update is a row too, with `kind` set to `update`. Its `name` is the zone it changes, its
 `qtype` is 6 (SOA), and its `rcode` is the code it was answered with: `REFUSED` for a sender outside
-the policy, `NOTAUTH` for a zone this server does not hold, `SERVFAIL` for a zone that is stopped.
+the policy or outside `query_from`, `NOTAUTH` for a zone this server does not hold, `SERVFAIL` for a zone that is stopped.
 An update that could not be read has no name. `source` is `local`, and `policy` means nothing for an
 update. Every other row, and every row from before this version, is `query`.
 

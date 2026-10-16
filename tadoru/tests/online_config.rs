@@ -187,6 +187,84 @@ fn apply_lands_while_the_server_runs() {
     );
 }
 
+/// The response code of one A query for `example.test` over UDP.
+fn rcode_of(socket: &std::net::UdpSocket, address: &str, id: u16) -> u8 {
+    socket
+        .send_to(&a_query(id), address)
+        .expect("the query goes out");
+    let mut reply = [0u8; 512];
+    let (read, _) = socket.recv_from(&mut reply).expect("an answer comes back");
+    assert!(read >= 12, "{read} bytes are not a message");
+    assert_eq!(
+        u16::from_be_bytes([reply[0], reply[1]]),
+        id,
+        "another answer"
+    );
+    reply[3] & 0x0f
+}
+
+/// Apply the running `server.toml` with `query_from` of `[zones]` set to `ranges`.
+fn query_from(dir: &Path, runtime: &Path, config: &Path, ranges: &str) {
+    let running = std::fs::read_to_string(config.join("server.toml")).expect("server.toml");
+    let base = match running.find("\n[zones]") {
+        Some(at) => &running[..at],
+        None => &running,
+    };
+    let mine = dir.join("mine.toml");
+    std::fs::write(&mine, format!("{base}\n[zones]\nquery_from = {ranges}\n"))
+        .expect("the file can be written");
+    let (ok, said) = run(
+        dir,
+        runtime,
+        &[
+            "config",
+            "apply",
+            mine.to_str().expect("a path"),
+            "--as-file",
+            "server.toml",
+        ],
+    );
+    assert!(ok, "apply was refused: {said}");
+}
+
+/// `query_from` of `[zones]` reaches the query path of a running server: a list without the
+/// client hides the zone, and a list with it gets the answer again, with no restart
+/// (`09-authoritative-zones/08-zone-defaults.md`). The zone `example.test` sits under the built-in
+/// zone `test`, so a client outside the list gets the NXDOMAIN of that zone, as where no zone of
+/// the operator is.
+#[test]
+fn query_from_lands_while_the_server_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let address = listener(&config);
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .expect("a read timeout");
+    assert_eq!(
+        rcode_of(&socket, &address, 1),
+        0,
+        "the zone answers at first"
+    );
+
+    query_from(dir.path(), &runtime, &config, "[\"192.0.2.0/24\"]");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["config", "show", "server.zones.query_from"],
+    );
+    assert!(ok && said.contains("192.0.2.0/24"), "show said: {said}");
+    assert_eq!(
+        rcode_of(&socket, &address, 2),
+        3,
+        "the NXDOMAIN of the built-in zone outside the list"
+    );
+
+    query_from(dir.path(), &runtime, &config, "[\"127.0.0.0/8\"]");
+    assert_eq!(rcode_of(&socket, &address, 3), 0, "the answer inside it");
+}
+
 /// A change back to what the file said before is a change, not a repeat.
 ///
 /// The first version of the socket client sent an idempotency key derived from the text.

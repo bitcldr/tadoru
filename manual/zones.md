@@ -521,6 +521,40 @@ where a zone holds it. The query log row names the rule, as long as the log stor
 [Blocking](blocking.md) has the lists and the allow entries, and an allow entry for that
 name gives the zone its answer back.
 
+## A private zone on a public listener
+
+A server that answers the internet and holds `home.arpa` must not answer the internet from that
+zone. Set `query_from` in the `[zones]` table of `server.toml` to the networks of your house
+([Configuration](configuration.md)):
+
+```toml
+[zones]
+query_from = ["192.168.1.0/24", "fd00::/8"]
+```
+
+A client outside the list gets REFUSED for every name of your zones, and the refusal over UDP looks
+the same as the refusal of a client outside `allow_recursion`. A name of your zone is never sent to
+your forwarders for such a client, so it stays inside your network. A name under `home.arpa` or a
+private reverse range gets the answer that the server gives where you wrote no zone, and a name that
+a `[[forward]]` covers goes to that forward. An update from a sender outside the list is refused as
+well. In this release the list covers all of your zones at once.
+
+The list hides the records of a zone, and not every trace of the zone:
+
+- A client on `allow_recursion` and outside `query_from` still gets the blocking answer for a name
+  your lists block, the canary name and the Private Relay names. The blocking test runs before the
+  zone, as the section above says, and its answer comes from the lists rather than the zone.
+- Such a client learns that the zone exists, because a name of it gets REFUSED where any other
+  name gets an answer.
+- The check that keeps outside answers from pointing into your network reads every zone, whoever
+  asks. A client with recursion can publish an alias of its own that leads into your zone. A
+  SERVFAIL then tells it whether a name there holds a private address.
+- An outside answer whose names lead into a zone that the start stopped gets SERVFAIL, whoever
+  asks. The same alias then tells such a client whether your zone is stopped.
+
+So a zone whose names must stay unknown to a client needs that client off `allow_recursion` as
+well.
+
 ## Changing a zone with updates
 
 A program can change the records of a zone with a DNS message, an update

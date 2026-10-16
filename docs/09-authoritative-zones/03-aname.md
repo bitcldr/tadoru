@@ -234,8 +234,10 @@ such a zone flattens nothing. The check of the route reads an owner as the query
 zone. So an owner there, in an operator's zone at `arpa`, needs no route. Before, the check read
 the owner with `Zones::covering`, and such an ANAME was refused. A server with forwarders or
 recursion has a route for every such name. Without them, a `[[forward]]` that covers the name is
-the only route, and a target with no route is refused. The two rules of `query_from` wait for that
-setting (`08-zone-defaults.md`).
+the only route, and a target with no route is refused. `query_from` of `[zones]` is read now
+(`08-zone-defaults.md`), as one list for every zone of an operator. So the first of the two rules
+below, a target in a narrower zone, cannot refuse anything until `zone.toml` has the key. The
+second, a target behind a forward for a public owner, can, and its task below is open.
 
 ### The flattening task
 
@@ -401,8 +403,8 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
       ANAME owner, a target with no route is refused, and the generic form of the type is refused.
 - [ ] The two refusals of `query_from`: a target in a narrower zone, and a target behind a forward
       for a public owner. The task checks the rule again at each lookup, for every zone that the
-      chain of the lookup reached (step 3 of "The flattening task" above). Needs `query_from` from
-      `08-zone-defaults.md`.
+      chain of the lookup reached (step 3 of "The flattening task" above). `query_from` of
+      `[zones]` is there. The first refusal needs the key of `zone.toml` of `08-zone-defaults.md`.
 - [x] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
 - [x] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
       Extended DNS Error 14.
