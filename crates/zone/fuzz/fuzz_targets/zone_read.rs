@@ -26,6 +26,10 @@
 //! - The zone covers its own apex, which is what makes `Zones::covering` able to find it.
 //! - A name at or below a cut answers the referral, for every type it is asked for here. The
 //!   names below a cut belong to the zone below (`09-authoritative-zones/01-zone-lookup.md`).
+//! - The text of `records.zone` read as a static stub gives the servers or a refusal, never a
+//!   panic. Servers that read are one to eight, each with eight addresses at most, none twice, and
+//!   one at least reachable: outside the zone, or with an address. A refusal of a line names a
+//!   line (`09-authoritative-zones/07-zone-types.md`).
 //! - The export of the zone reads back into the same records, each name in its case, the same
 //!   ANAME sets and the same records turned off, where it fits the text one zone reads
 //!   (`09-authoritative-zones/04-zone-files.md`).
@@ -49,6 +53,10 @@ use libfuzzer_sys::fuzz_target;
 use zone::{
     Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Served, Zone, ZoneError, ZoneId, ZoneWarning, Zones,
 };
+
+/// The rules of a static stub, shared with the replay of the regressions.
+#[path = "../../tests/support/stub_rules.rs"]
+mod stub_rules;
 
 /// How many names above an owner get looked up, across the whole file.
 ///
@@ -188,6 +196,11 @@ fuzz_target!(|data: &[u8]| {
 
     let id = ZoneId::new("fuzzed").expect("an id this target writes");
     let (files, names) = files_of(&text);
+    stub_rules::stub_holds(
+        &apex,
+        text.split('\0').next().unwrap_or_default(),
+        "the input",
+    );
     let given = |file: &str| names.contains(&file);
     let zone = match Zone::read_files(id, apex.clone(), &files) {
         Ok(zone) => zone,
