@@ -518,6 +518,7 @@ tadoru config: ./data/config/zones/home/records.zone, line 7: it starts with a s
 | `turns no ANAME off`                            | Delete the line, or write the ANAME record without the mark   |
 | `holds a SOA record`                            | Delete the line, and change the SOA record itself              |
 | `starts with a space after an ;off line`        | Write the owner at the start of the line                      |
+| `both served and turned off`                    | Delete the record or its `;off` line                          |
 
 The last refusal is for the line after an `;off` line. Another server reads the `;off` line as a
 comment and gives the next line the owner of the line above it. The line looks like it belongs to the
