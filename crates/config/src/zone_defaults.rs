@@ -291,6 +291,67 @@ mod tests {
         assert_eq!(defaults.query_from().len(), 2);
     }
 
+    /// The table is part of `server.toml`: the server settings carry what it holds, a value out
+    /// of its range refuses the whole file, and `GET /api/server` writes the table back.
+    #[test]
+    fn the_server_settings_carry_the_table() {
+        let parse = |text: &str| {
+            let raw: raw::Server = toml::from_str(text).unwrap();
+            crate::Server::validate(raw, Path::new("server.toml"))
+        };
+        let server = parse("[zones]\ndefault_ttl = 600\n").unwrap();
+        assert_eq!(server.zone_defaults().default_ttl(), 600);
+        let why = parse("[zones]\nrefresh = 1\n").unwrap_err().to_string();
+        assert!(why.contains("zones.refresh"), "{why}");
+        let back = raw::Server::from(&server)
+            .zones
+            .expect("the table is written");
+        assert_eq!(back.default_ttl, Some(600));
+        assert_eq!(back.name_server, None);
+    }
+
+    /// `tadoru config show` reads a key of the table by its dotted name, and the table whole as a
+    /// value that JSON writes as an object. A key that is not there is refused.
+    #[test]
+    fn a_key_of_the_table_is_shown_by_its_dotted_name() {
+        let text = "[zones]\ndefault_ttl = 600\n";
+        assert_eq!(
+            crate::setting_of("server.toml", text, "zones.default_ttl").unwrap(),
+            "600"
+        );
+        assert_eq!(
+            crate::setting_of("server.toml", "", "zones.serial").unwrap(),
+            "\"increment\""
+        );
+        let table = crate::setting_value_of("server.toml", text, "zones")
+            .unwrap()
+            .expect("a value");
+        let json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&table).unwrap()).unwrap();
+        assert_eq!(json["default_ttl"], 600);
+        // A key path the way TOML writes one: a quoted key is one key, dot or no dot.
+        assert_eq!(
+            crate::setting_of("server.toml", text, "\"zones\".\"default_ttl\"").unwrap(),
+            "600"
+        );
+        assert_eq!(
+            crate::setting_of("server.toml", "", "\"root_hints\"").unwrap(),
+            "# not set: the list built into the server"
+        );
+        for missing in [
+            "zones.nope",
+            "zones.default_ttl.more",
+            "nope.default_ttl",
+            "\"zones.default_ttl\"",
+        ] {
+            let why = crate::setting_of("server.toml", text, missing).unwrap_err();
+            assert!(
+                why.to_string().contains("no such setting"),
+                "{missing}: {why}"
+            );
+        }
+    }
+
     /// Every value of the table is read, and reads back the way the file wrote it.
     #[test]
     fn every_value_is_read() {

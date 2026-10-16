@@ -93,6 +93,9 @@ tadoru config validate ./data/config/server.toml --json
 # Print the running configuration, or one setting of it. No lock either.
 tadoru config show
 tadoru config show server.max_retries --json
+# A key of a table by its dotted name, and the table whole, which --json writes as an object.
+tadoru config show server.zones.default_ttl
+tadoru config show server.zones --json
 
 # Submit a file as a change, from a path or from standard input.
 tadoru config apply ./server.toml

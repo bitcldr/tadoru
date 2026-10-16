@@ -392,6 +392,14 @@ pub struct Server {
     /// the server does not trust its clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_trust_anchor: Option<Vec<NegativeTrustAnchor>>,
+    /// The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,
+    /// the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.
+    /// A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted
+    /// name, such as `zones.default_ttl`. This release reads and checks it, and a later release
+    /// acts on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(inline)]
+    pub zones: Option<ZoneDefaults>,
 }
 
 /// `[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`).
@@ -1030,6 +1038,27 @@ mod tests {
         out
     }
 
+    /// Every key the `[zones]` table of `server.toml` can carry, and the table's own name. One
+    /// example with every field set enumerates them, because `name_server` has no default and the
+    /// default table writes no key for it.
+    fn zone_defaults_keys() -> Vec<String> {
+        let example = ZoneDefaults {
+            default_ttl: Some(3600),
+            serial: Some(String::from("increment")),
+            name_server: Some(String::from("ns1.example.net")),
+            responsible: Some(String::from("hostmaster")),
+            soa_ttl: Some(3600),
+            refresh: Some(3600),
+            retry: Some(900),
+            expire: Some(1_209_600),
+            minimum: Some(300),
+            query_from: Some(vec![String::from("0.0.0.0/0")]),
+        };
+        let mut out = vec![String::from("zones")];
+        out.extend(settings(&example));
+        out
+    }
+
     /// The one default a `[[negative_trust_anchor]]` has, which is its probe.
     ///
     /// The other three keys have none. An entry with no suffix or no end is refused, and a note is
@@ -1115,7 +1144,16 @@ mod tests {
         ] {
             let table = file.as_table().expect("a file is a table").clone();
             for (setting, value) in table {
-                out.push((setting, value.to_string()));
+                // A table of settings, such as `[zones]`, has a row for each of its keys and none
+                // for its own name with a default.
+                match value.as_table() {
+                    Some(inner) => {
+                        for (key, value) in inner {
+                            out.push((key.clone(), value.to_string()));
+                        }
+                    }
+                    None => out.push((setting, value.to_string())),
+                }
             }
         }
         out.extend(blocking_defaults());
@@ -1260,6 +1298,7 @@ mod tests {
             .chain(blocking_keys())
             .chain(clients_keys())
             .chain(zones_keys())
+            .chain(zone_defaults_keys())
             .chain(forward_keys())
             .chain(negative_anchor_keys())
         {
@@ -1311,6 +1350,7 @@ mod tests {
             .chain(blocking_keys())
             .chain(clients_keys())
             .chain(zones_keys())
+            .chain(zone_defaults_keys())
             .chain(forward_keys())
             .chain(negative_anchor_keys())
             .collect();
