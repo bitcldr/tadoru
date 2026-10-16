@@ -17,12 +17,19 @@ use crate::document::Held;
 use crate::master::{self, Files, Problem};
 use crate::{key_of, record_key, under_localhost};
 
+/// How many servers one static stub names, the bound of the `primaries` of a learned stub.
+pub const MAX_STUB_SERVERS: usize = 8;
+
+/// How many addresses one server of a static stub has.
+pub const MAX_STUB_ADDRESSES: usize = 8;
+
 /// The servers of a stub zone: the NS set of its apex, in the order of the file, each with the
 /// addresses that the file gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StubServers {
     apex: Name<'static>,
     servers: Vec<StubServer>,
+    warnings: Vec<StubWarning>,
 }
 
 /// One server of a stub: a name of its NS set, and its addresses. A server outside the zone has
@@ -45,13 +52,29 @@ impl StubServer {
     }
 }
 
+/// A part of a stub that the walk can never use, which the log names.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StubWarning {
+    /// A server inside the zone with no address in the file, beside a server that the walk can
+    /// reach. A name inside the stub resolves through the stub, so nothing can find its address.
+    #[error(
+        "the stub {apex} names the server {server}, which is inside the zone and has no address \
+         in records.zone, so it is never asked"
+    )]
+    Unreachable {
+        apex: Name<'static>,
+        server: Name<'static>,
+    },
+}
+
 /// Why a text is no static stub.
 ///
 /// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is
 /// (`06-rust-style.md`). Each refusal about one record names the line where the record starts. A
 /// line that does not read, [`StubError::Line`], names the line where the reader failed instead,
 /// which can be inside an entry that parentheses join.
-/// [`StubError::NoServers`] is about the file as a whole, and names no line.
+/// [`StubError::NoServers`] and [`StubError::Unreachable`] are about the file as a whole, and
+/// name no line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StubError {
     /// A line that does not read, as in any master file.
@@ -90,8 +113,14 @@ pub enum StubError {
         rtype: RecordType,
         data: String,
     },
+    /// An NS record past [`MAX_STUB_SERVERS`], at the line of the first one past it.
+    TooManyServers { line: usize, apex: Name<'static> },
+    /// An address of one server past [`MAX_STUB_ADDRESSES`], at the line of the first one past it.
+    TooManyAddresses { line: usize, server: Name<'static> },
     /// No NS record at the apex.
     NoServers { apex: Name<'static> },
+    /// Every server inside the zone and none with an address, so the walk can ask nobody.
+    Unreachable { apex: Name<'static> },
 }
 
 impl StubError {
@@ -106,8 +135,10 @@ impl StubError {
             | Self::Other { line, .. }
             | Self::LocalServer { line, .. }
             | Self::AddressOfNoServer { line, .. }
-            | Self::Duplicate { line, .. } => Some(*line),
-            Self::NoServers { .. } => None,
+            | Self::Duplicate { line, .. }
+            | Self::TooManyServers { line, .. }
+            | Self::TooManyAddresses { line, .. } => Some(*line),
+            Self::NoServers { .. } | Self::Unreachable { .. } => None,
         }
     }
 
@@ -146,8 +177,20 @@ impl StubError {
             Self::Duplicate {
                 name, rtype, data, ..
             } => format!("the stub holds the {rtype} record {data} at {name} twice"),
+            Self::TooManyServers { apex, .. } => format!(
+                "the stub {apex} names more than {MAX_STUB_SERVERS} servers, and a stub names \
+                 {MAX_STUB_SERVERS} at most"
+            ),
+            Self::TooManyAddresses { server, .. } => format!(
+                "the stub gives {server} more than {MAX_STUB_ADDRESSES} addresses, and a server \
+                 has {MAX_STUB_ADDRESSES} at most"
+            ),
             Self::NoServers { apex } => format!(
                 "the stub holds no NS record at {apex}, and its NS set names the servers it asks"
+            ),
+            Self::Unreachable { apex } => format!(
+                "every server of the stub {apex} is inside the zone, and none has an address in \
+                 records.zone. Write an A or AAAA record for one"
             ),
         }
     }
@@ -169,10 +212,13 @@ impl StubServers {
     ///
     /// The text reads as any master file: its lines, its directives other than `$INCLUDE`, its
     /// lifetimes and its limits. Every record is inside the zone. The text holds the NS set of the
-    /// apex, one record at least, and the A and AAAA records of the servers inside the zone. A
-    /// server outside the zone has no address here, because a master file holds no name outside
-    /// its zone, and no server is under `localhost`. The lifetimes are read and not kept, because
-    /// a static stub never refreshes.
+    /// apex, one record at least and [`MAX_STUB_SERVERS`] at most, and the A and AAAA records of
+    /// the servers inside the zone, [`MAX_STUB_ADDRESSES`] at most each. A server outside the zone
+    /// has no address here, because a master file holds no name outside its zone, and no server is
+    /// under `localhost`. One server at least is one that the walk can reach: inside the zone with
+    /// an address, or outside it. Each further server inside the zone with no address is a
+    /// [`StubWarning`]. The lifetimes are read and not kept, because a static stub never
+    /// refreshes.
     pub fn read(apex: &Name<'_>, text: &str) -> Result<Self, StubError> {
         let apex = apex.clone().into_owned();
         let (_, document) = master::read_document(&Files::one(text), &apex).map_err(|in_file| {
@@ -239,6 +285,9 @@ impl StubServers {
                             server: server.clone(),
                         });
                     }
+                    if servers.len() == MAX_STUB_SERVERS {
+                        return Err(StubError::TooManyServers { line, apex });
+                    }
                     servers.push(StubServer {
                         name: server.clone(),
                         addresses: Vec::new(),
@@ -278,11 +327,36 @@ impl StubServers {
                 });
             }
             for server in named {
+                if server.addresses.len() == MAX_STUB_ADDRESSES {
+                    return Err(StubError::TooManyAddresses {
+                        line,
+                        server: server.name.clone(),
+                    });
+                }
                 server.addresses.push(address);
             }
         }
 
-        Ok(Self { apex, servers })
+        // A server inside the zone is reached by its address alone: the name resolves through
+        // the stub that it serves.
+        let unreachable =
+            |server: &StubServer| server.addresses.is_empty() && server.name.is_subdomain_of(&apex);
+        if servers.iter().all(unreachable) {
+            return Err(StubError::Unreachable { apex });
+        }
+        let warnings = servers
+            .iter()
+            .filter(|server| unreachable(server))
+            .map(|server| StubWarning::Unreachable {
+                apex: apex.clone(),
+                server: server.name.clone(),
+            })
+            .collect();
+        Ok(Self {
+            apex,
+            servers,
+            warnings,
+        })
     }
 
     /// The apex of the stub.
@@ -293,6 +367,11 @@ impl StubServers {
     /// The servers of the stub, in the order of its NS records.
     pub fn servers(&self) -> &[StubServer] {
         &self.servers
+    }
+
+    /// The parts of the stub that the walk can never use.
+    pub fn warnings(&self) -> &[StubWarning] {
+        &self.warnings
     }
 }
 
@@ -341,6 +420,29 @@ mod tests {
                 (name("ns.elsewhere.example"), vec![]),
             ]
         );
+        assert!(read.warnings().is_empty());
+    }
+
+    /// One server outside the zone is enough, and each further server inside it with no address
+    /// is a warning rather than a refusal.
+    #[test]
+    fn a_server_inside_the_zone_without_an_address_is_a_warning() {
+        let outside = stub("@ IN NS ns.elsewhere.example.").expect("a server outside");
+        assert!(outside.servers()[0].addresses().is_empty());
+        let read = stub("@ IN NS dc1\n@ IN NS dc2\ndc1 IN A 10.0.0.53").expect("one reachable");
+        assert_eq!(
+            read.warnings(),
+            [StubWarning::Unreachable {
+                apex: name("corp.example"),
+                server: name("dc2.corp.example"),
+            }]
+        );
+        let refused = stub("@ IN NS dc1\n@ IN NS dc2").expect_err("nobody to ask");
+        assert!(
+            matches!(refused, StubError::Unreachable { .. }),
+            "{refused}"
+        );
+        assert_eq!(refused.line(), None, "about the file as a whole");
     }
 
     /// Everything but the NS set of the apex and the addresses of its servers is refused, each at
@@ -414,5 +516,110 @@ mod tests {
             assert_eq!(error.line(), Some(line), "{text}: {error}");
             assert!(!error.to_string().contains("NS record"), "{error}");
         }
+    }
+
+    /// Every file of a set of lines, against a model of the rules that shares no code with the
+    /// reader: the file reads exactly where the model says, and a stub that reads holds the
+    /// servers of the model, with a warning for each server that nothing reaches.
+    #[test]
+    fn each_file_of_a_set_of_lines_reads_as_the_rules_say() {
+        let lines = [
+            "@ IN NS dc1",
+            "@ IN NS dc2",
+            "@ IN NS ns.elsewhere.example.",
+            "dc1 IN A 10.0.0.1",
+            "dc1 IN AAAA 2001:db8::1",
+            "dc2 IN A 10.0.0.2",
+            "www IN A 10.0.0.9",
+            "sub IN NS dc1",
+            "DC1 IN A 10.0.0.1",
+            "@ IN TXT x",
+            "ns.elsewhere.example. IN A 192.0.2.1",
+        ];
+        for subset in 0u32..1 << lines.len() {
+            let has = |at: usize| subset & (1 << at) != 0;
+            let text: Vec<&str> = (0..lines.len())
+                .filter(|at| has(*at))
+                .map(|at| lines[at])
+                .collect();
+            let read = stub(&text.join("\n"));
+            let dc1 = has(3) || has(4) || has(8);
+            let reads = !has(6)
+                && !has(7)
+                && !has(9)
+                && !has(10)
+                && !(has(3) && has(8))
+                && (has(0) || has(1) || has(2))
+                && (!dc1 || has(0))
+                && (!has(5) || has(1))
+                && (has(2) || (has(0) && dc1) || (has(1) && has(5)));
+            assert_eq!(read.is_ok(), reads, "{text:?}: {read:?}");
+            if has(10) {
+                assert!(
+                    matches!(read, Err(StubError::Outside { .. })),
+                    "the owner outside comes first: {text:?}: {read:?}"
+                );
+            }
+            let Ok(read) = read else { continue };
+            let expected: Vec<String> = [
+                (0, "dc1.corp.example."),
+                (1, "dc2.corp.example."),
+                (2, "ns.elsewhere.example."),
+            ]
+            .into_iter()
+            .filter(|(at, _)| has(*at))
+            .map(|(_, server)| String::from(server))
+            .collect();
+            let names: Vec<String> = read
+                .servers()
+                .iter()
+                .map(|server| server.name().to_string())
+                .collect();
+            assert_eq!(names, expected, "{text:?}");
+            let silent = usize::from(has(0) && !dc1) + usize::from(has(1) && !has(5));
+            assert_eq!(read.warnings().len(), silent, "{text:?}");
+        }
+    }
+
+    /// Eight servers of eight distinct addresses each are the limits, and every count holds. A
+    /// ninth NS record and a ninth address of one server are each refused at their line.
+    #[test]
+    fn a_static_stub_names_eight_servers_of_eight_addresses() {
+        // Eight, as the design says, written here rather than taken from the constants, so a
+        // change of a limit fails this test.
+        assert_eq!((MAX_STUB_SERVERS, MAX_STUB_ADDRESSES), (8, 8));
+        let mut text = String::new();
+        for at in 0..8 {
+            text.push_str(&format!("@ IN NS ns{at}\n"));
+        }
+        for server in 0..8 {
+            for at in 0..8 {
+                text.push_str(&format!("ns{server} IN A 10.0.{server}.{at}\n"));
+            }
+        }
+        let read = stub(&text).expect("the limits themselves");
+        assert_eq!(read.servers().len(), 8);
+        for (at, server) in read.servers().iter().enumerate() {
+            let expected: Vec<IpAddr> = (0..8)
+                .map(|last| address(&format!("10.0.{at}.{last}")))
+                .collect();
+            assert_eq!(server.addresses(), expected, "{}", server.name());
+        }
+        assert!(read.warnings().is_empty());
+
+        // The `$TTL` line, 8 NS records and 64 addresses, so the ninth server or address is next.
+        let next = 2 + 8 + 64;
+        let refused = stub(&format!("{text}@ IN NS one.more.example.")).expect_err("a server");
+        assert!(
+            matches!(refused, StubError::TooManyServers { .. }),
+            "{refused}"
+        );
+        assert_eq!(refused.line(), Some(next), "{refused}");
+        let refused = stub(&format!("{text}ns3 IN AAAA 2001:db8::1")).expect_err("an address");
+        assert!(
+            matches!(&refused, StubError::TooManyAddresses { server, .. } if *server == name("ns3.corp.example")),
+            "{refused}"
+        );
+        assert_eq!(refused.line(), Some(next), "{refused}");
     }
 }
