@@ -352,11 +352,9 @@ Three rules, and each one keeps what the others do not:
   directory. A generation is the whole file set. Without zones it is kilobytes, and
   keeping ten is nothing. Keeping all of them is unbounded growth from a directory
   nobody watches. A zone makes a generation larger: its master file holds 16 MiB, and
-  a generation holds 64 MiB. The stage step links an unchanged master file of a zone
-  to the file of the parent generation rather than copy it, so the kept generations
-  share a zone that did not change. `09-authoritative-zones/04-zone-files.md` raises the
-  bound of a generation. A pass of the watcher no longer holds two whole sets, so only
-  that task is left.
+  a generation holds 256 MiB (`09-authoritative-zones/04-zone-files.md`). The stage
+  step links an unchanged master file of a zone to the file of the parent generation
+  rather than copy it, so the kept generations share a zone that did not change.
 - The active one, however old. Staging does not activate, so the pointer can name
   a revision far below the newest. Pruning by number alone then deletes what is
   running.
