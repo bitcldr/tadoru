@@ -51,8 +51,9 @@ impl AnswerIdentity {
     /// against the snapshot and the live rule drifting apart. The fields left out, and why:
     /// deadlines, lifetimes and limits change when an answer is fetched, not what it is; blocking,
     /// client groups and clients run on each answer as a query arrives, because the cache is
-    /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004); and nothing
-    /// stored depends on the log settings, on `recursion`, which says who may ask, or on
+    /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004), and so do
+    /// `zone_query_from` and `built_in_zones`, which say who may ask them; and nothing stored
+    /// depends on the log settings, on `recursion`, which says who may ask, or on
     /// `proxy_protocol_from`, which says who names the client. The designation is built into each
     /// answer at `_dns.resolver.arpa` as the query arrives, and the cache never holds it. The negative
     /// trust anchors are left out because the flushes do the work: each start, end and change of
@@ -80,6 +81,8 @@ impl AnswerIdentity {
             clients: _,
             groups: _,
             zones: _,
+            zone_query_from: _,
+            built_in_zones: _,
             dnssec,
             negative_anchors: _,
             proxy_protocol_from: _,

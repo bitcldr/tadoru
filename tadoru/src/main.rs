@@ -1586,6 +1586,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // about the networks this machine is plugged into. A cluster shares it
         // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
         rebinding: settings.rebinding().clone(),
+        // Every client reads the zones of an operator, and no built-in zone answers in their place.
+        zone_query_from: pipeline::Settings::default().zone_query_from,
+        built_in_zones: std::sync::Arc::default(),
         // What each group blocks, with the source ids it named turned into keys
         // (`04-blocking-and-first-deploy/06-client-groups.md`).
         groups: std::sync::Arc::new(build_groups(snapshot)),

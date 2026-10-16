@@ -12,7 +12,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dns_proto::{
-    Class, ExtendedError, Flags, Header, InfoCode, Message, MessageKind, Opcode, ProtoError,
+    Class, ExtendedError, Flags, Header, InfoCode, IpNet, Message, MessageKind, Opcode, ProtoError,
     Question, Rcode, RecordType, Update,
 };
 use metrics::counter;
@@ -543,7 +543,16 @@ impl Verdict {
 /// this server holds, with whether a rule of that zone names the sender. A sender learns that a zone exists only where a rule of the covering zone
 /// names it: NOTAUTH below the apex, and code 18 at it. Every other sender gets the REFUSED of a
 /// name outside every zone. Review found code 18 going to every sender at a held apex.
-fn zone_verdict(zones: &Zones, section: &Question<'_>, sender: IpAddr) -> Result<bool, Verdict> {
+///
+/// A sender outside `query_from` (`08-zone-defaults.md`) is a stranger whatever the rules say: it
+/// may not ask the zone, so it learns nothing of it from an update either. Review found the update
+/// path answering such a sender NOTAUTH, code 18 and the results of its prerequisites.
+fn zone_verdict(
+    zones: &Zones,
+    query_from: &[IpNet],
+    section: &Question<'_>,
+    sender: IpAddr,
+) -> Result<bool, Verdict> {
     if section.qclass != Class::IN {
         return Err(Verdict::Refused);
     }
@@ -557,10 +566,11 @@ fn zone_verdict(zones: &Zones, section: &Question<'_>, sender: IpAddr) -> Result
     let Some(zone) = zones.covering_in(&section.name, Origin::Operator) else {
         return Err(Verdict::Refused);
     };
-    let named = zone.policy().is_some_and(|policy| {
-        let sender = sender.to_canonical();
-        policy.rules().iter().any(|rule| rule.covers_sender(sender))
-    });
+    let sender = sender.to_canonical();
+    let named = query_from.iter().any(|range| range.contains(sender))
+        && zone
+            .policy()
+            .is_some_and(|policy| policy.rules().iter().any(|rule| rule.covers_sender(sender)));
     match (zone.apex() == &section.name, named) {
         (true, named) => Ok(named),
         (false, true) => Err(Verdict::NotAuth),
@@ -573,7 +583,13 @@ fn zone_verdict(zones: &Zones, section: &Question<'_>, sender: IpAddr) -> Result
 /// later record does not, the zone decides first, as RFC 2136 section 3.1.1 orders it: a stranger
 /// gets the REFUSED of a name outside every zone, and FORMERR goes to a sender of a held zone
 /// alone. Review found the format of a record answered ahead of the zone.
-pub(crate) fn unread(zones: &Zones, query: &[u8], error: &ProtoError, sender: IpAddr) -> Verdict {
+pub(crate) fn unread(
+    zones: &Zones,
+    query_from: &[IpNet],
+    query: &[u8],
+    error: &ProtoError,
+    sender: IpAddr,
+) -> Verdict {
     match error {
         ProtoError::UpdateZoneClass { .. } => return Verdict::Refused,
         ProtoError::UpdateZoneCount { .. } | ProtoError::UpdateZoneType { .. } => {
@@ -587,7 +603,7 @@ pub(crate) fn unread(zones: &Zones, query: &[u8], error: &ProtoError, sender: Ip
     if section.qtype != RecordType::SOA {
         return Verdict::FormErr;
     }
-    match zone_verdict(zones, &section, sender) {
+    match zone_verdict(zones, query_from, &section, sender) {
         Ok(true) => Verdict::FormErr,
         Ok(false) => Verdict::Refused,
         Err(verdict) => verdict,
@@ -610,11 +626,12 @@ pub(crate) fn unread(zones: &Zones, query: &[u8], error: &ProtoError, sender: Ip
 /// HTTPS.
 pub(crate) fn judge(
     zones: &Zones,
+    query_from: &[IpNet],
     update: &Update<'_>,
     sender: IpAddr,
     transport: Transport,
 ) -> Verdict {
-    match zone_verdict(zones, update.zone(), sender) {
+    match zone_verdict(zones, query_from, update.zone(), sender) {
         Err(verdict) => verdict,
         Ok(false) => Verdict::Refused,
         Ok(true) => {
@@ -1090,6 +1107,59 @@ mod tests {
                 _ => (Rcode::REFUSED, vec![]),
             };
             assert_eq!((message.rcode(), codes), expected);
+        }
+    }
+
+    /// A sender outside `query_from` is a stranger, whatever the rules of the zone say: REFUSED
+    /// with no code at the apex and below it, for an update that the policy lets in, one that it
+    /// refuses, and one that does not read. So it learns no NOTAUTH, no code 18 and no result of a
+    /// prerequisite. The same sender inside the list gets each of the answers of a named sender.
+    #[tokio::test]
+    async fn a_sender_outside_query_from_is_a_stranger() {
+        let inside = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        let text = add(
+            "laptop.example.test",
+            RData::Txt(dns_proto::TxtData::new(b"\x01x").unwrap()),
+        );
+        let outside_policy = update("example.test", RecordType::SOA, &[text], true);
+        let below = update("sub.example.test", RecordType::SOA, &[], true);
+        let unread = broken("example.test");
+        for (list, named) in [("198.51.100.0/24", false), ("192.0.2.0/24", true)] {
+            let service = DnsService::new().with_zones(zones());
+            let settings = crate::Settings {
+                zone_query_from: vec![dns_proto::IpNet::parse(list).unwrap()],
+                ..service.policy.load().settings.clone()
+            };
+            let service = service.built_with(settings);
+            let mut answers = Vec::new();
+            for query in [&inside, &outside_policy, &below, &unread] {
+                let mut out = Vec::new();
+                service
+                    .handle(query, context("192.0.2.1", Transport::Tcp), &mut out)
+                    .await;
+                let message = Message::parse(&out).unwrap();
+                let codes: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                    edns.extended_errors()
+                        .map(|error| error.unwrap().code().value())
+                        .collect()
+                });
+                answers.push((message.rcode(), codes));
+            }
+            let expected = match named {
+                false => vec![(Rcode::REFUSED, vec![]); 4],
+                true => vec![
+                    (Rcode::NOTIMP, vec![]),
+                    (Rcode::REFUSED, vec![18]),
+                    (Rcode::NOTAUTH, vec![]),
+                    (Rcode::FORMERR, vec![]),
+                ],
+            };
+            assert_eq!(answers, expected, "{list}");
         }
     }
 

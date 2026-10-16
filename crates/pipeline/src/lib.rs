@@ -485,6 +485,17 @@ pub struct Settings {
     /// error case. Behind an `Arc` for the reason the two above are: every clone of the service
     /// and every query under this revision read one copy of the table.
     pub zones: Arc<zone::Zones>,
+    /// The networks whose clients get answers from a zone an operator wrote, from `query_from` of
+    /// `[zones]` in `server.toml` (`09-authoritative-zones/08-zone-defaults.md`). Every other
+    /// client gets REFUSED for the names of such a zone. The zones that this build serves itself
+    /// answer everybody. The default holds every address.
+    pub zone_query_from: Vec<dns_proto::IpNet>,
+    /// The zones this build serves itself, alone: [`zone::Zones::new`] of no zone, under the
+    /// `local_zones` of the revision. [`Settings::zones`] leaves out a built-in zone whose apex a
+    /// zone of an operator holds, and a client outside `query_from` of that zone is answered from
+    /// this one instead, as it would be where the operator wrote no zone there
+    /// (`09-authoritative-zones/08-zone-defaults.md`). Empty by default.
+    pub built_in_zones: Arc<zone::Zones>,
     /// What answers are validated with, where DNSSEC validation is on
     /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` leaves it off, and the server works as
     /// phase 06 did. Its chain store is the ordinary route's. Each `[[forward]]` gets a store of
@@ -737,6 +748,11 @@ impl Default for Settings {
             clients: Arc::default(),
             groups: Arc::default(),
             zones: Arc::default(),
+            zone_query_from: ["0.0.0.0/0", "::/0"]
+                .iter()
+                .filter_map(|range| dns_proto::IpNet::parse(range))
+                .collect(),
+            built_in_zones: Arc::default(),
             dnssec: None,
             negative_anchors: tadoru_core::NegativeAnchors::default(),
             proxy_protocol_from: Vec::new(),
@@ -2935,6 +2951,7 @@ impl DnsService {
         if update::is_update(query) {
             let sender = ctx.client_ip();
             let zones = &policy.settings.zones;
+            let query_from = policy.settings.zone_query_from.as_slice();
             // Whether the command applier counts the update, which it does where the deadline
             // passed while it held the request (`update::Pending`).
             let mut counted_later = false;
@@ -2946,7 +2963,8 @@ impl DnsService {
                         "opcode" => Opcode::UPDATE.to_string(),
                     )
                     .increment(1);
-                    let mut verdict = update::judge(zones, &read, sender, ctx.transport);
+                    let mut verdict =
+                        update::judge(zones, query_from, &read, sender, ctx.transport);
                     // An OPT record of a version this server does not speak is BADVERS, which
                     // `update::write` answers. It never reaches the command applier. Review found
                     // it queued.
@@ -2984,7 +3002,10 @@ impl DnsService {
                 }
                 Err(error) => {
                     counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
-                    (None, update::unread(zones, query, &error, sender))
+                    (
+                        None,
+                        update::unread(zones, query_from, query, &error, sender),
+                    )
                 }
             };
             let rcode = update::write(query, read.as_ref(), verdict, &ctx, out);
@@ -3089,7 +3110,10 @@ impl DnsService {
         // synchronous and separate from the timed call.
         let deciding = Deciding {
             asker,
-            origin: Origin::Client(ctx.client_ip()),
+            origin: Origin::Client {
+                address: ctx.client_ip(),
+                transport: ctx.transport,
+            },
             subnet,
             held: &held,
         };
@@ -3470,7 +3494,8 @@ impl DnsService {
         // The recursion access list, ahead of everything that answers a name
         // (`11-first-deploy-safety.md`). A client this server does not resolve for gets one
         // answer, REFUSED, for every name no local zone covers. A local zone is the exception,
-        // because this server holds that data and refusing it protects nothing.
+        // because this server holds that data and refusing it protects nothing, unless the
+        // `query_from` of the zone leaves the client out (`answer_in_zone`).
         //
         // Here rather than in `ask_elsewhere`, which is where the first draft put it. That is
         // the one path to the cache and to an upstream, so it looked like the one gate needed.
@@ -3482,9 +3507,10 @@ impl DnsService {
         // Above the switch as well, because a switch that is off returns with no answer and
         // leaves the query to the cache and the forwarder.
         //
-        // A client outside the list reads the zone and nothing else. The second review found the
-        // hole the first fix left: a name a zone covers passed this gate and then met the
-        // blocking test, so an operator whose zone covers a blocked name, the canary name or a
+        // A client outside the list reads the zone, where `query_from` holds it, and nothing else.
+        // The second review found the hole the first fix left: a name a zone covers passed this
+        // gate and then met the blocking test, so an operator whose zone covers a blocked name, the
+        // canary name or a
         // Private Relay name handed a stranger a synthesized answer, and the `block_report` TXT
         // one is larger than the query. Filtering is what this server does for its own clients,
         // and a stranger is not one, so the exception is the zone's own data alone.
@@ -3658,6 +3684,59 @@ impl DnsService {
         // bounded anyway, because a query path with an unbounded walk in it is one bad
         // validation away from a hang.
         for _ in 0..=zone::MAX_CHAIN {
+            // `query_from` (`09-authoritative-zones/08-zone-defaults.md`): a zone an operator wrote
+            // answers only the clients of its networks. The zones this build serves itself answer
+            // everybody, and the lookups of the server itself have no client. Each zone of a chase
+            // is checked. Ahead of the stopped zone below, so a refusal says nothing about the state
+            // of the zone.
+            if let Origin::Client { address, transport } = deciding.origin
+                && holder.origin() == zone::Origin::Operator
+                && !policy
+                    .settings
+                    .zone_query_from
+                    .iter()
+                    .any(|range| range.contains(address))
+            {
+                // Two routes past the zones of the operator are taken, in the order of
+                // `Policy::route`: a `[[forward]]` that covers the name, then a built-in zone that
+                // covers it. Every other name of the zone is refused, and is never asked about
+                // anywhere: the names of a narrowed zone stay inside the network (the choice of the
+                // maintainer, `08-zone-defaults.md`). Review found a REFUSED under `home.arpa`
+                // that told which names held a zone, and then a built-in zone ahead of a forward.
+                //
+                // A forward is work done for the client, so a client that this server does not
+                // resolve for gets the refusal of `decide` there, as on a server without the zone.
+                // A client that it resolves for is asked about at the forward, with RD as it set
+                // it. A built-in zone answers anybody: `home.arpa` above a zone of the operator, or
+                // a private reverse range that the operator's zone of the same apex shadows.
+                //
+                // Every zone of an operator has the same list until `zone.toml` has the key, so
+                // the route past all of them is the route past this one.
+                if let Some((_, forwarder)) = policy.forward_for(&name) {
+                    if !recursion {
+                        return Answer::refused_in_zone(answer, transport);
+                    }
+                    let forwarder = Arc::clone(forwarder);
+                    if answer.is_empty() {
+                        return self
+                            .ask_elsewhere(request, policy, Some(forwarder), &deciding)
+                            .await;
+                    }
+                    // The chase takes the forward too: it reads the forward of its target first.
+                    let target = name.clone().into_owned();
+                    return self
+                        .chase_outside(request, answer, target, policy, deciding, recursion)
+                        .await;
+                }
+                match policy
+                    .settings
+                    .built_in_zones
+                    .covering_in(&name, zone::Origin::BuiltIn)
+                {
+                    Some(built_in) => holder = built_in,
+                    None => return Answer::refused_in_zone(answer, transport),
+                }
+            }
             // A zone that the start stopped answers nothing: its files can lack an update that was
             // answered, or hold a record that an update took away
             // (`09-authoritative-zones/05-dynamic-updates.md`). An alias into it ends the same way.
@@ -4726,7 +4805,7 @@ impl DnsService {
             policy,
             bypass,
             match origin {
-                Origin::Client(client) => Trigger::Query { client },
+                Origin::Client { address, .. } => Trigger::Query { client: address },
                 Origin::Server => Trigger::Background,
             },
         ) {
@@ -6122,9 +6201,15 @@ enum Trigger {
 /// Who a query comes from: a client at its address, or the server itself, for the flattening task
 /// of an ANAME (`09-authoritative-zones/03-aname.md`). The server has no address, so nothing that
 /// reads the address of a client can read one for it.
+///
+/// A client carries the transport its query came over too, because a refusal in a zone carries
+/// Extended DNS Error 18 over a connection alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
-    Client(std::net::IpAddr),
+    Client {
+        address: std::net::IpAddr,
+        transport: Transport,
+    },
     Server,
 }
 
@@ -6132,7 +6217,7 @@ impl Origin {
     /// The address of the client, or `None` for the server.
     fn client(self) -> Option<std::net::IpAddr> {
         match self {
-            Self::Client(client) => Some(client),
+            Self::Client { address, .. } => Some(address),
             Self::Server => None,
         }
     }
@@ -8779,6 +8864,24 @@ impl<'a> Answer<'a> {
             verdict: None,
             held: None,
             skipped: false,
+        }
+    }
+
+    /// The refusal of `query_from` (`09-authoritative-zones/08-zone-defaults.md`), over
+    /// `transport`: REFUSED with AA clear, the shape of the refusal of recursion, and Extended DNS
+    /// Error 18 over a connection alone. So over UDP a stranger cannot tell a name of a narrowed
+    /// zone from a name outside every zone. `aliases` are the aliases of a chase that led here
+    /// from a zone the client may ask, which stay true, and the only records of the answer. Each
+    /// refusal moves `dns_refused_total{reason="zone"}`.
+    fn refused_in_zone(aliases: Vec<Record<'a>>, transport: Transport) -> Self {
+        counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_ZONE).increment(1);
+        let refused = Self {
+            records: aliases,
+            ..Self::code(Rcode::REFUSED)
+        };
+        match transport.is_datagram() {
+            true => refused,
+            false => refused.with_extended(InfoCode::PROHIBITED),
         }
     }
 
@@ -29429,7 +29532,7 @@ mod tests {
         use super::*;
 
         /// The info codes of a response, in the order they arrived.
-        fn codes(response: &Message<'_>) -> Vec<u16> {
+        pub(super) fn codes(response: &Message<'_>) -> Vec<u16> {
             response.edns.as_ref().map_or_else(Vec::new, |edns| {
                 edns.extended_errors()
                     .map(|error| error.expect("an option this server wrote").code().value())
@@ -30719,6 +30822,530 @@ mod tests {
                 codes(&with).is_empty(),
                 "the root's code reached the client"
             );
+        }
+    }
+
+    /// `query_from` of `[zones]`: who gets answers from a zone an operator wrote
+    /// (`09-authoritative-zones/08-zone-defaults.md`).
+    mod query_from {
+        use super::extended_errors::codes;
+        use super::*;
+
+        /// A zone with data at `nas`, nothing of type TXT there, no name `none`, and a cut at
+        /// `sub`.
+        const HOME: &str = "$TTL 300\n\
+             @      IN SOA ns.home.test. admin.home.test. ( 1 3600 600 604800 300 )\n\
+             @      IN NS  ns.home.test.\n\
+             ns     IN A   192.168.1.1\n\
+             nas    IN A   192.168.1.10\n\
+             sub    IN NS  ns.sub.home.test.\n\
+             ns.sub IN A   192.168.1.20\n";
+
+        /// The client inside the list, and one outside it. Recursion is open to both.
+        const INSIDE: &str = "192.168.1.50";
+        const OUTSIDE: &str = "198.51.100.7";
+
+        fn ranges(texts: &[&str]) -> Vec<dns_proto::IpNet> {
+            texts
+                .iter()
+                .map(|text| {
+                    dns_proto::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
+                })
+                .collect()
+        }
+
+        /// A service that holds `zones` and answers them to `192.168.1.0/24` alone. The recursion
+        /// list is the default, which holds `INSIDE` and not `OUTSIDE`, so `OUTSIDE` is a stranger.
+        fn narrowed(zones: Arc<zone::Zones>) -> DnsService {
+            DnsService::new().built_with(Settings {
+                zones,
+                zone_query_from: ranges(&["192.168.1.0/24"]),
+                recursion: tadoru_core::Recursion::default(),
+                ..settings()
+            })
+        }
+
+        /// `name` of type `qtype` asked by `client` over `transport`, with an OPT record and RD
+        /// set as `rd` says.
+        async fn asked(
+            service: &DnsService,
+            name: &[u8],
+            qtype: RecordType,
+            rd: bool,
+            (client, transport): (&str, Transport),
+        ) -> (Message<'static>, usize, usize) {
+            let mut query = query_with_edns(name, qtype, 1232);
+            if !rd {
+                query[2] = 0x00;
+            }
+            let ip: std::net::IpAddr = client.parse().expect("a valid address");
+            let ctx = QueryContext {
+                client: SocketAddr::new(ip, 53535),
+                ..context(transport)
+            };
+            let mut out = Vec::new();
+            service.handle(&query, ctx, &mut out).await;
+            let message = Message::parse(&out).expect("a response").into_owned();
+            (message, out.len(), query.len())
+        }
+
+        /// A client outside the list gets REFUSED for every name of the zone: data, NODATA,
+        /// NXDOMAIN and a referral, with no records and AA clear. A client inside it gets each of
+        /// the four answers.
+        #[tokio::test]
+        async fn a_client_outside_the_list_is_refused_for_all_of_the_zone() {
+            let service = narrowed(zones_from(&[("home-test", "home.test.", HOME)]));
+            let questions: [(&[u8], RecordType, bool); 4] = [
+                (b"\x03nas\x04home\x04test\x00", RecordType::A, true),
+                (b"\x03nas\x04home\x04test\x00", RecordType::TXT, true),
+                (b"\x04none\x04home\x04test\x00", RecordType::A, true),
+                (b"\x04host\x03sub\x04home\x04test\x00", RecordType::A, false),
+            ];
+            let mut inside = Vec::new();
+            for (name, qtype, rd) in questions {
+                let (refused, ..) =
+                    asked(&service, name, qtype, rd, (OUTSIDE, Transport::Udp)).await;
+                assert_eq!(refused.rcode(), Rcode::REFUSED, "{qtype:?}");
+                assert!(refused.answers.is_empty() && refused.authorities.is_empty());
+                assert!(!refused.flags.authoritative(), "AA on a refusal");
+                let (answered, ..) =
+                    asked(&service, name, qtype, rd, (INSIDE, Transport::Udp)).await;
+                inside.push((
+                    answered.rcode(),
+                    answered.answers.len(),
+                    answered.authorities.len(),
+                ));
+            }
+            assert_eq!(
+                inside,
+                [
+                    (Rcode::NOERROR, 1, 0),
+                    (Rcode::NOERROR, 0, 1),
+                    (Rcode::NXDOMAIN, 0, 1),
+                    (Rcode::NOERROR, 0, 1),
+                ],
+                "data, NODATA, NXDOMAIN and the referral"
+            );
+        }
+
+        /// A stranger outside the list and outside `allow_recursion` gets the same refusal for a
+        /// name of the zone as for a name outside every zone: over UDP no code, the same flags,
+        /// empty sections, and at most 271 octets, the header and the longest question; over a
+        /// connection code 18 on both. A refusal can be longer than its query, because it writes
+        /// the question in full where the query compressed it.
+        #[tokio::test]
+        async fn the_refusal_over_udp_looks_like_the_refusal_of_recursion() {
+            let service = DnsService::new().built_with(Settings {
+                zones: zones_from(&[("home-test", "home.test.", HOME)]),
+                zone_query_from: ranges(&["192.168.1.0/24"]),
+                recursion: tadoru_core::Recursion::default(),
+                ..settings()
+            });
+            let zone_name: &[u8] = b"\x03nas\x04home\x04test\x00";
+            let outside_name: &[u8] = b"\x07example\x03com\x00";
+            let mut udp = Vec::new();
+            for name in [zone_name, outside_name] {
+                let (refused, out, query) = asked(
+                    &service,
+                    name,
+                    RecordType::A,
+                    true,
+                    (OUTSIDE, Transport::Udp),
+                )
+                .await;
+                assert_eq!(refused.rcode(), Rcode::REFUSED);
+                assert!(codes(&refused).is_empty(), "a UDP refusal carried a code");
+                assert!(out <= 271, "a refusal of {out} octets answered {query}");
+                assert!(
+                    refused.answers.is_empty()
+                        && refused.authorities.is_empty()
+                        && refused.additionals.is_empty(),
+                    "{refused:?}"
+                );
+                udp.push(refused.flags);
+                let (over_tcp, ..) = asked(
+                    &service,
+                    name,
+                    RecordType::A,
+                    true,
+                    (OUTSIDE, Transport::Tcp),
+                )
+                .await;
+                assert_eq!(over_tcp.rcode(), Rcode::REFUSED);
+                assert_eq!(codes(&over_tcp), [18]);
+            }
+            assert_eq!(udp[0], udp[1], "the flags tell the two refusals apart");
+        }
+
+        /// The zones this build serves itself answer a client outside the list, and so does the
+        /// operator's zone for a client inside it.
+        #[tokio::test]
+        async fn a_built_in_zone_answers_everybody() {
+            let service = narrowed(served_zones_from(&[("home-test", "home.test.", HOME)]));
+            let (localhost, ..) = asked(
+                &service,
+                b"\x09localhost\x00",
+                RecordType::A,
+                true,
+                (OUTSIDE, Transport::Udp),
+            )
+            .await;
+            assert_eq!(localhost.rcode(), Rcode::NOERROR);
+            assert_eq!(localhost.answers.len(), 1, "{localhost:?}");
+            let (home, ..) = asked(
+                &service,
+                b"\x03nas\x04home\x04test\x00",
+                RecordType::A,
+                true,
+                (OUTSIDE, Transport::Udp),
+            )
+            .await;
+            assert_eq!(
+                home.rcode(),
+                Rcode::REFUSED,
+                "the operator's zone beside it"
+            );
+        }
+
+        /// The lookup of the flattening task is no client's, so a narrowed zone answers it.
+        #[tokio::test]
+        async fn the_server_itself_reads_a_narrowed_zone() {
+            let service = narrowed(zones_from(&[("home-test", "home.test.", HOME)]));
+            let target = Name::from_text("nas.home.test").expect("a name");
+            match service.flatten_lookup(&target, RecordType::A).await {
+                Lookup::Answered { rcode, answers, .. } => {
+                    assert_eq!((rcode, answers.len()), (Rcode::NOERROR, 1));
+                }
+                Lookup::Skipped => panic!("a local answer needs no place"),
+            }
+        }
+
+        /// A refusal moves `dns_refused_total{reason="zone"}` once. The same name asked from
+        /// inside the list, and a built-in zone asked from outside it, do not move it.
+        #[test]
+        fn a_refusal_moves_the_zone_counter() {
+            let recorder = CountOf::new(telemetry::REFUSED, telemetry::REFUSED_ZONE);
+            let count = recorder.count();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            metrics::with_local_recorder(&recorder, || {
+                runtime.block_on(async {
+                    let service = narrowed(served_zones_from(&[("home-test", "home.test.", HOME)]));
+                    let nas = query_for(b"\x03nas\x04home\x04test\x00", RecordType::A);
+                    let refused = answer_as(&service, &nas, OUTSIDE).await;
+                    assert_eq!(refused.rcode(), Rcode::REFUSED);
+                    let answered = answer_as(&service, &nas, INSIDE).await;
+                    assert_eq!(answered.rcode(), Rcode::NOERROR);
+                    let localhost = query_for(b"\x09localhost\x00", RecordType::A);
+                    let built_in = answer_as(&service, &localhost, OUTSIDE).await;
+                    assert_eq!(built_in.rcode(), Rcode::NOERROR);
+                });
+            });
+            assert_eq!(count.load(Ordering::Relaxed), 1);
+        }
+
+        /// `lab.home.arpa`, under the built-in `home.arpa`, and `168.192.in-addr.arpa`, which
+        /// shadows the built-in zone of the same apex.
+        const LAB: &str = "$TTL 300\n\
+             @   IN SOA ns.lab.home.arpa. admin.lab.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @   IN NS  ns.lab.home.arpa.\n\
+             ns  IN A   192.168.1.1\n\
+             nas IN A   192.168.1.10\n";
+        const REVERSE: &str = "$TTL 300\n\
+             @    IN SOA ns.lab.home.arpa. admin.lab.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @    IN NS  ns.lab.home.arpa.\n\
+             10.1 IN PTR nas.lab.home.arpa.\n";
+
+        /// The bytes of the answer to `name` of type `qtype` from `client` over UDP.
+        async fn bytes_of(
+            service: &DnsService,
+            name: &[u8],
+            qtype: RecordType,
+            client: &str,
+        ) -> Vec<u8> {
+            let ip: std::net::IpAddr = client.parse().expect("a valid address");
+            let ctx = QueryContext {
+                client: SocketAddr::new(ip, 53535),
+                ..context(Transport::Udp)
+            };
+            let mut out = Vec::new();
+            service.handle(&query_for(name, qtype), ctx, &mut out).await;
+            out
+        }
+
+        /// A client outside the list asking a name that a built-in zone covers gets the answer of
+        /// that zone, byte for byte the answer of a server where the operator wrote no zone there:
+        /// below `home.arpa`, and at a private reverse range that the operator's zone shadows. The
+        /// same answer as a sibling name of no zone, and a client inside the list gets the data.
+        #[tokio::test]
+        async fn a_built_in_zone_answers_where_it_covers_a_narrowed_zone() {
+            let built_in = || {
+                Arc::new(
+                    zone::Zones::new(Vec::new(), zone::Served::Locally)
+                        .expect("the built-in zones"),
+                )
+            };
+            let service = DnsService::new().built_with(Settings {
+                zones: served_zones_from(&[
+                    ("lab-home-arpa", "lab.home.arpa.", LAB),
+                    ("reverse", "168.192.in-addr.arpa.", REVERSE),
+                ]),
+                built_in_zones: built_in(),
+                zone_query_from: ranges(&["192.168.1.0/24"]),
+                ..settings()
+            });
+            let plain = DnsService::new().built_with(Settings {
+                zones: served_zones_from(&[]),
+                built_in_zones: built_in(),
+                ..settings()
+            });
+            let questions: [(&[u8], RecordType); 2] = [
+                (b"\x03nas\x03lab\x04home\x04arpa\x00", RecordType::A),
+                (
+                    b"\x0210\x011\x03168\x03192\x07in-addr\x04arpa\x00",
+                    RecordType::PTR,
+                ),
+            ];
+            for (name, qtype) in questions {
+                let narrowed = bytes_of(&service, name, qtype, OUTSIDE).await;
+                let none = bytes_of(&plain, name, qtype, OUTSIDE).await;
+                assert_eq!(narrowed, none, "{qtype:?}");
+                let inside = bytes_of(&service, name, qtype, INSIDE).await;
+                let inside = Message::parse(&inside).expect("a response");
+                assert_eq!(inside.answers.len(), 1, "{qtype:?}: {inside:?}");
+            }
+            let lab = bytes_of(
+                &service,
+                b"\x03nas\x03lab\x04home\x04arpa\x00",
+                RecordType::A,
+                OUTSIDE,
+            )
+            .await;
+            let other = bytes_of(
+                &service,
+                b"\x03nas\x03oth\x04home\x04arpa\x00",
+                RecordType::A,
+                OUTSIDE,
+            )
+            .await;
+            let (lab, other) = (
+                Message::parse(&lab).expect("a response"),
+                Message::parse(&other).expect("a response"),
+            );
+            assert_eq!(lab.rcode(), Rcode::NXDOMAIN, "{lab:?}");
+            assert_eq!(
+                (lab.rcode(), lab.flags, &lab.authorities),
+                (other.rcode(), other.flags, &other.authorities),
+                "the sibling of no zone"
+            );
+        }
+
+        /// `corp.example.com`, with data at `nas` and a cut at `lab`, under no built-in zone.
+        const CORP: &str = "$TTL 300\n\
+             @      IN SOA ns.corp.example.com. admin.corp.example.com. ( 1 3600 600 604800 300 )\n\
+             @      IN NS  ns.corp.example.com.\n\
+             ns     IN A   192.0.2.53\n\
+             nas    IN A   192.0.2.10\n\
+             lab    IN NS  ns.lab.corp.example.com.\n\
+             ns.lab IN A   192.0.2.54\n";
+
+        /// `lab.home.arpa`, under the built-in `home.arpa`, with a cut at `sub`.
+        const LAB_CUT: &str = "$TTL 300\n\
+             @      IN SOA ns.lab.home.arpa. admin.lab.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @      IN NS  ns.lab.home.arpa.\n\
+             ns     IN A   192.168.1.1\n\
+             sub    IN NS  ns.sub.lab.home.arpa.\n\
+             ns.sub IN A   192.168.1.2\n";
+
+        /// An upstream on a socket of its own that answers every question with `records`, its
+        /// address, and how many questions it got.
+        async fn answering_at(
+            records: Vec<Record<'static>>,
+        ) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+                .await
+                .expect("a socket");
+            let local = socket.local_addr().expect("an address");
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    let query = Message::parse(&buffer[..len])
+                        .expect("a query")
+                        .into_owned();
+                    let mut reply = Message::response_to(&query, 4096).into_owned();
+                    reply.answers = records.clone();
+                    let mut out = Vec::new();
+                    reply.write(&mut out).expect("a reply");
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (local, asked)
+        }
+
+        /// The bytes of the answer to `query` from `client` over UDP.
+        async fn raw(service: &DnsService, query: &[u8], client: &str) -> Vec<u8> {
+            let ip: std::net::IpAddr = client.parse().expect("a valid address");
+            let ctx = QueryContext {
+                client: SocketAddr::new(ip, 53535),
+                ..context(Transport::Udp)
+            };
+            let mut out = Vec::new();
+            service.handle(query, ctx, &mut out).await;
+            out
+        }
+
+        /// A client with recursion and outside the list gets REFUSED for every name of the zone
+        /// that no forward and no built-in zone covers: below a cut with RD set and clear, a DS
+        /// question at the cut, and a name of the zone itself. None of them is asked about
+        /// anywhere, so the names stay inside. The same client is asked about for a name of no
+        /// zone, and a client inside the list gets the data of the zone.
+        #[tokio::test]
+        async fn an_outsider_with_recursion_is_refused_and_nothing_leaves() {
+            let record = address_of("www.lab.corp.example.com", [203, 0, 113, 7]);
+            let (upstream, asked) = answering_at(vec![record]).await;
+            let narrowed = DnsService::new().built_with(Settings {
+                zones: zones_from(&[("corp", "corp.example.com.", CORP)]),
+                built_in_zones: Arc::new(
+                    zone::Zones::new(Vec::new(), zone::Served::Upstream)
+                        .expect("the built-in zones"),
+                ),
+                zone_query_from: ranges(&["192.168.1.0/24"]),
+                forwarding: Forwarding::to(vec![Upstream::udp([upstream])]),
+                ..settings()
+            });
+            let below = query_for(
+                b"\x03www\x03lab\x04corp\x07example\x03com\x00",
+                RecordType::A,
+            );
+            let mut iterative = below.clone();
+            iterative[2] &= !0x01;
+            let ds = query_for(b"\x03lab\x04corp\x07example\x03com\x00", RecordType::DS);
+            let nas = query_for(b"\x03nas\x04corp\x07example\x03com\x00", RecordType::A);
+            for query in [&below, &iterative, &ds, &nas] {
+                let refused = raw(&narrowed, query, OUTSIDE).await;
+                let refused = Message::parse(&refused).expect("a response");
+                assert_eq!(refused.rcode(), Rcode::REFUSED, "{:?}", refused.questions);
+                assert!(refused.answers.is_empty() && refused.authorities.is_empty());
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "a name of the zone left");
+            let elsewhere = query_for(b"\x03www\x07example\x03net\x00", RecordType::A);
+            raw(&narrowed, &elsewhere, OUTSIDE).await;
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "a name of no zone is asked"
+            );
+            let inside = raw(&narrowed, &nas, INSIDE).await;
+            let inside = Message::parse(&inside).expect("a response");
+            assert!(inside.flags.authoritative(), "{inside:?}");
+            assert_eq!(inside.answers.len(), 1);
+        }
+
+        /// A `[[forward]]` below a cut of a zone under `home.arpa` beats the built-in zone, as
+        /// it does on a server without the zone: an outsider with recursion gets the answer of
+        /// the forward, and a stranger the refusal of recursion, byte for byte the answers of a
+        /// server without the zone. Review found the built-in zone answering first.
+        #[tokio::test]
+        async fn a_forward_below_a_cut_beats_the_built_in_zone() {
+            let record = address_of("www.sub.lab.home.arpa", [192, 168, 2, 7]);
+            for recursion in [everybody(), tadoru_core::Recursion::default()] {
+                let served = |zones: Arc<zone::Zones>, to: std::net::SocketAddr| {
+                    DnsService::new().built_with(Settings {
+                        zones,
+                        built_in_zones: Arc::new(
+                            zone::Zones::new(Vec::new(), zone::Served::Upstream)
+                                .expect("the built-in zones"),
+                        ),
+                        zone_query_from: ranges(&["192.168.1.0/24"]),
+                        forwards: tadoru_core::Forwards::of(vec![forward_to_router(
+                            "sub.lab.home.arpa",
+                            to,
+                        )]),
+                        recursion: recursion.clone(),
+                        ..settings()
+                    })
+                };
+                let (here, _) = answering_at(vec![record.clone()]).await;
+                let (there, _) = answering_at(vec![record.clone()]).await;
+                let narrowed = served(zones_from(&[("lab", "lab.home.arpa.", LAB_CUT)]), here);
+                let without = served(zones_from(&[]), there);
+                let query = query_for(b"\x03www\x03sub\x03lab\x04home\x04arpa\x00", RecordType::A);
+                let answer = raw(&narrowed, &query, OUTSIDE).await;
+                assert_eq!(answer, raw(&without, &query, OUTSIDE).await);
+                let answer = Message::parse(&answer).expect("a response");
+                let expected = match recursion.allows(OUTSIDE.parse().expect("an address")) {
+                    true => (Rcode::NOERROR, 1),
+                    false => (Rcode::REFUSED, 0),
+                };
+                assert_eq!((answer.rcode(), answer.answers.len()), expected);
+            }
+        }
+
+        /// A refusal partway through a chase keeps the aliases that led to it, with AA clear, and
+        /// code 18 over a connection alone. Every zone of an operator has the same list until
+        /// `zone.toml` has the key, so the chase test waits for it, and this holds the answer.
+        #[test]
+        fn a_refusal_partway_through_a_chase_keeps_its_aliases_with_aa_clear() {
+            let alias = Record::new(
+                Name::from_text("www.example.test").expect("a name"),
+                Class::IN,
+                Ttl::new(300).expect("a lifetime"),
+                RData::Cname(Name::from_text("nas.home.test").expect("a name")),
+            );
+            for (transport, codes) in [(Transport::Tcp, 1), (Transport::Udp, 0)] {
+                let refused = Answer::refused_in_zone(vec![alias.clone()], transport);
+                assert_eq!(refused.rcode, Rcode::REFUSED);
+                assert!(!refused.authoritative, "AA on a refusal");
+                assert_eq!(refused.records, std::slice::from_ref(&alias));
+                assert!(refused.authorities.is_empty() && refused.additionals.is_empty());
+                assert_eq!(refused.extended.len(), codes, "{transport:?}");
+            }
+        }
+
+        /// The list reads the address that a trusted PROXY header names, and not the peer. Two
+        /// balancers in `proxy_protocol_from`, one inside the list and one outside it, each name a
+        /// client: a client outside the list is refused through the balancer inside it, and a
+        /// client inside the list is answered through the balancer outside it.
+        #[tokio::test]
+        async fn the_list_reads_the_address_that_a_proxy_names() {
+            let inside_balancer = "192.168.1.60";
+            let outside_balancer = "198.51.100.60";
+            let service = DnsService::new().built_with(Settings {
+                zones: zones_from(&[("home-test", "home.test.", HOME)]),
+                zone_query_from: ranges(&["192.168.1.0/24"]),
+                recursion: tadoru_core::Recursion::default(),
+                proxy_protocol_from: ranges(&[inside_balancer, outside_balancer]),
+                ..settings()
+            });
+            let query = query_for(b"\x03nas\x04home\x04test\x00", RecordType::A);
+            for (peer, claimed, rcode) in [
+                (inside_balancer, OUTSIDE, Rcode::REFUSED),
+                (outside_balancer, INSIDE, Rcode::NOERROR),
+                (inside_balancer, INSIDE, Rcode::NOERROR),
+                (outside_balancer, OUTSIDE, Rcode::REFUSED),
+            ] {
+                let peer: std::net::IpAddr = peer.parse().expect("an address");
+                let ctx = QueryContext {
+                    client: SocketAddr::new(peer, 53535),
+                    relays: Relays::Ip {
+                        proxy_header: true,
+                        http: None,
+                    },
+                    ..context(Transport::Udp)
+                }
+                .with_client_address(claimed.parse().expect("an address"))
+                .expect("a claim this test makes");
+                let mut out = Vec::new();
+                let response = service.handle(&query, ctx, &mut out).await;
+                assert_eq!(response, Response::Answered, "{peer} naming {claimed}");
+                let message = Message::parse(&out).expect("a response");
+                assert_eq!(message.rcode(), rcode, "{peer} naming {claimed}");
+            }
         }
     }
 
