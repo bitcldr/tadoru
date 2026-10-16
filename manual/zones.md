@@ -567,7 +567,10 @@ to do about it.
 
 A sender that no rule names gets REFUSED, never NOTAUTH or code 18. So a stranger cannot learn
 which zones this server holds. A serial that the update did not set moves forward by itself, once
-for each update that changes the zone.
+for each update that changes the zone. It moves by the scheme that `serial` names in the `[zones]`
+table of `server.toml`: `increment` by default, or `unixtime` or `date`
+([Configuration](configuration.md)). A zone with more than a hundred updates a day keeps
+`increment`, because `date` then runs ahead of the calendar.
 
 The query log holds a row for each update, with `kind` set to `update`
 ([The query log](query-log.md)).

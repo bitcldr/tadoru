@@ -6528,6 +6528,7 @@ mod tests {
             command("u", replace("server.toml", "# u\n")),
             200,
             &|| true,
+            &|| 200,
         );
         assert!(
             matches!(&update, Err(UpdateFailed::Command(CommandError::Stopping))),

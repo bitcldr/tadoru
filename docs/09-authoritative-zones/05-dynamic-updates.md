@@ -822,8 +822,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   same content get two identifiers, and two transactions never share a digest in the journal. The
   match in the ledger serves a resubmission of one command. A client that sends an update again
   sends a new update, which the zone decides again, its prerequisites included. RFC 2136 allows
-  that, as an update is not idempotent. The serial scheme is the default until the zone defaults
-  carry one. Each transaction holds its added records with no refresh time and its removed records
+  that, as an update is not idempotent. The serial moves by the scheme of `[zones]` in the active
+  generation, read per update (`08-zone-defaults.md`). Each transaction holds its added records with no refresh time and its removed records
   as deleted, until the aging task. Before it decides, each update, one that changes nothing
   included, decodes the record of the live revision, and where the journal exists opens it with
   three syncs of directories and reads the whole of it. An update that changes the zone also copies

@@ -165,6 +165,16 @@ The scheme moves the serial for every change that the server makes: an update, a
 through the API, an aging sweep, an ACME challenge, a rollback and `thaw --serial-bump`. A hand edit
 keeps the serial that the operator wrote.
 
+What is built: the update is the one producer so far. `ConfigManager::apply_update` reads the scheme
+from `[zones]` in the snapshot that the active generation published, once per update, so a
+generation that changes `serial` counts from the next update with no restart. It reads the time of
+the serial under the lock of the applier, from the clock that `submit_update_while` takes, and not
+the moment the update arrived, which the ledger keeps. An update that waited for the lock across a
+midnight gets the new date. A transaction records
+its serial before and after, and the replay of the start checks them and computes none, so a
+scheme changed later does not change what a journal replays to. Each later producer reads the
+scheme the same way. The key of `zone.toml` adds the value of the zone in front of the table.
+
 ### `query_from`
 
 A question whose name a primary zone holds is answered only for a client whose address is in the
@@ -198,9 +208,12 @@ chain. It never gets the data of the zone that it has no right to ask.
       to 2^31 - 1 (RFC 2181 section 8), `refresh` at least 60, `expire` at least `refresh` plus
       `retry`.
 - [x] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
-- [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table.
+- [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table, and the
+      update reads `serial` of the zone in front of the table.
 - [x] `SerialScheme` and `next`, with a property test.
-- [ ] Every change that the server makes moves the serial by the scheme of its zone.
+- [x] An update moves the serial by the scheme of `[zones]`.
+- [ ] Every other change that the server makes moves the serial by the scheme of its zone (needs the
+      producers of 06, 07, 09 and 10).
 - [ ] `POST /api/zones` writes the SOA and the NS set from the defaults, and refuses a zone without a
       name server. A `name_server` inside the new zone needs its address in the request. BIND
       refuses to load a primary zone whose in-zone server has no address. The route refuses it
@@ -208,7 +221,8 @@ chain. It never gets the data of the zone that it has no right to ask.
 - [ ] `query_from` in `answer_in_zone`, with REFUSED, code 18 over a connection alone, and the chase into
       another zone.
 - [ ] `manual/configuration.md` and `manual/zones.md`: the table, the schemes, the note on `date`
-      for a busy zone, and `query_from` for a private zone on a public listener.
+      for a busy zone, and `query_from` for a private zone on a public listener. Only `query_from`
+      is left: the table, the schemes and the note on `date` are written.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 1982 and RFC 2142 gain rows, or their rows say what this
       file uses.
       `manual/rfcs.md` gets the same change for the operator.
@@ -237,6 +251,8 @@ chain. It never gets the data of the zone that it has no right to ask.
   outside every zone.
 - **The chase stops at a zone that the client has no right to ask.**
 - **The value in `zone.toml` wins** over the table.
+- **A new scheme counts from the next update**, with no restart, and the start replays the serials
+  that the journal recorded under the scheme of their time.
 
 ## References
 

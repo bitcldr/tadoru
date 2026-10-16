@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 use dns_proto::Rcode;
 use state::{JournalPlace, Outcome};
 use tadoru_core::CommandState;
+use zone::Origin;
 use zone::journal::{Added, Addition, Header, Kind, Removal, Removed, Transaction};
-use zone::{Origin, SerialScheme};
 
 use super::{Command, ConfigManager, Payload};
 use crate::journal::chain::{Chain, Standing, chain, named_by, recorded};
@@ -840,8 +840,10 @@ impl ConfigManager {
     /// zones of a set (`Zones::with_zone`) and across the files (`cross_file::check`); one
     /// transaction appended and synced; the new zones published; and the outcome recorded with the
     /// place of the transaction.
+    ///
+    /// `now` is the moment of the ledger, and of the serial too.
     pub fn submit_update(&self, command: Command, now: i64) -> Result<UpdateDone, UpdateFailed> {
-        self.submit_update_while(command, now, &|| true)
+        self.submit_update_while(command, now, &|| true, &|| now)
     }
 
     /// [`ConfigManager::submit_update`] for an update that a client waits for: `wanted` says
@@ -852,11 +854,19 @@ impl ConfigManager {
     /// client got SERVFAIL for a change that did not happen. Those two are the points where it is
     /// decided. After them a deadline that passes can still give a late SERVFAIL for an update that
     /// applies.
+    ///
+    /// `now` is the moment that the ledger records, from when the update arrived. `serial_now`
+    /// reads the clock for the serial (`08-zone-defaults.md`), in seconds since 1970. It is read
+    /// once, under the lock, after the row and before the update applies. So an update that waited
+    /// for the lock gets the time it applied rather than the time it arrived: under `date`, the
+    /// day after a midnight that passed while it waited. An update dropped before it never reads
+    /// it.
     pub fn submit_update_while(
         &self,
         command: Command,
         now: i64,
         wanted: &dyn Fn() -> bool,
+        serial_now: &dyn Fn() -> i64,
     ) -> Result<UpdateDone, UpdateFailed> {
         let applying = self.hold_applying().map_err(super::CommandError::from)?;
         if !wanted() {
@@ -936,7 +946,7 @@ impl ConfigManager {
             (id, update),
             (*sender, *transport),
             held,
-            now,
+            (now, serial_now),
         );
         if let Err(failure @ (UpdateFailed::Refused { .. } | UpdateFailed::Failed { .. })) =
             &outcome
@@ -962,17 +972,21 @@ impl ConfigManager {
         (id, update): (&zone::ZoneId, &dns_proto::Update<'static>),
         (sender, transport): (std::net::IpAddr, tadoru_core::Transport),
         held: Held,
-        now: i64,
+        (now, serial_now): (i64, &dyn Fn() -> i64),
     ) -> Result<UpdateDone, UpdateFailed> {
         let Some(live) = &self.live else {
             return Err(UpdateFailed::failed(
                 "no configuration is published, so there is no zone to update",
             ));
         };
-        let at = u64::try_from(now)
+        // The time of the serial, read under the lock, and not the moment the update arrived.
+        let serial_at = serial_now();
+        let at = u64::try_from(serial_at)
             .ok()
             .and_then(|seconds| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
-            .ok_or_else(|| UpdateFailed::failed(format!("the clock reads {now}, before 1970")))?;
+            .ok_or_else(|| {
+                UpdateFailed::failed(format!("the clock reads {serial_at}, before 1970"))
+            })?;
         let published = live.snapshot();
         // Before the start publishes, nothing is served, which is no reason to tell the client
         // that this server does not hold the zone.
@@ -1025,10 +1039,11 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(id);
 
-        // The scheme of the serial is the default until the zone defaults carry one
-        // (`08-zone-defaults.md`).
+        // The serial moves by the scheme of the active generation (`08-zone-defaults.md`), read
+        // per update, so a generation that changes it counts from the next update on. The replay
+        // reads the serials that each transaction recorded, and never a scheme.
         let applied = before
-            .update(update, SerialScheme::default(), at)
+            .update(update, published.server.zone_defaults().serial(), at)
             .map_err(UpdateFailed::from_update)?;
         if applied.change.is_empty() {
             self.control
@@ -7080,6 +7095,128 @@ mod tests {
         assert!(serves(&live, "c"));
     }
 
+    /// 2026-10-16 12:00:00 UTC, in seconds since 1970.
+    const NOON: i64 = 1_792_152_000;
+
+    /// A generation whose `server.toml` names `scheme` in `[zones]`.
+    fn scheme(manager: &ConfigManager, name: &str, scheme: &str, now: i64) {
+        let text = format!("[zones]\nserial = \"{scheme}\"\n");
+        generation(
+            manager,
+            name,
+            super::super::tests::replace("server.toml", &text),
+            now,
+        );
+    }
+
+    /// The serial of the zone that `live` serves.
+    fn served_serial(live: &Live) -> u32 {
+        live.load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .soa()
+            .serial
+    }
+
+    /// An update moves the serial by the scheme of `[zones]` in `server.toml`: under `date`, the
+    /// first change of a day writes `YYYYMMDD00`, the next one adds 1, and the next day starts at
+    /// `00` again.
+    #[test]
+    fn an_update_moves_the_serial_by_the_scheme_of_the_table() {
+        let (dir, manager, live) = serving();
+        scheme(&manager, "date", "date", 150);
+        for (name, label, now) in [
+            ("u1", "a", NOON),
+            ("u2", "b", NOON + 60),
+            ("u3", "c", NOON + 86_400),
+        ] {
+            manager
+                .submit_update(command(name, add(label, 1)), now)
+                .unwrap();
+        }
+        assert_eq!(
+            transactions(&dir),
+            [
+                (1, 1, 2_026_101_600),
+                (2, 2_026_101_600, 2_026_101_601),
+                (3, 2_026_101_601, 2_026_101_700),
+            ]
+        );
+        assert_eq!(served_serial(&live), 2_026_101_700);
+    }
+
+    /// A generation that changes the scheme counts from the next update on, with no restart. The
+    /// start replays the serials that the journal recorded, whatever the scheme is then, and the
+    /// update after it moves by the scheme of the active generation.
+    #[test]
+    fn a_new_scheme_counts_from_the_next_update() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        scheme(&manager, "unixtime", "unixtime", 250);
+        manager
+            .submit_update(command("u2", add("b", 2)), NOON)
+            .unwrap();
+        scheme(&manager, "date", "date", NOON + 10);
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.replayed, [(example_test(), 2)]);
+        assert_eq!(served_serial(&live), 1_792_152_000, "the serial recorded");
+        manager
+            .submit_update(command("u3", add("c", 3)), NOON + 20)
+            .unwrap();
+        assert_eq!(
+            transactions(&dir),
+            [
+                (1, 1, 2),
+                (2, 2, 1_792_152_000),
+                (3, 1_792_152_000, 2_026_101_600),
+            ]
+        );
+        assert_eq!(served_serial(&live), 2_026_101_600);
+    }
+
+    /// The serial reads its clock under the lock, after both questions of `wanted`, and the
+    /// ledger keeps the moment that the update arrived. An update dropped at the lock never reads
+    /// the clock. Review found the serial taken from the moment of arrival, which a queued update
+    /// can hold for seconds, across a midnight under `date`.
+    #[test]
+    fn the_serial_reads_its_clock_under_the_lock() {
+        let (dir, manager, _live) = serving();
+        scheme(&manager, "unixtime", "unixtime", 150);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let wanted = || {
+            asked.borrow_mut().push("wanted");
+            true
+        };
+        let clock = || {
+            asked.borrow_mut().push("clock");
+            NOON
+        };
+        manager
+            .submit_update_while(command("u1", add("a", 1)), 200, &wanted, &clock)
+            .unwrap();
+        assert_eq!(*asked.borrow(), ["wanted", "wanted", "clock"]);
+        assert_eq!(transactions(&dir), [(1, 1, 1_792_152_000)]);
+        let row = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!((row.received_at, row.finished_at), (200, Some(200)));
+
+        let dropped =
+            manager.submit_update_while(command("u2", add("b", 2)), 300, &|| false, &clock);
+        assert!(
+            matches!(dropped, Err(UpdateFailed::Abandoned)),
+            "{dropped:?}"
+        );
+        assert_eq!(
+            asked.borrow().len(),
+            3,
+            "the clock of a dropped update is not read"
+        );
+    }
+
     /// The reconcile of the start can publish a generation before the replay. The replayed snapshot
     /// of the start then replaces it, so the answered update is served, and the next update
     /// follows it.
@@ -11591,7 +11728,7 @@ mod tests {
             .clone()
             .with_stopped(Arc::from("damaged"));
         let now = std::time::SystemTime::now();
-        let error = stopped.update(&add("a", 1), SerialScheme::default(), now);
+        let error = stopped.update(&add("a", 1), zone::SerialScheme::default(), now);
         let failed = UpdateFailed::from_update(error.expect_err("a stopped zone"));
         assert!(matches!(failed, UpdateFailed::Failed { .. }), "{failed}");
         assert_eq!(failed.rcode(), Rcode::SERVFAIL);
@@ -15232,7 +15369,8 @@ mod tests {
                 assert!(manager.applying.try_lock().is_err(), "asked under the lock");
                 wanted
             };
-            let outcome = manager.submit_update_while(command("u1", add("a", 1)), 300, &asked);
+            let outcome =
+                manager.submit_update_while(command("u1", add("a", 1)), 300, &asked, &|| 300);
             if wanted {
                 assert_eq!(outcome.unwrap(), UpdateDone::Applied);
                 assert!(journal(&dir).exists(), "made again");
@@ -15258,7 +15396,8 @@ mod tests {
             assert!(manager.applying.try_lock().is_err(), "asked under the lock");
             asked.fetch_add(1, Ordering::SeqCst) == 0
         };
-        let outcome = manager.submit_update_while(command("u1", add("a", 1)), 200, &wanted);
+        let outcome =
+            manager.submit_update_while(command("u1", add("a", 1)), 200, &wanted, &|| 200);
         assert!(
             matches!(outcome, Err(UpdateFailed::Abandoned)),
             "{outcome:?}"
@@ -15273,14 +15412,16 @@ mod tests {
     #[test]
     fn an_update_that_nobody_waits_for_under_the_lock_writes_nothing() {
         let (dir, manager, _live) = serving();
-        let outcome = manager.submit_update_while(command("u1", add("a", 1)), 200, &|| false);
+        let outcome =
+            manager.submit_update_while(command("u1", add("a", 1)), 200, &|| false, &|| 200);
         assert!(
             matches!(outcome, Err(UpdateFailed::Abandoned)),
             "{outcome:?}"
         );
         assert!(manager.control.get(&id("u1")).unwrap().is_none());
         assert!(!journal(&dir).exists());
-        let outcome = manager.submit_update_while(command("u2", add("a", 1)), 210, &|| true);
+        let outcome =
+            manager.submit_update_while(command("u2", add("a", 1)), 210, &|| true, &|| 210);
         assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     }
 
@@ -17414,7 +17555,8 @@ mod tests {
         let mut kept = None;
         let updates: Vec<_> = (0..RUNS)
             .map(|_| {
-                let (took, applied) = timed(|| before.update(&change, SerialScheme::default(), at));
+                let (took, applied) =
+                    timed(|| before.update(&change, zone::SerialScheme::default(), at));
                 let applied = applied.expect("the update applies");
                 // The first zone stays for the phases below, and every other one goes here.
                 if kept.is_none() {

@@ -986,10 +986,10 @@ The `[zones]` table holds the values that a zone of yours gets where nobody wrot
 table, so write it below every setting of the file: a setting written after `[zones]` belongs to
 the table.
 
-This release reads and checks every value of the table, and nothing acts on them yet. A later
-release creates zones with them through the API, moves the serial of a zone by `serial`, and
-answers a zone only to the clients of `query_from`. A value out of its range is refused now, so a
-file that this release accepts is one the later release reads.
+This release reads and checks every value of the table. Of them, only `serial` acts yet: it moves
+the serial of a zone on each dynamic update. A later release creates zones with the rest through
+the API, and answers a zone only to the clients of `query_from`. A value out of its range is
+refused now, so a file that this release accepts is one the later release reads.
 
 ```toml
 [zones]
@@ -1021,8 +1021,13 @@ secondary that stops serving the zone before its next check never gets to check 
 
 `serial` names how the server moves the serial of a zone on each change it makes. `increment` adds
 one. `unixtime` writes the current time, and `date` writes today as `YYYYMMDD00`, each where that is
-ahead of the old serial, and adds one where it is not. A zone with more than a hundred changes a
-day keeps `increment`, because `date` then runs ahead of the calendar.
+ahead of the old serial, and adds one where it is not. A serial that is ahead of the time or the
+date, such as one written by hand, moves by one per change until the clock passes it. A zone with
+more than a hundred changes a day keeps `increment`, because `date` then runs ahead of the calendar.
+
+In this release, the change that moves a serial is a dynamic update that changes the zone and does
+not set a serial of its own. A change of `serial` counts from the next update, with no restart. The
+serials that the journal holds stay as they are, and a hand edit keeps the serial that you write.
 
 `responsible` is a local part, which the name of each zone completes, or a whole address. The SOA
 writes it as its RNAME, a name whose first label is the local part with each dot in it escaped:

@@ -270,8 +270,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [ ] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
       and `quic://`. This closes the open task of `08-encrypted-transports/04-encrypted-forwarders.md`.
-- [ ] The routes of the table, with the `Batch` of `POST /api/zones`. This closes the three open
-      tasks of `03-config-store-and-api/09-http-api.md`.
+- [ ] The routes of the table, with the `Batch` of `POST /api/zones`. A record change moves the
+      serial by the scheme of the zone (`08-zone-defaults.md`). This closes the three open tasks of
+      `03-config-store-and-api/09-http-api.md`.
 - [ ] The commands, with `manual/cli.md`.
 - [ ] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
 - [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
