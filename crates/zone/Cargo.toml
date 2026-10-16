@@ -16,7 +16,8 @@ blake3.workspace = true
 
 [dev-dependencies]
 # The zone lookup against a map from an apex to its zone, which
-# `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number.
+# `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number, and the
+# cost of an update (`docs/09-authoritative-zones/05-dynamic-updates.md`).
 criterion.workspace = true
 
 [lints]
@@ -29,4 +30,8 @@ harness = false
 
 [[bench]]
 name = "lookup"
+harness = false
+
+[[bench]]
+name = "update"
 harness = false

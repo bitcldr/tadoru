@@ -938,3 +938,43 @@ end to end, so 140 ns is a small share of it. One map of the owners of both kind
 suffix, is the change to try if the walk ever shows in a profile.
 
 The numbers of the Raspberry Pi and of x86 are still open.
+
+## The update of a zone: `Zone::update` and `Zones::with_zone`
+
+Measured 2026-10-15 on commit `ee76a22` of `main`, with the benchmark added, in release mode. The
+machine is an AMD EPYC 9R14 virtual machine with 16 cores and Linux 5.10. No other build ran on
+it. The update is the one of `09-authoritative-zones/05-dynamic-updates.md`. The benchmark is
+`crates/zone/benches/update.rs`: `cargo bench -p zone --bench update`. Each run gives the median
+estimate of criterion. The table gives the three runs and their median, in milliseconds.
+
+A zone of 1,000 records holds exactly 1,000, and a zone of 100,000 holds exactly 100,000, which is
+`zone::MAX_RECORDS`. The benchmark checks the size of the zone that `Zone::update` gets. The records
+are the SOA, the NS of the apex, its address, and the hosts, two labels below the apex. `replace`
+gives a host a new address: it deletes its record and adds another, so the zone keeps its size.
+`delete` deletes the A record of a host. `unchanged` adds a record that the zone holds, which changes
+nothing. `prerequisite` fails its prerequisite with NXRRSET. `with_zone/1m` puts the zone after
+`replace` into a set of ten zones of 100,000 records, which holds `zone::MAX_SET_RECORDS` records.
+The benchmark checks what each case does before it times anything. It also checks that the new set
+shares the nine other zones of the set by their pointer. The zone or the set that an iteration
+builds is dropped outside the time.
+
+| Case                       | Run 1 | Run 2 | Run 3 | Median |
+| -------------------------- | ----- | ----- | ----- | ------ |
+| `update/replace/1k`        | 1.86  | 1.86  | 1.87  | 1.86   |
+| `update/delete/1k`         | 1.87  | 1.87  | 1.87  | 1.87   |
+| `update/unchanged/1k`      | 1.87  | 1.87  | 1.87  | 1.87   |
+| `update/prerequisite/1k`   | 0.598 | 0.603 | 0.606 | 0.603  |
+| `update/replace/100k`      | 635   | 657   | 645   | 645    |
+| `update/delete/100k`       | 636   | 641   | 646   | 641    |
+| `update/unchanged/100k`    | 642   | 644   | 644   | 644    |
+| `update/prerequisite/100k` | 218   | 216   | 219   | 218    |
+| `with_zone/1m`             | 963   | 1,002 | 976   | 976    |
+
+An update of a zone of 1,000 records costs about 1.9 ms. An update of a zone of 100,000 records
+costs about 645 ms, which is more than 300 times as much for 100 times the records. An update that
+changes nothing costs the same as one that changes the zone. An update whose prerequisite fails
+costs a third of that, 218 ms, although it changes nothing either.
+
+`with_zone` costs about 1 second on a set of one million records. The new set shares the nine other
+zones, so this time is not a copy of them. `with_zone` runs every refusal of a set, and these runs
+do not show which part of it takes the time.
