@@ -1587,21 +1587,24 @@ journal lists the zone. The backup task that copies the journals replays them th
 
 A checkpoint makes a generation whose `records.zone` is the zone at the head. It uses
 `Document::apply` of `04-zone-files.md`, so the file keeps its comments. It runs where more than
-1,000 transactions, or more than 4 MiB, sit after the base. A zone without an update policy is also
-checkpointed once it is quiet: five minutes after the last change transaction after its base,
-whatever made it. A freeze, a thaw and a base transaction change no record and start no timer, and a
-frozen zone is never checkpointed by this rule. The freeze task of `06-freeze-thaw.md` adds that
-check. An API change, the removal of an ACME challenge record, a rollback transaction, and an update
-policy removed while transactions wait all lead there. A start schedules the checkpoint of every
-such zone, so a restart inside the five minutes does not forget it. The start reads the time of the
-last change once against the clock, and holds the gap to between 0 and five minutes, so a clock that
-jumped moves the checkpoint by five minutes at most. So a script of twenty API changes makes one
-checkpoint, not twenty, and a certificate does not make the next hand edit need a freeze. A hand
-edit in those five minutes is refused. The message says that the changes reach the file within five
-minutes, or at once with `tadoru zone freeze`. The task of `06-freeze-thaw.md` that refuses a hand
-edit of a dynamic zone owns that refusal. Each checkpoint is a generation, so it
-counts against the ten generations that the store keeps. At this rate a busy DHCP network makes a few
-checkpoints a week.
+1,000 transactions, or more than 4 MiB, sit after the base, or where the work of their replay passes
+4,000,000 records (ADR-081). A zone without an update policy is also checkpointed once it is quiet:
+five minutes after the last change transaction after its base, whatever made it. A freeze, a thaw
+and a base transaction change no record and start no timer, and a frozen zone is never checkpointed
+by this rule. The freeze task of `06-freeze-thaw.md` adds that check. An API change, the removal of
+an ACME challenge record, a rollback transaction, and an update policy removed while transactions
+wait all lead there. A start schedules the checkpoint of every such zone, so a restart inside the
+five minutes does not forget it. The start reads the time of the last change once against the clock,
+and holds the gap to between 0 and five minutes, so a clock that jumped moves the checkpoint by five
+minutes at most. So a script of twenty API changes makes one checkpoint, not twenty, and a
+certificate does not make the next hand edit need a freeze. A hand edit in those five minutes is
+refused. The message says that the changes reach the file within five minutes, or at once with
+`tadoru zone freeze`. The task of `06-freeze-thaw.md` that refuses a hand edit of a dynamic zone
+owns that refusal. Each checkpoint is a generation, so it counts against the ten generations that
+the store keeps. At this rate a busy DHCP network with a small zone makes a few checkpoints a week.
+A large zone makes more. A zone of 100,000 records with 200 transactions a day is due every 41 of
+them, so it makes about five checkpoints a day, and the ten kept generations then reach back about
+two days.
 
 The command is `Payload::Checkpoint` (`crates/config/src/command/checkpoint.rs`), of origin
 `DynamicUpdate` with the zone, so the audit keeps every row of that origin that has a revision. It
@@ -1626,11 +1629,23 @@ replay too, which says why it takes no checkpoint. The checkpoint builds its fil
 lock of the applier, and the staging of its command takes that build. Benchmarks found that the
 checkpoint grew by about 1.6 s per transaction, with a replay in each of its two builds.
 
-The two triggers make a zone due: more than 1,000 transactions past its base, or more than 4 MiB of
-them. The applier counts them at each update, from the reading that `bound` already makes. A start
-counts them for every zone that it serves and does not stop. A listed zone with no anchor takes no
-update and no trigger, so its checkpoint is made by hand. A listed zone with the anchor of a remake
-under its revision takes updates, and keeps its trigger.
+Three triggers make a zone due: more than 1,000 transactions past its base, more than 4 MiB of them,
+or a work of their replay past `CHECKPOINT_REPLAY`, 4,000,000 (ADR-081). A start and the check of a
+generation rebuild the whole zone for each transaction, at about 7 µs a record. So the work is the
+size of the zone after each transaction past the base, summed, and the third trigger holds the
+replay of one zone to about 28 s. The work only grows, so a zone that shrinks does not fall back
+below the limit, and the tick that reads it again keeps it due. Against the strict limit, a zone of
+100,000 records that keeps its size is due at its 41st transaction, one of 10,000 at its 401st, and
+one of 4,000 records or fewer at its 1,001st, by the limit of transactions. The bound is per zone,
+and it is soft. A due zone gives way to updates, but no longer once its work passes twice the limit.
+A set of many zones near the limit costs about 28 s each at a start or a generation, and the replay
+that folds every change and builds the zone once (`10-dynamic-updates-later.md`) is what bounds a
+whole set. The applier counts the transactions at each update, from the reading that `bound` already
+makes, with the size of the zone carried from the update before, so no update counts the records of
+the zone one by one. A start counts them for every zone that it serves and does not stop, from the
+size of the zone served. A listed zone with no anchor takes no update and no trigger, so its
+checkpoint is made by hand. A listed zone with the anchor of a remake under its revision takes
+updates, and keeps its trigger.
 
 A timer of the binary wakes once a minute and runs at most one due checkpoint, on a blocking thread
 of its own. The zone due longest goes first. The timer gives way while an update holds a place in
@@ -1673,10 +1688,11 @@ moment moved by an unrelated generation, and a moment moved again by a wall cloc
 
 A failed checkpoint keeps the place of the journal that was noted, and the revision that the tick
 read before any check. It is warned once for that place. Its zone is due again once its journal
-grows by 100 transactions, after an hour, or under another running revision. Another journal
-counts as grown. The timer notices the hour and the revision, so a quiet zone is tried again too.
-The wait and the hour read a monotonic clock. The failed state lives in memory, so a restart tries
-a failed zone once more, which the number of restarts bounds.
+grows by 100 transactions, after an hour, or under another running revision. In a large zone it
+grows by fewer: the limit of the replay over the records of the zone, and at least one. Another
+journal counts as grown. The timer notices the hour and the revision, so a quiet zone is tried again
+too. The wait and the hour read a monotonic clock. The failed state lives in memory, so a restart
+tries a failed zone once more, which the number of restarts bounds.
 
 An update that comes while a checkpoint runs waits for the lock of the applier. Its deadline is the
 deadline of its query, about 3.5 seconds by default. Where the checkpoint takes longer, the update
@@ -2024,11 +2040,12 @@ they run one after another in the first lane.
       replays only where the two differ. It builds its files once. The benchmark found the replay
       from the base at about 1.6 s a transaction on a zone of 100,000 records, so the trigger at
       1,000 transactions held the lock of the applier for about 27 minutes.
-- [ ] The size trigger scales with the zone: a zone is due when its transactions past the base,
-      times its records, pass 2,000,000, about 32 s of replay at a start. The limits of 1,000
-      transactions and 4 MiB stay as caps. A new ADR supersedes the numbers of ADR-070. The
-      maintainer chose this over a flat 20, which would checkpoint a small DHCP zone ten times a
-      day.
+- [x] The size trigger scales with the zone: a zone is due when the work of its replay, the size
+      of the zone after each transaction past the base summed, passes 4,000,000, about 28 s of
+      replay at a start. The limits of 1,000 transactions and 4 MiB stay as caps. ADR-081
+      supersedes the numbers of ADR-070. The maintainer chose this over a flat 20, which would
+      checkpoint a small DHCP zone ten times a day. Review found that a count times the records of
+      the zone now let a shrinking zone escape, and that the replay had been counted twice.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
       `journal_read`.
