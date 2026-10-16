@@ -1530,10 +1530,14 @@ name = "home.arpa"
 kind = "primary"
 ```
 
-| Key    | Default     | Range                       | What it does                         |
-| ------ | ----------- | --------------------------- | ------------------------------------ |
-| `name` |             | A domain name, not the root | What this zone answers for. Required |
-| `kind` | `"primary"` | `primary`                   | Where the records are. Here, for now |
+| Key                 | Default      | Range                                   | What it does                                   |
+| ------------------- | ------------ | --------------------------------------- | ---------------------------------------------- |
+| `name`              |              | A domain name, not the root             | What this zone answers for. Required           |
+| `kind`              | `"primary"`  | `primary` or `stub`                     | Where the records are                          |
+| `enabled`           | `true`       | `true` or `false`                       | Whether the zone is served                     |
+| `primaries`         |              | 1 to 8 addresses, port 53 when left out | Where a stub learns its name servers           |
+| `dnssec`            | `"validate"` | `validate` or `insecure`                | Whether the answers under a stub are validated |
+| `rebind_protection` | `true`       | `true` or `false`                       | Whether a stub refuses private addresses       |
 
 The directory name is the zone's identity, and `name` is what the zone answers for. They are
 not the same string. `home-arpa` holds `home.arpa` above, and the directory is what a rollback

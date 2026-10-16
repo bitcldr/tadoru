@@ -512,7 +512,9 @@ fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Res
             let raw: config::raw::Zone =
                 toml::from_str(&meta).map_err(|error| error.to_string())?;
             let apex = config::zones::validate_meta(&raw, &meta_path)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| error.to_string())?
+                .apex()
+                .clone();
             imported(&id, apex, &text, from)?;
             // The other master files of the zone go, because the file holds every record and no
             // line of it reads them.

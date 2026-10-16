@@ -46,12 +46,112 @@ pub const META: &str = "zone.toml";
 /// The records of one zone, inside its own directory.
 pub const RECORDS: &str = "records.zone";
 
-/// The one kind of zone this build holds.
+/// The kind of a zone whose `zone.toml` names none, and the kind of a zone made by the command line.
 ///
-/// A primary zone is one whose records are here. Phase 10 adds a secondary, whose records come
-/// from another server. The file states the kind even though there is one, because a file that
-/// says what it is does not change meaning when the second kind arrives.
+/// A primary zone is one whose records are here. A stub zone is somewhere else, and this server
+/// knows its name servers (`09-authoritative-zones/07-zone-types.md`). Zone replication adds a
+/// secondary, whose records come from another server. A file states its kind, because a file that
+/// says what it is does not change meaning when another kind arrives.
 pub const KIND: &str = "primary";
+
+/// The word of a stub zone in `kind`.
+pub const STUB: &str = "stub";
+
+/// What `zone.toml` says a zone is, checked (`09-authoritative-zones/07-zone-types.md`).
+///
+/// Only [`validate_meta`] makes one, so every value holds what the checks let through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneMeta {
+    apex: Name<'static>,
+    kind: ZoneKind,
+    enabled: bool,
+}
+
+impl ZoneMeta {
+    /// The name the zone answers for.
+    pub fn apex(&self) -> &Name<'static> {
+        &self.apex
+    }
+
+    pub fn kind(&self) -> &ZoneKind {
+        &self.kind
+    }
+
+    /// `false` for a zone that is checked and not served.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Whether the zone keeps its records in `records.zone`: a primary and a static stub do, and a
+    /// stub that learns its servers does not.
+    pub fn has_records(&self) -> bool {
+        !matches!(
+            self.kind,
+            ZoneKind::Stub(Stub {
+                source: StubSource::Learned(_),
+                ..
+            })
+        )
+    }
+}
+
+/// What kind of zone it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZoneKind {
+    /// The records are here, in `records.zone`.
+    Primary,
+    /// The zone is somewhere else, and this server knows its name servers (ADR-072).
+    Stub(Stub),
+}
+
+/// What a stub zone says about the route to its servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stub {
+    source: StubSource,
+    dnssec: tadoru_core::Dnssec,
+    rebind_protection: bool,
+}
+
+impl Stub {
+    pub fn source(&self) -> &StubSource {
+        &self.source
+    }
+
+    /// Whether the answers under the stub are validated, as in `[[forward]]`.
+    pub fn dnssec(&self) -> &tadoru_core::Dnssec {
+        &self.dnssec
+    }
+
+    /// Whether an answer under the stub that points at a private address is refused, as in
+    /// `[[forward]]`.
+    pub fn rebind_protection(&self) -> bool {
+        self.rebind_protection
+    }
+}
+
+/// Where a stub zone takes its name servers from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StubSource {
+    /// Learned from these primaries of the zone, with no `records.zone`.
+    Learned(Primaries),
+    /// Written by the operator in `records.zone`: the NS set of the apex and the addresses.
+    Static,
+}
+
+/// The primaries of a stub zone: one at least, and [`crate::server::Server::MAX_DESTINATIONS`] at
+/// most, in the order the file writes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Primaries {
+    first: std::net::SocketAddr,
+    rest: Vec<std::net::SocketAddr>,
+}
+
+impl Primaries {
+    /// Each primary, in the order of the file.
+    pub fn iter(&self) -> impl Iterator<Item = &std::net::SocketAddr> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+}
 
 /// Which file of a zone a path is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,8 +585,12 @@ fn one_read(
 
     let raw: raw::Zone =
         toml::from_str(meta).map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
-    let apex = validate_meta(&raw, &meta_path)?;
-    let policy = policy_of(&raw, &meta_path, &apex)?;
+    let checked = validate_meta(&raw, &meta_path)?;
+    let policy = policy_of(&raw, &meta_path, checked.apex())?;
+    // A stub is refused before its records, because this build has no reader of the records of a
+    // static stub yet.
+    refuse_a_stub(&checked, &meta_path)?;
+    let apex = checked.apex().clone();
     let mut files = Files::one(records);
     for (name, text) in &parts.included {
         files.insert(name, text);
@@ -497,6 +601,9 @@ fn one_read(
         Zone::read_files(id.clone(), apex, &files).map(|zone| (zone, None))
     }
     .map_err(|error| refused(&records_path, &error))?;
+    // A zone turned off is refused once its records read, so a line of them that does not read is
+    // the refusal that the operator meets. Review found the records of a zone turned off unread.
+    refuse_a_zone_turned_off(&checked, &meta_path)?;
     let zone = zone.with_policy(policy);
     // The zone is served, and the operator learns what it does not do.
     for warning in zone.warnings() {
@@ -505,13 +612,13 @@ fn one_read(
     Ok((zone, document))
 }
 
-/// Check `zone.toml` on its own, and answer with the name it declares.
+/// Check `zone.toml` on its own, and answer with what it says the zone is.
 ///
 /// Everything about the zone that does not need the records: the name is a name, the name is
-/// neither the root nor `localhost`, and the kind is one this build holds.
-/// [`crate::check_file`] calls it for a path called `zone.toml`, and [`one`] calls it before it
-/// reads the records.
-pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<Name<'static>, ConfigError> {
+/// neither the root nor `localhost`, the kind is one this build reads, and each key belongs to
+/// that kind and holds a value it takes. [`crate::check_file`] calls it for a path called
+/// `zone.toml`, and [`one`] calls it before it reads the records, and then [`refuse_a_stub`].
+pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigError> {
     let Some(name) = raw.name.as_deref() else {
         return Err(ConfigError::invalid(
             meta,
@@ -566,15 +673,176 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<Name<'static>, Conf
         ));
     }
 
-    let kind = raw.kind.as_deref().unwrap_or(KIND);
-    if kind != KIND {
+    let kind = match raw.kind.as_deref().unwrap_or(KIND) {
+        KIND => {
+            // The keys of a stub on a primary say something that nothing reads.
+            for (key, set) in [
+                ("primaries", raw.primaries.is_some()),
+                ("dnssec", raw.dnssec.is_some()),
+                ("rebind_protection", raw.rebind_protection.is_some()),
+            ] {
+                if set {
+                    return Err(ConfigError::invalid(
+                        meta,
+                        key,
+                        format!(
+                            "is a key of a stub zone, and this zone is {KIND:?}. Delete it, or \
+                             set kind = {STUB:?}"
+                        ),
+                    ));
+                }
+            }
+            ZoneKind::Primary
+        }
+        STUB => ZoneKind::Stub(stub_of(raw, meta)?),
+        "secondary" => {
+            return Err(ConfigError::invalid(
+                meta,
+                "kind",
+                format!(
+                    "\"secondary\" is a kind of zone that zone replication brings in a later \
+                     release. This build reads {KIND:?} and {STUB:?}"
+                ),
+            ));
+        }
+        other => {
+            return Err(ConfigError::invalid(
+                meta,
+                "kind",
+                format!("{other:?} is not a kind of zone. The kinds are {KIND:?} and {STUB:?}"),
+            ));
+        }
+    };
+    Ok(ZoneMeta {
+        apex,
+        kind,
+        enabled: raw.enabled.unwrap_or(true),
+    })
+}
+
+/// The keys of a stub zone, checked: `primaries`, `dnssec` and `rebind_protection`.
+///
+/// `primaries` takes the addresses that a `[[forward]]` takes: a plain address with a port after it,
+/// or without one for 53, eight at most. A stub takes no `[update]`, because its records are on
+/// another server.
+fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
+    if raw.update.is_some() {
+        return Err(ConfigError::invalid(
+            meta,
+            "update",
+            format!(
+                "names who can update this zone, and a stub zone takes no update: its records \
+                 are on its own servers. Delete [update], or set kind = {KIND:?}"
+            ),
+        ));
+    }
+    let source = match raw.primaries.as_deref() {
+        None => StubSource::Static,
+        Some([]) => {
+            return Err(ConfigError::invalid(
+                meta,
+                "primaries",
+                format!(
+                    "holds no address. Write the servers to learn the zone from, or delete \
+                     primaries to keep the servers in {RECORDS}"
+                ),
+            ));
+        }
+        Some(written) => {
+            let most = crate::server::Server::MAX_DESTINATIONS;
+            if written.len() > most {
+                return Err(ConfigError::invalid(
+                    meta,
+                    "primaries",
+                    format!("holds {} addresses, and a stub holds {most}", written.len()),
+                ));
+            }
+            let mut primaries: Vec<std::net::SocketAddr> = Vec::with_capacity(written.len());
+            for (at, text) in written.iter().enumerate() {
+                let setting = format!("primaries[{at}]");
+                // A primary answers the plain questions of a refresh, as the destination of a
+                // `[[forward]]` does.
+                if let Some((scheme @ ("tls" | "https" | "quic"), _)) = text.split_once("://") {
+                    return Err(ConfigError::invalid(
+                        meta,
+                        &setting,
+                        format!(
+                            "{text} is a {scheme} address, and a stub asks its primaries over \
+                             plain DNS. Write the address of the server"
+                        ),
+                    ));
+                }
+                primaries.push(crate::check::destination(meta, &setting, text, 53)?);
+            }
+            // The refusal of an empty list above is what makes the first one there.
+            let mut primaries = primaries.into_iter();
+            let Some(first) = primaries.next() else {
+                return Err(ConfigError::invalid(
+                    meta,
+                    "primaries",
+                    "holds no address, which the check above refuses",
+                ));
+            };
+            StubSource::Learned(Primaries {
+                first,
+                rest: primaries.collect(),
+            })
+        }
+    };
+    let dnssec = match raw.dnssec.as_deref() {
+        None => tadoru_core::Dnssec::default(),
+        Some(word) => tadoru_core::Dnssec::parse(word).ok_or_else(|| {
+            ConfigError::invalid(
+                meta,
+                "dnssec",
+                format!(
+                    "is {word:?}, and the words are {}",
+                    tadoru_core::Dnssec::WORDS.join(" or ")
+                ),
+            )
+        })?,
+    };
+    Ok(Stub {
+        source,
+        dnssec,
+        // On unless the file says otherwise, as for a `[[forward]]`.
+        rebind_protection: raw.rebind_protection.unwrap_or(true),
+    })
+}
+
+/// Refuse a stub zone, which this build reads and does not serve yet.
+///
+/// After every key, so a file that is refused here holds nothing else to fix that this build reads.
+/// The task that serves a stub takes it out (`09-authoritative-zones/07-zone-types.md`).
+pub fn refuse_a_stub(checked: &ZoneMeta, meta: &Path) -> Result<(), ConfigError> {
+    if let ZoneKind::Stub(_) = checked.kind {
         return Err(ConfigError::invalid(
             meta,
             "kind",
-            format!("{kind:?} is not a kind of zone this build holds, which is {KIND:?}"),
+            format!(
+                "is {STUB:?}. This build reads the keys of a stub zone, and it does not serve one \
+                 yet"
+            ),
         ));
     }
-    Ok(apex)
+    Ok(())
+}
+
+/// Refuse a zone turned off, which this build reads and does not leave out of the set yet.
+///
+/// After the records of the zone read, so the read of a zone turned off checks what it holds. The
+/// task that leaves such a zone out of the answers takes it out
+/// (`09-authoritative-zones/07-zone-types.md`).
+fn refuse_a_zone_turned_off(checked: &ZoneMeta, meta: &Path) -> Result<(), ConfigError> {
+    if !checked.enabled {
+        return Err(ConfigError::invalid(
+            meta,
+            "enabled",
+            "is false. This build reads the keys of a zone turned off, and it does not leave one \
+             out of the set yet. Delete the zone, or set enabled = true",
+        ));
+    }
+    Ok(())
 }
 
 /// The update policy that `[[update.allow]]` of `zone.toml` writes, checked, or `None` where the
@@ -1132,6 +1400,195 @@ mod tests {
         ]
     }
 
+    /// `zone.toml` with `name = "corp.example"` and these lines after it.
+    fn meta_of(lines: &str) -> raw::Zone {
+        let text = format!("name = \"corp.example\"\n{lines}");
+        toml::from_str(&text).expect("a zone.toml that parses")
+    }
+
+    /// The setting and the text of the refusal of `lines` by [`validate_meta`].
+    fn refusal_of(lines: &str) -> (Option<String>, String) {
+        let refused = validate_meta(&meta_of(lines), Path::new(META)).expect_err("a refusal");
+        (refused.setting.clone(), refused.to_string())
+    }
+
+    /// `kind` reads as a primary where it is left out or says so, and as a stub where it says so.
+    /// `secondary` is refused with the feature that brings it and without a phase number, and
+    /// another word is refused with the words there are.
+    #[test]
+    fn the_kind_of_a_zone_is_read() {
+        let kind = |lines: &str| {
+            validate_meta(&meta_of(lines), Path::new(META))
+                .expect("a kind that reads")
+                .kind()
+                .clone()
+        };
+        assert_eq!(kind(""), ZoneKind::Primary);
+        assert_eq!(kind("kind = \"primary\"\n"), ZoneKind::Primary);
+        assert_eq!(
+            kind("kind = \"stub\"\n"),
+            ZoneKind::Stub(Stub {
+                source: StubSource::Static,
+                dnssec: tadoru_core::Dnssec::Validate,
+                rebind_protection: true,
+            })
+        );
+        let (setting, said) = refusal_of("kind = \"secondary\"\n");
+        assert_eq!(setting.as_deref(), Some("kind"));
+        assert!(said.contains("zone replication"), "{said}");
+        assert!(said.contains("This build reads"), "{said}");
+        assert!(!said.contains("10"), "no phase number: {said}");
+        let (setting, said) = refusal_of("kind = \"master\"\n");
+        assert_eq!(setting.as_deref(), Some("kind"));
+        assert!(said.contains("\"primary\" and \"stub\""), "{said}");
+    }
+
+    /// The keys of a stub: `primaries` as the addresses of a `[[forward]]`, eight at most,
+    /// `dnssec` with its two words, and `rebind_protection`. Each mistake names its key.
+    #[test]
+    fn the_keys_of_a_stub_are_checked() {
+        let stub = |lines: &str| {
+            let checked = validate_meta(
+                &meta_of(&format!("kind = \"stub\"\n{lines}")),
+                Path::new(META),
+            )
+            .expect("a stub that reads");
+            match checked.kind() {
+                ZoneKind::Stub(stub) => stub.clone(),
+                ZoneKind::Primary => panic!("a stub read as a primary"),
+            }
+        };
+        let primaries = |stub: &Stub| -> Vec<std::net::SocketAddr> {
+            match stub.source() {
+                StubSource::Learned(primaries) => primaries.iter().copied().collect(),
+                StubSource::Static => Vec::new(),
+            }
+        };
+        let learned = stub("primaries = [\"10.0.0.53\", \"[2001:db8::53]:5353\"]\n");
+        assert_eq!(
+            primaries(&learned),
+            [
+                "10.0.0.53:53".parse::<std::net::SocketAddr>().unwrap(),
+                "[2001:db8::53]:5353".parse().unwrap(),
+            ]
+        );
+        let list = |count: u8| {
+            (1..=count)
+                .map(|n| format!("\"10.0.0.{n}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let eight = stub(&format!("primaries = [{}]\n", list(8)));
+        assert_eq!(
+            primaries(&eight).len(),
+            8,
+            "eight is the most, and it reads"
+        );
+        assert_eq!(
+            stub("dnssec = \"insecure\"\nrebind_protection = false\n"),
+            Stub {
+                source: StubSource::Static,
+                dnssec: tadoru_core::Dnssec::Insecure { note: None },
+                rebind_protection: false,
+            }
+        );
+
+        for (lines, key, words) in [
+            ("primaries = []\n", "primaries", "holds no address"),
+            (
+                &format!("primaries = [{}]\n", list(9)) as &str,
+                "primaries",
+                "holds 9 addresses",
+            ),
+            (
+                "primaries = [\"tls://10.0.0.53\"]\n",
+                "primaries[0]",
+                "plain DNS",
+            ),
+            (
+                "primaries = [\"10.0.0.53\", \"0.0.0.0\"]\n",
+                "primaries[1]",
+                "every address",
+            ),
+            (
+                "primaries = [\"10.0.0.53:0\"]\n",
+                "primaries[0]",
+                "port zero",
+            ),
+            (
+                "primaries = [\"ns.corp.example\"]\n",
+                "primaries[0]",
+                "is not an address",
+            ),
+            ("dnssec = \"off\"\n", "dnssec", "validate or insecure"),
+            (
+                "[update]\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"corp.example\"]\n",
+                "update",
+                "takes no update",
+            ),
+        ] {
+            let (setting, said) = refusal_of(&format!("kind = \"stub\"\n{lines}"));
+            assert_eq!(setting.as_deref(), Some(key), "{lines}: {said}");
+            assert!(said.contains(words), "{lines}: {said}");
+        }
+    }
+
+    /// A key of a stub on a primary is refused, because nothing reads it there.
+    #[test]
+    fn a_key_of_a_stub_on_a_primary_is_refused() {
+        for (lines, key) in [
+            ("primaries = [\"10.0.0.53\"]\n", "primaries"),
+            ("dnssec = \"insecure\"\n", "dnssec"),
+            ("rebind_protection = false\n", "rebind_protection"),
+        ] {
+            for kind in ["", "kind = \"primary\"\n"] {
+                let (setting, said) = refusal_of(&format!("{kind}{lines}"));
+                assert_eq!(setting.as_deref(), Some(key), "{lines}: {said}");
+                assert!(said.contains("a key of a stub zone"), "{said}");
+            }
+        }
+    }
+
+    /// `enabled` is read, on unless set, and a stub is refused by [`refuse_a_stub`].
+    #[test]
+    fn enabled_reads_and_a_stub_is_refused() {
+        let checked = |lines: &str| {
+            validate_meta(&meta_of(lines), Path::new(META)).expect("a zone.toml that reads")
+        };
+        assert!(checked("").enabled());
+        assert!(checked("enabled = true\n").enabled());
+        assert!(!checked("enabled = false\n").enabled());
+        let refused =
+            refuse_a_stub(&checked("kind = \"stub\"\n"), Path::new(META)).expect_err("a stub");
+        assert_eq!(refused.setting.as_deref(), Some("kind"));
+        assert!(refused.to_string().contains("does not serve one yet"));
+        assert!(refuse_a_stub(&checked("enabled = false\n"), Path::new(META)).is_ok());
+    }
+
+    /// A zone turned off is refused once its records read, so a record that does not read is the
+    /// refusal of such a zone. `check_file` holds `zone.toml` alone, and reads no records, so it
+    /// passes the file.
+    #[test]
+    fn a_zone_turned_off_is_refused_after_its_records() {
+        let off = "name = \"home.arpa\"\nenabled = false\n";
+        let meta = format!("{DIR}/home/{META}");
+        let records = format!("{DIR}/home/{RECORDS}");
+        let refused = set(&[(&meta, off), (&records, RECORDS_TEXT)]).expect_err("a refusal");
+        assert_eq!(
+            (refused.file.as_path(), refused.setting.as_deref()),
+            (Path::new(&meta), Some("enabled")),
+            "{refused}"
+        );
+        assert!(
+            refused.to_string().contains("This build reads"),
+            "{refused}"
+        );
+        let broken = format!("{RECORDS_TEXT}printer IN A 300.1.1.1\n");
+        let refused = set(&[(&meta, off), (&records, &broken)]).expect_err("a refusal");
+        assert_eq!(refused.file, Path::new(&records), "{refused}");
+        assert!(crate::check_file(Path::new(&meta), off).is_ok());
+    }
+
     /// A warning of a zone goes to the log of the read, with the file it is about. The zone is
     /// served, so the log is the one place an operator learns of it.
     #[test]
@@ -1310,8 +1767,7 @@ mod tests {
         for text in ["onion", "shop.onion", "ONION"] {
             let raw = raw::Zone {
                 name: Some(String::from(text)),
-                kind: None,
-                update: None,
+                ..raw::Zone::default()
             };
             let refused = validate_meta(&raw, Path::new(META)).expect_err("onion is not a zone");
             assert_eq!(refused.setting.as_deref(), Some("name"), "{text}");
@@ -1322,8 +1778,7 @@ mod tests {
         // `local` is not refused, because RFC 6762 offers the override a zone there is.
         let raw = raw::Zone {
             name: Some(String::from("printer.local")),
-            kind: None,
-            update: None,
+            ..raw::Zone::default()
         };
         assert!(validate_meta(&raw, Path::new(META)).is_ok());
     }
@@ -1334,8 +1789,7 @@ mod tests {
         for text in ["resolver.arpa", "_dns.resolver.arpa", "Resolver.ARPA"] {
             let raw = raw::Zone {
                 name: Some(String::from(text)),
-                kind: None,
-                update: None,
+                ..raw::Zone::default()
             };
             let refused =
                 validate_meta(&raw, Path::new(META)).expect_err("resolver.arpa is not a zone");
@@ -1347,8 +1801,7 @@ mod tests {
         // The rest of `arpa` is not reserved.
         let raw = raw::Zone {
             name: Some(String::from("other.arpa")),
-            kind: None,
-            update: None,
+            ..raw::Zone::default()
         };
         assert!(validate_meta(&raw, Path::new(META)).is_ok());
     }
