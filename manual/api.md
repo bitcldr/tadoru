@@ -563,6 +563,7 @@ Role: `operator` or `admin`.
 | body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | body | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | body | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
+| body | `zones` | object | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. This release reads and checks it, and a later release acts on it. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -2394,6 +2395,7 @@ One revision, as the history shows it.
 | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
+| `zones` | object | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. This release reads and checks it, and a later release acts on it. |
 
 <a id="schema-serving"></a>
 

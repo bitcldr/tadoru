@@ -4447,14 +4447,20 @@ fn show(roots: &Roots, setting: Option<&str>, json: bool) -> Result<(), String> 
     let text = String::from_utf8_lossy(contents);
 
     // What the file says, with the defaults filled in, so a setting nobody wrote
-    // still prints the value the server is using.
-    let value = config::setting_of(&name, &text, key).map_err(|error| error.to_string())?;
+    // still prints the value the server is using. A key of a table is a dotted path, such as
+    // `server.zones.default_ttl`.
     if json {
+        // As JSON whatever the value is: a table such as `server.zones` is an object, where the
+        // TOML text of it was no JSON at all. Review found it.
+        let value =
+            config::setting_value_of(&name, &text, key).map_err(|error| error.to_string())?;
+        let value = serde_json::to_string(&value).map_err(|error| error.to_string())?;
         println!(
             "{{\"revision\":{revision},{},\"value\":{value}}}",
             json_field("setting", setting)
         );
     } else {
+        let value = config::setting_of(&name, &text, key).map_err(|error| error.to_string())?;
         println!("{value}");
     }
     Ok(())

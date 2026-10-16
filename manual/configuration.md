@@ -980,6 +980,57 @@ validation. It is `failed` where no reply came or the server left a reply undeci
 where the server asked nothing. The counter `dns_nta_answers_total` counts the answers that carry
 code 33, one per answer. It also counts an answer to a query with no EDNS, which gets no code.
 
+### Defaults of a zone
+
+The `[zones]` table holds the values that a zone of yours gets where nobody wrote one. It is a
+table, so write it below every setting of the file: a setting written after `[zones]` belongs to
+the table.
+
+This release reads and checks every value of the table, and nothing acts on them yet. A later
+release creates zones with them through the API, moves the serial of a zone by `serial`, and
+answers a zone only to the clients of `query_from`. A value out of its range is refused now, so a
+file that this release accepts is one the later release reads.
+
+```toml
+[zones]
+default_ttl = 3600
+serial = "increment"
+name_server = "ns1.example.net"
+responsible = "hostmaster"
+query_from = ["0.0.0.0/0", "::/0"]
+```
+
+| Setting       | Default                 | Range                                     | What it does                                             |
+| ------------- | ----------------------- | ----------------------------------------- | -------------------------------------------------------- |
+| `zones`       |                         | A table                                   | The values a zone gets where nobody wrote one            |
+| `default_ttl` | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
+| `serial`      | `"increment"`           | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
+| `name_server` |                         | A host name, not an IP                    | The primary name server of a zone that the API creates   |
+| `responsible` | `"hostmaster"`          | A local part, or an address               | The mailbox of the person responsible for a created zone |
+| `soa_ttl`     | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
+| `refresh`     | `3600`                  | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
+| `retry`       | `900`                   | 0 to 2147483647 seconds                   | How long a secondary waits after a failed check          |
+| `expire`      | `1209600`               | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
+| `minimum`     | `300`                   | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
+| `query_from`  | `["0.0.0.0/0", "::/0"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
+
+Each time is a number of seconds, and at most 2147483647, the largest lifetime a record can carry
+(RFC 2181). The timers of a SOA are 32-bit numbers, and this table holds them to the same bound by
+choice, so one rule covers every time in it. `refresh` is at least a minute. `expire` is at least `refresh` plus `retry`, because a
+secondary that stops serving the zone before its next check never gets to check it.
+
+`serial` names how the server moves the serial of a zone on each change it makes. `increment` adds
+one. `unixtime` writes the current time, and `date` writes today as `YYYYMMDD00`, each where that is
+ahead of the old serial, and adds one where it is not. A zone with more than a hundred changes a
+day keeps `increment`, because `date` then runs ahead of the calendar.
+
+`name_server` has no default: no name is right for every network, and a wrong NS set breaks a
+public zone. `query_from` takes addresses and subnets, as `allow_recursion` does. An entry named
+twice is refused.
+
+`PATCH /api/server` changes one key of the table by its dotted name, such as
+`{"zones.default_ttl": 600}`. The table sent whole as an object is refused, as a `[[forward]]` is.
+
 ## `blocking.toml`: the lists this server blocks from
 
 This file is shared, and it holds mostly entries rather than settings. A fresh install ships it
