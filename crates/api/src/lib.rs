@@ -1044,6 +1044,38 @@ mod tests {
         assert!(!text.contains("generations/"), "{text}");
     }
 
+    /// A write while the server stops answers 503 with the problem type `stopping`, and makes no
+    /// revision. A client retries a 503, and the change then goes to the server that is back.
+    #[tokio::test]
+    async fn a_write_while_the_server_stops_answers_stopping() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let (_dir, state, manager, token) = testing::served();
+        let before = manager.generations().current().unwrap();
+        manager.close();
+        let answer = router(state)
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/server")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from("{\"max_retries\":4}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 503);
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["type"], "/problems/stopping", "{problem}");
+        assert_eq!(manager.generations().current().unwrap(), before);
+    }
+
     /// The socket is served, answers, and carries the mode that keeps it to the
     /// owner and the service group.
     #[tokio::test]
