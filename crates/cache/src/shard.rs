@@ -136,6 +136,30 @@ struct Held {
     hash: u64,
 }
 
+/// What admission weighs for one newcomer ([`Shard::pricing`]).
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Pricing {
+    /// The name is held already, so it is no newcomer.
+    pub(crate) held: bool,
+    /// What the shard accounts for now.
+    pub(crate) accounted: usize,
+    /// What the newcomer is about to occupy, as admission prices it.
+    pub(crate) cost: usize,
+    pub(crate) budget: usize,
+    /// The largest one entry may be. Past it a newcomer is refused before admission.
+    pub(crate) largest: usize,
+}
+
+#[cfg(test)]
+impl Pricing {
+    /// Whether the rule of admission decides this newcomer: it is new, small enough to keep,
+    /// and there is no room for it without a victim.
+    pub(crate) fn asks_the_rule(&self) -> bool {
+        !self.held && self.cost <= self.largest && self.accounted + self.cost > self.budget
+    }
+}
+
 impl Shard {
     pub(crate) fn new(budget: usize) -> Self {
         Self {
@@ -613,6 +637,20 @@ impl Shard {
             + size_of::<Held>()
             + size_of::<Arc<CacheKey>>() * 2
             + TYPES * (size_of::<RecordType>() + size_of::<Cached>())
+    }
+
+    /// What admission would weigh for a newcomer of `set` under `key`, for a test that has to know
+    /// that the rule is asked at all: a name already held, or one that fits in the room left, or
+    /// one too large to keep, never meets it.
+    #[cfg(test)]
+    pub(crate) fn pricing(&self, key: &CacheKey, set: &RecordSet) -> Pricing {
+        Pricing {
+            held: self.names.contains_key(key),
+            accounted: self.accounted_bytes(),
+            cost: Self::cost_of(set.heap_size(), key.heap_size()),
+            budget: self.budget,
+            largest: self.largest_entry(),
+        }
     }
 
     /// The largest a single name entry may be.
