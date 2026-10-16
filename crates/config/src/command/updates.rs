@@ -1157,7 +1157,10 @@ impl ConfigManager {
     /// transaction that the zone served lacks. The zone of the update is left out, because it
     /// takes no update while it is held.
     ///
-    /// Each zone is built from the files of the running revision. Its journal is read as the next
+    /// Each zone is built from its own files in the running revision, read as the manifest records
+    /// them ([`ConfigManager::zone_files_in`]). A file of a held zone that is not as recorded, a
+    /// file in its directory that the manifest does not name, and a link in place of `zones` or of
+    /// its directory fail the update with SERVFAIL, before its row. Its journal is read as the next
     /// start reads it, and nothing is written. A zone with nothing to replay is at its files. A
     /// zone that the reading stops for its journal counts by its name, as the check of a
     /// generation reads it. Nothing is read where no zone is held, where the ledger holds a row of
@@ -1219,11 +1222,14 @@ impl ConfigManager {
         }
         let record = self.recorded_generation(revision).map_err(|e| failed(&e))?;
         let record = record.ok_or_else(|| failed(&format!("revision {revision} has no record")))?;
-        let files = self.files_of(revision).map_err(|e| failed(&e))?;
         let directory = self.generations.directory(revision);
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let mut out = Held::default();
         for id in held {
+            // The files of this zone alone, as recorded: the whole running set held up to
+            // `MAX_TOTAL_BYTES` for each update, and built a zone from a damaged file. A file that
+            // is not as recorded fails the update with SERVFAIL, before its row.
+            let files = self.zone_files_in(&record, &id).map_err(|e| failed(&e))?;
             let at_files =
                 crate::zones::zone_of(&directory, &files, &id).map_err(|e| failed(&e))?;
             let Some(at_files) = at_files else {
@@ -11613,6 +11619,175 @@ mod tests {
         assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
         assert!(error.to_string().contains("is an alias"), "{error}");
         generation(&manager, "note", note(), 500);
+    }
+
+    /// Set up `other.test` held, change the running generation with `damage`, and send an update
+    /// of `example.test`. It must fail with SERVFAIL and a reason that `says` names, before its
+    /// row, with nothing in the journal of `example.test` and the set served the same one.
+    fn refused_for_a_held_zone(
+        name: &str,
+        says: &str,
+        damage: impl FnOnce(&tempfile::TempDir, &std::path::Path),
+    ) {
+        let (dir, manager, live) = unsettled_alias();
+        let revision = manager.generations.current().unwrap().unwrap();
+        damage(&dir, &manager.generations.directory(revision));
+        // The journal of `example.test`, by its length, which no update has made yet.
+        let journal_file = dir.path().join("state/zones/example-test/updates.jnl");
+        let journal = || std::fs::metadata(&journal_file).map(|file| file.len()).ok();
+        let before = journal();
+        // A publication of zones keeps the revision, so the set served is compared by identity.
+        let served = live.snapshot();
+
+        let error = manager
+            .submit_update(command(name, add("a", 1)), 300)
+            .expect_err("a held zone that is not as recorded");
+        assert_eq!(error.rcode(), Rcode::SERVFAIL, "{name}: {error}");
+        assert!(error.to_string().contains(says), "{name}: {error}");
+        assert!(
+            manager.control.get(&id(name)).unwrap().is_none(),
+            "{name}: the update has a row"
+        );
+        assert_eq!(journal(), before, "{name}: the journal grew");
+        assert!(
+            Arc::ptr_eq(&live.snapshot(), &served),
+            "{name}: another set was published"
+        );
+    }
+
+    /// Make a file of a generation writable, as damage finds it.
+    fn writable(path: &std::path::Path) {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
+    /// A held zone is built from its files as they were recorded. A file of it that is not, by a
+    /// comment line more, fails the update with SERVFAIL before its row, and so does a file in its
+    /// directory that the manifest does not name. The whole running set was read with no check of
+    /// either, so both built the zone and the update applied.
+    #[test]
+    fn a_held_zone_that_is_not_as_recorded_fails_the_update_before_its_row() {
+        refused_for_a_held_zone(
+            "changed",
+            "does not match what was recorded for it",
+            |_, running| {
+                let file = running.join("zones/other-test/records.zone");
+                writable(&file);
+                let mut text = std::fs::read_to_string(&file).unwrap();
+                text.push_str("; changed on the disk\n");
+                std::fs::write(&file, text).unwrap();
+            },
+        );
+        refused_for_a_held_zone(
+            "unrecorded",
+            "is in the generation and not in what was recorded for it",
+            |_, running| {
+                let extra = running.join("zones/other-test/extra.zone");
+                std::fs::write(extra, "; not recorded\n").unwrap();
+            },
+        );
+    }
+
+    /// A link in place of the directory of a held zone, or of `zones` itself, fails the update
+    /// with SERVFAIL before its row. Each link leads to a copy of what it replaced, outside the
+    /// generation, so every file read through it matches its record. The walk of the whole set
+    /// refused a link, and the first reader of one zone followed it. Review found it.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_zone_behind_a_link_fails_the_update_before_its_row() {
+        /// Copy the tree at `from` to `to`, and put a link to the copy where `from` was.
+        fn linked(from: &std::path::Path, to: &std::path::Path) {
+            fn copy(from: &std::path::Path, to: &std::path::Path) {
+                std::fs::create_dir(to).unwrap();
+                for entry in std::fs::read_dir(from).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_dir() {
+                        copy(&entry.path(), &to.join(entry.file_name()));
+                    } else {
+                        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+                    }
+                }
+            }
+            copy(from, to);
+            std::fs::remove_dir_all(from).unwrap();
+            std::os::unix::fs::symlink(to, from).unwrap();
+        }
+        refused_for_a_held_zone("zone", "is a symbolic link", |dir, running| {
+            linked(
+                &running.join("zones/other-test"),
+                &dir.path().join("copy-of-other-test"),
+            );
+        });
+        refused_for_a_held_zone("zones", "is a symbolic link", |dir, running| {
+            linked(&running.join("zones"), &dir.path().join("copy-of-zones"));
+        });
+    }
+
+    /// The update path holds the files of the zones it holds, not the running set. The child
+    /// makes the zone `other.test` held, as `unsettled_alias` does, under a revision with 32 MiB of
+    /// notes, and the peak is measured over the update of `example.test` alone. The control holds
+    /// the running set once, after the same setup. Measured on Linux: nothing past what the
+    /// process held now, 32 MiB with the whole running set read, and the control reaches the set.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_holds_the_files_of_its_held_zones_alone() {
+        use crate::peak::{can_measure, child_step, in_a_child, peak_of, report};
+        const TEST: &str =
+            "command::updates::tests::an_update_holds_the_files_of_its_held_zones_alone";
+        const FILE_BYTES: usize = 4 * 1024 * 1024;
+        const FILES: usize = 8;
+        const SET_BYTES: u64 = (FILE_BYTES * FILES) as u64;
+
+        if let Some((step, _)) = child_step() {
+            let (_dir, manager, _live) = unsettled_alias();
+            let notes = (0..FILES)
+                .map(|at| Payload::CreateFile {
+                    path: std::path::PathBuf::from(format!("notes/fill-{at}.md")),
+                    content: "#".repeat(FILE_BYTES),
+                })
+                .collect();
+            generation(&manager, "notes", Payload::Batch(notes), 250);
+            // Still held, or the step would measure an update that reads no zone.
+            assert!(matches!(
+                manager.head(&other_test()),
+                Some(Head::Unsettled { .. })
+            ));
+            let revision = manager.generations.current().unwrap().unwrap();
+            let running = manager.generations.directory(revision);
+            match step.as_str() {
+                "one set" => report(peak_of(|| {
+                    let held = crate::command::read_set(&running).unwrap();
+                    assert!(held.len() >= FILES);
+                })),
+                "update" => report(peak_of(|| {
+                    let outcome = manager.submit_update(command("e1", add("a", 1)), 300);
+                    assert_eq!(outcome.unwrap(), UpdateDone::Applied);
+                })),
+                other => panic!("no step {other}"),
+            }
+            return;
+        }
+        if !can_measure() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let Some(control) = in_a_child(TEST, "one set", dir.path()) else {
+            return;
+        };
+        assert!(
+            control >= SET_BYTES,
+            "holding one set of {SET_BYTES} bytes raised the peak by {control}, so the measure \
+             does not see a held set"
+        );
+        let Some(peak) = in_a_child(TEST, "update", dir.path()) else {
+            return;
+        };
+        assert!(
+            peak < SET_BYTES / 2,
+            "the update held {peak} bytes at once, for a running set of {SET_BYTES}"
+        );
     }
 
     /// A refusal that the replay of a held zone gives without the update is none of the

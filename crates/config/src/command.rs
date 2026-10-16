@@ -584,6 +584,87 @@ impl ConfigManager {
         }
     }
 
+    /// The files of zone `id` in the generation that `record` describes, read alone, as
+    /// [`ConfigManager::files_of`] would hold them: keyed and scoped by their path, with a name the
+    /// walk skips left out.
+    ///
+    /// The files are the ones in `zones/<id>/`, which is where a zone's `zone.toml`, its
+    /// `records.zone` and every file it includes sit (`crate::zones::placement_of`). Each is read
+    /// as the manifest records it ([`read_recorded`]), and a file in that directory that the
+    /// manifest does not name is refused, as [`ConfigManager::file_of`] refuses one. An empty set
+    /// is a zone the revision does not hold. For a caller that needs one zone of a generation
+    /// that can hold `MAX_TOTAL_BYTES`: the reader of the whole set held all of it for one zone.
+    pub(crate) fn zone_files_in(
+        &self,
+        record: &ConfigGeneration,
+        id: &zone::ZoneId,
+    ) -> Result<FileSet, CommandError> {
+        let directory = self.generations.directory(record.revision);
+        let inside = Path::new(crate::zones::DIR).join(id.as_str());
+        // Each directory on the way, before anything is read: a link in place of `zones` or of
+        // the zone's own directory would be followed by the reads below, and the walk of the
+        // whole set refuses one. Review found the reader following it.
+        for step in [Path::new(crate::zones::DIR), inside.as_path()] {
+            let path = directory.join(step);
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(CommandError::Invalid(ConfigError::invalid(
+                        &path,
+                        "configuration",
+                        "is a symbolic link. A configuration file is one this server \
+                         wrote or a person edited in place, not a pointer somewhere else",
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => {
+                    return Err(CommandError::Invalid(ConfigError::unreadable(
+                        &path, &error,
+                    )));
+                }
+            }
+        }
+        let mut files = FileSet::new();
+        for entry in &record.manifest {
+            let path: PathBuf = entry.path.components().collect();
+            let of_this_zone =
+                path.parent() == Some(inside.as_path()) && path.components().count() == 3;
+            if !of_this_zone || crate::watcher::ignored(&path) {
+                continue;
+            }
+            let contents = read_recorded(&directory, entry).map_err(CommandError::Invalid)?;
+            let scope = scope_of(&path);
+            files.insert(path, (contents, scope));
+        }
+        // The directory once, for a file that is there and not recorded: a generation nobody
+        // recorded, which `verify` refuses as well.
+        let on_disk = directory.join(&inside);
+        let entries = match std::fs::read_dir(&on_disk) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+            Err(error) => {
+                return Err(CommandError::Invalid(ConfigError::unreadable(
+                    &on_disk, &error,
+                )));
+            }
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                CommandError::Invalid(ConfigError::unreadable(&on_disk, &error))
+            })?;
+            let path = inside.join(entry.file_name());
+            if crate::watcher::ignored(&path) || files.contains_key(&path) {
+                continue;
+            }
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &directory.join(&path),
+                "generation",
+                "is in the generation and not in what was recorded for it",
+            )));
+        }
+        Ok(files)
+    }
+
     /// What a directory holds, as a file set, with the same bounds and the same
     /// refusals the rest of this crate applies.
     pub fn files_in(&self, directory: &std::path::Path) -> Result<FileSet, CommandError> {
@@ -6215,6 +6296,69 @@ mod tests {
                 .contains("does not match what was recorded"),
             "{error}"
         );
+    }
+
+    /// The files of one zone, read from the manifest, are the files of that zone in the whole
+    /// running set: its `zone.toml`, its `records.zone` and the file it includes, and nothing of
+    /// another zone, whose id here starts with the first one's. A zone the revision does not hold
+    /// has no files.
+    #[test]
+    fn the_files_of_a_zone_are_those_of_the_whole_set() {
+        let (_dir, manager) = manager();
+        let files = |zone: &str, name: &str, content: &str| Payload::CreateFile {
+            path: PathBuf::from(format!("zones/{zone}/{name}")),
+            content: content.into(),
+        };
+        let other_meta = ZONE_META.replace("example.test", "example.test.other");
+        let other_records = ZONE_RECORDS.replace("example.test", "example.test.other");
+        manager
+            .submit(
+                command(
+                    "zones",
+                    Payload::Batch(vec![
+                        files("example-test", "zone.toml", ZONE_META),
+                        files(
+                            "example-test",
+                            "records.zone",
+                            &format!("{ZONE_RECORDS}$INCLUDE more.zone\n"),
+                        ),
+                        files("example-test", "more.zone", "more IN A 192.0.2.7\n"),
+                        files("example-test-other", "zone.toml", &other_meta),
+                        files("example-test-other", "records.zone", &other_records),
+                        Payload::CreateFile {
+                            path: PathBuf::from("notes/a.md"),
+                            content: "# a note\n".into(),
+                        },
+                    ]),
+                ),
+                100,
+            )
+            .unwrap();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        let whole = manager.files_of(revision).unwrap();
+        for zone in ["example-test", "example-test-other", "absent-test"] {
+            let id = zone::ZoneId::new(zone).unwrap();
+            let inside = Path::new("zones").join(zone);
+            let expected: FileSet = whole
+                .iter()
+                .filter(|(path, _)| path.parent() == Some(inside.as_path()))
+                .map(|(path, entry)| (path.clone(), entry.clone()))
+                .collect();
+            let read = manager.zone_files_in(&record, &id).unwrap();
+            assert_eq!(read, expected, "{zone}");
+        }
+        let id = zone::ZoneId::new("example-test").unwrap();
+        assert_eq!(manager.zone_files_in(&record, &id).unwrap().len(), 3);
+
+        // An editor's leaving in the directory is no file of the zone, as the walk skips it.
+        let directory = manager.generations.directory(revision);
+        std::fs::write(
+            directory.join("zones/example-test/records.zone~"),
+            "; old\n",
+        )
+        .unwrap();
+        assert_eq!(manager.zone_files_in(&record, &id).unwrap().len(), 3);
     }
 
     /// With no record to use, a projection rebuilds the record only where it left the config root

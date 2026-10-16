@@ -256,7 +256,10 @@ An update is also refused, with no code, where it breaks a rule of the zones. An
 is an alias is one such case. A zone can hold updates that it does not serve: it is stopped, or the
 last update of it did not finish. Such a zone counts with those updates where its journal still
 applies. So an update of another zone can be refused for a name of that zone. Where the server
-cannot read the journal of such a zone, the update gets SERVFAIL. Send it again later.
+cannot read the journal of such a zone, the update gets SERVFAIL. Send it again later. The update
+gets SERVFAIL too where a file of such a zone does not match what was recorded for it in the running
+revision, and the log of the server names the file and its path. Sending it again does not help:
+roll back to a revision that verifies, or restore from a backup.
 
 Code 18, "Prohibited", comes over every connection, DNS over HTTPS included, where the refusal is
 the transport itself: a proxy can name the address of its sender. Over UDP the answer leaves the

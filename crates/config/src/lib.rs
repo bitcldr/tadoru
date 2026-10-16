@@ -27,6 +27,9 @@ pub mod roots;
 pub mod server;
 pub mod watcher;
 pub mod zones;
+// How far a step raises the resident memory, for the tests that bound what a reader holds.
+#[cfg(all(test, target_os = "linux"))]
+mod peak;
 
 use std::path::Path;
 
