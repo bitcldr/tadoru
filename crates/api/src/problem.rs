@@ -229,6 +229,14 @@ impl From<&CommandError> for Problem {
                 "Recording the change failed",
                 inner.to_string(),
             ),
+            // The server is going away, and the change wrote nothing. A 503, because the same
+            // change can go through once the server is back, and a client retries a 503.
+            CommandError::Stopping => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "stopping",
+                "The server is stopping",
+                "the server is stopping and took no change. Send it again once the server is back",
+            ),
         }
     }
 }

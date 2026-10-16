@@ -59,10 +59,7 @@ impl ConfigManager {
     /// is a command of its own, with a random part in its id, so a failed one does not stand in for
     /// the next. After the publish, the head of the zone moves to the new revision.
     pub fn checkpoint(&self, zone: &zone::ZoneId, now: i64) -> Result<Checkpointed, CommandError> {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         self.checkpoint_locked(zone, now, current, Asked::ByHand)
     }
@@ -1124,10 +1121,11 @@ impl ConfigManager {
         at: Instant,
         busy: bool,
     ) -> Option<(zone::ZoneId, Result<Checkpointed, CommandError>)> {
-        let _applying = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A closed applier takes no checkpoint. The next start finds the due zones again from the
+        // journals.
+        let Ok(_applying) = self.hold_applying() else {
+            return None;
+        };
         let running = self.generations.current().ok().flatten();
         {
             let mut checkpoints = self
