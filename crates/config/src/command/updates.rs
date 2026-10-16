@@ -1105,6 +1105,9 @@ impl ConfigManager {
             },
         );
         // The checkpoint comes after the answer, as a command of its own.
+        // The size of the zone after this transaction is carried to the next update, so no
+        // update counts the records of the zone one by one.
+        self.note_size(id, place, published.revision, journal.after.size());
         if journal.after.due(self.checkpoint_limits()) {
             self.note_due(id, place, std::time::Instant::now());
         }
@@ -2741,7 +2744,7 @@ impl ConfigManager {
             journal,
             id: journal_id,
             history,
-            after: super::checkpoint::AfterBase::of(&reading, base),
+            after: super::checkpoint::AfterBase::of(&reading, base, self.served_size(id)),
         }))
     }
 
@@ -2789,7 +2792,7 @@ impl ConfigManager {
             journal,
             id: header.id.octets(),
             history: history_start(&header),
-            after: super::checkpoint::AfterBase::default(),
+            after: super::checkpoint::AfterBase::starting(self.served_size(id)),
         })
     }
 
@@ -5461,6 +5464,145 @@ mod tests {
         assert_eq!(remake.gone, Gone::PastTheFloor { count: 2 });
     }
 
+    /// Past the limit of the replay work, the sizes of the zone after each transaction past its
+    /// base summed, an update makes its zone due, though it passes no other limit. A start that
+    /// finds such a zone makes it due too, and the tick checkpoints it.
+    #[test]
+    fn a_zone_past_its_limit_of_replay_is_due() {
+        let (dir, manager, _live) = serving();
+        manager.set_checkpoint_replay_for_tests(40);
+        // Each update adds one record to the three of the zone, so six of them make a work of
+        // 4 + 5 + 6 + 7 + 8 + 9.
+        for n in 0..6 {
+            update_n(&manager, n, 200);
+        }
+        assert!(!due(&manager), "a work of 39 stands");
+        update_n(&manager, 6, 200);
+        assert!(due(&manager), "49 passes");
+        drop(manager);
+        let (manager, _live, _replayed) =
+            restarted_with(&dir, |manager| manager.set_checkpoint_replay_for_tests(40));
+        assert!(due(&manager), "at the start");
+        quiet_ran(
+            &manager,
+            manager.run_one_due_checkpoint(300, std::time::Instant::now(), false),
+        );
+    }
+
+    /// A due zone whose replay work passes twice its limit gives way no longer to waiting updates.
+    #[test]
+    fn a_zone_past_twice_its_limit_of_replay_gives_way_no_longer() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live) = serving();
+        manager.set_checkpoint_replay_for_tests(40);
+        for n in 0..7 {
+            update_n(&manager, n, 200);
+        }
+        assert!(
+            manager
+                .run_one_due_checkpoint(300, at(t0, 60), true)
+                .is_none(),
+            "a work of 49 gives way"
+        );
+        for n in 7..10 {
+            update_n(&manager, n, 200);
+        }
+        quiet_ran(
+            &manager,
+            manager.run_one_due_checkpoint(310, at(t0, 70), true),
+        );
+    }
+
+    /// While updates wait, a tick passes over an older due zone that gives way, and checkpoints a
+    /// newer one whose replay work passes twice its limit.
+    #[test]
+    fn a_pressing_zone_behind_one_that_gives_way_is_checkpointed() {
+        let (_dir, manager, _live) = serving();
+        manager.set_checkpoint_replay_for_tests(40);
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        let meta = ZONE_META.replace("example.test", "other.test");
+        let records = ZONE_RECORDS.replace("example.test", "other.test");
+        generation(
+            &manager,
+            "other",
+            Payload::Batch(vec![
+                files("zone.toml", &meta),
+                files("records.zone", &records),
+            ]),
+            150,
+        );
+        // `example-test` is due first, with a work of 49, which gives way.
+        for n in 0..7 {
+            update_n(&manager, n, 200);
+        }
+        assert!(due(&manager));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // `other-test` is due after it, with a work of 4 + 5 + ... + 13, past twice 40.
+        let other = zone::ZoneId::new("other-test").unwrap();
+        for last in 1..=10 {
+            let mut change = command(&format!("o{last}"), other_update(last));
+            if let Payload::ZoneUpdate { zone, .. } = &mut change.payload {
+                *zone = other.clone();
+            }
+            change.origin = ChangeOrigin::DynamicUpdate {
+                zone: "other-test".into(),
+            };
+            manager.submit_update(change, 200).unwrap();
+        }
+        let ran = manager.run_one_due_checkpoint(300, std::time::Instant::now(), true);
+        assert!(
+            matches!(&ran, Some((zone, Ok(super::super::Checkpointed::Made(_)))) if *zone == other),
+            "{ran:?}"
+        );
+        assert!(due(&manager), "the older one still gives way");
+    }
+
+    /// A failed checkpoint of a large zone is tried again after fewer transactions: the limit of
+    /// the replay over the records of the zone.
+    #[test]
+    fn a_failed_large_zone_is_tried_again_after_fewer_transactions() {
+        let t0 = std::time::Instant::now();
+        let (_dir, manager, _live, fail) = failing();
+        manager.set_checkpoint_replay_for_tests(40);
+        for n in 0..7 {
+            update_n(&manager, n, 200);
+        }
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            manager.run_one_due_checkpoint(300, at(t0, 60), false),
+            Some((_, Err(_)))
+        ));
+        assert_eq!(
+            manager.checkpoints.lock().unwrap().failed[&example_test()].step,
+            4,
+            "40 over 10 records"
+        );
+        for n in 7..10 {
+            update_n(&manager, n, 200);
+        }
+        assert!(!due(&manager), "three past the place that failed");
+        update_n(&manager, 10, 200);
+        assert!(due(&manager), "the fourth");
+    }
+
+    /// An update carries the size of its zone to the next, so the records of the zone are counted
+    /// one by one once, for the first update.
+    #[test]
+    fn an_update_counts_the_records_of_its_zone_once() {
+        let (_dir, manager, _live) = serving();
+        super::super::checkpoint::RECORD_COUNTS.with(|counts| counts.set(0));
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        assert_eq!(
+            super::super::checkpoint::RECORD_COUNTS.with(std::cell::Cell::get),
+            1
+        );
+    }
+
     /// A due zone gives way to waiting updates, until it has waited the bound: then it runs while
     /// they wait. Two due zones run one a tick, the one due longest first.
     #[test]
@@ -5734,6 +5876,7 @@ mod tests {
                 place: place(1, 50),
                 at: std::time::Instant::now(),
                 revision: manager.generations.current().unwrap(),
+                step: CHECKPOINT_RETRY_TRANSACTIONS,
             },
         );
         manager.note_due(&example_test(), place(1, 60), std::time::Instant::now());

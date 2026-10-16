@@ -470,6 +470,8 @@ thread_local! {
     pub(super) static CHECKPOINT_REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times a checkpoint on this thread built its files.
     pub(super) static CHECKPOINT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times a trigger on this thread counted the records of a zone one by one.
+    pub(super) static RECORD_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Whether the next staging of a checkpoint on this thread panics before it takes the build.
     pub(super) static PANIC_BEFORE_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -528,48 +530,115 @@ pub const CHECKPOINT_TRANSACTIONS: u64 = 1_000;
 /// (ADR-070).
 pub const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
 
+/// A zone whose replay work past its base passes this is due for a checkpoint (ADR-081). The work
+/// is the size of the zone, in records, at each transaction after the base, summed: a start and
+/// the check of a generation rebuild the whole zone for each transaction. The bound is about 28 s
+/// of replay per zone, at the 7 µs a record that a benchmark measured, and it is soft.
+pub const CHECKPOINT_REPLAY: u64 = 4_000_000;
+
 /// The transactions of a journal past the base of its zone, as the triggers of a checkpoint count
-/// them: how many, and the bytes of their frames.
+/// them: how many, the bytes of their frames, and the work of their replay, which is the size of
+/// the zone after each of them, summed. The work only grows, so a zone that shrinks does not fall
+/// back below the limit. `size` is the size of the zone after the last of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct AfterBase {
     count: u64,
     bytes: u64,
+    work: u64,
+    size: u64,
 }
 
 impl AfterBase {
-    /// The transactions of `reading` past sequence `base`.
-    pub(super) fn of(reading: &zone::journal::Reading, base: u64) -> Self {
-        let mut after = Self::default();
-        for (transaction, _) in &reading.transactions {
+    /// The transactions of `reading` past sequence `base`, in a zone of `size` records at the
+    /// last of them. The size after each earlier one is worked out back from there, by the
+    /// records that each one added and removed.
+    pub(super) fn of(reading: &zone::journal::Reading, base: u64, size: u64) -> Self {
+        let mut after = Self::starting(size);
+        let mut at = size;
+        for (transaction, _) in reading.transactions.iter().rev() {
             if transaction.sequence > base {
-                after.append(transaction);
+                after.count = after.count.saturating_add(1);
+                after.bytes = after.bytes.saturating_add(frame_length(transaction));
+                after.work = after.work.saturating_add(at);
+                at = at
+                    .saturating_sub(added_by(transaction))
+                    .saturating_add(removed_by(transaction));
             }
         }
         after
     }
 
-    /// Count one more transaction, by the length of its frame.
-    pub(super) fn append(&mut self, transaction: &zone::journal::Transaction) {
-        let mut frame = Vec::new();
-        let length = transaction.write(&mut frame).map_or(0, |_| frame.len());
-        self.count = self.count.saturating_add(1);
-        self.bytes = self
-            .bytes
-            .saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+    /// No transaction yet, in a zone of `size` records.
+    pub(super) fn starting(size: u64) -> Self {
+        Self {
+            size,
+            ..Self::default()
+        }
     }
 
-    /// Whether the transactions past the base pass either of `limits`.
+    /// Count one more transaction: its frame, and the size of the zone after it.
+    pub(super) fn append(&mut self, transaction: &zone::journal::Transaction) {
+        self.count = self.count.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(frame_length(transaction));
+        self.size = self
+            .size
+            .saturating_add(added_by(transaction))
+            .saturating_sub(removed_by(transaction));
+        self.work = self.work.saturating_add(self.size);
+    }
+
+    /// The size of the zone, in records, after the last transaction counted.
+    pub(super) fn size(self) -> u64 {
+        self.size
+    }
+
+    /// Whether the transactions past the base pass any of `limits`: their count, their bytes, or
+    /// the work of their replay.
     pub(super) fn due(self, limits: Limits) -> bool {
-        self.count > limits.transactions || self.bytes > limits.bytes
+        self.count > limits.transactions || self.bytes > limits.bytes || self.work > limits.replay
+    }
+
+    /// Whether the work of their replay passes twice its limit, past which a due zone no longer
+    /// gives way to waiting updates.
+    pub(super) fn pressing(self, limits: Limits) -> bool {
+        self.work > limits.replay.saturating_mul(2)
     }
 }
 
-/// The limits of the triggers: [`CHECKPOINT_TRANSACTIONS`] and [`CHECKPOINT_BYTES`], or smaller
-/// ones that a test sets.
+/// The length of the frame of `transaction`.
+fn frame_length(transaction: &zone::journal::Transaction) -> u64 {
+    let mut frame = Vec::new();
+    let length = transaction.write(&mut frame).map_or(0, |_| frame.len());
+    u64::try_from(length).unwrap_or(u64::MAX)
+}
+
+/// The records that `transaction` added.
+fn added_by(transaction: &zone::journal::Transaction) -> u64 {
+    u64::try_from(transaction.added.len()).unwrap_or(u64::MAX)
+}
+
+/// The records that `transaction` removed.
+fn removed_by(transaction: &zone::journal::Transaction) -> u64 {
+    u64::try_from(transaction.removed.len()).unwrap_or(u64::MAX)
+}
+
+/// How many transactions past the place where its checkpoint failed make a zone of `records`
+/// records due again: [`CHECKPOINT_RETRY_TRANSACTIONS`], or fewer in a large zone, the limit of
+/// the replay over its records, and at least one.
+fn retry_step(limits: Limits, records: u64) -> u64 {
+    match limits.replay.checked_div(records) {
+        Some(step) => step.clamp(1, CHECKPOINT_RETRY_TRANSACTIONS),
+        None => CHECKPOINT_RETRY_TRANSACTIONS,
+    }
+}
+
+/// The limits of the triggers: [`CHECKPOINT_TRANSACTIONS`], [`CHECKPOINT_BYTES`] and
+/// [`CHECKPOINT_REPLAY`], or smaller ones that a test sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Limits {
     transactions: u64,
     bytes: u64,
+    replay: u64,
 }
 
 impl Default for Limits {
@@ -577,6 +646,7 @@ impl Default for Limits {
         Self {
             transactions: CHECKPOINT_TRANSACTIONS,
             bytes: CHECKPOINT_BYTES,
+            replay: CHECKPOINT_REPLAY,
         }
     }
 }
@@ -788,7 +858,7 @@ impl ConfigManager {
             None => Trigger::Unread,
         };
         match reading {
-            Trigger::Due(place) => self.note_due(zone, place, at),
+            Trigger::Due { place, .. } => self.note_due(zone, place, at),
             Trigger::Quiet { place, time } => {
                 self.note_quiet_ready(zone, place, quiet_moment(time, now, at), at);
             }
@@ -844,13 +914,99 @@ impl ConfigManager {
     /// thousand updates.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_checkpoint_limits_for_tests(&self, transactions: u64, bytes: u64) {
+        let mut checkpoints = self
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        checkpoints.limits.transactions = transactions;
+        checkpoints.limits.bytes = bytes;
+    }
+
+    /// Make the limit of the replay `replay`, for a test whose zone holds a few records.
+    #[cfg(test)]
+    pub(super) fn set_checkpoint_replay_for_tests(&self, replay: u64) {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .limits = Limits {
-            transactions,
-            bytes,
+            .limits
+            .replay = replay;
+    }
+
+    /// The size of `zone` in records as this process serves it, which the work of the replay
+    /// counts from. Where the zone is at its head ([`Head::At`]) and the size at that head is
+    /// known, it is that size, carried from the last update. Otherwise the zone served is counted
+    /// once, and the count kept for that head. A zone that it does not serve counts none, so the
+    /// other limits alone hold it.
+    pub(super) fn served_size(&self, zone: &zone::ZoneId) -> u64 {
+        let head = match self.head(zone) {
+            Some(Head::At {
+                place, revision, ..
+            }) => Some((place, revision)),
+            _ => None,
         };
+        if let Some((place, revision)) = head
+            && let Some(size) = self
+                .checkpoints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sizes
+                .get(zone)
+                .filter(|size| size.place == place && size.revision == revision)
+        {
+            return size.records;
+        }
+        let records = self.served_records(zone);
+        if let Some((place, revision)) = head {
+            self.note_size(zone, place, revision, records);
+        }
+        records
+    }
+
+    /// Keep that the zone `zone` served at `place` under revision `revision` holds `records`
+    /// records.
+    pub(super) fn note_size(
+        &self,
+        zone: &zone::ZoneId,
+        place: state::JournalPlace,
+        revision: u64,
+        records: u64,
+    ) {
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sizes
+            .insert(
+                zone.clone(),
+                Size {
+                    place,
+                    revision,
+                    records,
+                },
+            );
+    }
+
+    /// The records of `zone` as this process serves it, counted one by one.
+    fn served_records(&self, zone: &zone::ZoneId) -> u64 {
+        #[cfg(test)]
+        RECORD_COUNTS.with(|counts| counts.set(counts.get() + 1));
+        self.live.as_ref().map_or(0, |live| {
+            live.load()
+                .zones
+                .iter()
+                .find(|held| held.origin() == zone::Origin::Operator && held.id() == zone)
+                .map_or(0, |held| u64::try_from(held.records()).unwrap_or(u64::MAX))
+        })
+    }
+
+    /// Whether `zone` reads as due with the work of its replay past twice its limit, under the
+    /// running revision `running`.
+    fn pressing(&self, zone: &zone::ZoneId, running: Option<u64>) -> bool {
+        running.is_some_and(|revision| {
+            matches!(
+                self.trigger_reading(zone, revision, self.has_policy(zone)),
+                Trigger::Due { pressing: true, .. }
+            )
+        })
     }
 
     /// What a trigger reads of `zone` under revision `revision`, where `policy` says whether the
@@ -916,8 +1072,13 @@ impl ConfigManager {
             journal: head.journal,
             sequence: head.sequence,
         };
-        if AfterBase::of(&reading, base).due(self.checkpoint_limits()) {
-            return Trigger::Due(place);
+        let limits = self.checkpoint_limits();
+        let after = AfterBase::of(&reading, base, self.served_size(zone));
+        if after.due(limits) {
+            return Trigger::Due {
+                place,
+                pressing: after.pressing(limits),
+            };
         }
         match last_change(&reading, base) {
             Some(change) if !policy => Trigger::Quiet {
@@ -947,8 +1108,10 @@ impl ConfigManager {
     /// The whole tick holds the lock of the applier, so no update or generation comes between its
     /// claim of a zone, the checkpoint, and what it keeps of the outcome. A failed zone whose hour
     /// passed, or whose running revision changed, is due again first. The zone due longest runs
-    /// first, and a quiet zone not before its moment. Where `busy` says that updates wait, it
-    /// gives way, until a zone has waited [`CHECKPOINT_WAIT_SECONDS`]. Just before the checkpoint,
+    /// first, and a quiet zone not before its moment. Where `busy` says that updates wait, a zone
+    /// gives way until it has waited [`CHECKPOINT_WAIT_SECONDS`], or until the work of its replay
+    /// passes twice its limit. The tick passes over each zone that gives way, to the first that
+    /// does not, and runs none where each one gives way. Just before the checkpoint,
     /// it reads the zone again under the lock. A listed zone with no anchor loses its entries, and
     /// so does a zone no longer past a limit and not quiet. A quiet zone whose moment lies ahead
     /// goes back with it. After either, the tick goes on to the next zone. A failure is kept with
@@ -997,20 +1160,29 @@ impl ConfigManager {
         // turn takes an entry that is due now away, or puts it back ahead, so the turns end.
         let (zone, due) = loop {
             let (zone, due) = {
-                let mut checkpoints = self
+                // The zones whose moment came, the one due longest first.
+                let mut candidates: Vec<(zone::ZoneId, Due)> = self
                     .checkpoints
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let (zone, due) = checkpoints
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .due
                     .iter()
                     .filter(|(_, due)| due.since <= at)
-                    .min_by_key(|(_, due)| due.since)
-                    .map(|(zone, due)| (zone.clone(), *due))?;
-                if busy && at.saturating_duration_since(due.since) < give_way() {
-                    return None;
-                }
-                checkpoints.due.remove(&zone);
+                    .map(|(zone, due)| (zone.clone(), *due))
+                    .collect();
+                candidates.sort_by_key(|(_, due)| due.since);
+                // The first that does not give way to waiting updates: it has waited the bound,
+                // nothing waits, or the work of its replay passes twice its limit. Where each one
+                // gives way, the tick runs none.
+                let (zone, due) = candidates.into_iter().find(|(zone, due)| {
+                    let waits = busy && at.saturating_duration_since(due.since) < give_way();
+                    !waits || self.pressing(zone, running)
+                })?;
+                self.checkpoints
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .due
+                    .remove(&zone);
                 (zone, due)
             };
             // The zone again, as it stands under the lock: a generation can have listed it, or a
@@ -1051,7 +1223,7 @@ impl ConfigManager {
                             },
                         );
                 }
-                Trigger::Due(_) | Trigger::Unread | Trigger::Absent => break (zone, due),
+                Trigger::Due { .. } | Trigger::Unread | Trigger::Absent => break (zone, due),
             }
         };
         let mut guard = PutBack {
@@ -1064,6 +1236,7 @@ impl ConfigManager {
             .is_err()
             .then(|| self.journal_head(&zone).ok())
             .flatten();
+        let size = outcome.is_err().then(|| self.served_size(&zone));
         let mut checkpoints = self
             .checkpoints
             .lock()
@@ -1082,10 +1255,12 @@ impl ConfigManager {
                     journal: head.journal,
                     sequence: head.sequence,
                 });
+                let step = retry_step(checkpoints.limits, size.unwrap_or(0));
                 let failed = Failed {
                     place,
                     at,
                     revision: running,
+                    step,
                 };
                 let again = checkpoints
                     .failed
@@ -1104,8 +1279,12 @@ impl ConfigManager {
 
 /// What a trigger reads of a zone ([`ConfigManager::trigger_reading`]).
 enum Trigger {
-    /// Its transactions past its base pass a limit, and its journal ends at this place.
-    Due(state::JournalPlace),
+    /// Its transactions past its base pass a limit, and its journal ends at `place`. `pressing`
+    /// says that the work of their replay passes twice its limit.
+    Due {
+        place: state::JournalPlace,
+        pressing: bool,
+    },
     /// They pass no limit, the zone has no update policy, and the last change transaction past
     /// its base was made at `time`, on the clock of the journal.
     Quiet {
@@ -1208,6 +1387,8 @@ fn wall_clock() -> i64 {
 pub(super) struct Checkpoints {
     pub(super) due: std::collections::BTreeMap<zone::ZoneId, Due>,
     pub(super) failed: std::collections::HashMap<zone::ZoneId, Failed>,
+    /// The size of each zone at its head, carried from update to update.
+    sizes: std::collections::HashMap<zone::ZoneId, Size>,
     limits: Limits,
     wall: fn() -> i64,
     /// The build of the checkpoint that runs, for the staging of its command.
@@ -1219,6 +1400,7 @@ impl Default for Checkpoints {
         Self {
             due: std::collections::BTreeMap::new(),
             failed: std::collections::HashMap::new(),
+            sizes: std::collections::HashMap::new(),
             limits: Limits::default(),
             wall: wall_clock,
             prepared: None,
@@ -1231,7 +1413,16 @@ impl Checkpoints {
     pub(super) fn retain(&mut self, held: impl Fn(&zone::ZoneId) -> bool) {
         self.due.retain(|zone, _| held(zone));
         self.failed.retain(|zone, _| held(zone));
+        self.sizes.retain(|zone, _| held(zone));
     }
+}
+
+/// The size of a zone in records, as this process served it at `place` under `revision`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Size {
+    place: state::JournalPlace,
+    revision: u64,
+    records: u64,
 }
 
 /// A zone due for a checkpoint: where its journal ended when it was noted, since when, and why.
@@ -1260,6 +1451,8 @@ pub(super) struct Failed {
     pub(super) place: state::JournalPlace,
     pub(super) at: Instant,
     pub(super) revision: Option<u64>,
+    /// The transactions past `place` that make the zone due again ([`retry_step`]).
+    pub(super) step: u64,
 }
 
 impl Failed {
@@ -1267,11 +1460,7 @@ impl Failed {
     /// under the running revision `revision` at the moment `at`.
     fn retry(&self, place: state::JournalPlace, revision: Option<u64>, at: Instant) -> bool {
         let grown = place.journal != self.place.journal
-            || place.sequence
-                >= self
-                    .place
-                    .sequence
-                    .saturating_add(CHECKPOINT_RETRY_TRANSACTIONS);
+            || place.sequence >= self.place.sequence.saturating_add(self.step);
         grown || at.saturating_duration_since(self.at) >= retry_wait() || revision != self.revision
     }
 }
@@ -1321,8 +1510,9 @@ mod tests {
         }
     }
 
-    /// The triggers count each transaction past the base, by the bytes of its frame, and a
-    /// checkpoint is due only past 1,000 of them or past 4 MiB.
+    /// The triggers count each transaction past the base, by the bytes of its frame and by the
+    /// size of the zone after it, and a checkpoint is due only past 1,000 transactions, past
+    /// 4 MiB, or past a replay work of 4,000,000.
     #[test]
     fn the_triggers_count_past_the_base_and_fire_past_their_limits() {
         let reading = Reading {
@@ -1341,17 +1531,96 @@ mod tests {
         let mut frame = Vec::new();
         transaction(2).write(&mut frame).unwrap();
         let length = u64::try_from(frame.len()).unwrap();
+        // Each transaction adds one record: a zone of 10 records after the third held 9 after
+        // the second.
         assert_eq!(
-            AfterBase::of(&reading, 1),
+            AfterBase::of(&reading, 1, 10),
             AfterBase {
                 count: 2,
-                bytes: 2 * length
+                bytes: 2 * length,
+                work: 10 + 9,
+                size: 10,
             }
         );
-        let at = |count, bytes| AfterBase { count, bytes }.due(Limits::default());
+        let at = |count, bytes| {
+            AfterBase {
+                count,
+                bytes,
+                ..AfterBase::default()
+            }
+            .due(Limits::default())
+        };
         assert!(!at(CHECKPOINT_TRANSACTIONS, CHECKPOINT_BYTES));
         assert!(at(CHECKPOINT_TRANSACTIONS + 1, 0));
         assert!(at(0, CHECKPOINT_BYTES + 1));
+        // The work of a zone of `records` records over `count` transactions that keep its size,
+        // against the strict limit: 40 transactions in a zone of 100,000 records stand and 41 do
+        // not, 400 in one of 10,000 stand and 401 do not, and a zone of 4,000 records or fewer
+        // reaches the limit of transactions first.
+        let replay = |count: u64, records: u64| {
+            AfterBase {
+                count,
+                work: count.saturating_mul(records),
+                ..AfterBase::default()
+            }
+            .due(Limits::default())
+        };
+        assert!(!replay(40, 100_000));
+        assert!(replay(41, 100_000));
+        assert!(!replay(400, 10_000));
+        assert!(replay(401, 10_000));
+        assert!(!replay(CHECKPOINT_TRANSACTIONS, 4_000));
+        assert!(replay(CHECKPOINT_TRANSACTIONS + 1, 1));
+    }
+
+    /// The work of the replay only grows: a transaction that removes records adds the smaller
+    /// size of the zone after it, and the work never falls back. Past twice the limit, a zone is
+    /// pressing.
+    #[test]
+    fn the_work_of_the_replay_only_grows() {
+        let mut after = AfterBase::starting(10);
+        after.append(&transaction(1));
+        assert_eq!((after.work, after.size()), (11, 11));
+        let mut removal = transaction(2);
+        removal.removed = std::mem::take(&mut removal.added)
+            .into_iter()
+            .chain(transaction(2).added)
+            .map(|added| zone::journal::Removed {
+                record: added.record,
+                how: zone::journal::Removal::Deleted,
+            })
+            .collect();
+        after.append(&removal);
+        assert_eq!(
+            (after.work, after.size()),
+            (11 + 9, 9),
+            "a shrink adds less"
+        );
+        let limits = Limits {
+            replay: 10,
+            ..Limits::default()
+        };
+        assert!(after.due(limits) && !after.pressing(limits));
+        after.append(&transaction(3));
+        assert!(after.pressing(limits), "30 passes twice 10");
+        assert_eq!(after.size(), 10);
+        assert_eq!(
+            AfterBase::starting(5).size(),
+            5,
+            "an empty journal counts no work"
+        );
+        assert!(!AfterBase::starting(u64::MAX).due(Limits::default()));
+    }
+
+    /// A large zone is tried again after fewer transactions: the limit of the replay over its
+    /// records, at least one and at most 100.
+    #[test]
+    fn a_large_zone_is_retried_after_fewer_transactions() {
+        let limits = Limits::default();
+        assert_eq!(retry_step(limits, 100_000), 40);
+        assert_eq!(retry_step(limits, 10), CHECKPOINT_RETRY_TRANSACTIONS);
+        assert_eq!(retry_step(limits, 0), CHECKPOINT_RETRY_TRANSACTIONS);
+        assert_eq!(retry_step(limits, u64::MAX), 1);
     }
 
     /// The quiet timer counts from the last change transaction past the base, and not from a

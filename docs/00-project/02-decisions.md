@@ -2558,3 +2558,49 @@ Decided 2026-10-10, with the task of the start in `09-authoritative-zones/05-dyn
   that can read the ledger decides. The recovery keeps its commands waiting, so no answered update
   is decided while the ledger cannot be read. Review found an update in the same process making a
   new journal over a lost one, before the rule kept such a zone from updates.
+
+## ADR-081: A checkpoint is due by the work of its replay (supersedes the numbers of ADR-070)
+
+Decided 2026-10-16, with the task of the size trigger in `09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:**
+  - ADR-070 makes a zone due for a checkpoint after 1,000 transactions or 4 MiB of them past its
+    base. Benchmarks on ee76a22 measured a zone of 100,000 records in a set of one million records.
+  - A start and the check of a generation replay each journal from its base. Each transaction
+    rebuilds the whole zone, at about 7 µs a record: about 0.7 s per transaction for that zone.
+  - At 1,000 transactions, one start or one generation spends about 12 minutes on that zone.
+  - A flat limit low enough for that zone makes a small zone with many updates checkpoint many
+    times a day. Each checkpoint is a generation, and the store keeps ten, so such a zone pushes
+    every other generation out within a day or two.
+  - A count of transactions times the records of the zone now is not the work of the replay. A zone
+    that shrinks falls back below the limit, and a due zone can then be dropped.
+- **Decision:**
+  - The work of the replay is the size of the zone, in records, after each transaction past its
+    base, summed. A zone is due for a checkpoint where that work passes `CHECKPOINT_REPLAY`,
+    4,000,000. That is about 28 s of replay at the measured rate.
+  - The work only grows. A transaction that removes records adds the smaller size after it, and
+    no reading takes work back. The applier, the start and the tick read it the same way.
+  - The limits of ADR-070 stay as caps: more than 1,000 transactions, or more than 4 MiB of them,
+    makes a zone due whatever its size.
+  - Against the strict limit, a zone of 100,000 records that keeps its size is due at its 41st
+    transaction, one of 10,000 at its 401st, and one of 4,000 records or fewer at its 1,001st, by
+    the limit of transactions.
+  - The bound is per zone, and it is soft. A due zone gives way to waiting updates for up to ten
+    minutes, but no longer once its work passes twice the limit.
+  - A failed checkpoint of a large zone is tried again after the limit over its records in
+    transactions, at least one and at most 100, or after an hour.
+  - The applier carries the size of the zone from one update to the next, so no update counts the
+    records of the zone one by one.
+- **Consequences:**
+  - A start or a generation spends about 28 s at most on the replay of each zone. A zone that grows
+    past twice the limit before the tick runs costs up to twice that.
+  - The bound does not hold for a whole set. A set of many zones near the limit costs about 28 s
+    for each of them at a start or a generation. The replay that folds every change and builds the
+    zone once (`10-dynamic-updates-later.md`) is what bounds a whole set.
+  - A large zone makes more checkpoints. A zone of 100,000 records with 200 transactions a day is
+    due every 41 of them, so it makes about five checkpoints a day. The ten kept generations then
+    reach back about two days, where nothing else makes a generation. A small zone keeps the rate of
+    ADR-070, a few checkpoints a week.
+  - The value follows the cost of a replay. Once the folding replay lands, the value is measured
+    again and changed by a new ADR.
+  - The rest of ADR-070 stands: an update makes no generation, and a checkpoint is a generation.
