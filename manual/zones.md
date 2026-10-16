@@ -603,12 +603,24 @@ address of your DHCP server can write every name that the rule covers. So keep e
 allow UDP only for a sender that needs it. This build has no TSIG (transaction signatures), which
 would prove the sender with a shared key. TSIG comes in a later version.
 
+## Turning a zone off
+
+`enabled = false` in `zone.toml` turns a zone off without deleting it. The zone stays in the
+configuration with its journal, and the server still reads and checks its own records, so a
+mistake in them is still refused. The checks between zones and against `server.toml` run when you
+turn it on again, so that change can be refused. It answers no name and takes no update. A name of it goes to whatever else holds the
+name: a zone of yours above it, a `[[forward]]`, the upstream, or a zone that this server holds
+itself. So turning off your zone at `home.arpa` brings back the empty `home.arpa` that this server
+answers when you hold none. Records of a zone above it that the zone hid are served again, and
+they must pass the rules of the zones, such as no MX target at an alias. `tadoru health` names a
+zone turned off.
+
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
 - No secondary zones. `kind` takes `primary` or `stub`, and this build serves a primary alone.
-  A stub zone and a zone with `enabled = false` are read and checked, and then refused, until a
-  later version serves them. See [Configuration](configuration.md).
+  A stub zone is read and checked, and then refused, until a later version serves it. See
+  [Configuration](configuration.md).
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No aging of records. A record that an update added stays until another update removes it.

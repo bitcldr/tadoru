@@ -884,6 +884,30 @@ impl ConfigManager {
             ));
         };
         let summary = super::summarize(&command.payload);
+        // A zone turned off answers no name, and the query path sends it no update. A new one that
+        // arrives all the same is refused before anything reads or writes for it: no remake of its
+        // journal, no read of the held zones and no row (`09-authoritative-zones/07-zone-types.md`).
+        // Review found the remake running first. An update sent again gets the answer of its row
+        // first, as anywhere, because the change it reports happened or failed already. Review
+        // found such an update refused.
+        if let Some(published) = self.live.as_ref().map(|live| live.snapshot())
+            && published
+                .zones
+                .iter()
+                .any(|zone| zone.origin() == Origin::Operator && zone.id() == id && !zone.enabled())
+        {
+            if let Some(recorded) = self
+                .control
+                .get(&command.id)
+                .map_err(super::CommandError::from)?
+            {
+                return answer_of_recorded(recorded, &summary, &command);
+            }
+            return Err(UpdateFailed::refused(
+                unserved_rcode(&published.zones, update, *sender),
+                format!("zone {id} is turned off, and takes no update"),
+            ));
+        }
         // A missing journal that is not lost is made again before the row (ADR-079), so a remake
         // that fails writes no row.
         self.remake_missing(&applying, &command, id)?;
@@ -903,40 +927,7 @@ impl ConfigManager {
         {
             Outcome::Recorded(()) => {}
             Outcome::AlreadyRecorded(recorded) => {
-                if recorded.revision.is_some() {
-                    return Err(super::CommandError::NotARevision { id: recorded.id }.into());
-                }
-                // One identifier names one change. The summary names the zone and a digest of the
-                // update, so an identifier reused for another change is refused rather than
-                // answered with the first outcome.
-                if recorded.summary != summary || recorded.origin != command.origin {
-                    return Err(UpdateFailed::failed(format!(
-                        "command {} was another change, of another zone or from another origin",
-                        recorded.id
-                    )));
-                }
-                return match recorded.state {
-                    CommandState::Activated => Ok(UpdateDone::Repeated),
-                    CommandState::Failed => Err(recorded
-                        .problem
-                        .as_deref()
-                        .and_then(UpdateFailed::from_problem)
-                        .unwrap_or_else(|| {
-                            super::CommandError::AlreadyFailed {
-                                id: recorded.id.clone(),
-                                problem: recorded
-                                    .problem
-                                    .clone()
-                                    .unwrap_or_else(|| "no reason was recorded".to_string()),
-                            }
-                            .into()
-                        })),
-                    state => Err(super::CommandError::Unfinished {
-                        id: recorded.id,
-                        state,
-                    }
-                    .into()),
-                };
+                return answer_of_recorded(recorded, &summary, &command);
             }
         }
 
@@ -1001,7 +992,7 @@ impl ConfigManager {
             .find(|held| held.origin() == Origin::Operator && held.id() == id)
         else {
             return Err(UpdateFailed::refused(
-                Rcode::NOTAUTH,
+                unserved_rcode(&published.zones, update, sender),
                 format!("zone {id} is not one this server holds"),
             ));
         };
@@ -1232,6 +1223,7 @@ impl ConfigManager {
         };
         if refused_by_policy(applying, served, command)
             || served.stopped().is_some()
+            || !served.enabled()
             || matches!(self.head(updated), Some(Head::Unsettled { .. }))
         {
             return Ok(Held::default());
@@ -1731,7 +1723,8 @@ impl ConfigManager {
     /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it
     /// answers and why, in the order of the zone ids. The health report names them.
     ///
-    /// A zone that `snapshot` holds stopped is [`ZoneState::Stopped`]. A zone is
+    /// A zone turned off is [`ZoneState::Off`]. A zone that `snapshot` holds stopped is
+    /// [`ZoneState::Stopped`]. A zone is
     /// [`ZoneState::AtFiles`] where the revision of `snapshot` lists it as unmarked and it has no
     /// anchor (ADR-079), where the
     /// replay of the start left it at its files, where the check of a remake read its missing
@@ -1757,6 +1750,16 @@ impl ConfigManager {
                 named.push((id.clone(), state, reason));
             }
         };
+        // A zone turned off first, because it answers no name, whatever its journal says.
+        for zone in snapshot.zones.iter().filter(|zone| !zone.enabled()) {
+            name(
+                zone.id(),
+                ZoneState::Off,
+                Arc::from(
+                    "zone.toml turns the zone off, so it answers no name and takes no update",
+                ),
+            );
+        }
         for zone in snapshot.zones.iter() {
             if let Some(reason) = zone.stopped() {
                 name(zone.id(), ZoneState::Stopped, Arc::from(reason));
@@ -2938,10 +2941,11 @@ impl ConfigManager {
         if revision == crate::live::Live::NOTHING_PUBLISHED {
             return Ok(());
         }
+        // A zone turned off makes no journal again: it takes no update.
         let Some(held) = published
             .zones
             .iter()
-            .find(|held| held.origin() == Origin::Operator && held.id() == id)
+            .find(|held| held.origin() == Origin::Operator && held.id() == id && held.enabled())
         else {
             return Ok(());
         };
@@ -3162,9 +3166,80 @@ pub(super) fn move_aside(
     std::fs::File::open(directory)?.sync_all()
 }
 
-/// What a zone that takes no update as its journal says answers (ADR-078).
+/// The answer of an update whose identifier the ledger already holds: its first outcome, where the
+/// row is of this change.
+fn answer_of_recorded(
+    recorded: state::Recorded,
+    summary: &str,
+    command: &Command,
+) -> Result<UpdateDone, UpdateFailed> {
+    if recorded.revision.is_some() {
+        return Err(super::CommandError::NotARevision { id: recorded.id }.into());
+    }
+    // One identifier names one change. The summary names the zone and a digest of the update, so
+    // an identifier reused for another change is refused rather than answered with the first
+    // outcome.
+    if recorded.summary != summary || recorded.origin != command.origin {
+        return Err(UpdateFailed::failed(format!(
+            "command {} was another change, of another zone or from another origin",
+            recorded.id
+        )));
+    }
+    match recorded.state {
+        CommandState::Activated => Ok(UpdateDone::Repeated),
+        CommandState::Failed => Err(recorded
+            .problem
+            .as_deref()
+            .and_then(UpdateFailed::from_problem)
+            .unwrap_or_else(|| {
+                super::CommandError::AlreadyFailed {
+                    id: recorded.id.clone(),
+                    problem: recorded
+                        .problem
+                        .clone()
+                        .unwrap_or_else(|| "no reason was recorded".to_string()),
+                }
+                .into()
+            })),
+        state => Err(super::CommandError::Unfinished {
+            id: recorded.id,
+            state,
+        }
+        .into()),
+    }
+}
+
+/// The code that the query path gives an update of a zone that this server does not serve, a zone
+/// turned off or one that the set does not hold, for the set `zones` (`05-dynamic-updates.md`).
+/// REFUSED for a zone turned off at the name of the zone section, as for a name outside every
+/// zone. NOTAUTH where a zone of an operator that answers covers that name and a rule of it names
+/// the sender. REFUSED otherwise, which tells a stranger nothing.
+fn unserved_rcode(
+    zones: &zone::Zones,
+    update: &dns_proto::Update<'_>,
+    sender: std::net::IpAddr,
+) -> Rcode {
+    let section = &update.zone().name;
+    if zones.turned_off_at(section).is_some() {
+        return Rcode::REFUSED;
+    }
+    let sender = sender.to_canonical();
+    let named = zones
+        .covering_in(section, Origin::Operator)
+        .and_then(zone::Zone::policy)
+        .is_some_and(|policy| policy.rules().iter().any(|rule| rule.covers_sender(sender)));
+    match named {
+        true => Rcode::NOTAUTH,
+        false => Rcode::REFUSED,
+    }
+}
+
+/// What a zone that takes no update as its journal says answers (ADR-078), or a zone turned off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneState {
+    /// `zone.toml` turns the zone off: it answers no name and takes no update
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    Off,
     /// The zone answers SERVFAIL and takes no update: its files are known to be behind its
     /// journal.
     Stopped,
@@ -3580,6 +3655,150 @@ mod tests {
             .zones
             .iter()
             .any(|zone| zone.holds().any(|record| record.name == name))
+    }
+
+    /// A zone turned off stays in the live set, turned off, with its journal. The health report
+    /// names it `Off`, and an update that reaches the applier all the same is REFUSED, as the
+    /// update of a name outside every zone, and writes no transaction and no row. Turned on again,
+    /// it takes updates on the journal it had.
+    #[test]
+    fn a_zone_turned_off_is_held_named_and_takes_no_update() {
+        let (dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add_host()), 200)
+            .unwrap();
+        let meta = |text: String| Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+            content: text,
+        };
+        generation(
+            &manager,
+            "off",
+            meta(format!("enabled = false\n{ZONE_META}")),
+            300,
+        );
+        let snapshot = live.snapshot();
+        let held = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "example-test")
+            .expect("the zone stays in the set");
+        assert!(!held.enabled());
+        assert!(holds_new(&live), "with the update of its journal");
+        let states = manager.zone_states(&snapshot);
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!(states[0].1, ZoneState::Off);
+        let refused = manager
+            .submit_update(command("u2", add("other", 7)), 400)
+            .expect_err("a zone turned off");
+        assert!(
+            matches!(
+                refused,
+                UpdateFailed::Refused {
+                    rcode: Rcode::REFUSED,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            manager.control.get(&id("u2")).unwrap().is_none(),
+            "no row for it"
+        );
+        assert_eq!(transactions(&dir).len(), 1, "no transaction for it");
+
+        generation(&manager, "on", meta(ZONE_META.to_string()), 500);
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        let done = manager
+            .submit_update(command("u3", add("other", 7)), 600)
+            .unwrap();
+        assert_eq!(done, UpdateDone::Applied);
+        assert_eq!(transactions(&dir).len(), 2, "on the journal it had");
+    }
+
+    /// An update of a zone that the set does not hold is answered as the query path answers it: NOTAUTH
+    /// to a sender that a rule of the zone above its zone section names, and REFUSED to a stranger.
+    #[test]
+    fn an_update_of_a_zone_not_held_is_answered_as_the_query_path_answers() {
+        let (_dir, manager, _live) = serving();
+        let nowhere = |name: &str, from: std::net::IpAddr| {
+            let command = Command {
+                payload: Payload::ZoneUpdate {
+                    zone: zone::ZoneId::new("nothing-here").unwrap(),
+                    update: add_host(),
+                    sender: from,
+                    transport: Transport::Tcp,
+                },
+                ..command(name, add_host())
+            };
+            manager
+                .submit_update(command, 200)
+                .expect_err("no such zone")
+                .rcode()
+        };
+        assert_eq!(nowhere("n1", sender()), Rcode::NOTAUTH);
+        assert_eq!(nowhere("n2", stranger()), Rcode::REFUSED);
+    }
+
+    /// An update that applied and is sent again after its zone was turned off gets the answer of
+    /// its row, and writes nothing new. A new update of that zone is refused.
+    #[test]
+    fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
+        let (dir, manager, _live) = serving();
+        let first = command("u1", add_host());
+        let done = manager.submit_update(first.clone(), 200).unwrap();
+        assert_eq!(done, UpdateDone::Applied);
+        generation(
+            &manager,
+            "off",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                content: format!("enabled = false\n{ZONE_META}"),
+            },
+            300,
+        );
+        let row = manager.control.get(&id("u1")).unwrap();
+        let again = manager.submit_update(first, 400).expect("its first answer");
+        assert_eq!(again, UpdateDone::Repeated);
+        assert_eq!(transactions(&dir).len(), 1, "no new transaction");
+        assert_eq!(
+            manager.control.get(&id("u1")).unwrap(),
+            row,
+            "the row as it was"
+        );
+        let refused = manager
+            .submit_update(command("u2", add("other", 7)), 500)
+            .expect_err("a new update of a zone turned off");
+        assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
+    }
+
+    /// An update of a zone turned off whose journal is missing under an anchor makes no journal
+    /// again and writes no row: the refusal comes before the remake. Review found the remake first.
+    #[test]
+    fn a_zone_turned_off_makes_no_journal_again() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add_host()), 200)
+            .unwrap();
+        generation(
+            &manager,
+            "off",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                content: format!("enabled = false\n{ZONE_META}"),
+            },
+            300,
+        );
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let refused = manager
+            .submit_update(command("u2", add("other", 7)), 400)
+            .expect_err("a zone turned off");
+        assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
+        assert!(!journal(&dir).exists(), "no journal was made again");
+        assert!(
+            manager.control.get(&id("u2")).unwrap().is_none(),
+            "no row for it"
+        );
     }
 
     /// An update appends one transaction, publishes the zone, makes no revision, and records its

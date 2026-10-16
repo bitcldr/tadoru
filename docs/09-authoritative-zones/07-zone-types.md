@@ -179,6 +179,17 @@ forward, as an operator's zone always does.
 still checks the zone, so a zone turned on again is a zone that reads. A name of a zone that is off
 goes to the next class of the route: a forward, a built-in zone or the upstream.
 
+As built, the zone stays in the set with a flag (`Zone::enabled`), and keeps its journal and its
+marks, so a zone turned on again finds them as they were. The index of the set leaves it out, so the
+lookups pass over it. A zone of an operator above it then covers its names, as the longest apex of
+its class. It serves the records that the zone turned off hid. Those records meet the rules of the
+set again, so turning a zone off can refuse a set that passed. The rules across the zones of a set
+and the checks against `server.toml` read a zone turned off as no zone, and run on it when it is
+turned on again. Its own rules run when it is read. Its records count toward the budget of the set
+and its ANAME owners toward their limit, so turning it on changes neither. An update of it is
+REFUSED, as an update of a name outside every zone. The refusal comes before anything writes for
+it, so it makes no remake of its journal and no row. `tadoru health` names it with the state `off`.
+
 ### Turning a record off (ADR-069)
 
 A record turned off is a line `;off <record>` in the master file. The reader reads the record after
@@ -244,7 +255,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 
 - [x] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
       refused with a message that names phase 10's feature, without the number.
-- [ ] A zone that is off: checked, not served, and its names routed to the next class.
+- [x] A zone that is off: checked, not served, and its names routed to the next class.
 - [ ] The `;off` line in the reader, the list of records turned off, and the rules they do not
       satisfy.
 - [ ] The flag of a removed record in the journal transaction, and the `;off` line in the checkpoint.

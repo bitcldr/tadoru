@@ -2040,7 +2040,7 @@ Whether the server is answering, and what it is answering with.
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
-| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason. A stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. None of them takes a dynamic update. Absent where every zone takes updates. |
+| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. None of them takes a dynamic update. Absent where every zone takes updates. |
 
 <a id="schema-hour"></a>
 
@@ -2659,18 +2659,19 @@ One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
 
 ### ZoneHealth
 
-A zone that takes no dynamic update as its journal says.
+A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `reason` | string | yes | Why, in plain words. |
-| `state` | [`ZoneState`](#schema-zonestate) | yes | What the zone answers, and why it takes no update. |
+| `state` | [`ZoneState`](#schema-zonestate) | yes | What the zone answers, and why it takes no update: its journal, or `zone.toml` that turns it off. |
 | `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 
 <a id="schema-zonestate"></a>
 
 ### ZoneState
 
-What a zone that takes no dynamic update as its journal says answers, and why.
+What a zone that takes no dynamic update as its journal says answers, and why, or a zone that
+`zone.toml` turns off.
 
-One of `stopped`, `at_files`, `unsettled`.
+One of `off`, `stopped`, `at_files`, `unsettled`.
