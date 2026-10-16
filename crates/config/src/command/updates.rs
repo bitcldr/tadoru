@@ -16739,4 +16739,435 @@ mod tests {
             CommandState::Received
         );
     }
+
+    /// A manager that serves ten zones of 100,000 records, `zone::MAX_SET_RECORDS` in all, for the
+    /// measures below. Each zone holds the SOA, the NS of its apex and its address, and its hosts,
+    /// and its policy lets [`sender`] change it. The first update of `zone0` made its journal.
+    struct Million {
+        _dir: tempfile::TempDir,
+        manager: ConfigManager,
+        live: Arc<Live>,
+        /// The time of the last command, in seconds.
+        clock: i64,
+    }
+
+    impl Million {
+        const ZONES: usize = 10;
+        const HOSTS: usize = zone::MAX_RECORDS - 3;
+
+        fn apex(at: usize) -> String {
+            format!("zone{at}.test")
+        }
+
+        /// The address that host `host` starts with.
+        fn address(host: usize) -> std::net::Ipv4Addr {
+            std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(host).expect("a host number"))
+        }
+
+        /// The name of host `host` of `zone0`.
+        fn owner(host: usize) -> String {
+            format!("host{host}.group{}.{}", host % 100, Self::apex(0))
+        }
+
+        fn id() -> zone::ZoneId {
+            zone::ZoneId::new("zone0").expect("an id")
+        }
+
+        /// The set, served, and the first update of `zone0`.
+        fn new() -> Self {
+            let started = std::time::Instant::now();
+            let (dir, manager) = manager();
+            let live = Arc::new(Live::starting());
+            let manager = manager.with_live(Arc::clone(&live));
+            let mut files = Vec::new();
+            for at in 0..Self::ZONES {
+                let origin = Self::apex(at);
+                let mut records = format!(
+                    "$TTL 300\n\
+                     @ IN SOA ns.{origin}. admin.{origin}. ( 1 3600 600 604800 300 )\n\
+                     @ IN NS  ns.{origin}.\n\
+                     ns IN A 192.0.2.1\n"
+                );
+                for host in 0..Self::HOSTS {
+                    records.push_str(&format!(
+                        "host{host}.group{} IN A {}\n",
+                        host % 100,
+                        Self::address(host)
+                    ));
+                }
+                let path = |name: &str| std::path::PathBuf::from(format!("zones/zone{at}/{name}"));
+                files.push(Payload::CreateFile {
+                    path: path("zone.toml"),
+                    content: meta(&origin),
+                });
+                files.push(Payload::CreateFile {
+                    path: path("records.zone"),
+                    content: records,
+                });
+            }
+            manager
+                .submit(
+                    Command {
+                        id: id("add-zones"),
+                        origin: ChangeOrigin::Filesystem,
+                        revision: None,
+                        payload: Payload::Batch(files),
+                    },
+                    100,
+                )
+                .expect("the generation of one million records");
+            let held: usize = live
+                .snapshot()
+                .zones
+                .iter()
+                .filter(|zone| zone.origin() == Origin::Operator)
+                .map(|zone| zone.holds().count())
+                .sum();
+            assert_eq!(held, zone::MAX_SET_RECORDS, "the records of the set");
+            println!(
+                "setup: the generation of the set took {:?}",
+                started.elapsed()
+            );
+            let mut million = Self {
+                _dir: dir,
+                manager,
+                live,
+                clock: 200,
+            };
+            // The first update makes the journal, which every later one opens.
+            million.apply("first", Self::moved(0, 0));
+            million
+        }
+
+        /// One record of the update section: of class IN with a lifetime of 300, or of class NONE,
+        /// which deletes that record.
+        fn record(
+            name: &str,
+            class: dns_proto::Class,
+            rdata: dns_proto::RData<'static>,
+        ) -> Vec<u8> {
+            let ttl = if class == dns_proto::Class::IN {
+                300
+            } else {
+                0
+            };
+            let mut out = Vec::new();
+            dns_proto::Record::new(
+                dns_proto::Name::from_text(name).expect("a name"),
+                class,
+                dns_proto::Ttl::new(ttl).expect("a lifetime"),
+                rdata,
+            )
+            .write(&mut out)
+            .expect("a record");
+            out
+        }
+
+        /// An update of `zone0` with these records in its update section.
+        fn message(records: &[Vec<u8>]) -> Update<'static> {
+            let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0];
+            bytes.extend_from_slice(&u16::try_from(records.len()).expect("a count").to_be_bytes());
+            bytes.extend_from_slice(&[0, 0]);
+            dns_proto::Name::from_text(&Self::apex(0))
+                .expect("the apex")
+                .write(&mut bytes);
+            bytes.extend_from_slice(&[0, 6, 0, 1]);
+            for record in records {
+                bytes.extend_from_slice(record);
+            }
+            Update::parse(&bytes).expect("an update").into_owned()
+        }
+
+        /// Host `host` moves from the address it started with to 192.168.x.y, numbered by `step`:
+        /// its record goes and the new one comes, so the zone keeps its size.
+        fn moved(host: usize, step: usize) -> Update<'static> {
+            let next =
+                std::net::Ipv4Addr::from(0xc0a8_0000 + u32::try_from(step).expect("a step number"));
+            Self::message(&[
+                Self::record(
+                    &Self::owner(host),
+                    dns_proto::Class::NONE,
+                    dns_proto::RData::A(Self::address(host)),
+                ),
+                Self::record(
+                    &Self::owner(host),
+                    dns_proto::Class::IN,
+                    dns_proto::RData::A(next),
+                ),
+            ])
+        }
+
+        /// An add of a record that a host holds, which changes nothing.
+        fn unchanged() -> Update<'static> {
+            let host = Self::HOSTS / 2;
+            Self::message(&[Self::record(
+                &Self::owner(host),
+                dns_proto::Class::IN,
+                dns_proto::RData::A(Self::address(host)),
+            )])
+        }
+
+        fn command(name: &str, update: Update<'static>) -> Command {
+            Command {
+                id: id(name),
+                origin: ChangeOrigin::DynamicUpdate {
+                    zone: "zone0".into(),
+                },
+                revision: None,
+                payload: Payload::ZoneUpdate {
+                    zone: Self::id(),
+                    update,
+                    sender: sender(),
+                    transport: Transport::Tcp,
+                },
+            }
+        }
+
+        /// The time of the next command.
+        fn tick(&mut self) -> i64 {
+            self.clock += 1;
+            self.clock
+        }
+
+        /// Send `update` as command `name`, which applies, and give the time it took. The
+        /// command is built before the clock starts.
+        fn apply(&mut self, name: &str, update: Update<'static>) -> std::time::Duration {
+            let command = Self::command(name, update);
+            let now = self.tick();
+            let (took, done) = timed(|| self.manager.submit_update(command, now));
+            assert_eq!(done.expect("an update"), UpdateDone::Applied);
+            took
+        }
+
+        /// Hold that the journal of `zone0` has `total` transactions, and `after_base` of them after
+        /// the base that the live revision records for it, so a phase runs on the journal that its
+        /// label names.
+        fn journal_holds(&self, total: usize, after_base: usize) {
+            let zones = self.manager.roots.state.path.join(crate::zones::DIR);
+            let (_, reading) = Journal::open(&zones, &Self::id()).expect("the journal of zone0");
+            let record = self
+                .manager
+                .recorded_generation(self.live.revision())
+                .expect("the record of the live revision")
+                .expect("a record of the live revision");
+            let base = record
+                .journals
+                .iter()
+                .find(|marks| marks.zone == "zone0")
+                .map_or(0, |marks| marks.base.sequence);
+            let after = reading
+                .transactions
+                .iter()
+                .filter(|(transaction, _)| transaction.sequence > base)
+                .count();
+            assert_eq!(
+                (reading.transactions.len(), after),
+                (total, after_base),
+                "the journal of zone0: its transactions, and those after the base {base}"
+            );
+        }
+    }
+
+    /// Print the median and the most of `times`, under `label`.
+    fn report(label: &str, mut times: Vec<std::time::Duration>) {
+        times.sort_unstable();
+        let middle = times[times.len() / 2];
+        let most = times[times.len() - 1];
+        println!(
+            "{label}: median {middle:?}, most {most:?}, {} runs",
+            times.len()
+        );
+    }
+
+    /// Run `step`, and give how long it took and what it gave. The clock stops before the caller
+    /// looks at the output or drops it, so neither counts.
+    fn timed<T>(step: impl FnOnce() -> T) -> (std::time::Duration, T) {
+        let started = std::time::Instant::now();
+        let output = step();
+        (started.elapsed(), output)
+    }
+
+    /// How long step 3 of an update takes on a set of one million records, phase by phase, and
+    /// what a whole update costs beside it, for `docs/99-reference/benchmarks.md`. Ignored, because
+    /// it builds ten zones of 100,000 records ([`Million`]):
+    /// `cargo test --release -p config --lib -- --ignored --nocapture measure_step_three`.
+    ///
+    /// The update of `zone0` that changes it gives one host a new address, so the zone keeps its
+    /// size. The update that changes nothing adds a record that the zone holds. The phases of step 3
+    /// are timed one by one: `bound`, which decodes the record of the live revision and opens the
+    /// journal with its three syncs of directories and its read; `Zone::update`;
+    /// `Zones::with_zone`; and `cross_file::check`. The whole `submit_update` is timed for an
+    /// update that changes nothing, which ends at its decision, and for one that changes the zone,
+    /// which also appends, syncs, publishes and records. `bound` reads the whole journal, so
+    /// `bound` and the update that changes nothing are timed with the journal at one transaction
+    /// and again at `GROWN`, each checked before it runs.
+    ///
+    /// Each timed part holds the step alone. Its input is built before the clock starts, and its
+    /// output is dropped after the clock stops. A whole call still drops what it builds or
+    /// replaces inside its time, as the server does: the zone that `Zone::update` built where
+    /// nothing changes, what `bound` gave, and the zones that a publish replaces. Every phase runs again and again on the files
+    /// that the one before read, so the page cache holds them: the numbers are warm.
+    #[test]
+    #[ignore]
+    fn measure_step_three() {
+        /// How many times each phase runs.
+        const RUNS: usize = 20;
+        /// The transactions in the journal for the second reading of `bound`.
+        const GROWN: usize = 100;
+
+        let started = std::time::Instant::now();
+        let mut million = Million::new();
+        let id0 = Million::id();
+
+        // `bound` and the update that changes nothing, with the journal at `transactions`.
+        let journal_phases = |million: &mut Million, transactions: usize| {
+            million.journal_holds(transactions, transactions);
+            let revision = million.live.revision();
+            let bound: Vec<_> = (0..RUNS)
+                .map(|_| {
+                    let (took, bound) = timed(|| million.manager.bound(&id0, revision));
+                    drop(bound.expect("the bound of zone0"));
+                    took
+                })
+                .collect();
+            report(&format!("bound, journal of {transactions}"), bound);
+            let nothing: Vec<_> = (0..RUNS)
+                .map(|run| {
+                    let name = format!("nothing-{transactions}-{run}");
+                    let command = Million::command(&name, Million::unchanged());
+                    let now = million.tick();
+                    let (took, done) = timed(|| million.manager.submit_update(command, now));
+                    assert_eq!(done.expect("an update"), UpdateDone::Unchanged);
+                    took
+                })
+                .collect();
+            report(
+                &format!("submit_update that changes nothing, journal of {transactions}"),
+                nothing,
+            );
+        };
+        journal_phases(&mut million, 1);
+
+        // The phases of step 3 that read no journal, on the zone and the set served now.
+        let published = million.live.snapshot();
+        let before = published
+            .zones
+            .iter()
+            .find(|zone| zone.origin() == Origin::Operator && zone.id() == &id0)
+            .expect("zone0");
+        assert_eq!(before.holds().count(), zone::MAX_RECORDS, "zone0");
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_791_979_200);
+        let change = Million::moved(1, 1);
+        let mut kept = None;
+        let updates: Vec<_> = (0..RUNS)
+            .map(|_| {
+                let (took, applied) = timed(|| before.update(&change, SerialScheme::default(), at));
+                let applied = applied.expect("the update applies");
+                // The first zone stays for the phases below, and every other one goes here.
+                if kept.is_none() {
+                    kept = Some(applied);
+                }
+                took
+            })
+            .collect();
+        report("Zone::update", updates);
+        let after = kept.expect("an applied update").zone;
+        assert_eq!(after.holds().count(), zone::MAX_RECORDS, "zone0 after");
+        let zones = &published.zones;
+        let mut kept = None;
+        let sets: Vec<_> = (0..RUNS)
+            .map(|_| {
+                let zone = after.clone();
+                let (took, with) = timed(move || zones.with_zone(zone));
+                let with = with.expect("the set");
+                if kept.is_none() {
+                    kept = Some(with);
+                }
+                took
+            })
+            .collect();
+        report("Zones::with_zone", sets);
+        let with = kept.expect("a set");
+        let checks: Vec<_> = (0..RUNS)
+            .map(|_| {
+                let (took, checked) = timed(|| {
+                    crate::cross_file::check(
+                        &million.manager.roots.config.path,
+                        &published.blocking,
+                        &published.clients,
+                        &published.server,
+                        &with,
+                    )
+                });
+                checked.expect("the set passes");
+                took
+            })
+            .collect();
+        report("cross_file::check", checks);
+        drop(with);
+        drop(published);
+
+        // Whole updates that change the zone, until the journal holds `GROWN` transactions.
+        let changes: Vec<_> = (1..GROWN)
+            .map(|step| million.apply(&format!("move-{step}"), Million::moved(step, step)))
+            .collect();
+        report("submit_update that changes the zone", changes);
+        journal_phases(&mut million, GROWN);
+        println!("the whole measurement took {:?}", started.elapsed());
+    }
+
+    /// How long a checkpoint through `ConfigManager::checkpoint` takes on the zones of
+    /// [`Million`], for `docs/99-reference/benchmarks.md`. A checkpoint holds the lock of the
+    /// applier while it writes the zone and makes a revision of the whole set, so an update waits
+    /// behind it as long as it runs. Ignored, for the reason of [`Million`]:
+    /// `cargo test --release -p config --lib -- --ignored --nocapture measure_a_checkpoint`.
+    ///
+    /// The first checkpoint takes a journal of `GROWN` transactions. Each of the next `CHECKPOINTS`
+    /// takes the one update before it. Then the first update after them, which binds the zone to
+    /// the revision of the checkpoint. The journal is checked before each checkpoint.
+    #[test]
+    #[ignore]
+    fn measure_a_checkpoint() {
+        /// The transactions in the journal for the first checkpoint.
+        const GROWN: usize = 100;
+        /// How many checkpoints come after the first, each after one update.
+        const CHECKPOINTS: usize = 3;
+
+        let started = std::time::Instant::now();
+        let mut million = Million::new();
+        let id0 = Million::id();
+        for step in 1..GROWN {
+            million.apply(&format!("move-{step}"), Million::moved(step, step));
+        }
+        let checkpoint = |million: &mut Million| {
+            let now = million.tick();
+            let (took, done) = timed(|| million.manager.checkpoint(&id0, now));
+            let done = done.expect("the checkpoint");
+            assert!(
+                matches!(done, super::super::Checkpointed::Made(_)),
+                "{done:?}"
+            );
+            took
+        };
+        million.journal_holds(GROWN, GROWN);
+        let first = checkpoint(&mut million);
+        report(
+            &format!("checkpoint of zone0, journal of {GROWN}"),
+            vec![first],
+        );
+        let next: Vec<_> = (1..=CHECKPOINTS)
+            .map(|run| {
+                million.apply(&format!("before-{run}"), Million::moved(GROWN + run, run));
+                million.journal_holds(GROWN + run, 1);
+                checkpoint(&mut million)
+            })
+            .collect();
+        report("checkpoint of zone0, after one update", next);
+        let after = million.apply(
+            "after",
+            Million::moved(GROWN + CHECKPOINTS + 1, CHECKPOINTS + 1),
+        );
+        report("submit_update after a checkpoint", vec![after]);
+        println!("the whole measurement took {:?}", started.elapsed());
+    }
 }
