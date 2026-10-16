@@ -24,8 +24,9 @@
 //!   byte with its lifetime: the last add of a SOA at the apex that lands, or else the SOA before
 //!   with its serial moved by the scheme where the update changed the zone, or kept where not.
 //! - The zone after holds the rules of a zone: the limit of records, and the checks of the targets.
-//! - The export of the zone after reads back into the same records and the same ANAME sets, where
-//!   it fits the text one zone reads (`09-authoritative-zones/05-dynamic-updates.md`).
+//! - The export of the zone after reads back into the same records, the same ANAME sets and the
+//!   same records turned off, where it fits the text one zone reads
+//!   (`09-authoritative-zones/05-dynamic-updates.md`).
 //! - The same update of the same zone gives the same zone and the same change.
 //! - An add of a record that the zone holds turned off changes nothing, and the records turned off
 //!   stay as they were (ADR-069).
@@ -285,6 +286,17 @@ fn content(zone: &Zone) -> (Vec<String>, Vec<String>) {
             )
         })
         .collect();
+    // The records turned off are part of what the export must carry back (ADR-069).
+    records.extend(zone.turned_off().iter().map(|record| {
+        let mut wire = Vec::new();
+        record.rdata.write(&mut wire);
+        format!(
+            "off {} {} {} {wire:02X?}",
+            record.name,
+            record.ttl.seconds(),
+            record.record_type()
+        )
+    }));
     records.sort();
     let anames = zone
         .anames()

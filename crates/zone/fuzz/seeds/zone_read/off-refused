@@ -1,0 +1,15 @@
+0$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300
+@ IN NS ns
+ns IN A 192.0.2.1
+;off b IN A 192.0.2.2
+$ORIGIN home.arpa.
+  IN A 192.0.2.3
+;off  IN A 192.0.2.4
+;off $TTL 60
+;off www IN ANAME lb.example.net.
+;off www IN A ( 192.0.2.1
+;off ;off www IN A 192.0.2.1
+;off
+ns IN A 192.0.2.1
+;off ns 60 IN A 192.0.2.1

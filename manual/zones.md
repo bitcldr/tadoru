@@ -727,7 +727,8 @@ tadoru zone import home-arpa --replace home.arpa.zone
 ```
 
 BIND and Knot read the export. An ANAME line is the exception: this server alone reads it, and the
-command names such lines on standard error. A file to import holds all the records of its zone, so
+command names such lines on standard error. Each record turned off goes out as its `;off` line, after
+the records of its owner and type. A file to import holds all the records of its zone, so
 an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <zone> <file>` writes
 the zone as one file first. The import needs the server stopped. [The command line](cli.md) has both
 commands and their options.
