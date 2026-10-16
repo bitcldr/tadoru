@@ -531,6 +531,109 @@ fn fields(bytes: &[u8]) -> Option<Transaction> {
     })
 }
 
+/// Whether a zone is frozen, as the marks of its journal say ([`state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freezing {
+    /// No freeze stands: the journal holds none, or a thaw after the last one.
+    Thawed,
+    /// The freeze at `sequence` stands, of the zone at `serial`, made at `since` in seconds since
+    /// 1970.
+    Frozen {
+        sequence: u64,
+        serial: u32,
+        since: u64,
+    },
+}
+
+/// Why the marks of a journal are in an order that no writer makes (`06-freeze-thaw.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OrderError {
+    /// A change or a base after a freeze with no thaw between them: nothing appends to a frozen
+    /// zone but its thaw.
+    #[error("transaction {sequence} is a {kind} after the freeze at {freeze}, with no thaw")]
+    WhileFrozen {
+        sequence: u64,
+        kind: Kind,
+        freeze: u64,
+    },
+    /// A second freeze while the first stands.
+    #[error("transaction {sequence} freezes a zone that the freeze at {freeze} holds frozen")]
+    FrozenTwice { sequence: u64, freeze: u64 },
+    /// A thaw that follows a transaction other than a freeze, or that is the first transaction of
+    /// a journal that a prune never moved.
+    #[error("transaction {sequence} is a thaw, and no freeze comes before it")]
+    ThawWithoutFreeze { sequence: u64 },
+    /// A thaw that does not start from the serial of its freeze.
+    #[error(
+        "transaction {sequence} thaws from serial {thaw}, and the freeze before it is at {freeze}"
+    )]
+    ThawSerial {
+        sequence: u64,
+        thaw: u32,
+        freeze: u32,
+    },
+}
+
+/// Whether the zone of `reading` is frozen, from the marks of its transactions.
+///
+/// A freeze stands until the thaw that follows it at once, because nothing else appends to a
+/// frozen zone. A thaw starts from the serial of its freeze. A thaw that is the first transaction of
+/// a journal whose header base is past 0 follows a freeze that a prune dropped, so it is in order. A
+/// cut keeps the base of the journal it cuts, and the first journal and a remake start at 0, so no
+/// other journal can have dropped the freeze. Any other order is refused: no writer makes it, and the
+/// start stops the zone.
+pub fn state(reading: &Reading) -> Result<Freezing, OrderError> {
+    let mut freezing = Freezing::Thawed;
+    let mut first = true;
+    for (transaction, _) in &reading.transactions {
+        let sequence = transaction.sequence;
+        freezing = match (transaction.kind, freezing) {
+            (Kind::Freeze, Freezing::Thawed) => Freezing::Frozen {
+                sequence,
+                serial: transaction.serial_before,
+                since: transaction.time,
+            },
+            (
+                Kind::Freeze,
+                Freezing::Frozen {
+                    sequence: freeze, ..
+                },
+            ) => {
+                return Err(OrderError::FrozenTwice { sequence, freeze });
+            }
+            (Kind::Thaw, Freezing::Frozen { serial, .. }) => {
+                if transaction.serial_before != serial {
+                    return Err(OrderError::ThawSerial {
+                        sequence,
+                        thaw: transaction.serial_before,
+                        freeze: serial,
+                    });
+                }
+                Freezing::Thawed
+            }
+            (Kind::Thaw, Freezing::Thawed) if first && reading.header.base > 0 => Freezing::Thawed,
+            (Kind::Thaw, Freezing::Thawed) => {
+                return Err(OrderError::ThawWithoutFreeze { sequence });
+            }
+            (
+                kind @ (Kind::Change | Kind::Base),
+                Freezing::Frozen {
+                    sequence: freeze, ..
+                },
+            ) => {
+                return Err(OrderError::WhileFrozen {
+                    sequence,
+                    kind,
+                    freeze,
+                });
+            }
+            (Kind::Change | Kind::Base, Freezing::Thawed) => Freezing::Thawed,
+        };
+        first = false;
+    }
+    Ok(freezing)
+}
+
 /// The first four octets of the `blake3` digest of a length, which tells a torn length from a
 /// flipped one: a flipped length passes its check with a chance of one in four billion.
 fn length_check(length: u32) -> [u8; 4] {
@@ -766,6 +869,96 @@ mod tests {
             );
         }
         assert_eq!(damaged(empty, 1), (true, at), "a freeze from 7 to 8");
+    }
+
+    /// The journal of `transactions` after a header of base 41, as a reading.
+    fn reading_of(transactions: Vec<Transaction>) -> Reading {
+        Reading {
+            header: header(false),
+            transactions: transactions
+                .into_iter()
+                .map(|transaction| (transaction, [0; 32]))
+                .collect(),
+            end: End::Whole,
+        }
+    }
+
+    /// A freeze stands until the thaw that follows it at once, from its serial. A thaw that is the
+    /// first transaction of a journal whose base is past 0 follows a freeze that a prune dropped,
+    /// and a first thaw at base 0 has no freeze. Every other order is refused.
+    #[test]
+    fn the_marks_of_a_journal_hold_their_order() {
+        let freeze = |sequence| Transaction::freeze(sequence, 7, 1_000 + sequence, [6; 16]);
+        let thaw = |sequence| Transaction::thaw(sequence, 7, 9, 2_000, [7; 16]);
+        let mut base = Transaction::thaw(0, 0, 0, 0, [0; 16]);
+        base.kind = Kind::Base;
+        let based = |sequence| Transaction {
+            sequence,
+            ..base.clone()
+        };
+        let state_of = |transactions| state(&reading_of(transactions));
+        assert_eq!(state_of(Vec::new()), Ok(Freezing::Thawed));
+        assert_eq!(
+            state_of(vec![transaction(42), freeze(43)]),
+            Ok(Freezing::Frozen {
+                sequence: 43,
+                serial: 7,
+                since: 1_043
+            })
+        );
+        assert_eq!(
+            state_of(vec![freeze(42), thaw(43), transaction(44)]),
+            Ok(Freezing::Thawed)
+        );
+        assert_eq!(
+            state_of(vec![thaw(42), transaction(43)]),
+            Ok(Freezing::Thawed),
+            "a thaw at base 41, whose freeze a prune dropped"
+        );
+        let mut unpruned = reading_of(vec![thaw(1)]);
+        unpruned.header.base = 0;
+        assert_eq!(
+            state(&unpruned),
+            Err(OrderError::ThawWithoutFreeze { sequence: 1 }),
+            "a first thaw at base 0"
+        );
+        assert_eq!(
+            state_of(vec![transaction(42), thaw(43)]),
+            Err(OrderError::ThawWithoutFreeze { sequence: 43 })
+        );
+        assert_eq!(
+            state_of(vec![freeze(42), transaction(43)]),
+            Err(OrderError::WhileFrozen {
+                sequence: 43,
+                kind: Kind::Change,
+                freeze: 42
+            })
+        );
+        assert_eq!(
+            state_of(vec![freeze(42), based(43)]),
+            Err(OrderError::WhileFrozen {
+                sequence: 43,
+                kind: Kind::Base,
+                freeze: 42
+            })
+        );
+        assert_eq!(
+            state_of(vec![freeze(42), freeze(43)]),
+            Err(OrderError::FrozenTwice {
+                sequence: 43,
+                freeze: 42
+            })
+        );
+        let mut late = thaw(43);
+        late.serial_before = 8;
+        assert_eq!(
+            state_of(vec![freeze(42), late]),
+            Err(OrderError::ThawSerial {
+                sequence: 43,
+                thaw: 8,
+                freeze: 7
+            })
+        );
     }
 
     /// Names inside data, names in mixed case, a class other than IN and a type this build does
@@ -1154,8 +1347,9 @@ mod tests {
     /// The seeds of the `journal_read` fuzz target: a whole journal, a torn one, a flipped length
     /// and a flipped field, a journal of no transaction, the fields of a transaction to seal, the
     /// octets of valid transactions to build, the fields of a header to seal, the header of a
-    /// remake as it is and as fields to seal, a frozen journal, a thawed one, and the fields of a
-    /// freeze that holds a record or moves its serial, to seal. Written with
+    /// remake as it is and as fields to seal, a frozen journal, a thawed one, a change after a
+    /// freeze, and the fields of a freeze that holds a record or moves its serial, to seal. Written
+    /// with
     /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_journal_read_target() {
@@ -1181,7 +1375,7 @@ mod tests {
         // valid transactions from the rest, and three seals the rest as the fields of a header.
         let raw = |bytes: &[u8]| [&[0], bytes].concat();
         let fields = &whole[starts[0] + layout::LENGTH..starts[1] - layout::CHECKSUM];
-        // A frozen journal and a thawed one.
+        // A frozen journal, a thawed one, and a change after a freeze, which the order refuses.
         let marked = |marks: &[Transaction]| {
             let mut bytes = Vec::new();
             header(false).write(&mut bytes);
@@ -1195,6 +1389,9 @@ mod tests {
             Transaction::freeze(42, 7, 1, [6; 16]),
             Transaction::thaw(43, 7, 9, 2, [7; 16]),
         ]);
+        let mut after = transaction(43);
+        after.serial_before = 7;
+        let change_after = marked(&[Transaction::freeze(42, 7, 1, [6; 16]), after]);
         // The fields of a freeze with a record, and of a freeze that moves its serial, to seal: the
         // writer refuses both, so a sealed frame of either is damage of its fields.
         let fields_of = |kind: u8, records: bool| {
@@ -1225,6 +1422,7 @@ mod tests {
             ("remake-header", [&[3], &remade[8..130]].concat()),
             ("frozen", raw(&frozen)),
             ("thawed", raw(&thawed)),
+            ("change-after-freeze", raw(&change_after)),
             ("sealed-freeze-with-records", freeze_with_records),
             ("sealed-freeze-moving", freeze_moving),
         ];
