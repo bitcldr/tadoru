@@ -422,6 +422,12 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 - [x] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
 - [x] `manual/zones.md`: ANAME, what it answers, what is refused, and that only this server reads
       it.
+- [x] The tests that read the log of the flattening task logged nothing in about one full run in
+      twelve. A callsite that another test thread met first, with no subscriber, kept the interest
+      "never" while one dispatcher was registered. `Kept`, and the log captures in `config` and
+      `api`, now keep a second dispatcher alive, and `kept_logs_a_callsite_that_another_thread_met_first`
+      holds the rule. The tests that start the binary lost their port to another test, and now lease
+      one with a lock on a file for the life of the test process.
 
 ## Testing
 

@@ -14,6 +14,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+mod common;
+use common::port;
+
 /// The binary this test built.
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -27,18 +30,6 @@ impl Drop for Server {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
-}
-
-/// A port nothing else in this run is using.
-///
-/// The process identifier keeps two test binaries apart, and the counter keeps the tests
-/// inside one binary apart. They are threads of one process, so the identifier alone gave
-/// both of them the same port and the second server had nothing to bind.
-fn port() -> u16 {
-    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-    let mine = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let base = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(1);
-    base + mine * 3
 }
 
 /// A config root with a node file that keeps this test off anybody's ports, and one zone.

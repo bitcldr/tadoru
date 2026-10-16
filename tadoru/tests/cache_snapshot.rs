@@ -16,8 +16,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+mod common;
+use common::port;
+
 /// The binary this test built.
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// How long a start may take to answer on its socket, and to log the load of the snapshot.
+///
+/// A debug build answers in about a second, even beside the other test binaries of a full
+/// `cargo test`. The wait is longer than that by far, and a start that answers sooner ends it
+/// sooner. A server that ends before it answers fails the test at once, with what it logged.
+const START_WAIT: Duration = Duration::from_secs(30);
 
 /// The name this test asks for, as it goes on the wire.
 const NAME: &[u8] = b"\x04warm\x07example\x03com\x00";
@@ -102,12 +112,6 @@ fn answer(query: &[u8]) -> Option<Vec<u8>> {
     Some(reply)
 }
 
-/// A port nothing else in this run is using.
-fn port() -> u16 {
-    let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
-    socket.local_addr().expect("an address").port()
-}
-
 /// Start the server on these roots, and wait for its socket to answer. The receiver gets each line
 /// the server logs.
 fn start(dir: &Path, runtime: &Path) -> (Server, mpsc::Receiver<String>) {
@@ -141,15 +145,30 @@ fn start(dir: &Path, runtime: &Path) -> (Server, mpsc::Receiver<String>) {
             }
         });
     }
-    let server = Server { process };
+    let mut server = Server { process };
     let socket = runtime.join("api.sock");
-    for _ in 0..200 {
+    let began = Instant::now();
+    while began.elapsed() < START_WAIT {
         if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
             return (server, logged);
         }
+        if let Some(status) = server.process.try_wait().expect("a status") {
+            // The readers of its output end with it, so what it logged is all there soon.
+            std::thread::sleep(Duration::from_millis(100));
+            let said: Vec<String> = logged.try_iter().collect();
+            panic!(
+                "the server ended with {status} before it answered:\n{}",
+                said.join("\n")
+            );
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("the server did not answer on {}", socket.display());
+    let said: Vec<String> = logged.try_iter().collect();
+    panic!(
+        "the server did not answer on {} in {START_WAIT:?}:\n{}",
+        socket.display(),
+        said.join("\n")
+    );
 }
 
 /// Stop the server the way a supervisor does, and wait for it to end.
@@ -239,7 +258,7 @@ fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
     // The load runs beside the first queries, so a question asked before it ends goes upstream.
     let began = Instant::now();
     loop {
-        let left = Duration::from_secs(10).saturating_sub(began.elapsed());
+        let left = START_WAIT.saturating_sub(began.elapsed());
         let line = logged
             .recv_timeout(left)
             .expect("the second start logs its load");

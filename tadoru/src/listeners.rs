@@ -1493,7 +1493,7 @@ impl Listeners {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use config::{Node, Server, Snapshot};
 
@@ -1531,7 +1531,7 @@ mod tests {
     /// the system lent and took back raced with the sockets of the tests that ran beside this one:
     /// one of them bound it first, and the listener failed with "Address already in use" in about
     /// one full run in three. A runner whose own range reaches below 32000 can still collide.
-    fn free_address() -> SocketAddr {
+    pub(crate) fn free_address() -> SocketAddr {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
         const FIRST: u32 = 20_000;
