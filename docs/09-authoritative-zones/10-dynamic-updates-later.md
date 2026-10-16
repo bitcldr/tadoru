@@ -1,0 +1,108 @@
+# Dynamic Updates, Later Work
+
+## What
+
+The open tasks of `05-dynamic-updates.md` that go past the exit criterion of phase 09. Dynamic
+updates work with their policies without them. The maintainer moved them here on 2026-10-16, so
+that feature 05 could close on its core. Each task keeps its text, its order and its notes, and
+the design of each stays in `05-dynamic-updates.md`.
+
+## Tasks
+
+- [ ] A replay in `zone` that folds every change of a journal and builds the zone once, so a
+      start or a generation costs the records plus the changes, not the records times the
+      changes. `Zone::replay`, `Zone::update` and `Zones::with_zone` rebuild the whole zone for each
+      transaction today.
+- [ ] `tadoru zone checkpoint <zone>`: a checkpoint by hand, with the server stopped or through the
+      socket, and its entry in `manual/cli.md`. A listed zone with no anchor, and a zone that the
+      triggers leave alone, need it. Today only `ConfigManager::checkpoint` makes one.
+- [ ] `bound` refuses an update onto an empty journal that the revision served does not mark and
+      that the ledger does not hold as made under that revision, so the applier answers no update
+      onto such a journal that the start would leave at the files (ADR-078). It reverses the rule
+      that an empty journal needs no first revision. (Needs an ADR of its own first.)
+- [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
+      the transaction appended at the start where it is missing, and the refusal where the journal
+      no longer reaches. The current journal must hold the marks of the generation (ADR-079).
+      Otherwise the rollback is refused, and the refusal names the cut or the remake that dropped
+      the mark, where one replaced the journal. The rollback records the marks of its generation.
+      Until then, `journal::marks` lists as `unmarked` each zone that the parent marked or listed,
+      each zone that the parent does not hold and whose journal exists, each other zone whose
+      journal holds history, and each zone whose journal it finds where the running record cannot be
+      read. It also lists each zone whose current journal is lost (ADR-079).
+- [ ] The journal of a deleted zone kept while a kept generation holds the zone. A zone made again
+      over a kept journal has history that no parent marked, which `journal::marks` lists as
+      `unmarked`.
+- [ ] A rollback of a frozen zone refused, and the freeze state never changed by a rollback.
+- [ ] The prune of the journal behind the kept generations. It keeps each frame past the floor of
+      the current journal (ADR-079). It also keeps each frame that a mark of a kept generation
+      needs, where the current journal holds that mark. It records the new header base and its
+      checksum in the ledger. The prune runs under the lock of the applier, and it moves the
+      `Head::At` of each journal it rewrites to the history of the pruned journal, or drops it and
+      keeps a missing journal of the zone lost another way, because the head binds the header that
+      it rewrites. A listed zone without an anchor is not pruned. The ledger records the new base of
+      a journal before the file with that base takes its place, because the start stops a journal
+      whose file does not hold the floor that the ledger records.
+      (Needs the checkpoint above: until it moves a base past a header base, the prune has nothing
+      to drop. A first cut of its decision was reviewed and put aside. It needs a gate for waiting
+      commands and for a stopped or lost zone, and a cut must still work after a crash between the
+      ledger write and the file.)
+- [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
+      sweep goes through `submit_update`, or moves the head of the applier, because a head of the
+      live revision reads any other append as a lost journal.
+- [ ] The ledger keeps a row of origin `DynamicUpdate` or `Acme` while the journal holds its
+      transaction, and the highest sequence of each journal id, which the start reads. Older rows
+      go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,
+      every DHCP renewal adds two rows to `control.sqlite` for ever. The recovery finds a command by
+      the digest of its id alone, so once the ledger drops old rows and an id can come back, this
+      task decides how a stale frame in a journal that no prune reaches is told from the new
+      command: the time of the transaction against the time of the row, or places kept for pruned
+      rows.
+- [ ] The restore replaces and removes journals, with the note in
+      `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
+      generation, which clears the zones it lists. Until then, a journal from after the backup
+      stays, and `journal::marks` lists its zone as `unmarked`, because a restore puts back files
+      and takes no first marking.
+      (Needs a design of its own: three drafts of an ADR were refused in review. A backup beside a
+      running server has no point where the ledger, the generations and the journals hold still.
+      A backup with the server stopped has one, but its restore needs a trial run that holds off
+      every writer of the state root and keeps a way out after the replace.)
+- [ ] The records of a name age as one group, and a delete and an add of the same record is a
+      refresh.
+- [ ] The gauge `dns_journal_transactions` per zone: the transactions after the base. It needs a count
+      of each zone from `config`, after each append, publish, replay, cut, remake and checkpoint, and
+      the series of a deleted zone removed.
+- [ ] The backup copies `control.sqlite`, then the generation, then the journals, and a start sends a
+      journal that ends short of its marks to the path of a lost journal. A note in
+      `03-config-store-and-api/14-backup-restore.md`.
+      (Needs a design of its own: three drafts of an ADR were refused in review. A backup beside a
+      running server has no point where the ledger, the generations and the journals hold still.
+      A backup with the server stopped has one, but its restore needs a trial run that holds off
+      every writer of the state root and keeps a way out after the replace.)
+- [ ] Profile `Zones::with_zone` on the set of one million records, and find which check takes the
+      second of an update. A persistent map for `Zone::update` stays a later choice.
+- [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
+      `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
+      thaw or a base. The start appends that copy and deletes the file. The recovery at the start
+      reads a head of the marks past the last whole frame as a lost journal. The recovery decides
+      which generation is active. So it appends `pending.jnl` of the active generation once every
+      command with a revision is settled, at every start, whether or not a command without a
+      revision waits. The scan runs after that append. Otherwise the scan counts the head that
+      `pending.jnl` supplies as lost. This task also says how a lost journal takes `pending.jnl`,
+      and lifts the refusal of the remake while the file exists (ADR-079).
+- [ ] The check of a restore reads no journal while the archive carries none. The restore lists
+      each zone that has one, and the start serves its files (ADR-079). The backup task that
+      copies the journals replays them here.
+      (Needs a design of its own: three drafts of an ADR were refused in review. A backup beside a
+      running server has no point where the ledger, the generations and the journals hold still.
+      A backup with the server stopped has one, but its restore needs a trial run that holds off
+      every writer of the state root and keeps a way out after the replace.)
+- [ ] Each command that a sweep and an ACME record make gets an id with a random 128-bit part, as
+      an update does, so two of them never share the digest in the journal. (Needs the sweep of
+      aging and the ACME records, `09-acme-dns01.md`.)
+- [ ] The `query_from` half: NOTAUTH and code 18 only for a sender that the zone also answers, and
+      the same REFUSED for a frozen zone. (Needs `query_from` from `08-zone-defaults.md` and the
+      freeze state from `06-freeze-thaw.md`.)
+- [ ] An API route runs `zone journal remake` and `zone journal cut` beside a running server, as
+      ADR-079 plans. It holds the lock of the applier across the decision and the making, and
+      `check_after` reads the zones held stopped and the unsettled ones as `replay_for_generation`
+      does. Tests: a remake beside an update of another zone, and beside a zone held stopped.

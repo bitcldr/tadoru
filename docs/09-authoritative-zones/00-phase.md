@@ -50,6 +50,9 @@ authoritative engine.
    `increment`, `unixtime` and `date`, and the query list of a zone.
 9. `09-acme-dns01.md` - DNS-01 through a zone of this server: the challenge record, the wait for the
    name servers, and wildcard names, with no port 80.
+10. `10-dynamic-updates-later.md` - the open tasks of feature 05 that go past the exit criterion:
+    the rollback of a dynamic zone, the prune, aging, the ledger rule, the backup and restore of
+    journals, and the speed of a large zone. They wait for the features of this phase.
 
 ## Key design notes
 
