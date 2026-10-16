@@ -133,6 +133,8 @@ Names that need special handling, and zones that the server holds.
 | [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) | Defines the DHCID record, which a DHCP server keeps beside a name it set. The server holds and serves the record, and does not read inside it. | Partial |
 | [RFC 4703](https://datatracker.ietf.org/doc/html/rfc4703) | Says how DHCP clients that want one name settle the conflict, with the DHCID record. The DHCP server does this work. This server takes the updates it sends, and does not decide the conflict. | Partial |
 | [RFC 7505](https://datatracker.ietf.org/doc/html/rfc7505) | Defines the null MX, which says that a name takes no mail.               | Done    |
+| [RFC 1912](https://datatracker.ietf.org/doc/html/rfc1912) | Gives advice on the values of a zone. The server takes the times of its SOA defaults from it. | Partial |
+| [RFC 2142](https://datatracker.ietf.org/doc/html/rfc2142) | Names the mailboxes of common roles. The server takes `hostmaster`, the mailbox for DNS, as the default of `responsible`. | Partial |
 | [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) | Lists the zones that a server answers itself for private address ranges. | Partial |
 | [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) | Defines special-use domain names and how software treats them.           | Partial |
 | [RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) | Defines multicast DNS, which owns the `local` name.                      | Partial |
