@@ -5761,6 +5761,194 @@ mod tests {
         assert!(checkpoints.due.is_empty() && checkpoints.failed.is_empty());
     }
 
+    /// The replays and the builds of the checkpoints of this thread, from zero.
+    fn checkpoint_counts_from_zero() {
+        super::super::checkpoint::CHECKPOINT_REPLAYS.with(|replays| replays.set(0));
+        super::super::checkpoint::CHECKPOINT_BUILDS.with(|builds| builds.set(0));
+    }
+
+    /// The replays of the checkpoints of this thread since [`checkpoint_counts_from_zero`].
+    fn checkpoint_replays() -> usize {
+        super::super::checkpoint::CHECKPOINT_REPLAYS.with(std::cell::Cell::get)
+    }
+
+    /// Delete the journal of `dir`, start again, and say whether the zone serves `labels`. The
+    /// files of a checkpoint hold every transaction that the ledger knows, so the zone serves them
+    /// with no journal.
+    fn files_serve(dir: &tempfile::TempDir, labels: &[&str]) -> bool {
+        std::fs::remove_file(journal(dir)).unwrap();
+        let (_manager, live, replayed) = restarted(dir);
+        replayed.stopped.is_empty() && labels.iter().all(|label| serves(&live, label))
+    }
+
+    /// A checkpoint whose head proves the zone served takes that zone, with no replay of its
+    /// journal, and its file holds the updates.
+    #[test]
+    fn a_checkpoint_at_the_head_takes_the_zone_served() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        checkpoint_counts_from_zero();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert_eq!(checkpoint_replays(), 0, "no replay");
+        drop(manager);
+        assert!(files_serve(&dir, &["h0", "h1"]));
+    }
+
+    /// A head of an earlier revision proves nothing of the zone served: a generation checked
+    /// against its files alone serves the zone without its updates. The checkpoint replays the
+    /// journal, and its file holds the updates.
+    #[test]
+    fn a_checkpoint_under_a_head_of_an_earlier_revision_replays() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        generation_of_files(&manager, "note", note(), 210);
+        checkpoint_counts_from_zero();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert_eq!(checkpoint_replays(), 1);
+        drop(manager);
+        assert!(files_serve(&dir, &["h0", "h1"]));
+    }
+
+    /// A head whose digest is not the digest of the journal proves nothing: the checkpoint replays
+    /// the journal.
+    #[test]
+    fn a_head_whose_history_differs_is_not_taken() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        let Some(Head::At {
+            place, revision, ..
+        }) = manager.head(&example_test())
+        else {
+            panic!("the updates leave a head");
+        };
+        manager.set_head(
+            &example_test(),
+            Head::At {
+                place,
+                history: [9; 32],
+                revision,
+            },
+        );
+        checkpoint_counts_from_zero();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert_eq!(checkpoint_replays(), 1);
+        drop(manager);
+        assert!(files_serve(&dir, &["h0", "h1"]));
+    }
+
+    /// A checkpoint builds its files once: the staging of its command takes the build that it
+    /// checked.
+    #[test]
+    fn a_checkpoint_builds_its_files_once() {
+        let (_dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        checkpoint_counts_from_zero();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert_eq!(
+            super::super::checkpoint::CHECKPOINT_BUILDS.with(std::cell::Cell::get),
+            1
+        );
+    }
+
+    /// A checkpoint whose staging panics before it takes the build leaves no build behind for a
+    /// later command.
+    #[test]
+    fn a_checkpoint_that_panics_keeps_no_build() {
+        let (_dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        super::super::checkpoint::PANIC_BEFORE_STAGING.with(|panic| panic.set(true));
+        let checkpointed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.checkpoint(&example_test(), 250)
+        }));
+        assert!(checkpointed.is_err());
+        assert!(manager.checkpoints.lock().unwrap().prepared.is_none());
+    }
+
+    /// The checkpoint of a tick takes the zone served too.
+    #[test]
+    fn a_checkpoint_of_a_tick_takes_the_zone_served() {
+        let (dir, manager, _live) = serving();
+        manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        checkpoint_counts_from_zero();
+        let ran = manager.run_one_due_checkpoint(300, std::time::Instant::now(), false);
+        assert!(
+            matches!(&ran, Some((_, Ok(super::super::Checkpointed::Made(_))))),
+            "{ran:?}"
+        );
+        assert_eq!(checkpoint_replays(), 0);
+        drop(manager);
+        assert!(files_serve(&dir, &["h0", "h1"]));
+    }
+
+    /// A generation whose check replays the zone moves its head to the new revision, and a start
+    /// does the same, so a checkpoint after either takes the zone served.
+    #[test]
+    fn a_head_from_a_generation_or_a_start_is_taken() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        generation(&manager, "note", note(), 210);
+        checkpoint_counts_from_zero();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert_eq!(checkpoint_replays(), 0, "after a generation");
+        drop(manager);
+        assert!(files_serve(&dir, &["h0", "h1"]));
+
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        drop(manager);
+        let (manager, _live, _replayed) = restarted(&dir);
+        checkpoint_counts_from_zero();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert_eq!(checkpoint_replays(), 0, "after a start");
+        drop(manager);
+        assert!(files_serve(&dir, &["h0", "h1"]));
+    }
+
+    /// A live snapshot of another revision than the one running proves nothing of the zone it
+    /// serves, though the head of the zone is at the running revision.
+    #[test]
+    fn a_live_snapshot_of_another_revision_is_not_taken() {
+        let (dir, manager, live) = serving();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        let mut other = (*live.snapshot()).clone();
+        other.revision += 100;
+        live.publish(other);
+        checkpoint_counts_from_zero();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250),
+            Ok(super::super::Checkpointed::Made(_))
+        ));
+        assert_eq!(checkpoint_replays(), 1);
+        drop(manager);
+        assert!(files_serve(&dir, &["h0", "h1"]));
+    }
+
     /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by
     /// hand. A listed zone with the anchor of a remake under its revision takes updates, and keeps
     /// its trigger.
