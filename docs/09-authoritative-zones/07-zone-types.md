@@ -88,7 +88,18 @@ touches only the clients that take the walk. A client without recursion gets the
 below, expired or not.
 
 **Static.** Without `primaries`, `records.zone` holds the NS set of the apex and the addresses of the
-servers, and nothing else. It needs no SOA, and it never refreshes.
+servers, and nothing else. It needs no SOA, and it never refreshes. Every record is inside the zone.
+The file names one to eight servers, with eight addresses at most for each. No server is under
+`localhost`, because that name is this machine. A server inside the zone is reached by its address
+in the file alone, because its name resolves through the stub itself. A server outside the zone has
+no address in the file, because a master file holds no name outside its zone.
+
+One server at least is reachable: inside the zone with an address, or outside it. Each further
+server inside the zone without an address is a warning. A static stub reads no `$INCLUDE`, no `;off`
+line and no ANAME, and no other `*.zone` file sits beside `records.zone`. Its lines and lifetimes
+read as in any master file, and the lifetimes are not kept. `zone::StubServers::read` reads it, and
+each refusal of a record names its line. `config` reads it before the stub refusal, which stays
+until the route of a stub serves it.
 
 A zone with `primaries` and a `records.zone` is refused, because the server reads only one of the two.
 
@@ -267,10 +278,12 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [x] The `;off` line in the reader, the list of records turned off, and the rules they do not
       satisfy.
 - [ ] The flag of a removed record in the journal transaction, and the `;off` line in the checkpoint.
-- [ ] The static stub: a `records.zone` with the NS set and the addresses alone.
+- [x] The static stub: the reader and the checks of its `records.zone` (`zone::StubServers`), read
+      by `config` before the stub refusal.
 - [ ] The learned stub: the refresh, the timers and their bounds, `stub.zone`, and SERVFAIL past the
       expire.
-- [ ] The route of a stub, and the refusals beside a primary and a forward.
+- [ ] The route of a stub, and the refusals beside a primary and a forward, and serving a static
+      stub, which takes out the stub refusal.
 - [ ] `Iteration::resolve_from`, the delegation store per route, and the walk of a forward-mode
       server for the stub zones alone.
 - [ ] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain

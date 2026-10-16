@@ -192,6 +192,35 @@ reports a mistake in `zone.toml` before you apply anything.
 | `holds no address` or `addresses, and a stub holds` | Write one to eight primaries                                                 |
 | `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like        |
 
+## A static stub that is refused
+
+A static stub holds the NS records of its name and the addresses of its servers in `records.zone`,
+and nothing else ([Local Zones](zones.md)). The server reads that file before it refuses the stub,
+so a mistake in it is reported first. The message names the file and the line where the record
+starts. A line that does not read names the line where the reading failed, which can be a later line
+of a record that parentheses join. A file with no NS record, and a file where no server is reachable, name no line, because
+the refusal is about the whole file:
+
+```
+tadoru config: ./data/config/zones/corp/records.zone, line 5: the stub holds an address of www.corp.example., and no NS record of corp.example. names it. Name it in an NS record, or delete the address
+```
+
+| The refusal says                                     | What to change                                                       |
+| ---------------------------------------------------- | -------------------------------------------------------------------- |
+| `holds no NS record`                                 | Write an NS record at `@` for each server                            |
+| `holds the NS set of its apex and the A and AAAA`    | Delete the record. A stub holds its servers alone                    |
+| `no NS record of`                                    | Name the server in an NS record, or delete the address               |
+| `every server of the stub`                           | Write an A or AAAA record for a server inside the zone               |
+| `more than 8 servers` or `more than 8 addresses`     | Keep at most eight servers, and at most eight addresses for each     |
+| `outside the zone`                                   | Delete the record. The address of a server outside comes from DNS    |
+| `under localhost`                                    | Name the servers of the zone, not this machine                       |
+| `twice`                                              | Delete one of the two lines                                          |
+| `reads no $INCLUDE`                                  | Write the records of that file in `records.zone`                     |
+| `turned off` or `an ANAME record`                    | Delete the line                                                      |
+| `is a master file, and a static stub holds`          | Write its records in `records.zone`, and delete that file            |
+
+A file that reads gets the refusal of a stub, `does not serve one yet`.
+
 ## A zone of yours at `localhost`
 
 `localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any

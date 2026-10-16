@@ -619,8 +619,33 @@ fn one_read(
             ),
         ));
     }
-    // A stub is refused before its records, because this build has no reader of the records of a
-    // static stub yet.
+    // A static stub holds its servers in `records.zone` alone, so a master file beside it is a
+    // mistake, as for a learned stub.
+    if let ZoneKind::Stub(_) = checked.kind()
+        && let Some(name) = parts.included.keys().next()
+    {
+        return Err(ConfigError::invalid(
+            &directory.join(name),
+            "zones",
+            format!(
+                "is a master file, and a static stub holds the NS set of its apex and the \
+                 addresses of its servers in {RECORDS} alone. Write its records in {RECORDS}, \
+                 and delete it"
+            ),
+        ));
+    }
+    // The records of a static stub are read and checked first, so a mistake in them shows before
+    // the refusal of a kind that this build reads and does not serve.
+    if let ZoneKind::Stub(stub) = checked.kind()
+        && let StubSource::Static = stub.source()
+        && let Some(records) = records
+    {
+        let read = zone::StubServers::read(checked.apex(), records)
+            .map_err(|error| stub_refused(&records_path, &error))?;
+        for warning in read.warnings() {
+            tracing::warn!(path = %records_path.display(), "{warning}");
+        }
+    }
     refuse_a_stub(&checked, &meta_path)?;
     let Some(records) = records else {
         return Err(ConfigError::invalid(
@@ -1044,6 +1069,19 @@ fn refused(file: &Path, error: &ZoneError) -> ConfigError {
             problem: problem.to_string(),
         },
         other => ConfigError::invalid(file, "zones", other.to_string()),
+    }
+}
+
+/// The refusal of the records of a static stub, with the line where the refusal is about one.
+fn stub_refused(file: &Path, error: &zone::StubError) -> ConfigError {
+    match error.line() {
+        Some(line) => ConfigError {
+            file: file.to_path_buf(),
+            setting: None,
+            line: Some(line),
+            problem: error.without_line(),
+        },
+        None => ConfigError::invalid(file, "zones", error.to_string()),
     }
 }
 
@@ -1641,6 +1679,66 @@ mod tests {
         );
         let stub_file = crate::check_file(Path::new(&meta), learned).expect_err("a refusal");
         assert_eq!(stub_file.to_string(), alone.to_string());
+    }
+
+    /// A static stub reads and checks its `records.zone` before the refusal of a stub, so a
+    /// mistake in it shows first, with its line. A master file beside it is refused, as an
+    /// `$INCLUDE` in it is. A file that reads still meets the refusal of a kind that this build
+    /// does not serve (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_static_stub_is_read_before_it_is_refused() {
+        let meta = format!("{DIR}/corp/{META}");
+        let records = format!("{DIR}/corp/{RECORDS}");
+        let stub = "name = \"corp.example\"\nkind = \"stub\"\n";
+        let servers = "$TTL 300\n@ IN NS dc1\ndc1 IN A 10.0.0.53\n";
+        let refused = |text: &str| set(&[(&meta, stub), (&records, text)]).expect_err("a refusal");
+
+        // Each refusal of a record names the file and the line where the record starts.
+        let of_no_server = refused(&format!("{servers}www IN A 10.0.0.80\n"));
+        assert_eq!(
+            (of_no_server.file.as_path(), of_no_server.line),
+            (Path::new(&records), Some(4))
+        );
+        assert_eq!(
+            of_no_server.problem,
+            "the stub holds an address of www.corp.example., and no NS record of corp.example. \
+             names it. Name it in an NS record, or delete the address"
+        );
+        let other = refused(&format!("{servers}www IN TXT x\n"));
+        assert_eq!(
+            (other.file.as_path(), other.line),
+            (Path::new(&records), Some(4))
+        );
+        assert_eq!(
+            other.problem,
+            "the stub holds a TXT record at www.corp.example., and a stub holds the NS set of its \
+             apex and the A and AAAA records of its servers alone"
+        );
+        let outside = refused(&format!("{servers}ns.elsewhere.example. IN A 192.0.2.1\n"));
+        assert_eq!(outside.line, Some(4), "{outside}");
+        assert!(outside.problem.contains("outside the zone"), "{outside}");
+        let line = refused(&format!("{servers}dc1 IN A 300.0.0.1\n"));
+        assert_eq!(
+            (line.file.as_path(), line.line),
+            (Path::new(&records), Some(4))
+        );
+        let include = refused(&format!("{servers}$INCLUDE more.zone\n"));
+        assert_eq!(include.line, Some(4), "{include}");
+        assert!(include.problem.starts_with("a stub holds"), "{include}");
+        let beside = set(&[
+            (&meta, stub),
+            (&records, servers),
+            (&format!("{DIR}/corp/more.zone"), servers),
+        ])
+        .expect_err("a master file beside");
+        assert!(beside.to_string().contains("static stub holds"), "{beside}");
+
+        let good = refused(servers);
+        assert_eq!(
+            (good.file.as_path(), good.setting.as_deref()),
+            (Path::new(&meta), Some("kind")),
+            "{good}"
+        );
     }
 
     /// A zone turned off is read and checked as any zone, and stays in the set turned off: its
