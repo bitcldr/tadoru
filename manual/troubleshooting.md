@@ -1262,9 +1262,9 @@ The counter `dns_refused_total` with `reason="recursion"` counts these answers. 
 climbs for addresses you do not know is a scan of your server. The answer to that is a rule
 on your router, because this list holds nobody out of the machine.
 
-A name in a zone of your own is answered for any client. So an answer there, beside a refusal
-for another name, tells you that the list is the cause. Blocking does not run for such a
-client, because filtering is for the clients you resolve for.
+A name in a zone of your own is answered for any client that `query_from` of the zone holds. So an
+answer there, beside a refusal for another name, tells you that the list is the cause. Blocking
+does not run for such a client, because filtering is for the clients you resolve for.
 
 A client on the list can clear the RD bit. It then gets REFUSED for a name that no zone holds
 and the cache does not hold. That client asked this server not to resolve for it. On a route
@@ -1276,6 +1276,20 @@ place of 18. So the code tells you which of the two refusals a client got.
 If every client on your network is refused, read the `listen` entry you wrote. The server
 refuses an IPv4 address written as an IPv6 address. A socket bound to one reports every client
 in that same form, which no IPv4 range in the list holds. Write the plain IPv4 address.
+
+## REFUSED for a name of your own zone
+
+A client outside `query_from` of the `[zones]` table in `server.toml` gets REFUSED for every name
+of your zones, also where it is on `allow_recursion`. Over TCP, TLS, HTTPS and QUIC, a query with an
+OPT record also gets Extended DNS Error 18 (Prohibited), the same code as a client outside
+`allow_recursion`. Over UDP neither refusal carries a code. The zones that the server answers
+itself, such as `localhost`, still answer that client, and so does such a zone above yours, such as
+`home.arpa`. A name that a `[[forward]]` covers goes to that forward, as it would without your
+zone. An update from that client gets REFUSED with no code too.
+
+The counter `dns_refused_total` with `reason="zone"` counts these answers, apart from
+`reason="recursion"`. If a client of yours is refused, add its network to `query_from`
+([Configuration](configuration.md)). The change counts from the next query, with no restart.
 
 ## SERVFAIL, and the log says the answer points inside
 

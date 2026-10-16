@@ -227,6 +227,49 @@ A local CNAME chase into another zone checks that zone as well. Take a client th
 `a.example.com` and not `b.internal.example.com`. It gets the alias, and REFUSED for the rest of the
 chain. It never gets the data of the zone that it has no right to ask.
 
+What is built: `pipeline::Settings::zone_query_from` carries `query_from` of `[zones]`, and the
+binary fills it per generation, so a change counts from the next query. `answer_in_zone` checks it
+at the top of each turn of its chase loop, for each zone of the chain, ahead of the test of a
+stopped zone, so a refusal says nothing about the state of a zone. A zone that this build serves
+itself and a lookup of the server itself, for the flattening of an ANAME, are not checked. The
+pipeline's `Origin::Client` carries the transport beside the address for code 18.
+`Answer::refused_in_zone` writes the refusal in the shape of the refusal of recursion: AA clear, and
+no records but the aliases of a chase that led there, which stay true. Each refusal moves
+`dns_refused_total{reason="zone"}`. The list is not part of the identity of the cache, because
+local zones answer before the cache is read.
+
+A client outside the list, with recursion or without, gets REFUSED for a name of the zone, as the
+plan above says, with two exceptions. They are two routes past the zones of the operator, in the
+order of `Policy::route`: a `[[forward]]` that covers the name, then a built-in zone that covers it.
+
+- A forward is work done for the client. A client that this server does not resolve for gets the
+  refusal of `decide` there, in its shape, from `Answer::refused_in_zone`, as on a server without the
+  zone. A client that it resolves for is asked about at the forward, with RD as it set it.
+- A built-in zone answers anybody: `home.arpa` or `test` above a zone of the operator, or a private
+  reverse range whose apex the operator's zone holds. `Settings::zones` leaves out a built-in zone
+  that an operator's zone of the same apex shadows. So the binary hands the built-in zones alone, as
+  `Settings::built_in_zones`, under the `local_zones` of the revision.
+
+No other name of a narrowed zone is asked about anywhere: not at the forwarders, and not by the
+walk from the root, also for a client with recursion and for a name below a cut or a DS question at
+it. The names of a private zone then stay inside the network. A client with recursion can learn that
+the zone exists, because its names get REFUSED where other names get an answer, and the manual says
+so. Review found a REFUSED under `home.arpa` that told which names held a zone, and then a built-in
+zone answering ahead of a forward. A wider fix sent every name of the zone to the forwarders for a
+client with recursion, and the maintainer chose to keep the names inside. Every zone of an operator
+has the same list until `zone.toml` has the key, so the routes past all of them are the routes past
+the one.
+
+The update path reads the same list. In `update::zone_verdict`, a sender outside it is no sender
+that a rule names, so it gets the REFUSED of a stranger at the apex and below it, with no code 18,
+no NOTAUTH and no result of a prerequisite (`05-dynamic-updates.md`).
+
+Until `zone.toml` has the key, every zone of an operator has the same list. So a chase from one zone
+into another cannot meet a refusal yet, and its test comes with the key. For a client with
+recursion, the blocking test still answers before the zone, as it does for every zone. A blocked
+name, the canary name and the Private Relay names inside a narrowed zone get their answer from the
+lists. The manual says so.
+
 ## Tasks
 
 - [x] `[zones]` in `server.toml`, read and checked by `config`, with each value bounded: lifetimes up
@@ -234,7 +277,9 @@ chain. It never gets the data of the zone that it has no right to ask.
       `retry`.
 - [x] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
 - [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table, and the
-      update reads `serial` of the zone in front of the table.
+      update reads `serial` of the zone in front of the table. With the key, the chase into another
+      zone meets the `query_from` of that zone, and its test comes here: the check of each zone of a
+      chase is built, and every zone has the same list until then.
 - [x] `SerialScheme` and `next`, with a property test.
 - [x] An update moves the serial by the scheme of `[zones]`.
 - [ ] Every other change that the server makes moves the serial by the scheme of its zone (needs the
@@ -244,11 +289,11 @@ chain. It never gets the data of the zone that it has no right to ask.
       refuses to load a primary zone whose in-zone server has no address.
 - [ ] `POST /api/zones` writes that text, and turns each refusal into a problem (needs the routes
       of 07).
-- [ ] `query_from` in `answer_in_zone`, with REFUSED, code 18 over a connection alone, and the chase into
-      another zone.
-- [ ] `manual/configuration.md` and `manual/zones.md`: the table, the schemes, the note on `date`
-      for a busy zone, and `query_from` for a private zone on a public listener. Only `query_from`
-      is left: the table, the schemes and the note on `date` are written.
+- [x] `query_from` of `[zones]` in `answer_in_zone`, for each zone of a chase, with REFUSED and
+      code 18 over a connection alone. The test of the chase into another zone moved to the task
+      of `zone.toml` above.
+- [x] `manual/configuration.md` and `manual/zones.md`: the table, the schemes, the note on `date`
+      for a busy zone, and `query_from` for a private zone on a public listener.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 1982 and RFC 2142 gain rows, or their rows say what this
       file uses.
       `manual/rfcs.md` gets the same change for the operator.
