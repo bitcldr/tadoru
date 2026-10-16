@@ -1281,6 +1281,9 @@ pub struct Zone {
     /// stops a zone whose files are known to be behind its journal at the start
     /// (`09-authoritative-zones/05-dynamic-updates.md`).
     stopped: Option<Arc<str>>,
+    /// Whether the zone answers. `false` for a zone that `zone.toml` turns off: it stays in its
+    /// set with its journal, and what answers passes over it (`09-authoritative-zones/07-zone-types.md`).
+    enabled: bool,
 }
 
 impl Zone {
@@ -1651,6 +1654,7 @@ impl Zone {
             anames,
             policy: None,
             stopped: None,
+            enabled: true,
         };
         zone.check_chains()?;
         zone.check_aname_places()?;
@@ -2332,12 +2336,27 @@ impl Zone {
             anames: HashMap::new(),
             policy: self.policy.clone(),
             stopped: Some(reason),
+            enabled: self.enabled,
         }
     }
 
     /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers.
     pub fn stopped(&self) -> Option<&str> {
         self.stopped.as_deref()
+    }
+
+    /// The zone turned on or off ([`Zone::enabled`]). An update and a replay keep it.
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Whether the zone answers. A zone turned off stays in its set, with its records and its
+    /// journal. [`Zones::covering`] and the lookups after it pass over it, so its names go to the
+    /// next class of the route, and the rules of a set read it as no zone. Its own rules still ran
+    /// when it was read.
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Who put this zone in the set.
@@ -2759,7 +2778,8 @@ pub struct Zones {
     /// What the set serves itself, which [`Zones::with_zone`] builds the next set with. An empty
     /// set (`Zones::default`) serves nothing whatever this says, because no build made it.
     served: Served,
-    /// Every apex, as lowercased wire bytes, to its place in `zones`.
+    /// Every apex of a zone that answers, as lowercased wire bytes, to its place in `zones`. A zone
+    /// turned off is in `zones` and not here.
     ///
     /// The lookup walks the suffixes of the query name and probes this, rather than filtering the
     /// whole set. The set has a floor of 103 zones with `local_zones` on, and a name has four or five
@@ -2782,7 +2802,7 @@ impl Zones {
     ///
     /// The served zones are added after both refusals, so they do not count against
     /// [`MAX_ZONES`]: the limit is what an operator wrote, and this build chose the rest. A served
-    /// zone whose apex an operator's own zone already holds is left out, which is how an
+    /// zone whose apex an operator's own zone that answers already holds is left out, which is how an
     /// operator's file wins (`11-first-deploy-safety.md`).
     ///
     /// `localhost` is the exception, and a zone of an operator's own at it or under it is refused.
@@ -2996,7 +3016,13 @@ impl Zones {
             }
         }
         let mut zones = zones;
-        let held: Vec<Name<'static>> = zones.iter().map(|zone| zone.apex.clone()).collect();
+        // A zone turned off holds its apex for no query, so the zone this build serves there
+        // answers again.
+        let held: Vec<Name<'static>> = zones
+            .iter()
+            .filter(|zone| zone.enabled)
+            .map(|zone| zone.apex.clone())
+            .collect();
         let mut adding = served::special()?;
         if served == Served::Locally {
             adding.extend(served::reverse_zones()?);
@@ -3018,8 +3044,7 @@ impl Zones {
         // The zones of an operator alone. A built-in zone is this build's own, and one that an
         // operator's zone above it shadows serves none of its names.
         let written = self
-            .zones
-            .iter()
+            .answering()
             .filter(|zone| zone.origin == Origin::Operator);
         for zone in written {
             check_alias_targets(zone, |target| self.covering_query(target))?;
@@ -3030,6 +3055,8 @@ impl Zones {
     /// Refuse more names with an ANAME than [`MAX_ANAME_OWNERS`], and an ANAME whose target leads
     /// to an ANAME owner of a zone of the set ([`check_aname_targets`]).
     fn check_anames(&self) -> Result<(), ZoneError> {
+        // Every zone, one turned off included, as the budget counts it: a limit that moved when a
+        // zone turned on would refuse that change for no reason of its own.
         let owners: usize = self.zones.iter().map(|zone| zone.anames.len()).sum();
         if owners > MAX_ANAME_OWNERS {
             return Err(ZoneError::TooManyAnameOwners {
@@ -3037,7 +3064,7 @@ impl Zones {
                 limit: MAX_ANAME_OWNERS,
             });
         }
-        for zone in &self.zones {
+        for zone in self.answering() {
             check_aname_targets(zone, |target| self.covering_query(target))?;
         }
         Ok(())
@@ -3080,8 +3107,7 @@ impl Zones {
     /// name is here once.
     fn dname_owners(&self) -> Vec<(&ZoneId, &Record<'static>)> {
         let mut owners: Vec<(&ZoneId, &Record<'static>)> = self
-            .zones
-            .iter()
+            .answering()
             .flat_map(|zone| {
                 let own = move |dname: &&Record<'static>| {
                     self.covering_query(&dname.name)
@@ -3146,7 +3172,7 @@ impl Zones {
                     .covering_query(&zone.apex)
                     .is_some_and(|holder| holder.apex == zone.apex)
         };
-        for zone in self.zones.iter().filter(answers) {
+        for zone in self.answering().filter(answers) {
             let mut buffer = [0u8; KEY];
             let mut at = strip_label(key_in(&zone.apex, &mut buffer));
             while let Some(above) = at {
@@ -3177,7 +3203,7 @@ impl Zones {
         // suffix tests. With this, each name resolves once.
         let mut rest: HashMap<Vec<u8>, usize> = HashMap::new();
 
-        for zone in &self.zones {
+        for zone in self.answering() {
             for start in zone.names.values() {
                 if start.alias().is_some() {
                     self.walk_chain(&mut rest, &zone.id, &start.name)?;
@@ -3262,7 +3288,7 @@ impl Zones {
                 }
             }
         }
-        for zone in &self.zones {
+        for zone in self.answering() {
             for start in zone.names.values() {
                 let Some(links) = rest.get(&key_of(&start.name)) else {
                     continue;
@@ -3443,7 +3469,8 @@ impl Zones {
     /// The set, with its index built from it.
     fn indexed(zones: Vec<Arc<Zone>>, served: Served) -> Self {
         let mut by_apex = HashMap::with_capacity(zones.len());
-        for (at, zone) in zones.iter().enumerate() {
+        // A zone turned off is in the set and out of the index, so no lookup reaches it.
+        for (at, zone) in zones.iter().enumerate().filter(|(_, zone)| zone.enabled) {
             let mut key = Vec::with_capacity(zone.apex.wire_len());
             key.extend_from_slice(zone.apex.wire());
             key.make_ascii_lowercase();
@@ -3466,6 +3493,22 @@ impl Zones {
             served,
             by_apex,
         }
+    }
+
+    /// The zones of the set that answer: every zone but one turned off. The rules of the records
+    /// of a set read these alone, so a zone turned off neither breaks a rule nor stands for a
+    /// target of one. The limits of the set count every zone, as the budget does.
+    fn answering(&self) -> impl Iterator<Item = &Arc<Zone>> {
+        self.zones.iter().filter(|zone| zone.enabled)
+    }
+
+    /// The zone of an operator turned off whose apex is `name`, or `None`. An update of its zone
+    /// is the update of a name outside every zone, whatever zone of an operator is above it.
+    pub fn turned_off_at(&self, name: &Name<'_>) -> Option<&Zone> {
+        self.zones
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|zone| zone.origin == Origin::Operator && !zone.enabled && zone.apex == *name)
     }
 
     pub fn len(&self) -> usize {
@@ -5086,6 +5129,16 @@ ns.iot     IN A  192.168.6.2
         Zones::new(zones.iter().map(stop).collect(), Served::Upstream)
     }
 
+    /// The set of `zones`, with each zone whose id `offs` names turned off, and every rule of a set
+    /// run on it.
+    fn turning_off(zones: &[Zone], offs: &[&str]) -> Result<Zones, ZoneError> {
+        let off = |zone: &Zone| match offs.contains(&zone.id().as_str()) {
+            true => zone.clone().with_enabled(false),
+            false => zone.clone(),
+        };
+        Zones::new(zones.iter().map(off).collect(), Served::Upstream)
+    }
+
     /// Hold that the set of `files` is refused where every zone is served, with a refusal whose
     /// `Debug` starts with `kind`, and that it passes once the zones of `stops` stop.
     fn lifted(files: &[&str], stops: &[&str], kind: &str) {
@@ -5569,6 +5622,252 @@ ns.iot     IN A  192.168.6.2
                 }
             }
         }
+    }
+
+    /// The rules of a set read a zone turned off as no zone, both ways. Its records break no rule,
+    /// and its names are no target of one. A zone of an operator above it covers its names again,
+    /// so the records that the zone turned off hid are read, and the rules hold them. That is the
+    /// one case where turning a zone off refuses a set that passed.
+    #[test]
+    fn the_rules_of_a_set_read_a_zone_turned_off_as_no_zone() {
+        // Each case: the files, the zones turned off, and whether the set is refused then.
+        let alias_target = [
+            "home-arpa home.arpa\n@ IN MX 10 mail.example.test.\n",
+            "example-test example.test\nmail IN CNAME lb.example.net.\n",
+        ];
+        let hidden = [
+            "home-arpa home.arpa\nfiles IN CNAME nas\nnas IN A 192.0.2.1\nx.iot IN MX 10 files\n",
+            "iot iot.home.arpa",
+        ];
+        let cases: [(&[&str], &[&str], bool); 6] = [
+            (&alias_target, &[], true),
+            (&alias_target, &["home-arpa"], false),
+            (&alias_target, &["example-test"], false),
+            (CHAIN_LOOP, &["home-arpa"], false),
+            (&hidden, &[], false),
+            (&hidden, &["iot"], true),
+        ];
+        for (files, offs, refused) in cases {
+            let set = turning_off(&set_of(files), offs);
+            assert_eq!(
+                set.is_err(),
+                refused,
+                "{files:?} with {offs:?} off: {set:?}"
+            );
+        }
+    }
+
+    /// A zone turned off stays in its set and answers for no name. The lookup passes over it to
+    /// the next class: a zone this build serves at the same apex answers again, and a name of no
+    /// other zone has no zone. Turned on, it answers again.
+    #[test]
+    fn a_zone_turned_off_answers_for_no_name() {
+        let off = Zones::new(
+            vec![
+                home().with_enabled(false),
+                set_of(&["corp corp.example"]).remove(0).with_enabled(false),
+            ],
+            Served::Upstream,
+        )
+        .expect("a set with two zones turned off");
+        assert_eq!(
+            off.iter()
+                .filter(|zone| zone.origin() == Origin::Operator && !zone.enabled())
+                .count(),
+            2,
+            "both stay in the set"
+        );
+        let nas = name("nas.home.arpa");
+        let built_in = off.covering(&nas).expect("the built-in home.arpa");
+        assert_eq!(built_in.origin(), Origin::BuiltIn);
+        assert_eq!(off.covering_in(&nas, Origin::Operator), None);
+        assert_eq!(
+            off.covering_query(&nas).map(Zone::origin),
+            Some(Origin::BuiltIn)
+        );
+        assert_eq!(off.covering(&name("www.corp.example")), None);
+
+        let on = Zones::new(vec![home()], Served::Upstream).expect("the zone turned on");
+        assert_eq!(on.covering(&nas).map(Zone::origin), Some(Origin::Operator));
+        let shadowed = on
+            .iter()
+            .filter(|zone| zone.apex() == home().apex())
+            .count();
+        assert_eq!(
+            shadowed, 1,
+            "the built-in home.arpa leaves the set of a zone turned on"
+        );
+    }
+
+    /// The lookup of a set with zones turned off is the lookup of the set without them, for every
+    /// set of four nested and apart zones turned on or off, at every name of them and below. The
+    /// built-in `home.arpa` stands in where the zone of an operator there is off.
+    #[test]
+    fn a_set_with_zones_turned_off_looks_up_as_the_set_without_them() {
+        let files = [
+            "example-test example.test",
+            "a-example-test a.example.test",
+            "b-a-example-test b.a.example.test",
+            "home-arpa home.arpa",
+        ];
+        let zones = set_of(&files);
+        let names: Vec<Name<'static>> = [
+            "example.test",
+            "x.example.test",
+            "a.example.test",
+            "x.a.example.test",
+            "b.a.example.test",
+            "x.b.a.example.test",
+            "home.arpa",
+            "nas.home.arpa",
+            "other.test",
+        ]
+        .into_iter()
+        .map(name)
+        .collect();
+        // Which zone answers a name, by its id and its class.
+        let seen = |set: &Zones, at: &Name<'_>| {
+            set.covering_query(at)
+                .map(|zone| (zone.id().as_str().to_string(), zone.origin()))
+        };
+        for mask in 0..1usize << zones.len() {
+            let off = |at: usize| mask & (1 << at) != 0;
+            let with_off: Vec<Zone> = zones
+                .iter()
+                .enumerate()
+                .map(|(at, zone)| zone.clone().with_enabled(!off(at)))
+                .collect();
+            let without: Vec<Zone> = zones
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| !off(*at))
+                .map(|(_, zone)| zone.clone())
+                .collect();
+            let with_off = Zones::new(with_off, Served::Upstream).expect("the set with zones off");
+            let without = Zones::new(without, Served::Upstream).expect("the set without them");
+            for at in &names {
+                assert_eq!(
+                    seen(&with_off, at),
+                    seen(&without, at),
+                    "{at} with mask {mask:b}"
+                );
+            }
+        }
+    }
+
+    /// `turned_off_at` finds the zone of an operator turned off at a name, and no other.
+    #[test]
+    fn a_zone_turned_off_is_found_at_its_apex() {
+        let set =
+            Zones::new(vec![home(), iot("").with_enabled(false)], Served::Upstream).expect("a set");
+        let found = set
+            .turned_off_at(&name("iot.home.arpa"))
+            .map(|zone| zone.id().as_str());
+        assert_eq!(found, Some("iot-home-arpa"));
+        assert!(
+            set.turned_off_at(&name("home.arpa")).is_none(),
+            "home.arpa answers"
+        );
+        assert!(
+            set.turned_off_at(&name("x.iot.home.arpa")).is_none(),
+            "not an apex"
+        );
+    }
+
+    /// The ANAME owners of a zone turned off count toward [`MAX_ANAME_OWNERS`], as its records count
+    /// toward the budget. A set at the limit with them is refused whether the zone is on or off,
+    /// and passes without the zone.
+    #[test]
+    fn the_aname_owners_of_a_zone_turned_off_count_toward_the_limit() {
+        let owners: String = (0..MAX_ANAME_OWNERS)
+            .map(|at| format!("host{at} IN ANAME lb.example.net.\n"))
+            .collect();
+        let full = format!("example-test example.test\n{owners}");
+        let more = "home-arpa home.arpa\nwww IN ANAME lb.example.net.\n";
+        let zones = set_of(&[&full, more]);
+        for enabled in [true, false] {
+            let set: Vec<Zone> = zones
+                .iter()
+                .map(|zone| match zone.id().as_str() {
+                    "example-test" => zone.clone().with_enabled(enabled),
+                    _ => zone.clone(),
+                })
+                .collect();
+            let refused = Zones::new(set, Served::Upstream).expect_err("one owner past the limit");
+            assert!(
+                matches!(refused, ZoneError::TooManyAnameOwners { .. }),
+                "enabled {enabled}: {refused}"
+            );
+        }
+        let alone = zones
+            .iter()
+            .filter(|zone| zone.id().as_str() == "home-arpa")
+            .cloned();
+        assert!(Zones::new(alone.collect(), Served::Upstream).is_ok());
+    }
+
+    /// One apex holds one zone, turned off or not: a zone turned off and one turned on at one
+    /// name are two zones at one name.
+    #[test]
+    fn a_zone_turned_off_still_holds_its_apex() {
+        let copy = Zone::read(id("home-arpa-copy"), name("home.arpa"), HOME).expect("a copy");
+        let refused = Zones::new(vec![home().with_enabled(false), copy], Served::Upstream)
+            .expect_err("one name, two zones");
+        assert!(matches!(refused, ZoneError::TwoZones { .. }), "{refused}");
+    }
+
+    /// A zone turned off spends the budget of its set as any zone does: its records are read and
+    /// held, and a budget that moved when it turned on would refuse that change for no reason of
+    /// its own.
+    #[test]
+    fn a_zone_turned_off_spends_the_budget() {
+        let home = home();
+        let test = set_of(&["example-test example.test"]).remove(0);
+        let mut budget = Budget::default();
+        budget
+            .spend(MAX_SET_RECORDS - home.records() - test.records() + 1, 0)
+            .expect("inside the budget");
+        let unchecked = Zones::unchecked(vec![home.with_enabled(false), test], Served::Upstream)
+            .expect("the rules of the names");
+        let refused = unchecked
+            .0
+            .check_from(budget)
+            .expect_err("one record past the budget");
+        assert!(
+            matches!(refused, ZoneError::TooManySetRecords { .. }),
+            "{refused}"
+        );
+    }
+
+    /// An update and a stop keep a zone turned off as it is. A replay builds its zone the way an
+    /// update does.
+    #[test]
+    fn an_update_keeps_a_zone_turned_off() {
+        let off = home().with_enabled(false);
+        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+        name("home.arpa").write(&mut bytes);
+        bytes.extend_from_slice(&[0, 6, 0, 1]);
+        Record::new(
+            name("new.home.arpa"),
+            dns_proto::Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+        )
+        .write(&mut bytes)
+        .expect("a record");
+        let update = dns_proto::Update::parse(&bytes).expect("an update");
+        let applied = off
+            .update(
+                &update,
+                SerialScheme::default(),
+                std::time::SystemTime::UNIX_EPOCH,
+            )
+            .expect("the update applies");
+        assert!(!applied.zone.enabled(), "the update kept the zone off");
+        let stopped = home()
+            .with_enabled(false)
+            .with_stopped(Arc::from("damaged"));
+        assert!(!stopped.enabled(), "the stop kept the zone off");
     }
 
     /// An NS, MX, SRV or PTR target below a DNAME owner is refused (RFC 6672 section 5.1). The
