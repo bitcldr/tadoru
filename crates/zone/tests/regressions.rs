@@ -15,6 +15,10 @@ use std::time::SystemTime;
 use dns_proto::{Name, ProtoError, Rcode, RecordType, Update};
 use zone::{Files, Found, MAX_TEXT_BYTES, SerialScheme, Served, Zone, ZoneError, ZoneId, Zones};
 
+/// The rules of a static stub, as the fuzz target `zone_read` holds them.
+#[path = "support/stub_rules.rs"]
+mod stub_rules;
+
 /// The targets that have a replay below. A regression directory of another target would sit there
 /// untested, so `every_regression_directory_is_replayed` fails on one.
 const REPLAYED: &[&str] = &["zone_read", "zone_update"];
@@ -343,11 +347,32 @@ fn every_regression_directory_is_replayed() {
     }
 }
 
-/// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex.
+/// A static stub that gives an address to a name outside its zone. The master reader leaves the
+/// owner to the compile of a zone, which a stub never runs, so the stub held the address, and the
+/// rules of `zone_read` failed on it. The stub refuses the record at its line now.
+#[test]
+fn an_address_outside_the_stub_is_refused() {
+    let bytes = fixture("stub-address-outside");
+    let text = String::from_utf8_lossy(bytes.get(1..).unwrap_or_default()).into_owned();
+    let (apex, _) = as_the_target_reads(&bytes);
+    let refused = zone::StubServers::read(&apex, &text).expect_err("an address outside");
+    assert!(
+        matches!(refused, zone::StubError::Outside { .. }),
+        "{refused}"
+    );
+    assert_eq!(refused.line(), Some(3), "{refused}");
+}
+
+/// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex. The
+/// text of `records.zone` read as a static stub gives its servers or a refusal, as the target reads
+/// it.
 #[test]
 fn every_input_reads_without_a_panic() {
     for (name, bytes) in inputs("zone_read") {
+        let text = String::from_utf8_lossy(bytes.get(1..).unwrap_or_default()).into_owned();
+        let start = text.split('\0').next().unwrap_or_default();
         let (apex, read) = as_the_target_reads(&bytes);
+        stub_rules::stub_holds(&apex, start, &name);
         if let Ok(zone) = read {
             assert!(
                 matches!(zone.look_up(&apex, RecordType::SOA), Found::Data(_)),

@@ -1,0 +1,17 @@
+0$TTL 300
+@ IN NS ns0
+@ IN NS ns1
+@ IN NS ns2
+@ IN NS ns3
+@ IN NS ns4
+@ IN NS ns5
+@ IN NS ns6
+@ IN NS ns7
+ns0 IN A 10.0.0.0
+ns0 IN A 10.0.0.1
+ns0 IN A 10.0.0.2
+ns0 IN A 10.0.0.3
+ns0 IN A 10.0.0.4
+ns0 IN A 10.0.0.5
+ns0 IN A 10.0.0.6
+ns0 IN A 10.0.0.7
