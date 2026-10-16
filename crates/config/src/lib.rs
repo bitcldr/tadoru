@@ -265,8 +265,8 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
         zones::META => {
             let raw: raw::Zone = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            let apex = zones::validate_meta(&raw, path)?;
-            zones::policy_of(&raw, path, &apex)?;
+            let checked = zones::validate_meta(&raw, path)?;
+            zones::policy_of(&raw, path, checked.apex())?;
         }
         _ => {}
     }

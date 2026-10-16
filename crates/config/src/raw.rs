@@ -747,10 +747,25 @@ pub struct Zone {
     /// The name this zone answers for, such as `home.arpa`. Required. The root is refused,
     /// because a zone for the root answers every name and nothing would resolve.
     pub name: Option<String>,
-    /// What kind of zone it is. `primary` means the records are here, and it is the one kind
-    /// this build holds.
+    /// What kind of zone it is: `primary`, which is the default, where the records are here, or
+    /// `stub`, where the zone is on other servers and this server knows its name servers.
+    /// `secondary` is refused. This build reads a stub and does not serve one yet.
     pub kind: Option<String>,
-    /// Who can change the zone with an RFC 2136 update. Without it, the zone takes no update.
+    /// Whether the zone is served. `false` keeps the zone checked and out of the answers. On
+    /// unless set. This build reads `false` and does not serve such a zone yet.
+    pub enabled: Option<bool>,
+    /// The servers that a stub learns its name servers from, each an address with a port after it
+    /// or without one for 53, eight at most. Without it, a stub keeps its NS set and the addresses
+    /// in `records.zone`, and with it, the zone has no `records.zone`. On a stub alone.
+    pub primaries: Option<Vec<String>>,
+    /// Whether the answers under a stub are validated: `validate`, which is the default, or
+    /// `insecure`, as in `[[forward]]`. On a stub alone.
+    pub dnssec: Option<String>,
+    /// Whether an answer under a stub that points at a private address is refused, as in
+    /// `[[forward]]`. On unless set. On a stub alone.
+    pub rebind_protection: Option<bool>,
+    /// Who can change the zone with an RFC 2136 update. Without it, the zone takes no update. On a
+    /// primary alone.
     pub update: Option<ZoneUpdate>,
 }
 
@@ -1026,6 +1041,10 @@ mod tests {
         let example = Zone {
             name: Some(String::from("home.arpa")),
             kind: Some(String::from("primary")),
+            enabled: Some(true),
+            primaries: Some(vec![String::from("192.0.2.53")]),
+            dnssec: Some(String::from("validate")),
+            rebind_protection: Some(true),
             update: Some(ZoneUpdate { allow: None }),
         };
         let rule = UpdateAllow {
@@ -1062,23 +1081,68 @@ mod tests {
         }
         out.extend(blocking_defaults());
         out.extend(clients_defaults());
-        out.extend(zones_defaults());
-        out.extend(forward_defaults());
         out.extend(negative_anchor_defaults());
         out
     }
 
-    /// The one default a zone's `zone.toml` has, which is its kind.
+    /// The defaults of the keys that two files share by name, each with the heading of the part of
+    /// the page that holds its table. `dnssec` and `rebind_protection` are keys of `[[forward]]`
+    /// and of `zone.toml`, and `rebind_protection` is a key of `server.toml` too, so the first row
+    /// of the page with the name can be another table's row. Review found the default of a stub
+    /// read from the row of `server.toml`.
+    fn scoped_defaults() -> Vec<(&'static str, String, String)> {
+        let forward = forward_defaults().into_iter().map(|(key, default)| {
+            (
+                "### Sending some names to a resolver you choose",
+                key,
+                default,
+            )
+        });
+        let zones = zones_defaults()
+            .into_iter()
+            .map(|(key, default)| ("## `zones/<zone-id>/zone.toml`", key, default));
+        forward.chain(zones).collect()
+    }
+
+    /// The defaults a zone's `zone.toml` has: its kind, whether it is served, and the two
+    /// settings of a stub, read out of a stub that sets neither.
     ///
     /// `name` has none: a zone with no name is refused, because nothing can stand in for what
-    /// the zone answers for.
+    /// the zone answers for. `primaries` has none either, because without it a stub is static.
     fn zones_defaults() -> Vec<(String, String)> {
-        vec![(
-            String::from("kind"),
-            toml::Value::try_from(crate::zones::KIND)
-                .unwrap()
-                .to_string(),
-        )]
+        let stub = crate::zones::validate_meta(
+            &Zone {
+                name: Some(String::from("corp.example")),
+                kind: Some(String::from(crate::zones::STUB)),
+                ..Zone::default()
+            },
+            std::path::Path::new("zone.toml"),
+        )
+        .unwrap();
+        let crate::zones::ZoneKind::Stub(stub_settings) = stub.kind() else {
+            panic!("a stub reads as a stub");
+        };
+        let value = |value: toml::Value| value.to_string();
+        vec![
+            (
+                String::from("kind"),
+                value(toml::Value::try_from(crate::zones::KIND).unwrap()),
+            ),
+            (
+                String::from("enabled"),
+                value(toml::Value::Boolean(stub.enabled())),
+            ),
+            (
+                String::from("dnssec"),
+                value(toml::Value::String(String::from(
+                    stub_settings.dnssec().as_str(),
+                ))),
+            ),
+            (
+                String::from("rebind_protection"),
+                value(toml::Value::Boolean(stub_settings.rebind_protection())),
+            ),
+        ]
     }
 
     /// The two defaults a `[[source]]` has, read out of a source that sets neither.
@@ -1238,13 +1302,58 @@ mod tests {
             .join("manual/configuration.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
 
+        // The part of the page from `heading` to the next heading.
+        // The part of the page from `heading` to the next heading. A line inside a fenced block
+        // is never a heading, so a `#` comment of an example cannot end the part, nor start one.
+        // Review found a heading taken from inside a fence.
+        let part = |heading: &str| -> String {
+            let mut fenced = false;
+            let mut inside = false;
+            let mut lines = Vec::new();
+            for line in text.lines() {
+                let fence = line.starts_with("```");
+                let is_heading =
+                    !fenced && !fence && (line.starts_with("## ") || line.starts_with("### "));
+                if is_heading && inside {
+                    break;
+                }
+                if is_heading && line.starts_with(heading) {
+                    inside = true;
+                }
+                if inside {
+                    lines.push(line);
+                }
+                if fence {
+                    fenced = !fenced;
+                }
+            }
+            lines.join("\n")
+        };
+        let whole = text.clone();
         let mut wrong = Vec::new();
-        for (setting, default) in defaults() {
-            let Some(row) = text
+        let unscoped = defaults()
+            .into_iter()
+            .map(|(key, default)| (None, key, default));
+        let scoped = scoped_defaults()
+            .into_iter()
+            .map(|(heading, key, default)| (Some(heading), key, default));
+        for (heading, setting, default) in unscoped.chain(scoped) {
+            let within = match heading {
+                Some(heading) => part(heading),
+                None => whole.clone(),
+            };
+            let Some(row) = within
                 .lines()
                 .find(|line| line.starts_with(&format!("| `{setting}`")))
             else {
-                continue; // `the_manual_names_every_setting` is the test for a missing row.
+                // A key of the whole page: `the_manual_names_every_setting` is the test for a
+                // missing row. A key of one part: that test counts the page, and the row of
+                // another table would satisfy it, so a row missing from its own part fails here.
+                // Review found one skipped.
+                if let Some(heading) = heading {
+                    wrong.push(format!("`{setting}` has no row under {heading}"));
+                }
+                continue;
             };
             let said = row
                 .split('|')
