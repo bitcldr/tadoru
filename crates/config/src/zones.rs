@@ -575,21 +575,60 @@ fn one_read(
             format!("is missing, and a zone is {META} with {RECORDS}"),
         ));
     };
-    let Some(records) = parts.records.as_deref() else {
-        return Err(ConfigError::invalid(
-            &records_path,
-            "zones",
-            format!("is missing, and a zone is {META} with {RECORDS}"),
-        ));
-    };
-
     let raw: raw::Zone =
         toml::from_str(meta).map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
     let checked = validate_meta(&raw, &meta_path)?;
     let policy = policy_of(&raw, &meta_path, checked.apex())?;
+    // The kind decides the pair. A stub that learns its servers holds no records, because the
+    // server reads only one of the two (`09-authoritative-zones/07-zone-types.md`).
+    let records = match (checked.has_records(), parts.records.as_deref()) {
+        (true, Some(records)) => Some(records),
+        (true, None) => {
+            let because = match checked.kind() {
+                ZoneKind::Stub(_) => format!(
+                    "is missing, and a stub with no primaries keeps the NS set of its apex and \
+                     the addresses of its servers in {RECORDS}. Write {RECORDS}, or write \
+                     primaries in {META} to learn them"
+                ),
+                ZoneKind::Primary => format!("is missing, and a zone is {META} with {RECORDS}"),
+            };
+            return Err(ConfigError::invalid(&records_path, "zones", because));
+        }
+        (false, Some(_)) => {
+            return Err(ConfigError::invalid(
+                &records_path,
+                "zones",
+                format!(
+                    "is here beside primaries in {META}, and a stub that learns its servers \
+                     from primaries holds no {RECORDS}. Delete {RECORDS}, or delete primaries \
+                     to keep the servers in {RECORDS}"
+                ),
+            ));
+        }
+        (false, None) => None,
+    };
+    if !checked.has_records()
+        && let Some(name) = parts.included.keys().next()
+    {
+        return Err(ConfigError::invalid(
+            &directory.join(name),
+            "zones",
+            format!(
+                "is a master file, and a stub that learns its servers from primaries holds \
+                 none. Delete it, or delete primaries to keep the servers in {RECORDS}"
+            ),
+        ));
+    }
     // A stub is refused before its records, because this build has no reader of the records of a
     // static stub yet.
     refuse_a_stub(&checked, &meta_path)?;
+    let Some(records) = records else {
+        return Err(ConfigError::invalid(
+            &records_path,
+            "zones",
+            "is not read for a stub that learns its servers, which the check above refuses",
+        ));
+    };
     let apex = checked.apex().clone();
     let mut files = Files::one(records);
     for (name, text) in &parts.included {
@@ -617,7 +656,8 @@ fn one_read(
 /// Everything about the zone that does not need the records: the name is a name, the name is
 /// neither the root nor `localhost`, the kind is one this build reads, and each key belongs to
 /// that kind and holds a value it takes. [`crate::check_file`] calls it for a path called
-/// `zone.toml`, and [`one`] calls it before it reads the records, and then [`refuse_a_stub`].
+/// `zone.toml`, and [`one`] calls it before it reads the records. Both then call
+/// [`refuse_a_stub`], so a kind that this build reads and does not serve is refused in one place.
 pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigError> {
     let Some(name) = raw.name.as_deref() else {
         return Err(ConfigError::invalid(
@@ -812,8 +852,9 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
 
 /// Refuse a stub zone, which this build reads and does not serve yet.
 ///
-/// After every key, so a file that is refused here holds nothing else to fix that this build reads.
-/// The task that serves a stub takes it out (`09-authoritative-zones/07-zone-types.md`).
+/// After every key and the pair of the files of the zone, so a file that is refused here holds
+/// nothing else to fix that this build reads. [`crate::check_file`] calls it after the keys of
+/// `zone.toml`. The task that serves a stub takes it out (`09-authoritative-zones/07-zone-types.md`).
 pub fn refuse_a_stub(checked: &ZoneMeta, meta: &Path) -> Result<(), ConfigError> {
     if let ZoneKind::Stub(_) = checked.kind {
         return Err(ConfigError::invalid(
@@ -1563,6 +1604,53 @@ mod tests {
         assert_eq!(refused.setting.as_deref(), Some("kind"));
         assert!(refused.to_string().contains("does not serve one yet"));
         assert!(refuse_a_stub(&checked("enabled = false\n"), Path::new(META)).is_ok());
+    }
+
+    /// The kind decides the files of a zone. A stub that learns its servers holds no `records.zone`
+    /// and no other master file, and a primary or a static stub holds a `records.zone`. Past the
+    /// files, a stub is refused, the same from the set as from `check_file`.
+    #[test]
+    fn the_kind_decides_the_files_of_a_zone() {
+        let meta = format!("{DIR}/corp/{META}");
+        let records = format!("{DIR}/corp/{RECORDS}");
+        let included = format!("{DIR}/corp/hosts.zone");
+        let refused = |files: &[(&str, &str)]| set(files).expect_err("a refusal");
+        let learned = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"10.0.0.53\"]\n";
+        let with_records = refused(&[(&meta, learned), (&records, RECORDS_TEXT)]);
+        assert_eq!(with_records.file, Path::new(&records));
+        assert!(
+            with_records.to_string().contains("beside primaries"),
+            "{with_records}"
+        );
+        let with_another = refused(&[(&meta, learned), (&included, "@ IN NS ns\n")]);
+        assert_eq!(with_another.file, Path::new(&included), "{with_another}");
+        assert!(
+            with_another.to_string().contains("is a master file"),
+            "{with_another}"
+        );
+        let alone = refused(&[(&meta, learned)]);
+        assert_eq!(
+            (alone.file.as_path(), alone.setting.as_deref()),
+            (Path::new(&meta), Some("kind")),
+            "{alone}"
+        );
+        let missing = refused(&[(&meta, "name = \"corp.example\"\nkind = \"stub\"\n")]);
+        assert_eq!(missing.file, Path::new(&records), "{missing}");
+        assert!(
+            missing
+                .to_string()
+                .contains("a stub with no primaries keeps"),
+            "{missing}"
+        );
+        let missing = refused(&[(&meta, "name = \"corp.example\"\n")]);
+        assert!(
+            missing
+                .to_string()
+                .contains("a zone is zone.toml with records.zone"),
+            "{missing}"
+        );
+        let stub_file = crate::check_file(Path::new(&meta), learned).expect_err("a refusal");
+        assert_eq!(stub_file.to_string(), alone.to_string());
     }
 
     /// A zone turned off is refused once its records read, so a record that does not read is the
