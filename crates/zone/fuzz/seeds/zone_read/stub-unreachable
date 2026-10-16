@@ -1,0 +1,3 @@
+0$TTL 300
+@ IN NS dc1
+@ IN NS dc2

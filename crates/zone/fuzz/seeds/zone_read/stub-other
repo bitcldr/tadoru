@@ -1,0 +1,4 @@
+0$TTL 300
+@ IN NS dc1
+dc1 IN A 10.0.0.53
+www IN A 10.0.0.80
