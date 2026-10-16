@@ -603,7 +603,9 @@ would prove the sender with a shared key. TSIG comes in a later version.
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
-- No secondary zones. `kind` takes `primary` only, so every record is here.
+- No secondary zones. `kind` takes `primary` or `stub`, and this build serves a primary alone.
+  A stub zone and a zone with `enabled = false` are read and checked, and then refused, until a
+  later version serves them. See [Configuration](configuration.md).
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No aging of records. A record that an update added stays until another update removes it.

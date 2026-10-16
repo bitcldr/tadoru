@@ -1510,8 +1510,9 @@ other IPv4 address does, so this server takes it.
 
 ## `zones/<zone-id>/zone.toml`: a name this server holds records for
 
-A local zone is a directory under `zones/`, and it holds two files. `zone.toml` says what the
-zone is called. `records.zone` holds the records, as a master file of the kind BIND reads.
+A local zone is a directory under `zones/`. A primary zone holds two files. `zone.toml` says what
+the zone is called. `records.zone` holds the records, as a master file of the kind BIND reads. A
+stub that learns its servers from `primaries` holds `zone.toml` alone.
 
 This server answers from a zone it holds, and a zone that does not read is a refused revision.
 [Local Zones](zones.md) has the record format, the lookup and what this build leaves out. This
@@ -1539,6 +1540,17 @@ kind = "primary"
 | `dnssec`            | `"validate"` | `validate` or `insecure`                | Whether the answers under a stub are validated |
 | `rebind_protection` | `true`       | `true` or `false`                       | Whether a stub refuses private addresses       |
 
+A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on other servers,
+and this server knows their names. A stub takes its name servers from `primaries`, or, without
+`primaries`, from its `records.zone`. A stub with `primaries` has no `records.zone`.
+`primaries`, `dnssec` and `rebind_protection` are keys of a stub alone, and `[[update.allow]]`
+is a key of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
+
+This build reads and checks a stub and `enabled = false`, and it does not serve them yet. So a
+stub is refused after every key is checked, and a zone turned off is refused after its records
+are read too. `kind = "secondary"` is refused as well: zone replication brings it in a later
+release.
+
 The directory name is the zone's identity, and `name` is what the zone answers for. They are
 not the same string. `home-arpa` holds `home.arpa` above, and the directory is what a rollback
 and the audit trail follow. So you can change what a zone answers for and keep its history.
@@ -1546,7 +1558,7 @@ and the audit trail follow. So you can change what a zone answers for and keep i
 A directory name uses lower case letters, digits and `-`, and 40 bytes at most. Pick one that
 reads like the name: `home-arpa` for `home.arpa`.
 
-Both files are checked together, and a zone with one of the two is refused. The records cannot
+Both files of a primary are checked together, and a primary with one of the two is refused. The records cannot
 be read without the name, because every owner in the file is read against it. So adding a zone
 is one change that carries both files, and `tadoru config validate zones/home-arpa` takes the
 directory rather than either file.

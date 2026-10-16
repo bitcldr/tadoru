@@ -173,6 +173,26 @@ The rest of the group refusals read `clients.toml` alone:
 | `block_v4` or `block_v6` with no `mode = "address"`       | Those addresses only mean something in that mode           |
 | More than 64 groups, or more than 64 sources in one group | The counts are bounded, and the message names both numbers |
 
+## A zone whose kind or keys this build refuses
+
+`zone.toml` names the kind of the zone, and some keys belong to one kind alone. This build reads a
+stub zone and a zone with `enabled = false`, and it does not serve them yet. The message names the
+key, and `tadoru config validate` reports a mistake in `zone.toml` before you apply anything.
+
+| The refusal says                                    | What to change                                                               |
+| --------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `that zone replication brings in a later release`   | Set `kind = "primary"`. This build has no secondary zones                    |
+| `is not a kind of zone`                             | Write `primary` or `stub`                                                    |
+| `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                       |
+| `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                                 |
+| `does not serve one yet`                            | A stub is checked and not served yet. A `[[forward]]` to its servers works now |
+| `does not leave one out of the set yet`             | Set `enabled = true`, or move the directory of the zone out of `zones/`      |
+| `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there       |
+| `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                      |
+| `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`                    |
+| `holds no address` or `addresses, and a stub holds` | Write one to eight primaries                                                 |
+| `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like        |
+
 ## A zone of yours at `localhost`
 
 `localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any

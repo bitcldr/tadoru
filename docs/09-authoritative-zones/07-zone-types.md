@@ -242,7 +242,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 
 ## Tasks
 
-- [ ] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
+- [x] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
       refused with a message that names phase 10's feature, without the number.
 - [ ] A zone that is off: checked, not served, and its names routed to the next class.
 - [ ] The `;off` line in the reader, the list of records turned off, and the rules they do not
