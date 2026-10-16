@@ -3182,12 +3182,12 @@ mod tests {
         let _dir = tempfile::tempdir().unwrap();
         let reload = test_reload(&runtime, _dir.path());
 
-        // A port the operating system just gave back, because a generation cannot
-        // ask for port zero and a fixed port collides with whatever else runs here.
-        let free = || {
-            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-            socket.local_addr().unwrap()
-        };
+        // A port that is free over UDP and TCP now, because a generation cannot ask for port
+        // zero and a fixed port collides with whatever else runs here. The ports of the tests of
+        // the listeners, which no socket bound to port 0 takes: the first version took a port
+        // that the kernel lent to such a socket, and another test that bound port 0 could take
+        // it before `bind_for` did.
+        let free = listeners::tests::free_address;
         let node = |text: &str| {
             let raw: config::raw::Node = toml::from_str(text).unwrap();
             config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
