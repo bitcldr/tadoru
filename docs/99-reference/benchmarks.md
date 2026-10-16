@@ -978,3 +978,99 @@ costs a third of that, 218 ms, although it changes nothing either.
 `with_zone` costs about 1 second on a set of one million records. The new set shares the nine other
 zones, so this time is not a copy of them. `with_zone` runs every refusal of a set, and these runs
 do not show which part of it takes the time.
+
+## Step 3 of an update and a checkpoint, on a set of one million records
+
+Measured 2026-10-15 on commit `ee76a22` of `main`, with the measurements added, on the machine and
+in the conditions of the section above. The measurements are two ignored tests in
+`crates/config/src/command/updates.rs`:
+`cargo test --release -p config --lib -- --ignored --nocapture measure_step_three`, and the same
+command for `measure_a_checkpoint`. Each test prints the median and the slowest of the runs of each
+phase. The tables give the median of each test run, the median of the three test runs, and the
+slowest of all runs.
+
+Both tests serve ten zones of 100,000 records, which is `zone::MAX_SET_RECORDS`, and update `zone0`.
+The update that changes the zone gives one host a new address, so the zone keeps its size. The
+update that changes nothing adds a record that the zone holds. The generation of the set takes
+about 5.4 seconds before any update. The first update makes the journal of `zone0`.
+
+Each timed part holds its step alone. Its input is built before the clock starts, and its output
+is dropped after the clock stops. A whole call still drops what it builds or replaces inside its
+time. A whole `submit_update` that changes nothing drops the zone that `Zone::update` built, and
+what `bound` gave. A whole `submit_update` of a change drops the zones that it replaces in the live
+snapshot. A checkpoint drops the snapshot that its publish replaces. Nothing else holds them in
+these tests. Before each phase that reads the journal, the test reads the journal. It checks how many
+transactions the journal holds, and how many come after the base of the live revision.
+
+The numbers are warm-cache numbers. Every phase runs again and again on files that the run before
+it read. The check of the journal reads the journal as well. So the page cache holds them. A cold
+cache is not measured.
+
+`measure_step_three` times the phases of step 3 one by one, 20 times each:
+
+- `bound`: the decode of the record of the live revision, and the open of the journal with its three
+  syncs of directories and its read.
+- `Zone::update` on `zone0`, and `Zones::with_zone` and `cross_file::check` on the set.
+- The whole `submit_update` of an update that changes nothing. It stops where step 3 decides.
+- 99 whole `submit_update` calls of an update that changes the zone. Each is steps 3 to 5: it also
+  appends, syncs, publishes and records.
+
+`bound` reads the whole journal, so `bound` and the update that changes nothing run with the journal
+at one transaction and again at 100.
+
+| Phase, in milliseconds                       | Run 1 | Run 2 | Run 3 | Median | Slowest |
+| -------------------------------------------- | ----- | ----- | ----- | ------ | ------- |
+| `bound`, journal of 1                        | 0.540 | 0.543 | 0.545 | 0.543  | 0.791   |
+| `bound`, journal of 100                      | 1.21  | 1.18  | 1.19  | 1.19   | 1.43    |
+| `Zone::update`                               | 695   | 694   | 699   | 695    | 757     |
+| `Zones::with_zone`                           | 970   | 970   | 960   | 970    | 1,016   |
+| `cross_file::check`                          | 0.001 | 0.001 | 0.001 | 0.001  | 0.007   |
+| An update that changes nothing, journal of 1 | 754   | 759   | 767   | 759    | 826     |
+| The same, journal of 100                     | 797   | 808   | 803   | 803    | 845     |
+| An update that changes the zone              | 1,786 | 1,789 | 1,790 | 1,789  | 2,007   |
+
+`cross_file::check` takes about 530 nanoseconds on this configuration. The `Zone::update` row is
+about 50 ms above the benchmark of the section above, and both leave the drop of the zone out.
+These runs do not show the cause of the difference.
+
+`measure_a_checkpoint` grows the journal of `zone0` to 100 transactions, and times one
+`ConfigManager::checkpoint`. Then it times three more, each after one update, and then the first
+update after them. A checkpoint moves the base and keeps the transactions of the journal. So the
+journal holds 101, 102 and 103 transactions before the next three, each with one after the base.
+
+| Phase, in seconds                   | Run 1 | Run 2 | Run 3 | Median | Slowest |
+| ----------------------------------- | ----- | ----- | ----- | ------ | ------- |
+| A checkpoint of a journal of 100    | 165.9 | 171.0 | 170.6 | 170.6  | 171.0   |
+| A checkpoint after one update       | 10.46 | 10.68 | 10.73 | 10.68  | 10.81   |
+| The first update after a checkpoint | 1.82  | 1.85  | 1.90  | 1.85   | 1.90    |
+
+### What the numbers say against the deadline
+
+An update waits for its answer until the deadline of its query, about 3.5 seconds by default
+(`resolution_deadline_ms` of 3,000 and 500 ms more).
+
+An update that changes a zone of 100,000 records, in a set of one million, takes 1.8 seconds. That
+is half of the deadline. An update that waits behind one other update has about 1.7 seconds left,
+and it takes 1.8. So it gets a late SERVFAIL for a change that applies. An update that waits behind
+two others finds its deadline passed, and it is dropped before it writes anything. On this machine,
+such a zone takes about one update every 1.8 seconds.
+
+Almost all of the 1.8 seconds is `Zone::update` and `Zones::with_zone`, about 0.7 and 1 second. The
+small rest is the append, the sync, the publish, the record of the outcome and the drops inside the
+call. An update that changes nothing skips `with_zone`. Its 0.76 seconds hold `Zone::update`, the
+drop of the zone that it built, `bound` and the rows of the ledger, and these runs do not split
+them. With a warm cache, `bound` takes
+0.54 ms, and 1.2 ms with 100 transactions in the journal. So with a warm cache, a cache of the
+binding of each zone per revision saves less than 0.1 percent of an update. A cold read of the
+journal is not measured, so these runs say nothing of its share.
+
+A checkpoint of a zone of 100,000 records holds the lock of the applier for a long time. It is 10.7
+seconds after one update, and 171 seconds after 100. An update that comes while it runs waits past
+its deadline in both cases, and answers SERVFAIL. The time grows by about 1.6 seconds per
+transaction of the journal, (170.6 - 10.7) / 99. The checkpoint replays the journal from its base
+to read the zone at its head (`replay_one`), one transaction at a time. It builds the files once to
+check them and once more to stage them (`crates/config/src/command/checkpoint.rs`). These runs do
+not split the time between those steps.
+
+A zone of 1,000 records costs 1.9 ms per update in `Zone::update`. The numbers above concern the
+largest zones and sets that this server takes. The numbers of the Raspberry Pi are still open.

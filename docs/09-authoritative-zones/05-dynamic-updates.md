@@ -2007,6 +2007,20 @@ they run one after another in the first lane.
       root that another process holds.
 - [x] The quiet checkpoint of a zone without an update policy, scheduled again at the start. The
       frozen rule and the refusal of a hand edit in the five minutes belong to `06-freeze-thaw.md`.
+- [ ] The checkpoint takes the zone that the server serves at the head of the journal, from the
+      live snapshot, where the head of the zone proves it is at the head of the journal, and
+      replays only where the two differ. It builds its files once. The benchmark found the replay
+      from the base at about 1.6 s a transaction on a zone of 100,000 records, so the trigger at
+      1,000 transactions held the lock of the applier for about 27 minutes.
+- [ ] The size trigger scales with the zone: a zone is due when its transactions past the base,
+      times its records, pass 2,000,000, about 32 s of replay at a start. The limits of 1,000
+      transactions and 4 MiB stay as caps. A new ADR supersedes the numbers of ADR-070. The
+      maintainer chose this over a flat 20, which would checkpoint a small DHCP zone ten times a
+      day.
+- [ ] A replay in `zone` that folds every change of a journal and builds the zone once, so a
+      start or a generation costs the records plus the changes, not the records times the
+      changes. `Zone::replay`, `Zone::update` and `Zones::with_zone` rebuild the whole zone for each
+      transaction today.
 - [ ] `tadoru zone checkpoint <zone>`: a checkpoint by hand, with the server stopped or through the
       socket, and its entry in `manual/cli.md`. A listed zone with no anchor, and a zone that the
       triggers leave alone, need it. Today only `ConfigManager::checkpoint` makes one.
@@ -2165,13 +2179,16 @@ they run one after another in the first lane.
       running server has no point where the ledger, the generations and the journals hold still.
       A backup with the server stopped has one, but its restore needs a trial run that holds off
       every writer of the state root and keeps a way out after the replace.)
-- [ ] A benchmark of `Zone::update` on zones of 1,000 and 100,000 records, and of the whole of step 3
+- [x] A benchmark of `Zone::update` on zones of 1,000 and 100,000 records, and of the whole of step 3
       with a set of one million records, in `benchmarks.md`. Step 3 counts what `submit_update`
       does before it decides: the decode of the record of the live revision, and the open of an
       existing journal with its three syncs of directories and its read. The copy of the snapshot
-      comes with a change alone. A cache of the binding of each zone per revision is the answer
-      where that is too slow. Also a checkpoint through `ConfigManager::checkpoint`, on the same
-      zones.
+      comes with a change alone. Also a checkpoint through `ConfigManager::checkpoint`, on the same
+      zones. The binding step took about 1 ms of an update of 1.8 s, so a cache of the binding
+      would save nothing: `Zone::update` took about 0.7 s and `Zones::with_zone` about 1 s. A
+      checkpoint of the largest zone took 10.7 s after one update and 171 s after 100.
+- [ ] Profile `Zones::with_zone` on the set of one million records, and find which check takes the
+      second of an update. A persistent map for `Zone::update` stays a later choice.
 - [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
       `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
       thaw or a base. The start appends that copy and deletes the file. The recovery at the start
