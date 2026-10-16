@@ -166,7 +166,8 @@ does is a broken delegation, and the authority's failure says so.
 - [ ] `ChangeOrigin::Acme`, and the channel from the task of `acme` to the command applier.
 - [ ] The CNAME of `_acme-challenge` into another zone of this server.
 - [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for
-      that file in `docs/00-project/05-storage-layout.md`.
+      that file in `docs/00-project/05-storage-layout.md`. The add and the removal of the record
+      each move the serial by the scheme of the zone (`08-zone-defaults.md`).
 - [ ] The removal at the start of every record that an unfinished order still names.
 - [ ] The wait for the name servers, with its interval and its limit.
 - [ ] `manual/encrypted-dns.md`: DNS-01, wildcard names, and the zone that must answer the internet.
