@@ -2498,6 +2498,47 @@ fn set_in_text(
         return Ok(uncommented);
     }
 
+    // A key of a table the file does not hold yet, such as `zones.default_ttl` in the file as it
+    // ships: the commented `# [zones]` header and the one commented line of the key are brought to
+    // life in place. A table added by the document edit below lands above the banner of a file of
+    // comments, and every setting written after it then falls under the table. Review found it.
+    // Where the file has no such header to bring to life, or the result holds more than the file
+    // and this one key, the change is refused rather than written somewhere else.
+    if let [parent, key] = path.as_slice()
+        && document.get(parent).is_none()
+    {
+        if let Some(uncommented) = uncomment_table_default(text, parent, key, value, false)
+            && let Ok(parsed) = uncommented.parse::<toml_edit::DocumentMut>()
+            && only_this_table_key_arrived(&document, &parsed, parent, key)
+        {
+            return Ok(uncommented);
+        }
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "names a key of [{parent}], and this file has no table {parent} and no commented \
+                 `# [{parent}]` with a commented `# {key} =` under it to write it at. Write the \
+                 table in the file and send the whole file"
+            ),
+        )
+        .into());
+    }
+
+    // A key that the live table does not hold yet, where the file documents it in a commented
+    // line under the table: that line comes to life in place too. The edit of the document below
+    // left the commented default standing, and wrote a bare line end into a file of CRLF. Review
+    // found it.
+    if let [parent, key] = path.as_slice()
+        && let Some(live) = document.get(parent).and_then(toml_edit::Item::as_table)
+        && live.get(key).is_none()
+        && let Some(uncommented) = uncomment_table_default(text, parent, key, value, true)
+        && let Ok(parsed) = uncommented.parse::<toml_edit::DocumentMut>()
+        && one_key_joined(live, &document, &parsed, parent, key)
+    {
+        return Ok(uncommented);
+    }
+
     // A dotted setting reaches into a table, which the files of this phase do not
     // have and later ones do. One level at a time, and a name that is not a table
     // is refused rather than replaced.
@@ -2621,6 +2662,114 @@ fn uncomment_default(text: &str, setting: &str, value: &str) -> Option<String> {
         }
     }
     Some(written)
+}
+
+/// The commented `# [table]` header and the commented `# key = ...` under it, turned into the table
+/// and the key, in place.
+///
+/// `None` unless exactly one line holds the header, and exactly one line between it and the next
+/// header, live or commented, comments out the key. With `live`, the header is the live `[table]`
+/// of a table the file holds already, and only the line of the key changes. Each line keeps the
+/// ending it had, so a file written with CRLF stays that way. The caller parses the result and
+/// refuses it where it holds more than the file and this one key.
+fn uncomment_table_default(
+    text: &str,
+    table: &str,
+    key: &str,
+    value: &str,
+    live: bool,
+) -> Option<String> {
+    let header = format!("[{table}]");
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    fn commented(line: &str) -> Option<&str> {
+        line.trim_start().strip_prefix('#').map(str::trim)
+    }
+    // The header as it stands: commented where the table is not live yet, and live where it is.
+    let mut headers = lines.iter().enumerate().filter(|(_, line)| match live {
+        false => commented(line) == Some(header.as_str()),
+        true => line.trim() == header,
+    });
+    let (at, _) = headers.next()?;
+    if headers.next().is_some() {
+        return None;
+    }
+    let mut found = None;
+    for (number, line) in lines.iter().enumerate().skip(at + 1) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') || commented(line).is_some_and(|rest| rest.starts_with('[')) {
+            break;
+        }
+        let Some(rest) = commented(line) else {
+            continue;
+        };
+        let Some(after) = rest.strip_prefix(key) else {
+            continue;
+        };
+        if !after.trim_start().starts_with('=') {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(number);
+    }
+    let number = found?;
+    let mut written = String::with_capacity(text.len() + value.len());
+    for (line_at, line) in lines.iter().enumerate() {
+        if line_at == at && !live {
+            written.push_str(&header);
+            written.push_str(ending(line));
+        } else if line_at == number {
+            written.push_str(key);
+            written.push_str(" = ");
+            written.push_str(value);
+            written.push_str(ending(line));
+        } else {
+            written.push_str(line);
+        }
+    }
+    Some(written)
+}
+
+/// Whether the rewritten file holds what it held, plus the table `table` with the one key `key`.
+/// The check of [`uncomment_table_default`], for the reason [`only_this_setting_arrived`] gives:
+/// a setting that the uncommented header takes from the top level shows here as a missing key.
+fn only_this_table_key_arrived(
+    before: &toml_edit::DocumentMut,
+    after: &toml_edit::DocumentMut,
+    table: &str,
+    key: &str,
+) -> bool {
+    only_this_setting_arrived(before, after, table)
+        && after
+            .get(table)
+            .and_then(toml_edit::Item::as_table)
+            .is_some_and(|inner| inner.len() == 1 && inner.get(key).is_some())
+}
+
+/// Whether the rewritten file holds what it held, with the one key `key` added to the live table
+/// `table`, which held `live` before.
+fn one_key_joined(
+    live: &toml_edit::Table,
+    before: &toml_edit::DocumentMut,
+    after: &toml_edit::DocumentMut,
+    table: &str,
+    key: &str,
+) -> bool {
+    let same_top = after.as_table().len() == before.as_table().len()
+        && after
+            .as_table()
+            .iter()
+            .all(|(name, _)| before.get(name).is_some());
+    same_top
+        && after
+            .get(table)
+            .and_then(toml_edit::Item::as_table)
+            .is_some_and(|inner| {
+                inner.len() == live.len() + 1
+                    && inner.get(key).is_some()
+                    && live.iter().all(|(name, _)| inner.get(name).is_some())
+            })
 }
 
 /// Whether the rewritten file holds what it held, plus this one setting.
@@ -7789,6 +7938,84 @@ mod tests {
             Some("strict"),
             "{after}"
         );
+    }
+
+    /// A key of a table that the file documents and leaves commented brings the commented header
+    /// and the commented line of the key to life in place. The banner stays the first line, the
+    /// table stands where the file documents it, and the other settings stay at the top level. A
+    /// table added by the document edit landed above the banner of a file of comments, and every
+    /// setting after it fell under the table. Review found it.
+    #[test]
+    fn a_key_of_a_commented_table_is_written_in_place() {
+        let documented = concat!(
+            "#: banner\n",
+            "\n",
+            "# max_retries = 2\n",
+            "\n",
+            "# [zones]\n",
+            "\n",
+            "#: prose\n",
+            "# default_ttl = 3600\n",
+            "# retry = 900\n",
+        );
+        let path = std::path::Path::new("server.toml");
+        let after = set_in_text(path, documented, "zones.default_ttl", "600").unwrap();
+        assert_eq!(
+            after,
+            documented
+                .replace("# [zones]", "[zones]")
+                .replace("# default_ttl = 3600", "default_ttl = 600")
+        );
+        let later = set_in_text(path, &after, "max_retries", "4").unwrap();
+        let document: toml_edit::DocumentMut = later.parse().unwrap();
+        assert_eq!(document["max_retries"].as_integer(), Some(4), "{later}");
+        assert_eq!(
+            document["zones"]["default_ttl"].as_integer(),
+            Some(600),
+            "{later}"
+        );
+        assert!(later.starts_with("#: banner\n"), "{later}");
+        let another = set_in_text(path, &later, "zones.retry", "60").unwrap();
+        let document: toml_edit::DocumentMut = another.parse().unwrap();
+        assert_eq!(
+            document["zones"]["retry"].as_integer(),
+            Some(60),
+            "{another}"
+        );
+    }
+
+    /// Two keys of a commented table in a row, on a file written with CRLF: the first brings the
+    /// header and its line to life, and the second brings its own commented line to life under
+    /// the table that is live now. No commented default stays beside its key, and every line keeps
+    /// its CRLF. The second key went through the edit of the document, which left `# retry = 900`
+    /// and wrote a bare LF. Review found it.
+    #[test]
+    fn two_keys_of_a_commented_table_keep_the_file_as_it_was() {
+        let documented = "#: banner\r\n# [zones]\r\n# default_ttl = 3600\r\n# retry = 900\r\n";
+        let path = std::path::Path::new("server.toml");
+        let first = set_in_text(path, documented, "zones.default_ttl", "600").unwrap();
+        let second = set_in_text(path, &first, "zones.retry", "60").unwrap();
+        assert_eq!(
+            second,
+            "#: banner\r\n[zones]\r\ndefault_ttl = 600\r\nretry = 60\r\n"
+        );
+        assert!(!second.replace("\r\n", "").contains('\n'), "{second:?}");
+    }
+
+    /// A key of a table that the file neither holds nor documents is refused, and so is one whose
+    /// commented header would take a setting written below it into the table.
+    #[test]
+    fn a_key_of_a_table_with_nowhere_to_go_is_refused() {
+        let path = std::path::Path::new("server.toml");
+        let why = set_in_text(path, "#: prose\n\n# max_retries = 2\n", "zones.retry", "60")
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("no commented `# [zones]`"), "{why}");
+        let taken = "#: prose\n# [zones]\n# retry = 900\nmax_retries = 4\n";
+        let why = set_in_text(path, taken, "zones.retry", "60")
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("zones.retry"), "{why}");
     }
 
     /// A setting the file documents and leaves commented is brought to life where
