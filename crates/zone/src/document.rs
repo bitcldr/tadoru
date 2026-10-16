@@ -98,7 +98,7 @@ pub(crate) enum Held {
 }
 
 impl Held {
-    fn owner(&self) -> &Name<'static> {
+    pub(crate) fn owner(&self) -> &Name<'static> {
         match self {
             Self::Record(record) | Self::Off(record) => &record.name,
             Self::Aname(aname) => &aname.owner,
@@ -152,6 +152,21 @@ impl Document {
     /// Add the next entry of the text.
     pub(crate) fn push(&mut self, entry: Entry) {
         self.entries.push(entry);
+    }
+
+    /// What each entry holds, with the line of the text that the entry starts on, in the order of
+    /// the text. The line of an entry that opens with `(` before its owner is the line of the `(`.
+    pub(crate) fn lines(&self) -> impl Iterator<Item = (usize, &Held)> {
+        let text = self.text.as_bytes();
+        let mut line = 1;
+        let mut counted = 0;
+        self.entries.iter().map(move |entry| {
+            let start = entry.span.start.min(text.len());
+            let between = text.get(counted..start).unwrap_or_default();
+            line += between.iter().filter(|&&byte| byte == b'\n').count();
+            counted = counted.max(start);
+            (line, &entry.held)
+        })
     }
 
     /// Note an `$INCLUDE` line of the text.

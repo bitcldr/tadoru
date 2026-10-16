@@ -44,6 +44,7 @@ mod policy;
 mod replay;
 mod serial;
 mod served;
+mod stub;
 mod update;
 
 pub use document::{Document, Rewrite};
@@ -51,6 +52,7 @@ pub use master::{Files, Problem, made_by_a_signer};
 pub use policy::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use replay::ReplayError;
 pub use serial::SerialScheme;
+pub use stub::{StubError, StubServer, StubServers};
 pub use update::{Applied, Change, MAX_UPDATE_RECORDS, UpdateError};
 
 use std::borrow::Cow;
