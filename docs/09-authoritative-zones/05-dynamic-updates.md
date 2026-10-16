@@ -999,7 +999,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   lacks. An append that failed with an I/O error leaves that, and so does a publish that did not
   return. The set published keeps the zone that it serves of each. For the check of an update,
   `ConfigManager::held_replays` builds each such zone from the files of the running revision. It
-  leaves out the zone of the update, which takes no update while it is held. It reads the journal of
+  reads the files of that zone alone, each held to the manifest recorded for the revision, and not
+  the whole set. A file of a held zone that does not match its record, a file in its directory that
+  the record does not name, or a link in place of its directory fails the update with SERVFAIL
+  before its row, as the maintainer chose. It leaves out the zone of the update, which takes no
+  update while it is held. It reads the journal of
   each zone as the next start does, and writes nothing. A zone with nothing to replay is at its
   files. A zone that the reading stops for its journal counts by its name, as the check of a
   generation reads it. A read that says nothing of a journal fails the update with SERVFAIL. So does
@@ -1012,7 +1016,7 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   zone is held. Nothing is read either for an update that the applier refuses before its check. That
   is an update of a zone that this server does not hold, one that its policy refuses, or one of a
   zone that is held itself. While a
-  zone is held, each update reads the files of the revision and compiles each held zone. It replays
+  zone is held, each update reads the files of each held zone and compiles it. It replays
   the journal of each, and runs the rules of a set on up to three sets. The first set holds the
   replays and the stops in place of the zones served. The second adds the update to it. The third
   puts the zones served back, and it is the set published. Where the first is refused, the set

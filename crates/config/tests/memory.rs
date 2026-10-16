@@ -6,107 +6,27 @@
 //! of an unchanged command copied the running set to compare it, and a read of one running file
 //! read the whole generation for it.
 //!
-//! What is measured is how far one step raises the resident memory of a process: the peak
-//! (`VmHWM` in `/proc/self/status`) after the step, less the resident memory (`VmRSS`) before it,
-//! with the peak reset just before the step (`5` written to `/proc/self/clear_refs`). Each step
-//! runs in a fresh child process, which this test binary starts again with an environment variable
-//! naming the step. A fresh process has no freed memory to reuse, which would hide part of a set.
-//!
-//! Each case has a control: a step that holds one set, or two, of the same files, measured the same
-//! way. The control has to reach what it holds, so a measure that cannot see a held set fails the
-//! test rather than passing it. Linux only, because `/proc` is, and a process that cannot read or
-//! reset its own numbers skips with the reason.
+//! How each case is measured, with its control, is in `src/peak.rs`, which this file includes.
+//! Linux only, because `/proc` is. The case of the update of a zone is in the tests of
+//! `command::updates`, which can make a zone that the update path holds.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+#[path = "../src/peak.rs"]
+mod peak;
+use peak::{can_measure, child_step, in_a_child, peak_of, report};
 
 use config::generation::FileSet;
 use config::{ConfigGeneration, ConfigManager, Decided, Generations, Ownership, Roots};
 use config::{Scope, Source};
-
-/// The step a child runs, and the directory it runs it in.
-const STEP: &str = "TADORU_MEMORY_STEP";
-const DIRECTORY: &str = "TADORU_MEMORY_DIRECTORY";
 
 /// Files of 4 MiB, eight of them: a set of 32 MiB, which a reader that holds it whole shows at
 /// once, and a reader of one file at a time does not.
 const FILE_BYTES: usize = 4 * 1024 * 1024;
 const FILES: usize = 8;
 const SET_BYTES: u64 = (FILE_BYTES * FILES) as u64;
-
-/// One field of `/proc/self/status`, in bytes, or why it cannot be read.
-fn status_field(name: &str) -> Result<u64, String> {
-    let status = std::fs::read_to_string("/proc/self/status")
-        .map_err(|error| format!("/proc/self/status cannot be read: {error}"))?;
-    let line = status
-        .lines()
-        .find(|line| line.starts_with(name))
-        .ok_or_else(|| format!("/proc/self/status has no {name}"))?;
-    let kib: u64 = line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| format!("{line:?} holds no number"))?;
-    Ok(kib * 1024)
-}
-
-/// Run `step` and say how far it raised the resident memory of this process, or why that cannot
-/// be measured here.
-fn peak_of(step: impl FnOnce()) -> Result<u64, String> {
-    std::fs::write("/proc/self/clear_refs", "5")
-        .map_err(|error| format!("/proc/self/clear_refs cannot be written: {error}"))?;
-    let before = status_field("VmRSS:")?;
-    step();
-    let peak = status_field("VmHWM:")?;
-    Ok(peak.saturating_sub(before))
-}
-
-/// What a child prints, for the parent to read.
-fn report(measured: Result<u64, String>) {
-    match measured {
-        Ok(peak) => println!("PEAK {peak} END"),
-        Err(why) => println!("SKIP {why} END"),
-    }
-}
-
-/// Start `test` again in a fresh child process, for `step` in `directory`, and read the peak it
-/// reports. `None` where the child could not measure, after saying why.
-fn in_a_child(test: &str, step: &str, directory: &Path) -> Option<u64> {
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture", "--test-threads=1"])
-        .env(STEP, step)
-        .env(DIRECTORY, directory)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "the child of {step} failed: {stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let between = |mark: &str| {
-        let (_, after) = stdout.split_once(mark)?;
-        let (inside, _) = after.split_once(" END")?;
-        Some(inside.to_string())
-    };
-    if let Some(why) = between("SKIP ") {
-        eprintln!("skipped, because {why}");
-        return None;
-    }
-    let peak = between("PEAK ")
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(|| panic!("no peak from the child of {step}: {stdout}"));
-    eprintln!("{step}: the peak rose by {peak} bytes");
-    Some(peak)
-}
-
-/// The step this process is a child for, with its directory, when it is one.
-fn child_step() -> Option<(String, PathBuf)> {
-    let step = std::env::var(STEP).ok()?;
-    Some((step, PathBuf::from(std::env::var(DIRECTORY).unwrap())))
-}
 
 /// The controls, which any case's child can run: hold one set of `directory`, or two.
 fn control(step: &str, directory: &Path) -> bool {
@@ -135,18 +55,6 @@ fn roots_in(directory: &Path) -> Roots {
         config: decided("config"),
         state: decided("state"),
         runtime: decided("run"),
-    }
-}
-
-/// Whether this process can measure itself. Where it cannot, the test says why and passes as
-/// skipped: a sandbox without `/proc`, or one that refuses the reset, is not a defect of the code.
-fn can_measure() -> bool {
-    match peak_of(|| ()) {
-        Ok(_) => true,
-        Err(why) => {
-            eprintln!("skipped, because {why}");
-            false
-        }
     }
 }
 

@@ -376,8 +376,12 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] The commands of the command line read a running file as it was recorded, one file at a
       time, and a running revision with no `node.toml` is refused rather than read from the
       config root. Review found both while it read the API task.
-- [ ] A dynamic update that holds zones reads the files of those zones alone, rather than the
+- [x] A dynamic update that holds zones reads the files of those zones alone, rather than the
       whole running set.
+- [ ] `tadoru zone export` reads the files of its zone alone, held to the recorded manifest,
+      rather than the whole active generation. It reads the generation with no `ConfigManager`
+      today, and the manifest is only in `control.sqlite`, so the change also decides what the
+      export opens while a server runs.
 - [ ] The cap of a generation at 256 MiB, with a test at its edge. It waits for the three tasks
       above, which review found: at 256 MiB each of them held a whole set or two for each command,
       request or update. The `sha2` crate builds optimized in a debug build, so the test hashes
