@@ -866,7 +866,10 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: network, and a zone created without one is refused.
 
 #: The mailbox of the person responsible for a created zone. A local part, such
-#: as hostmaster, which the name of the zone completes, or a whole address.
+#: as hostmaster, which the name of the zone completes, or a whole address, such
+#: as first.last@example.com. A local part is letters, digits, dots and the signs
+#: of a plain mailbox, at most 63 bytes. A quoted one, a space and a mailbox
+#: outside ASCII are refused.
 
 # responsible = "hostmaster"
 
