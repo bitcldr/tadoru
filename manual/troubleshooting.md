@@ -176,8 +176,8 @@ The rest of the group refusals read `clients.toml` alone:
 ## A zone whose kind or keys this build refuses
 
 `zone.toml` names the kind of the zone, and some keys belong to one kind alone. This build reads a
-stub zone and a zone with `enabled = false`, and it does not serve them yet. The message names the
-key, and `tadoru config validate` reports a mistake in `zone.toml` before you apply anything.
+stub zone, and it does not serve one yet. The message names the key, and `tadoru config validate`
+reports a mistake in `zone.toml` before you apply anything.
 
 | The refusal says                                    | What to change                                                               |
 | --------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -186,7 +186,6 @@ key, and `tadoru config validate` reports a mistake in `zone.toml` before you ap
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                       |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                                 |
 | `does not serve one yet`                            | A stub is checked and not served yet. A `[[forward]]` to its servers works now |
-| `does not leave one out of the set yet`             | Set `enabled = true`, or move the directory of the zone out of `zones/`      |
 | `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there       |
 | `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                      |
 | `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`                    |
@@ -354,6 +353,7 @@ and the `zones` list of the health route names each zone with the reason.
 
 | State       | The zone answers           | Why                                                                                   |
 | ----------- | -------------------------- | ------------------------------------------------------------------------------------- |
+| `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again |
 | `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, or holds an update that does not apply to the files. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
 | `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration |

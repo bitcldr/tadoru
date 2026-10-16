@@ -1717,15 +1717,17 @@ fn background_places(settings: &Settings) -> usize {
 
 /// The ANAME owners of `zones` that this server answers for, each with the zone that holds it. An
 /// owner that a deeper zone covers is left out, because that zone answers its name, and so is an
-/// owner of a stopped zone, which answers SERVFAIL. The zone of a name is read as the query path
+/// owner of a stopped zone, which answers SERVFAIL, and of a zone turned off, which answers nothing. The zone of a name is read as the query path
 /// reads it ([`zone::Zones::covering_query`]), so an owner at or under `resolver.arpa` in a zone at
 /// `arpa` is left out too: the built-in zone answers it. Review found the plain covering zone
 /// read here, which sent such an owner to the flattening task.
 fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)> {
     zones
         .iter()
-        // A stopped zone answers no query, so its owners are not flattened.
-        .filter(|zone| zone.stopped().is_none())
+        // A stopped zone and a zone turned off answer no query, so their owners are not
+        // flattened. The zone that answers in place of one turned off can hold its apex, so the
+        // check below, which reads the apex, cannot tell the two apart.
+        .filter(|zone| zone.stopped().is_none() && zone.enabled())
         .flat_map(|zone| {
             zone.anames()
                 .into_iter()
@@ -11446,6 +11448,31 @@ mod tests {
         assert!(aname_owners_of(&stopped).is_empty());
     }
 
+    /// The owners of a zone turned off are not flattened, though the built-in zone that answers in
+    /// its place holds its apex.
+    #[test]
+    fn a_zone_turned_off_has_no_owners_to_flatten() {
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.home.arpa.\n\
+                    ns IN A   192.168.1.2\n\
+                    @  IN ANAME router.example.org.\n";
+        let zone = |enabled: bool| {
+            zone::Zone::read(
+                zone::ZoneId::new("home-arpa").expect("an id this test wrote"),
+                name_of("home.arpa"),
+                text,
+            )
+            .expect("a zone this test wrote")
+            .with_enabled(enabled)
+        };
+        let set = |enabled: bool| {
+            zone::Zones::new(vec![zone(enabled)], zone::Served::Upstream).expect("a set")
+        };
+        assert_eq!(aname_owners_of(&set(true)).len(), 1);
+        assert!(aname_owners_of(&set(false)).is_empty());
+    }
+
     /// The flattening task reads its owners as the query path answers them. An owner at
     /// `resolver.arpa` and one under it, in a zone at `arpa`, are left out, because the built-in
     /// zone answers them. An owner elsewhere in that zone is kept. The sets that a revision drops
@@ -19842,6 +19869,75 @@ mod tests {
             ..settings_of(&service)
         };
         service.built_with(settings)
+    }
+
+    /// A zone turned off answers nothing. A name of it goes to the upstream, and a name of
+    /// `home.arpa`, where the zone of an operator is off, gets the answer of the built-in zone.
+    /// Turned on, each zone answers its own names.
+    #[tokio::test]
+    async fn a_zone_turned_off_sends_its_names_to_the_next_route() {
+        let zone = |id: &str, apex: &str, enabled: bool| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( 1 3600 600 604800 300 )\n\
+                 @ IN NS ns.{apex}.\nns IN A 192.0.2.53\nwww IN A 192.0.2.80\n"
+            );
+            zone::Zone::read(
+                zone::ZoneId::new(id).expect("an id this test wrote"),
+                name_of(apex),
+                &text,
+            )
+            .expect("a zone this test wrote")
+            .with_enabled(enabled)
+        };
+        let ask = |service: DnsService, name: &'static str| async move {
+            let mut wire = Vec::new();
+            name_of(name).write(&mut wire);
+            let mut out = Vec::new();
+            service
+                .handle(
+                    &query_for(&wire, RecordType::A),
+                    context(Transport::Udp),
+                    &mut out,
+                )
+                .await;
+            Message::parse(&out).expect("an answer").into_owned()
+        };
+        let address = |message: &Message<'_>| match message.answers.first().map(|r| &r.rdata) {
+            Some(RData::A(address)) => Some(*address),
+            _ => None,
+        };
+        for enabled in [false, true] {
+            let zones = zone::Zones::new(
+                vec![
+                    zone("corp", "corp.example", enabled),
+                    zone("home-arpa", "home.arpa", enabled),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("a set");
+            let upstream = fake_upstream([203, 0, 113, 7]).await;
+            let service = forwarding_suffixes(Arc::new(zones), Vec::new(), vec![upstream]);
+            let corp = ask(service.clone(), "www.corp.example").await;
+            let home = ask(service, "www.home.arpa").await;
+            match enabled {
+                false => {
+                    assert_eq!(address(&corp), Some([203, 0, 113, 7].into()), "{corp:?}");
+                    assert!(!corp.flags.authoritative(), "from the upstream");
+                    assert_eq!(home.rcode(), Rcode::NXDOMAIN, "{home:?}");
+                    assert!(home.flags.authoritative(), "from the built-in home.arpa");
+                }
+                true => {
+                    for message in [&corp, &home] {
+                        assert_eq!(
+                            address(message),
+                            Some([192, 0, 2, 80].into()),
+                            "{message:?}"
+                        );
+                        assert!(message.flags.authoritative());
+                    }
+                }
+            }
+        }
     }
 
     /// A `[[forward]]` for `arpa` does not take `resolver.arpa`: every name under it answers from

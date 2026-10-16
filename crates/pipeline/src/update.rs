@@ -547,6 +547,13 @@ fn zone_verdict(zones: &Zones, section: &Question<'_>, sender: IpAddr) -> Result
     if section.qclass != Class::IN {
         return Err(Verdict::Refused);
     }
+    // A zone turned off at the name of the zone section is held and answers no name, so the update
+    // is one of a name outside every zone. Before the zone above it, whose rule would otherwise
+    // read the update as one below its apex (`09-authoritative-zones/07-zone-types.md`). Review
+    // found NOTAUTH there.
+    if zones.turned_off_at(&section.name).is_some() {
+        return Err(Verdict::Refused);
+    }
     let Some(zone) = zones.covering_in(&section.name, Origin::Operator) else {
         return Err(Verdict::Refused);
     };
@@ -1224,6 +1231,72 @@ mod tests {
             service.handle(&query, ctx, &mut out).await;
             Message::parse(&out).unwrap().rcode()
         })
+    }
+
+    /// An update of a zone turned off below a zone that answers, whose rule names the sender, is
+    /// REFUSED, whether it reads or not, as the update of a name outside every zone. The zone above
+    /// does not read it as a name below its own apex.
+    #[tokio::test]
+    async fn an_update_of_a_zone_turned_off_below_a_zone_that_answers_is_refused() {
+        let rule = |names: &str| {
+            UpdatePolicy::new(vec![
+                UpdateRule::new(
+                    vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
+                    vec![NamePattern::parse(names).unwrap()],
+                    UpdateTypes::Only(vec![RecordType::A]),
+                    true,
+                )
+                .unwrap(),
+            ])
+        };
+        let zone = |id: &str, apex: &str| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( 1 3600 600 604800 300 )\n\
+                 @ IN NS ns.{apex}.\nns IN A 192.168.1.1\n"
+            );
+            Zone::read(
+                ZoneId::new(id).unwrap(),
+                Name::from_text(apex).unwrap(),
+                &text,
+            )
+            .unwrap()
+        };
+        let parent = zone("example-test", "example.test").with_policy(rule("*.example.test"));
+        let child = zone("lab-example-test", "lab.example.test")
+            .with_policy(rule("*.lab.example.test"))
+            .with_enabled(false);
+        let zones = Arc::new(Zones::new(vec![parent, child], zone::Served::Upstream).unwrap());
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let service = DnsService::new().with_zones(zones).with_updates(channel);
+        for query in [inside("lab.example.test"), broken("lab.example.test")] {
+            let mut out = Vec::new();
+            let ctx = context("192.0.2.1", Transport::Tcp);
+            service.handle(&query, ctx, &mut out).await;
+            assert_eq!(out[3] & 0x0f, Rcode::REFUSED.value() as u8, "{out:?}");
+        }
+        assert!(requests.try_recv().is_err(), "nothing reached the channel");
+    }
+
+    /// An update of a zone turned off is the update of a name outside every zone: REFUSED, and it
+    /// never reaches the channel, from a sender that the rule of the zone names.
+    #[tokio::test]
+    async fn an_update_of_a_zone_turned_off_is_refused() {
+        let held: Vec<Zone> = zones()
+            .iter()
+            .filter(|zone| zone.origin() == Origin::Operator)
+            .map(|zone| {
+                let off = zone.id().as_str() == "example-test";
+                zone.clone().with_enabled(!off)
+            })
+            .collect();
+        let zones = Arc::new(Zones::new(held, zone::Served::Upstream).unwrap());
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let service = DnsService::new().with_zones(zones).with_updates(channel);
+        let mut out = Vec::new();
+        let ctx = context("192.0.2.1", Transport::Tcp);
+        service.handle(&inside("example.test"), ctx, &mut out).await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::REFUSED);
+        assert!(requests.try_recv().is_err(), "nothing reached the channel");
     }
 
     /// An update that the policy lets in goes over the channel, and its answer carries the code
