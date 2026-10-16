@@ -2394,11 +2394,12 @@ they run one after another in the first lane.
 - [x] `Zones` holds `Arc<Zone>`, so a new set shares the zones that did not change.
 - [x] `DnsService::handle` reads the opcode before `Message::parse`, and sends opcode 5 to
       `Update::parse`. Done with the pipeline branch, which needs it.
-- [ ] Notes in `03-config-store-and-api/03-generations.md` and `04-command-write-path.md`, and the
+- [x] Notes in `03-config-store-and-api/03-generations.md` and `04-command-write-path.md`, and the
       owner of `updates.jnl` in `docs/00-project/05-storage-layout.md`.
-- [ ] `manual/zones.md` gains a section on updates: the policy, `udp`, aging, and what a policy by
-      address does not prove. `manual/troubleshooting.md` gains the refusals.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 2136 `partial` names no TSIG and no forwarding to a
+- [x] `manual/zones.md` gains a section on updates: the policy, `udp`, and what a policy by
+      address does not prove. `manual/troubleshooting.md` gains the refusals. Aging moved to
+      `10-dynamic-updates-later.md`, so the section says that this build ages no record.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 2136 `partial` names no TSIG and no forwarding to a
       primary, both phase 10, and rows for RFC 4701 and RFC 4703. RFC 2136 went to `partial` with
       the pipeline branch, which answers sections 3.1 and 3.1.1.
       `manual/rfcs.md` gets the same change for the operator.
