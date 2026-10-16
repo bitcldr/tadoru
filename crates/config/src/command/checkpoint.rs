@@ -1,9 +1,10 @@
 //! The checkpoint of a zone: a generation whose `records.zone` holds the zone at the head of its
 //! journal, so its base and its head are the same (ADR-070).
 //!
-//! The command applier builds the file under its lock from the journal, with
-//! [`zone::Document::apply`], so the comments and the layout of the file stay. See
-//! `09-authoritative-zones/05-dynamic-updates.md`.
+//! The command applier builds the file under its lock, with [`zone::Document::apply`], so the
+//! comments and the layout of the file stay. The zone it writes is the zone that this process
+//! serves at the head of the journal, where the head of the zone proves it, or else the journal
+//! replayed onto the files. See `09-authoritative-zones/05-dynamic-updates.md`.
 
 use std::time::{Duration, Instant};
 
@@ -54,7 +55,7 @@ impl ConfigManager {
     /// (ADR-079), as the applier and the journal commands do. Where the running revision already
     /// marks the zone at that head as base and head, and lists it not, the checkpoint is done and
     /// nothing is written. Every refusal that does not depend on the ledger comes before the row:
-    /// the files are built once to check, and once more as the command stages them. Each attempt
+    /// the files are built once to check, and the command stages that build. Each attempt
     /// is a command of its own, with a random part in its id, so a failed one does not stand in for
     /// the next. After the publish, the head of the zone moves to the new revision.
     pub fn checkpoint(&self, zone: &zone::ZoneId, now: i64) -> Result<Checkpointed, CommandError> {
@@ -95,6 +96,7 @@ impl ConfigManager {
             return Ok(Checkpointed::Already { revision });
         }
         let checked = self.checkpoint_files(zone, head, current, asked)?;
+        let (layout_kept, history) = (checked.layout_kept, checked.history);
         let random: [u8; 16] = rand::random();
         let random: String = random.iter().map(|octet| format!("{octet:02x}")).collect();
         let id = CommandId::new(format!(
@@ -113,8 +115,20 @@ impl ConfigManager {
                 head,
             },
         };
-        let applied = self.apply_locked(command, now)?;
-        if !checked.layout_kept {
+        // The staging takes this build, under the same lock, rather than building it again. The
+        // guard clears it on every way out, a panic included, so no later command finds it.
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prepared = Some(Prepared {
+            revision,
+            files: checked,
+        });
+        let clear = ClearPrepared { manager: self };
+        let applied = self.apply_locked(command, now);
+        drop(clear);
+        let applied = applied?;
+        if !layout_kept {
             tracing::warn!(
                 zone = %zone,
                 revision = applied.revision,
@@ -131,7 +145,7 @@ impl ConfigManager {
                         journal: head.journal,
                         sequence: head.sequence,
                     },
-                    history: checked.history,
+                    history,
                     revision: applied.revision,
                 },
             );
@@ -233,8 +247,10 @@ impl ConfigManager {
 
     /// The file set of a checkpoint of `zone` at `head` over the running revision `current`.
     ///
-    /// The zone at the head is the zone at its files with the journal replayed, as the check of a
-    /// generation reads it. Its change from the files goes into the text of `records.zone` through
+    /// The zone at the head is the zone that this process serves, where its head proves it
+    /// ([`ConfigManager::served_at_head`]), or else the zone at its files with the journal
+    /// replayed, as the check of a generation reads it. Its change from the files goes into the
+    /// text of `records.zone` through
     /// [`zone::Document::apply`]. Where that gives [`zone::Rewrite::Canonical`], or a text that
     /// does not read as the zone at the head, the file is the export of that zone, and a warning
     /// says that the layout was not kept. A listed zone is bound to its files where its journal is
@@ -243,12 +259,32 @@ impl ConfigManager {
     /// It refuses a zone that the revision does not hold, that this process holds stopped, whose
     /// last update did not settle, whose journal moved since `head`, or that nothing places
     /// against its journal.
+    ///
+    /// Where [`ConfigManager::checkpoint`] built these files under the same lock, for the same
+    /// zone, head and revision, it takes that build rather than building it again.
     pub(super) fn checkpointed(
         &self,
         zone: &zone::ZoneId,
         head: JournalMark,
         current: Option<u64>,
     ) -> Result<CheckpointFiles, CommandError> {
+        #[cfg(test)]
+        if PANIC_BEFORE_STAGING.with(|panic| panic.replace(false)) {
+            panic!("a staging that panics before it takes the build, for a test");
+        }
+        let prepared = self
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prepared
+            .take();
+        if let Some(prepared) = prepared
+            && current == Some(prepared.revision)
+            && prepared.files.zone == *zone
+            && prepared.files.head == head
+        {
+            return Ok(prepared.files);
+        }
         self.checkpoint_files(zone, head, current, Asked::ByHand)
     }
 
@@ -261,6 +297,8 @@ impl ConfigManager {
         current: Option<u64>,
         asked: Asked,
     ) -> Result<CheckpointFiles, CommandError> {
+        #[cfg(test)]
+        CHECKPOINT_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
@@ -287,7 +325,107 @@ impl ConfigManager {
                 &format!("revision {revision} holds no such zone"),
             ));
         }
-        let served = crate::zones::one(root, zone, &parts)?;
+        let history = super::updates::history_of(&reading);
+        // The zone that this process serves at the head, where its head proves it. Otherwise the
+        // zone at its files with the journal replayed.
+        let snapshot = self.served_at_head(zone, head, history, revision, &record, &reading);
+        let replayed;
+        let at_head = match snapshot.as_ref().and_then(|snapshot| {
+            snapshot.zones.iter().find(|served| {
+                served.origin() == zone::Origin::Operator
+                    && served.id() == zone
+                    && served.stopped().is_none()
+            })
+        }) {
+            Some(served) => served,
+            None => {
+                replayed = self.replayed_at_head(zone, revision, &record, &parts, asked)?;
+                &replayed
+            }
+        };
+
+        let (text, layout_kept) = match crate::zones::checkpoint_text(root, zone, &parts, at_head)?
+        {
+            Some(crate::zones::Rewritten::Kept(text)) => (text, true),
+            Some(crate::zones::Rewritten::Whole(text)) => (text, false),
+            None => {
+                return Err(refused(
+                    self,
+                    zone,
+                    "the export of the zone does not read back as the zone",
+                ));
+            }
+        };
+        let path = std::path::Path::new(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(crate::zones::RECORDS);
+        let scope = super::scope_of(&path);
+        files.insert(path, (text.into_bytes(), scope));
+        Ok(CheckpointFiles {
+            files,
+            zone: zone.clone(),
+            head,
+            history,
+            layout_kept,
+        })
+    }
+
+    /// The live snapshot, where it serves `zone` at `head`: the head of the zone in this process
+    /// is at the place of `head` with the digest `history`, under the running revision `revision`,
+    /// which is the revision of the snapshot too. While that revision is live, the zone served is
+    /// the zone this process built, and it holds the journal up to that place ([`Head::At`]). The
+    /// caller holds the lock of the applier, so neither moves. A journal with no transaction, or
+    /// whose base in `record` is its head already, is left to the replay, which says why it takes
+    /// no checkpoint.
+    fn served_at_head(
+        &self,
+        zone: &zone::ZoneId,
+        head: JournalMark,
+        history: [u8; 32],
+        revision: u64,
+        record: &ConfigGeneration,
+        reading: &zone::journal::Reading,
+    ) -> Option<std::sync::Arc<crate::live::Snapshot>> {
+        let Some(Head::At {
+            place,
+            history: held,
+            revision: at,
+        }) = self.head(zone)
+        else {
+            return None;
+        };
+        let marked_at_head = record
+            .journals
+            .iter()
+            .any(|marks| marks.zone == zone.as_str() && marks.base == head);
+        if place.journal != head.journal
+            || place.sequence != head.sequence
+            || held != history
+            || at != revision
+            || reading.transactions.is_empty()
+            || marked_at_head
+        {
+            return None;
+        }
+        let snapshot = self.live.as_ref()?.snapshot();
+        (snapshot.revision == revision).then_some(snapshot)
+    }
+
+    /// The zone at the head of its journal, from the files of revision `revision`, whose record is
+    /// `record`, with the journal replayed as the check of a generation reads it. A listed zone
+    /// serves its files, and a checkpoint by hand binds its journal to them.
+    fn replayed_at_head(
+        &self,
+        zone: &zone::ZoneId,
+        revision: u64,
+        record: &ConfigGeneration,
+        parts: &crate::zones::Parts<'_>,
+        asked: Asked,
+    ) -> Result<zone::Zone, CommandError> {
+        #[cfg(test)]
+        CHECKPOINT_REPLAYS.with(|replays| replays.set(replays.get() + 1));
+        let root = &self.roots.config.path;
+        let served = crate::zones::one(root, zone, parts)?;
         let marks = record
             .journals
             .iter()
@@ -310,46 +448,63 @@ impl ConfigManager {
                     &format!("the next start stops it for its journal: {stop}"),
                 )
             })?;
-        // The journal ends at `head`, so the replay ends there too.
+        // The journal ends at the head, so the replay ends there too.
         let at_files = one.at_files;
-        let at_head = match one.replayed_zone() {
-            Some(at_head) => at_head,
+        match one.replayed_zone() {
+            Some(at_head) => Ok(at_head),
             // A listed zone serves its files, and the checkpoint binds its journal to them.
-            None if listed && asked == Asked::ByHand => served,
-            None => {
-                return Err(refused(
-                    self,
-                    zone,
-                    at_files
-                        .unwrap_or("nothing in its journal is past the base that its files hold"),
-                ));
-            }
-        };
+            None if listed && asked == Asked::ByHand => Ok(served),
+            None => Err(refused(
+                self,
+                zone,
+                at_files.unwrap_or("nothing in its journal is past the base that its files hold"),
+            )),
+        }
+    }
+}
 
-        let (text, layout_kept) = match crate::zones::checkpoint_text(root, zone, &parts, &at_head)?
-        {
-            Some(crate::zones::Rewritten::Kept(text)) => (text, true),
-            Some(crate::zones::Rewritten::Whole(text)) => (text, false),
-            None => {
-                return Err(refused(
-                    self,
-                    zone,
-                    "the export of the zone does not read back as the zone",
-                ));
-            }
-        };
-        let path = std::path::Path::new(crate::zones::DIR)
-            .join(zone.as_str())
-            .join(crate::zones::RECORDS);
-        let scope = super::scope_of(&path);
-        files.insert(path, (text.into_bytes(), scope));
-        Ok(CheckpointFiles {
-            files,
-            zone: zone.clone(),
-            head,
-            history: super::updates::history_of(&reading),
-            layout_kept,
-        })
+#[cfg(test)]
+thread_local! {
+    /// How many times a checkpoint on this thread replayed its journal, for the tests that hold
+    /// it to the zone served at the head.
+    pub(super) static CHECKPOINT_REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times a checkpoint on this thread built its files.
+    pub(super) static CHECKPOINT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether the next staging of a checkpoint on this thread panics before it takes the build.
+    pub(super) static PANIC_BEFORE_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Clears the build of the checkpoint that runs when it is dropped, on every way out of the
+/// checkpoint.
+struct ClearPrepared<'a> {
+    manager: &'a ConfigManager,
+}
+
+impl Drop for ClearPrepared<'_> {
+    fn drop(&mut self) {
+        self.manager
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prepared = None;
+    }
+}
+
+/// A build of the files of a checkpoint under revision `revision`, which the staging of its
+/// command takes ([`ConfigManager::checkpointed`]).
+pub(super) struct Prepared {
+    revision: u64,
+    files: CheckpointFiles,
+}
+
+impl std::fmt::Debug for Prepared {
+    /// The zone, the head and the revision, not the bytes of the whole set.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("revision", &self.revision)
+            .field("zone", &self.files.zone)
+            .field("head", &self.files.head)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1055,6 +1210,8 @@ pub(super) struct Checkpoints {
     pub(super) failed: std::collections::HashMap<zone::ZoneId, Failed>,
     limits: Limits,
     wall: fn() -> i64,
+    /// The build of the checkpoint that runs, for the staging of its command.
+    pub(super) prepared: Option<Prepared>,
 }
 
 impl Default for Checkpoints {
@@ -1064,6 +1221,7 @@ impl Default for Checkpoints {
             failed: std::collections::HashMap::new(),
             limits: Limits::default(),
             wall: wall_clock,
+            prepared: None,
         }
     }
 }

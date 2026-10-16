@@ -1617,6 +1617,15 @@ listed zone whose journal is whole is bound to its files, as the maintainer deci
 publish, the zone's head moves to the new revision. Review found a failed attempt that stopped every
 later one, and a rollback that left no way back.
 
+The zone at the head is the zone that this process serves, where its head proves it: `Head::At` at
+the last whole transaction of the journal, with the digest of that journal, under the running
+revision, which is also the revision of the live snapshot. While that revision is live, the zone
+served holds the journal up to that place. Any other head, or none, replays the journal from the
+files, as before. A journal with no transaction, or one whose base is its head already, goes to the
+replay too, which says why it takes no checkpoint. The checkpoint builds its files once, under the
+lock of the applier, and the staging of its command takes that build. Benchmarks found that the
+checkpoint grew by about 1.6 s per transaction, with a replay in each of its two builds.
+
 The two triggers make a zone due: more than 1,000 transactions past its base, or more than 4 MiB of
 them. The applier counts them at each update, from the reading that `bound` already makes. A start
 counts them for every zone that it serves and does not stop. A listed zone with no anchor takes no
@@ -2010,7 +2019,7 @@ they run one after another in the first lane.
       root that another process holds.
 - [x] The quiet checkpoint of a zone without an update policy, scheduled again at the start. The
       frozen rule and the refusal of a hand edit in the five minutes belong to `06-freeze-thaw.md`.
-- [ ] The checkpoint takes the zone that the server serves at the head of the journal, from the
+- [x] The checkpoint takes the zone that the server serves at the head of the journal, from the
       live snapshot, where the head of the zone proves it is at the head of the journal, and
       replays only where the two differ. It builds its files once. The benchmark found the replay
       from the base at about 1.6 s a transaction on a zone of 100,000 records, so the trigger at
