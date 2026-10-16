@@ -1296,15 +1296,44 @@ a.b.deep A     192.0.2.60
         ));
         assert_eq!(
             refused(&|t| t.kind = Kind::Freeze),
-            ReplayError::Kind {
+            ReplayError::MarkHoldsRecords {
                 sequence: 1,
                 kind: Kind::Freeze
             }
         );
         assert!(
-            refused(&|t| t.kind = Kind::Thaw)
-                .to_string()
-                .contains("is a thaw")
+            refused(&|t| {
+                t.kind = Kind::Thaw;
+                (t.removed, t.added) = (Vec::new(), Vec::new());
+            })
+            .to_string()
+            .contains("is a thaw, a base that no replay crosses")
+        );
+        // A freeze changes no record: the zone after it is the same zone, at the serial of the
+        // zone and at no other.
+        let serial = before.soa().serial;
+        let freeze = Transaction::freeze(1, serial, 1, [1; 16]);
+        assert_eq!(before.replay(&freeze).unwrap(), before);
+        assert_eq!(
+            before
+                .replay(&Transaction::freeze(1, serial + 1, 1, [1; 16]))
+                .unwrap_err(),
+            ReplayError::FreezeSerial {
+                sequence: 1,
+                transaction: serial + 1,
+                zone: serial
+            }
+        );
+        // A freeze that moves the serial is refused first, whatever the zone is at.
+        let mut moving = Transaction::freeze(1, serial + 1, 1, [1; 16]);
+        moving.serial_after = serial;
+        assert_eq!(
+            before.replay(&moving).unwrap_err(),
+            ReplayError::FreezeMovesSerial {
+                sequence: 1,
+                before: serial + 1,
+                after: serial
+            }
         );
         assert!(matches!(
             refused(&|t| t.removed[0].how = Removal::TurnedOff),

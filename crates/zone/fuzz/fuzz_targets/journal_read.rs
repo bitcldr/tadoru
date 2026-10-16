@@ -22,6 +22,8 @@
 //! - What it read writes back to the same octets: the header, and each whole transaction, with the
 //!   checksum that the reading gave.
 //! - Each sequence number is one more than the one before, from the base of the header.
+//! - A freeze, a thaw and a base that read hold no record, and a freeze that reads records one
+//!   serial: the writer refuses any other, so the reader reads it as damage of its fields.
 //! - The reading stops where it says, and for the reason a second reading of the frame gives:
 //!   `Whole` reads every octet. A frame shorter than its length and its check, or whose length
 //!   passes its check, says a size a transaction has, and asks for more octets than the file
@@ -39,7 +41,7 @@ use zone::ZoneId;
 
 use dns_proto::{Class, Name, RData, Record, Ttl};
 use zone::journal::{
-    Added, Addition, Damage, End, Header, HeaderError, JournalId, Kind, Removal, Removed,
+    Added, Addition, Damage, End, Header, HeaderError, JournalId, Kind, Reading, Removal, Removed,
     Transaction, read,
 };
 
@@ -135,7 +137,7 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
     let mut transactions = Vec::new();
     for sequence in base + 1..=base + u64::from(next() % 4) + 1 {
         let kind = [Kind::Change, Kind::Freeze, Kind::Thaw, Kind::Base][usize::from(next() % 4)];
-        let removed = (0..next() % 3)
+        let removed: Vec<Removed> = (0..next() % 3)
             .map(|_| Removed {
                 record: record(next(), next()),
                 how: [
@@ -145,7 +147,7 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
                 ][usize::from(next() % 3)],
             })
             .collect();
-        let added = (0..next() % 3)
+        let added: Vec<Added> = (0..next() % 3)
             .map(|_| Added {
                 record: record(next(), next()),
                 refreshed: NonZeroU64::new(u64::from(next()) * 1000),
@@ -153,11 +155,23 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
                     [usize::from(next() % 3)],
             })
             .collect();
+        // A mark holds no record, and a freeze records one serial.
+        let (removed, added) = if kind.is_mark() {
+            (Vec::new(), Vec::new())
+        } else {
+            (removed, added)
+        };
+        let serial_before = u32::from(next());
+        let serial_after = u32::from(next());
         transactions.push(Transaction {
             kind,
             sequence,
-            serial_before: u32::from(next()),
-            serial_after: u32::from(next()),
+            serial_before,
+            serial_after: if kind == Kind::Freeze {
+                serial_before
+            } else {
+                serial_after
+            },
             time: u64::from(next()) << 24,
             command: [next(); 16],
             removed,
@@ -165,6 +179,21 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
         });
     }
     (header, transactions)
+}
+
+/// `read` held to the rule of the marks.
+fn check_marks(read: &Reading) {
+    for (transaction, _) in &read.transactions {
+        if transaction.kind.is_mark() {
+            assert!(
+                transaction.removed.is_empty() && transaction.added.is_empty(),
+                "a mark that reads holds no record"
+            );
+        }
+        if transaction.kind == Kind::Freeze {
+            assert_eq!(transaction.serial_before, transaction.serial_after);
+        }
+    }
 }
 
 /// Why the frame at `rest` stops a reading, by the layout alone: `None` for short, the damage of
@@ -225,6 +254,7 @@ fuzz_target!(|data: &[u8]| {
             let read = read(&bytes).expect("a header this target writes");
             assert_eq!(read.end, End::Whole, "valid transactions read whole");
             assert_eq!(read.header, header);
+            check_marks(&read);
             let mut again = Vec::new();
             read.header.write(&mut again);
             assert_eq!(
@@ -263,6 +293,7 @@ fuzz_target!(|data: &[u8]| {
         }
     };
     assert!(valid, "a header that is not valid was read");
+    check_marks(&read);
     let mut again = Vec::new();
     read.header.write(&mut again);
     assert_eq!(again.len(), HEADER);

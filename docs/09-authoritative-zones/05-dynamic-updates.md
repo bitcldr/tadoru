@@ -487,7 +487,7 @@ What is built (`crates/zone/src/update.rs`):
   is no change. The zone after is the `Change` replayed onto the zone before, so an empty `Change`
   gives the zone before, order included.
 - `Zone::replay` (`crates/zone/src/replay.rs`) applies one transaction of the journal, of kind
-  change, to a zone. Every record is of class IN, and an added record is of a type that a zone file
+  change or freeze, to a zone. Every record is of class IN, and an added record is of a type that a zone file
   holds: not OPT, a meta or reserved type, or a type that a signer makes, by the rules the reader of
   a zone file uses: `not_record_data` for OPT, meta and reserved types, and `made_by_a_signer` for
   the types that a signer makes. The serial moves ahead by RFC 1982, from the serial of the zone to
@@ -507,8 +507,9 @@ What is built (`crates/zone/src/update.rs`):
   it applies as a transaction, reads it back from the bytes, replays it onto the zone before, and
   holds the result to the zone after, record by record as written. It also holds that the same
   transaction onto the zone after is refused. A transaction that does not fit is a `ReplayError`,
-  and the zone before stays. A freeze, a thaw, a base, a record turned off or on, and a refresh time
-  wait for the tasks that write them. `Zone::with_records` rebuilds a zone from records for both,
+  and the zone before stays. A freeze replays as the same zone (`06-freeze-thaw.md`). A thaw and a
+  base are refused, because no replay crosses a base. A record turned off or on, and a refresh
+  time, wait for the tasks that write them. `Zone::with_records` rebuilds a zone from records for both,
   with its ANAME sets, the warnings about its files and its policy.
 
 `update` builds a new `Zone` from the old one and the change. A zone of 100,000 records costs a copy

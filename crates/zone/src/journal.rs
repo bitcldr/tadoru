@@ -84,6 +84,14 @@ pub enum Kind {
     Base,
 }
 
+impl Kind {
+    /// Whether the kind is a mark of the journal, a freeze, a thaw or a base, which changes no
+    /// record (`06-freeze-thaw.md`).
+    pub fn is_mark(self) -> bool {
+        self != Self::Change
+    }
+}
+
 impl core::fmt::Display for Kind {
     /// The name of the kind, as the journal section of the design names it.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -155,6 +163,45 @@ pub enum JournalError {
     TooManyRecords { records: usize },
     #[error("a transaction of {octets} octets is longer than a frame can say")]
     TooLong { octets: usize },
+    /// A freeze, a thaw or a base changes no record, so it holds none.
+    #[error("a {kind} changes no record, and holds none")]
+    MarkHoldsRecords { kind: Kind },
+    /// A freeze records the serial of the zone, so its serial before and after are one.
+    #[error("a freeze records one serial, and this one moves it from {before} to {after}")]
+    FreezeMovesSerial { before: u32, after: u32 },
+}
+
+impl Transaction {
+    /// The freeze at `sequence` of a zone at `serial`, made at `time` by the command whose digest
+    /// is `command`. It holds no record, and its serial before and after are the serial of the
+    /// zone at the freeze (`06-freeze-thaw.md`).
+    pub fn freeze(sequence: u64, serial: u32, time: u64, command: [u8; 16]) -> Self {
+        Self {
+            kind: Kind::Freeze,
+            sequence,
+            serial_before: serial,
+            serial_after: serial,
+            time,
+            command,
+            removed: Vec::new(),
+            added: Vec::new(),
+        }
+    }
+
+    /// The thaw at `sequence` of a zone frozen at `frozen`, whose file is at `serial`. It holds
+    /// no record. It is a base: the file holds the zone at its mark, and no replay crosses it.
+    pub fn thaw(sequence: u64, frozen: u32, serial: u32, time: u64, command: [u8; 16]) -> Self {
+        Self {
+            kind: Kind::Thaw,
+            sequence,
+            serial_before: frozen,
+            serial_after: serial,
+            time,
+            command,
+            removed: Vec::new(),
+            added: Vec::new(),
+        }
+    }
 }
 
 /// Where the reading of a journal stopped.
@@ -305,7 +352,19 @@ impl Transaction {
     /// The frame is the length of the transaction after the length and its check, the first
     /// four octets of the `blake3` digest of the length, the fields, and the `blake3` checksum of
     /// every octet before it, the length included.
+    ///
+    /// A freeze, a thaw or a base that holds a record is refused, and so is a freeze that moves
+    /// the serial. The reader reads such a frame as damage, because it does not write again.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<[u8; 32], JournalError> {
+        if self.kind.is_mark() && !(self.removed.is_empty() && self.added.is_empty()) {
+            return Err(JournalError::MarkHoldsRecords { kind: self.kind });
+        }
+        if self.kind == Kind::Freeze && self.serial_before != self.serial_after {
+            return Err(JournalError::FreezeMovesSerial {
+                before: self.serial_before,
+                after: self.serial_after,
+            });
+        }
         let mut body = Vec::new();
         body.push(match self.kind {
             Kind::Change => 0,
@@ -618,32 +677,95 @@ mod tests {
         header(false).write(&mut bytes);
         assert_eq!(bytes.len(), layout::HEADER);
         let mut sums = Vec::new();
-        for (sequence, kind) in [(42, Kind::Change), (43, Kind::Freeze), (44, Kind::Thaw)] {
-            let mut written = transaction(sequence);
-            written.kind = kind;
+        let freeze = Transaction::freeze(43, 7, 1_791_374_400, [6; 16]);
+        let thaw = Transaction::thaw(44, 7, 9, 1_791_374_500, [7; 16]);
+        for written in [transaction(42), freeze.clone(), thaw.clone()] {
             sums.push(written.write(&mut bytes).unwrap());
         }
-        let mut base = transaction(45);
-        base.kind = Kind::Base;
-        base.removed[0].how = Removal::TurnedOff;
-        base.added[0].how = Addition::TurnedOn;
-        base.removed.push(Removed {
+        let mut turned = transaction(45);
+        turned.removed[0].how = Removal::TurnedOff;
+        turned.added[0].how = Addition::TurnedOn;
+        turned.removed.push(Removed {
             record: record("gone.home.arpa", 2),
             how: Removal::Deleted,
         });
+        sums.push(turned.write(&mut bytes).unwrap());
+        let mut base = transaction(46);
+        (base.kind, base.removed, base.added) = (Kind::Base, Vec::new(), Vec::new());
         sums.push(base.write(&mut bytes).unwrap());
-        let mut empty = transaction(46);
+        let mut empty = transaction(47);
         (empty.removed, empty.added) = (Vec::new(), Vec::new());
         sums.push(empty.write(&mut bytes).unwrap());
 
         let read = read(&bytes).unwrap();
         assert_eq!(read.header, header(false));
         assert_eq!(read.end, End::Whole);
-        assert_eq!(read.transactions[3].0, base);
-        assert_eq!(read.transactions[4].0, empty);
+        assert_eq!(read.transactions[1].0, freeze);
+        assert_eq!(read.transactions[2].0, thaw);
+        assert_eq!(read.transactions[3].0, turned);
+        assert_eq!(read.transactions[4].0, base);
+        assert_eq!(read.transactions[5].0, empty);
         let read_sums: Vec<_> = read.transactions.iter().map(|(_, sum)| *sum).collect();
         assert_eq!(read_sums, sums);
         assert_eq!(read.transactions[0].0.added[1].refreshed, None);
+    }
+
+    /// A freeze, a thaw and a base hold no record, and a freeze records one serial. The writer
+    /// refuses each one that does not, and the reader reads such a frame as damage of its fields,
+    /// because it does not write again.
+    #[test]
+    fn a_mark_holds_no_record_and_a_freeze_one_serial() {
+        for kind in [Kind::Freeze, Kind::Thaw, Kind::Base] {
+            let mut marked = transaction(42);
+            marked.serial_after = marked.serial_before;
+            marked.kind = kind;
+            assert_eq!(
+                marked.write(&mut Vec::new()),
+                Err(JournalError::MarkHoldsRecords { kind })
+            );
+        }
+        let mut moved = Transaction::freeze(42, 7, 1, [5; 16]);
+        moved.serial_after = 8;
+        assert_eq!(
+            moved.write(&mut Vec::new()),
+            Err(JournalError::FreezeMovesSerial {
+                before: 7,
+                after: 8
+            })
+        );
+        assert!(
+            Transaction::thaw(42, 7, 8, 1, [5; 16])
+                .write(&mut Vec::new())
+                .is_ok()
+        );
+
+        // Behind a checksum that holds, the reader reads each such frame as damage of its fields:
+        // a change with records made a freeze, a thaw or a base, and a change with none, from
+        // serial 7 to 8, made a freeze.
+        let damaged = |written: Transaction, kind: u8| {
+            let mut bytes = Vec::new();
+            header(false).write(&mut bytes);
+            let start = bytes.len();
+            written.write(&mut bytes).unwrap();
+            bytes[start + layout::LENGTH] = kind;
+            seal(&mut bytes, start, None);
+            let reading = read(&bytes).unwrap();
+            (reading.transactions.is_empty(), reading.end)
+        };
+        let mut empty = transaction(42);
+        (empty.removed, empty.added) = (Vec::new(), Vec::new());
+        let at = End::Damaged {
+            offset: layout::HEADER,
+            why: Damage::Fields,
+        };
+        for kind in [1, 2, 3] {
+            assert_eq!(
+                damaged(transaction(42), kind),
+                (true, at.clone()),
+                "kind {kind}"
+            );
+        }
+        assert_eq!(damaged(empty, 1), (true, at), "a freeze from 7 to 8");
     }
 
     /// Names inside data, names in mixed case, a class other than IN and a type this build does
@@ -1031,8 +1153,9 @@ mod tests {
 
     /// The seeds of the `journal_read` fuzz target: a whole journal, a torn one, a flipped length
     /// and a flipped field, a journal of no transaction, the fields of a transaction to seal, the
-    /// octets of valid transactions to build, the fields of a header to seal, and the header of a
-    /// remake as it is and as fields to seal. Written with
+    /// octets of valid transactions to build, the fields of a header to seal, the header of a
+    /// remake as it is and as fields to seal, a frozen journal, a thawed one, and the fields of a
+    /// freeze that holds a record or moves its serial, to seal. Written with
     /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_journal_read_target() {
@@ -1058,6 +1181,34 @@ mod tests {
         // valid transactions from the rest, and three seals the rest as the fields of a header.
         let raw = |bytes: &[u8]| [&[0], bytes].concat();
         let fields = &whole[starts[0] + layout::LENGTH..starts[1] - layout::CHECKSUM];
+        // A frozen journal and a thawed one.
+        let marked = |marks: &[Transaction]| {
+            let mut bytes = Vec::new();
+            header(false).write(&mut bytes);
+            for mark in marks {
+                mark.write(&mut bytes).unwrap();
+            }
+            bytes
+        };
+        let frozen = marked(&[transaction(42), Transaction::freeze(43, 8, 1, [6; 16])]);
+        let thawed = marked(&[
+            Transaction::freeze(42, 7, 1, [6; 16]),
+            Transaction::thaw(43, 7, 9, 2, [7; 16]),
+        ]);
+        // The fields of a freeze with a record, and of a freeze that moves its serial, to seal: the
+        // writer refuses both, so a sealed frame of either is damage of its fields.
+        let fields_of = |kind: u8, records: bool| {
+            let mut written = transaction(42);
+            if !records {
+                (written.removed, written.added) = (Vec::new(), Vec::new());
+            }
+            let mut bytes = Vec::new();
+            written.write(&mut bytes).unwrap();
+            bytes[layout::LENGTH] = kind;
+            [&[1], &bytes[layout::LENGTH..bytes.len() - layout::CHECKSUM]].concat()
+        };
+        let freeze_with_records = fields_of(1, true);
+        let freeze_moving = fields_of(1, false);
         let seeds = [
             ("whole", raw(&whole)),
             ("torn", raw(&whole[..starts[2] - 5])),
@@ -1072,6 +1223,10 @@ mod tests {
             ("header", [&[3], &empty[8..130]].concat()),
             ("remake", raw(&remade)),
             ("remake-header", [&[3], &remade[8..130]].concat()),
+            ("frozen", raw(&frozen)),
+            ("thawed", raw(&thawed)),
+            ("sealed-freeze-with-records", freeze_with_records),
+            ("sealed-freeze-moving", freeze_moving),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {
