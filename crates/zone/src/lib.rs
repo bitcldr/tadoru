@@ -185,7 +185,8 @@ impl Budget {
     /// ANAME counts as a record, as each ANAME line counts toward [`MAX_RECORDS`] in the reader.
     pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
         let targets: usize = zone.anames.values().map(|owner| owner.targets.len()).sum();
-        self.spend(zone.records() + targets, zone.names())
+        // The records turned off count too: they are read and held (ADR-069).
+        self.spend(zone.records() + targets + zone.off.len(), zone.names())
     }
 
     /// The counts alone, so a test holds the boundary without reading a million records.
@@ -524,6 +525,18 @@ pub enum ZoneError {
     /// Other data at the owner of a CNAME, which RFC 1034 section 3.6.2 forbids.
     #[error("zone {id} holds a {rtype} record at {name}, which is the owner of a CNAME")]
     DataAtAlias {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+
+    /// A record that the zone serves and holds turned off at once (ADR-069). The two lines say
+    /// opposite things about one record, owner, type and data.
+    #[error(
+        "zone {id} holds the {rtype} record of {name} both served and turned off. Delete one of \
+         the two lines"
+    )]
+    OffAndServed {
         id: ZoneId,
         name: Name<'static>,
         rtype: RecordType,
@@ -912,6 +925,41 @@ fn key_of(name: &Name<'_>) -> Vec<u8> {
     key_in(name, &mut buffer).to_vec()
 }
 
+/// The data of a record in the canonical form of RFC 4034 section 6.2, or its bytes where a payload
+/// does not read by its layout. Two records of one owner and one type with the same such data are
+/// one record of the set (RFC 2181 section 5), so a name in the data that differs in case alone
+/// does not make another record, where the type folds its names.
+pub(crate) fn canonical_data(rdata: &RData<'_>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if rdata.write_canonical(&mut bytes).is_err() {
+        rdata.write(&mut bytes);
+    }
+    bytes
+}
+
+/// What tells one record from another: its owner in any case, its type, and its
+/// [`canonical_data`]. The lifetime is no part of it. A set holds each record once by it, and a
+/// record is served or turned off by it, never both (ADR-069).
+pub(crate) type RecordKey = (Vec<u8>, RecordType, Vec<u8>);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread computed a [`RecordKey`], so a test counts the work of a check
+    /// rather than timing it.
+    static RECORD_KEYS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// The [`RecordKey`] of `record`.
+pub(crate) fn record_key(record: &Record<'_>) -> RecordKey {
+    #[cfg(test)]
+    RECORD_KEYS.with(|count| count.set(count.get() + 1));
+    (
+        key_of(&record.name),
+        record.record_type(),
+        canonical_data(&record.rdata),
+    )
+}
+
 /// The key one label up, or `None` for the root's own key, the empty slice.
 ///
 /// [`key_in`] writes a key the same way [`Name::labels`] reads one: each label as its length
@@ -1284,6 +1332,10 @@ pub struct Zone {
     /// Whether the zone answers. `false` for a zone that `zone.toml` turns off: it stays in its
     /// set with its journal, and what answers passes over it (`09-authoritative-zones/07-zone-types.md`).
     enabled: bool,
+    /// The records turned off, each an `;off` line of the file (ADR-069). Apart from `names`, so
+    /// they do not exist for the lookup and satisfy no rule of the zone or of a set. They count
+    /// toward [`MAX_RECORDS`] and the budget of a set.
+    off: Vec<Record<'static>>,
 }
 
 impl Zone {
@@ -1334,7 +1386,7 @@ impl Zone {
 
     /// The zone of what its files hold, with a warning for each file that no `$INCLUDE` read.
     fn from_file(id: ZoneId, apex: Name<'static>, file: master::File) -> Result<Self, ZoneError> {
-        let mut zone = Self::compile(id, apex, file.records, file.anames)?;
+        let mut zone = Self::compile(id, apex, file.records, file.anames)?.with_off(file.off)?;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
             id: zone.id.clone(),
             file,
@@ -1595,11 +1647,7 @@ impl Zone {
             // same record. A payload that does not read by its layout compares by its bytes.
             let mut seen = HashSet::new();
             for record in &held.records {
-                let mut bytes = Vec::new();
-                if record.rdata.write_canonical(&mut bytes).is_err() {
-                    record.rdata.write(&mut bytes);
-                }
-                if !seen.insert((record.record_type(), bytes)) {
+                if !seen.insert((record.record_type(), canonical_data(&record.rdata))) {
                     return Err(ZoneError::Duplicate {
                         id,
                         name: held.name.clone(),
@@ -1655,6 +1703,7 @@ impl Zone {
             policy: None,
             stopped: None,
             enabled: true,
+            off: Vec::new(),
         };
         zone.check_chains()?;
         zone.check_aname_places()?;
@@ -2337,7 +2386,71 @@ impl Zone {
             policy: self.policy.clone(),
             stopped: Some(reason),
             enabled: self.enabled,
+            off: Vec::new(),
         }
+    }
+
+    /// The zone with `off` as its records turned off (ADR-069). Refused: a record turned off outside
+    /// the zone, one record turned off twice, a record that the zone also serves, each by its
+    /// [`RecordKey`], and a zone past [`MAX_RECORDS`] with them. Each record is read once, so the
+    /// check costs the records and not their pairs.
+    pub(crate) fn with_off(mut self, off: Vec<Record<'static>>) -> Result<Self, ZoneError> {
+        if off.is_empty() {
+            self.off = off;
+            return Ok(self);
+        }
+        if let Some(record) = off
+            .iter()
+            .find(|record| !record.name.is_subdomain_of(&self.apex))
+        {
+            return Err(ZoneError::Outside {
+                id: self.id.clone(),
+                apex: self.apex.clone(),
+                name: record.name.clone(),
+            });
+        }
+        let targets: usize = self.anames.values().map(|owner| owner.targets.len()).sum();
+        let records = self.records() + targets + off.len();
+        if records > MAX_RECORDS {
+            return Err(ZoneError::TooManyRecords {
+                id: self.id.clone(),
+                records,
+                limit: MAX_RECORDS,
+            });
+        }
+        let mut keys: HashMap<RecordKey, &Record<'static>> = HashMap::with_capacity(off.len());
+        for record in &off {
+            if keys.insert(record_key(record), record).is_some() {
+                return Err(ZoneError::Duplicate {
+                    id: self.id.clone(),
+                    name: record.name.clone(),
+                    rtype: record.record_type(),
+                    data: record.rdata.to_string(),
+                });
+            }
+        }
+        // Only a served record of a type that the list holds can be one of it.
+        let types: HashSet<RecordType> = off.iter().map(Record::record_type).collect();
+        // The error names the `;off` line, in the case it is written in.
+        let twice = self
+            .holds()
+            .filter(|record| types.contains(&record.record_type()))
+            .find_map(|record| keys.get(&record_key(record)).copied());
+        if let Some(record) = twice {
+            return Err(ZoneError::OffAndServed {
+                id: self.id.clone(),
+                name: record.name.clone(),
+                rtype: record.record_type(),
+            });
+        }
+        self.off = off;
+        Ok(self)
+    }
+
+    /// The records turned off, each an `;off` line of the file, in the order of the files
+    /// (ADR-069). No lookup reads them.
+    pub fn turned_off(&self) -> &[Record<'static>] {
+        &self.off
     }
 
     /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers.
@@ -5804,6 +5917,230 @@ ns.iot     IN A  192.168.6.2
             .filter(|zone| zone.id().as_str() == "home-arpa")
             .cloned();
         assert!(Zones::new(alone.collect(), Served::Upstream).is_ok());
+    }
+
+    /// A record turned off does not exist for the lookup (ADR-069): it answers no question, makes
+    /// no empty non-terminal, satisfies no apex NS rule, and is no cut, no wildcard and no alias.
+    #[test]
+    fn a_record_turned_off_does_not_exist_for_the_lookup() {
+        let zone = with_line(
+            ";off www IN A 192.168.1.80\n\
+             ;off a.deep IN A 192.168.1.81\n\
+             ;off sub IN NS ns.example.org.\n\
+             ;off * IN A 192.168.1.82\n\
+             ;off old IN CNAME nas\n\
+             ;off @ IN NS ns2.example.org.",
+        )
+        .expect("a zone with records turned off");
+        assert_eq!(zone.turned_off().len(), 6);
+        assert_eq!(
+            zone.look_up(&name("www.home.arpa"), RecordType::A),
+            Found::Missing
+        );
+        assert_eq!(
+            zone.look_up(&name("deep.home.arpa"), RecordType::A),
+            Found::Missing
+        );
+        assert_eq!(
+            zone.look_up(&name("x.sub.home.arpa"), RecordType::A),
+            Found::Missing
+        );
+        assert_eq!(
+            zone.look_up(&name("any.home.arpa"), RecordType::A),
+            Found::Missing
+        );
+        assert_eq!(
+            zone.look_up(&name("old.home.arpa"), RecordType::A),
+            Found::Missing
+        );
+        let Found::Data(ns) = zone.look_up(&name("home.arpa"), RecordType::NS) else {
+            panic!("the NS set of the apex");
+        };
+        assert_eq!(ns.len(), 1, "the NS turned off is not in the set");
+
+        // A target that only a record turned off holds is no alias, so the rule of targets holds.
+        let set = |line: &str| Zones::new(vec![with_line(line).expect("a zone")], Served::Upstream);
+        assert!(matches!(
+            set("@ IN MX 10 old\nold IN CNAME nas"),
+            Err(ZoneError::TargetIsAlias { .. })
+        ));
+        assert!(set("@ IN MX 10 old\n;off old IN CNAME nas").is_ok());
+        // The NS of the apex turned off satisfies nothing: a zone with no other NS is refused.
+        let text = "$TTL 300\n@ IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+                    ;off @ IN NS ns.home.arpa.\nns IN A 192.168.1.2\n";
+        assert!(
+            read(text).is_err(),
+            "the NS of the apex turned off is no NS"
+        );
+    }
+
+    /// One record served and turned off at once is refused, whatever the case of its owner and its
+    /// lifetime. Another record at the owner turned off is no such pair.
+    #[test]
+    fn a_record_served_and_turned_off_is_refused() {
+        let refused = with_line(";off NAS 60 IN A 192.168.1.10").expect_err("one record twice");
+        let ZoneError::OffAndServed {
+            name: owner, rtype, ..
+        } = &refused
+        else {
+            panic!("{refused}");
+        };
+        assert_eq!(
+            (owner.to_string().as_str(), *rtype),
+            ("NAS.home.arpa.", RecordType::A)
+        );
+        assert!(with_line(";off nas IN A 192.168.1.99").is_ok());
+    }
+
+    /// A record is served or turned off by one identity, the one that tells two records of a set
+    /// apart: the owner in any case, the type, and the canonical data. A legacy type such as
+    /// TYPE18 folds the case of its name, so a pair that differs in that case alone is one record,
+    /// both ways round. The target of HTTPS keeps its case, so such a pair is two records, as two
+    /// served ones are. Review found the data compared as values instead.
+    #[test]
+    fn one_identity_tells_a_record_served_from_one_turned_off() {
+        let afsdb = |name: &str| format!("host IN TYPE18 \\# 6 0001 02{name} 00");
+        let (upper, lower) = (afsdb("4E53"), afsdb("6E73"));
+        for (served, off) in [(&upper, &lower), (&lower, &upper)] {
+            let refused = with_line(&format!("{served}\n;off {off}")).expect_err("one record");
+            assert!(
+                matches!(refused, ZoneError::OffAndServed { .. }),
+                "{refused}"
+            );
+            let twice = with_line(&format!("{served}\n{off}")).expect_err("one record twice");
+            assert!(matches!(twice, ZoneError::Duplicate { .. }), "{twice}");
+        }
+        let https = |target: &str| format!("www IN HTTPS 1 {target}.example.com.");
+        let (upper, lower) = (https("Svc"), https("svc"));
+        for (served, off) in [(&upper, &lower), (&lower, &upper)] {
+            let zone = with_line(&format!("{served}\n;off {off}")).expect("two records");
+            assert_eq!(zone.turned_off().len(), 1);
+            with_line(&format!("{served}\n{off}")).expect("two served records");
+        }
+    }
+
+    /// A record turned off outside the zone is refused, as a served one is, and so is one record
+    /// turned off twice, by the same identity as two served copies.
+    #[test]
+    fn a_record_turned_off_keeps_the_rules_of_its_own_line() {
+        let refused = with_line(";off www.example.org. IN A 192.0.2.1").expect_err("outside");
+        assert!(matches!(refused, ZoneError::Outside { .. }), "{refused}");
+        for second in [";off www IN A 192.0.2.1", ";off WWW 60 IN A 192.0.2.1"] {
+            let refused = with_line(&format!(";off www IN A 192.0.2.1\n{second}"))
+                .expect_err("one record turned off twice");
+            assert!(matches!(refused, ZoneError::Duplicate { .. }), "{refused}");
+        }
+        assert!(with_line(";off www IN A 192.0.2.1\n;off www IN A 192.0.2.2").is_ok());
+    }
+
+    /// One owner at the limit, half its records served and half turned off, of one type: the check
+    /// that no record is both computes the key of each record once, and of no pair. On the machine
+    /// of review, the read took about twice what its served half alone takes, where a check of
+    /// each pair ran for more than 15 minutes. The count holds the bound and a clock does not, so
+    /// a loaded machine cannot fail it. Review found the check quadratic.
+    #[test]
+    fn the_check_of_records_turned_off_costs_the_records_and_not_their_pairs() {
+        let half = (MAX_RECORDS - home().records()) / 2;
+        let address = |first: usize, at: usize| {
+            format!("{first}.{}.{}.{}", at >> 16, (at >> 8) & 255, at & 255)
+        };
+        let mut served = String::from(HOME);
+        for at in 0..half {
+            served.push_str(&format!("big IN A {}\n", address(10, at)));
+        }
+        let mut both = served.clone();
+        for at in 0..half {
+            both.push_str(&format!(";off big IN A {}\n", address(11, at)));
+        }
+        let served_a = read(&served)
+            .expect("the served half")
+            .holds()
+            .filter(|record| record.record_type() == RecordType::A)
+            .count();
+        RECORD_KEYS.with(|count| count.set(0));
+        let zone = read(&both).expect("the zone at the limit");
+        assert_eq!(zone.turned_off().len(), half);
+        assert_eq!(
+            RECORD_KEYS.with(core::cell::Cell::get),
+            half + served_a,
+            "one key for each record turned off and each served A record"
+        );
+    }
+
+    /// The records turned off count toward [`MAX_RECORDS`] after an update too, so an add past the
+    /// limit with them is refused.
+    #[test]
+    fn an_update_past_the_limit_with_the_records_turned_off_is_refused() {
+        assert!(home().anames.is_empty(), "the count below holds no ANAME");
+        let mut text = String::from(HOME);
+        for step in 0..MAX_RECORDS - home().records() - 1 {
+            text.push_str(&format!("h{step} IN A 192.0.2.1\n"));
+        }
+        text.push_str(";off www IN A 192.168.1.80\n");
+        let zone = read(&text).expect("a zone at the limit");
+        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+        name("home.arpa").write(&mut bytes);
+        bytes.extend_from_slice(&[0, 6, 0, 1]);
+        Record::new(
+            name("new.home.arpa"),
+            dns_proto::Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+        )
+        .write(&mut bytes)
+        .expect("a record");
+        let update = dns_proto::Update::parse(&bytes).expect("an update");
+        let refused = zone
+            .update(
+                &update,
+                SerialScheme::default(),
+                std::time::SystemTime::UNIX_EPOCH,
+            )
+            .expect_err("one record past the limit");
+        assert!(
+            matches!(
+                refused,
+                crate::update::UpdateError::Broken(ZoneError::TooManyRecords { .. })
+            ),
+            "{refused}"
+        );
+    }
+
+    /// An update keeps the records turned off as they are, and so do the budget of a set and the
+    /// equality of two zones, which count them.
+    #[test]
+    fn an_update_keeps_the_records_turned_off() {
+        let zone = with_line(";off www IN A 192.168.1.80").expect("a zone");
+        assert_ne!(zone, home(), "the record turned off is part of the zone");
+        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+        name("home.arpa").write(&mut bytes);
+        bytes.extend_from_slice(&[0, 6, 0, 1]);
+        Record::new(
+            name("new.home.arpa"),
+            dns_proto::Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+        )
+        .write(&mut bytes)
+        .expect("a record");
+        let update = dns_proto::Update::parse(&bytes).expect("an update");
+        let applied = zone
+            .update(
+                &update,
+                SerialScheme::default(),
+                std::time::SystemTime::UNIX_EPOCH,
+            )
+            .expect("the update applies");
+        assert_eq!(applied.zone.turned_off(), zone.turned_off());
+
+        let mut budget = Budget::default();
+        budget
+            .spend(MAX_SET_RECORDS - home().records(), 0)
+            .expect("inside the budget");
+        assert!(
+            matches!(budget.add(&zone), Err(ZoneError::TooManySetRecords { .. })),
+            "the record turned off counts"
+        );
     }
 
     /// One apex holds one zone, turned off or not: a zone turned off and one turned on at one
