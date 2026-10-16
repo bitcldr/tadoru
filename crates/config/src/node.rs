@@ -1388,7 +1388,7 @@ fn holds_every_address(ranges: &[dns_proto::IpNet], v4: bool) -> bool {
     false
 }
 
-fn client_ranges(
+pub(crate) fn client_ranges(
     file: &Path,
     setting: &str,
     entries: &[String],
