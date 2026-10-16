@@ -2959,6 +2959,23 @@ mod tests {
         assert!(reads_as(&files, &text, &at_head), "{text}");
     }
 
+    /// A zone written whole keeps its records turned off, as the `;off` lines of its export.
+    #[test]
+    fn a_checkpoint_written_whole_keeps_the_records_turned_off() {
+        let records = "$TTL 300\n\
+            @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+            @   IN NS  ns.example.test.\n\
+            ns  IN A   192.0.2.1\n\
+            $INCLUDE hosts.zone\n";
+        let files = checkpoint_parts(records, &[("hosts.zone", ";off www IN A 192.0.2.7\n")]);
+        let (text, at_head) = rewrite(&files, &format!("{HEAD};off www IN A 192.0.2.7\n"));
+        let Some(Rewritten::Whole(text)) = text else {
+            panic!("the zone is written whole: {text:?}");
+        };
+        assert!(text.contains(";off www IN A 192.0.2.7\n"), "{text}");
+        assert!(reads_as(&files, &text, &at_head), "{text}");
+    }
+
     /// A zone that `$INCLUDE` splits is written whole, as its export, which reads as the zone at
     /// the head with the included file still beside it.
     #[test]

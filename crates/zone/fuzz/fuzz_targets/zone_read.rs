@@ -26,8 +26,11 @@
 //! - The zone covers its own apex, which is what makes `Zones::covering` able to find it.
 //! - A name at or below a cut answers the referral, for every type it is asked for here. The
 //!   names below a cut belong to the zone below (`09-authoritative-zones/01-zone-lookup.md`).
-//! - The export of the zone reads back into the same records, each name in its case, and the same
-//!   ANAME sets, where it fits the text one zone reads (`09-authoritative-zones/04-zone-files.md`).
+//! - The export of the zone reads back into the same records, each name in its case, the same
+//!   ANAME sets and the same records turned off, where it fits the text one zone reads
+//!   (`09-authoritative-zones/04-zone-files.md`).
+//! - No record is served and turned off at once, by its owner without case, its type and its data
+//!   (ADR-069).
 //! - A zone that a set of one takes, the set takes stopped too, and the zone in it is stopped. A set
 //!   reads a stopped zone by its name alone, so a stop never adds a refusal
 //!   (`09-authoritative-zones/05-dynamic-updates.md`).
@@ -114,6 +117,17 @@ fn content(zone: &Zone) -> (Vec<String>, Vec<String>) {
             )
         })
         .collect();
+    // The records turned off are part of what the export must carry back (ADR-069).
+    records.extend(zone.turned_off().iter().map(|record| {
+        let mut wire = Vec::new();
+        record.rdata.write(&mut wire);
+        format!(
+            "off {} {} {} {wire:02X?}",
+            record.name,
+            record.ttl.seconds(),
+            record.record_type()
+        )
+    }));
     records.sort();
     let anames = zone
         .anames()
@@ -124,6 +138,32 @@ fn content(zone: &Zone) -> (Vec<String>, Vec<String>) {
         })
         .collect();
     (records, anames)
+}
+
+/// A record as a set tells it from another: the owner without case, the type, and the data in its
+/// canonical form, or as written where it has none (RFC 2181 section 5, RFC 4034 section 6.2).
+fn identity(record: &Record<'_>) -> (Vec<u8>, RecordType, Vec<u8>) {
+    let mut data = Vec::new();
+    if record.rdata.write_canonical(&mut data).is_err() {
+        data.clear();
+        record.rdata.write(&mut data);
+    }
+    (
+        record.name.wire().to_ascii_lowercase(),
+        record.record_type(),
+        data,
+    )
+}
+
+/// What a zone charges toward [`MAX_RECORDS`]: its records, each ANAME target, and each record
+/// turned off.
+fn charged(zone: &Zone) -> usize {
+    let targets: usize = zone
+        .anames()
+        .iter()
+        .map(|owner| owner.targets().len())
+        .sum();
+    zone.records() + targets + zone.turned_off().len()
 }
 
 /// The records of one type among those of one owner, in the order the zone holds them.
@@ -168,9 +208,9 @@ fuzz_target!(|data: &[u8]| {
     };
 
     assert!(
-        zone.records() <= MAX_RECORDS,
+        charged(&zone) <= MAX_RECORDS,
         "{} records passed the limit",
-        zone.records()
+        charged(&zone)
     );
     assert_eq!(zone.apex(), &apex, "the zone moved its own apex");
     for warning in zone.warnings() {
@@ -180,6 +220,26 @@ fuzz_target!(|data: &[u8]| {
                 "a warning names a file the input did not give: {warning}"
             );
         }
+    }
+
+    // A record is served or turned off, never both, and turned off once, by the identity of a set
+    // (ADR-069). The rule is the reader's, so a zone that read holds it.
+    let served: HashSet<_> = zone.holds().map(identity).collect();
+    let mut off = HashSet::new();
+    for record in zone.turned_off() {
+        assert!(
+            !served.contains(&identity(record)),
+            "a record both served and turned off: {record:?}"
+        );
+        assert!(
+            off.insert(identity(record)),
+            "a record turned off twice: {record:?}"
+        );
+        assert!(
+            record.name.is_subdomain_of(&apex),
+            "a record turned off outside the zone: {record:?}"
+        );
+        assert_ne!(record.record_type(), RecordType::SOA, "a SOA turned off");
     }
 
     // The export is the text an operator takes to another server and back, so whatever reads must

@@ -21,7 +21,8 @@
 //! - A change of nothing gives the text back byte for byte.
 //! - The text reads back into a zone, with no refusal of any kind, and the zone holds the records
 //!   of the replayed zone, each by its owner as written, its type, its data and its lifetime. Its
-//!   ANAMEs stay as they were, because a change carries no ANAME.
+//!   ANAMEs stay as they were, because a change carries no ANAME, and so do its records turned off,
+//!   whose `;off` lines are text to the document (ADR-069).
 
 #![no_main]
 
@@ -262,4 +263,9 @@ fuzz_target!(|data: &[u8]| {
             .collect()
     };
     assert_eq!(names(&read), names(&zone), "the ANAMEs moved: {result:?}");
+    assert_eq!(
+        identities(read.turned_off().iter()),
+        identities(zone.turned_off().iter()),
+        "the records turned off moved: {result:?}"
+    );
 });

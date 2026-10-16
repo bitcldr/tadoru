@@ -1,0 +1,18 @@
+0$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300
+@ IN NS ns
+;off @ 60 IN NS ns2
+ns IN A 192.0.2.1
+nas IN A 192.0.2.10
+;off nas IN A 192.0.2.11
+  ;off www IN TXT "a ; b" "(c)"
+;off old IN CNAME nas
+;off * IN A 192.0.2.99
+;off lab IN NS ns.lab
+;off host IN TYPE18 \# 6 0001024E5300
+;off unknown IN TYPE65000 \# 1 01
+@ IN MX 10 old
+nas IN TXT "after" ;off x IN A 192.0.2.3
+;OFF y IN A 192.0.2.4
+;offz IN A 192.0.2.5
+; off z IN A 192.0.2.6
