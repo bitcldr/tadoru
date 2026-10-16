@@ -33,7 +33,7 @@ pub struct ZoneDefaults {
     default_ttl: u32,
     serial: zone::SerialScheme,
     name_server: Option<dns_proto::Name<'static>>,
-    responsible: String,
+    responsible: Responsible,
     soa_ttl: u32,
     refresh: u32,
     retry: u32,
@@ -48,7 +48,7 @@ impl Default for ZoneDefaults {
             default_ttl: 3600,
             serial: zone::SerialScheme::Increment,
             name_server: None,
-            responsible: String::from("hostmaster"),
+            responsible: Responsible::LocalPart(String::from("hostmaster")),
             soa_ttl: 3600,
             refresh: 3600,
             retry: 900,
@@ -78,8 +78,8 @@ impl ZoneDefaults {
         self.name_server.as_ref()
     }
 
-    /// The mailbox of a created zone, as the table wrote it.
-    pub fn responsible(&self) -> &str {
+    /// The mailbox of the person responsible for a created zone, which its SOA writes as RNAME.
+    pub fn responsible(&self) -> &Responsible {
         &self.responsible
     }
 
@@ -147,14 +147,7 @@ impl ZoneDefaults {
         };
         let responsible = match raw.responsible {
             None => defaults.responsible,
-            Some(text) if text.is_empty() || text.chars().any(char::is_control) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "zones.responsible",
-                    "is empty or holds a control character, and it is the mailbox of a person",
-                ));
-            }
-            Some(text) => text,
+            Some(text) => Responsible::read(file, &text)?,
         };
         let refresh = lifetime("refresh", raw.refresh, defaults.refresh, REFRESH)?;
         let retry = lifetime("retry", raw.retry, defaults.retry, LIFETIME)?;
@@ -199,6 +192,118 @@ impl ZoneDefaults {
             query_from,
         })
     }
+}
+
+/// The mailbox of the person responsible for a zone, which a SOA writes as its RNAME (RFC 1035
+/// section 3.3.13).
+///
+/// The local part becomes the first label of RNAME, with each of its dots escaped as `\.`
+/// (RFC 1035 section 8), and the domain follows it. A local part is a dot-atom of ASCII (RFC 5322
+/// section 3.2.3), so a quoted local part, a space and a mailbox outside ASCII are refused: RNAME
+/// is a domain name, and such a mailbox has no plain form in one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Responsible {
+    /// A local part alone, such as `hostmaster`, which the apex of each zone completes.
+    LocalPart(String),
+    /// A whole address, such as `first.last@example.com`, whose domain is its own.
+    Address {
+        local: String,
+        domain: dns_proto::Name<'static>,
+    },
+}
+
+impl Responsible {
+    /// The most bytes a local part holds: it becomes one label of RNAME.
+    pub const MAX_LOCAL: usize = 63;
+
+    /// The RNAME of a zone at `apex`: the local part as one label, and then the apex or the domain
+    /// of the address. `None` where the name passes 255 bytes, which a long apex can make of a
+    /// local part that fits every shorter one.
+    pub fn rname(&self, apex: &dns_proto::Name<'_>) -> Option<dns_proto::Name<'static>> {
+        match self {
+            Self::LocalPart(local) => joined(local, &apex.to_string()),
+            Self::Address { local, domain } => joined(local, &domain.to_string()),
+        }
+    }
+
+    /// Read the value of `zones.responsible`.
+    fn read(file: &Path, text: &str) -> Result<Self, ConfigError> {
+        let refuse = |problem: String| ConfigError::invalid(file, "zones.responsible", problem);
+        let Some((local, domain)) = text.split_once('@') else {
+            local_part(text).map_err(|why| refuse(format!("{text} is no local part: {why}")))?;
+            return Ok(Self::LocalPart(text.to_string()));
+        };
+        local_part(local).map_err(|why| refuse(format!("{text} is no address: {why}")))?;
+        // The domain is held to ASCII as the local part is. A name read from text keeps the bytes
+        // of a letter outside ASCII as they are, which is no name that DNS spells, and its form
+        // in DNS is the ACE of IDNA, which an operator writes as such. Review found
+        // `hostmaster@é.example` taken.
+        if !domain.is_ascii() {
+            return Err(refuse(format!(
+                "{text} is no address: its domain holds a letter outside ASCII. Write the domain \
+                 in the form DNS spells it, such as xn--9ca.example"
+            )));
+        }
+        let name = dns_proto::Name::from_text(domain)
+            .filter(|name| !name.is_root() && !domain.contains('@'))
+            .ok_or_else(|| {
+                refuse(format!(
+                    "{text} is no address: {domain:?} after the @ is not the name of a domain"
+                ))
+            })?;
+        if joined(local, &name.to_string()).is_none() {
+            return Err(refuse(format!(
+                "{text} makes an RNAME longer than the 255 bytes a name holds"
+            )));
+        }
+        Ok(Self::Address {
+            local: local.to_string(),
+            domain: name,
+        })
+    }
+}
+
+impl std::fmt::Display for Responsible {
+    /// The value as the file writes it: the local part, or the whole address.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LocalPart(local) => write!(out, "{local}"),
+            Self::Address { local, domain } => {
+                write!(out, "{local}@{}", domain.to_string().trim_end_matches('.'))
+            }
+        }
+    }
+}
+
+/// Whether `local` is a dot-atom of ASCII that one label holds, or why not.
+fn local_part(local: &str) -> Result<(), &'static str> {
+    // `atext` of RFC 5322 section 3.2.3: letters, digits and these signs.
+    const SIGNS: &str = "!#$%&'*+-/=?^_`{|}~";
+    if local.is_empty() {
+        return Err("it is empty");
+    }
+    if local.len() > Responsible::MAX_LOCAL {
+        return Err("it is longer than the 63 bytes one label holds");
+    }
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return Err("a dot is at an end, or beside another dot");
+    }
+    let plain = local
+        .chars()
+        .all(|sign| sign.is_ascii_alphanumeric() || sign == '.' || SIGNS.contains(sign));
+    if !plain {
+        return Err(
+            "it holds a sign outside the letters, digits and signs of a plain mailbox, such as a \
+             quote, a space or a letter outside ASCII",
+        );
+    }
+    Ok(())
+}
+
+/// The local part as one label, with its dots escaped, in front of `domain`.
+fn joined(local: &str, domain: &str) -> Option<dns_proto::Name<'static>> {
+    let label = local.replace('.', "\\.");
+    dns_proto::Name::from_text(&format!("{label}.{domain}"))
 }
 
 /// Refuse a name server whose name is no host name: an IP address written as a name, a wildcard
@@ -247,7 +352,7 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
             })),
             // No default, so the default file names it in prose and writes no key.
             name_server: zones.name_server.as_ref().map(ToString::to_string),
-            responsible: Some(zones.responsible.clone()),
+            responsible: Some(zones.responsible.to_string()),
             soa_ttl: Some(zones.soa_ttl),
             refresh: Some(zones.refresh),
             retry: Some(zones.retry),
@@ -310,6 +415,45 @@ mod tests {
         assert_eq!(back.name_server, None);
     }
 
+    /// `responsible` writes RNAME: a local part takes the apex of the zone, and an address keeps
+    /// its domain, with the dots of its local part escaped inside one label.
+    #[test]
+    fn responsible_writes_the_rname() {
+        let apex = dns_proto::Name::from_text("example.com").unwrap();
+        let rname = |text: &str| {
+            read(&format!("[zones]\nresponsible = \"{text}\"\n"))
+                .unwrap()
+                .responsible()
+                .rname(&apex)
+        };
+        let local = rname("hostmaster").unwrap();
+        assert_eq!(local.to_string(), "hostmaster.example.com.");
+        let address = rname("first.last@example.net").unwrap();
+        assert_eq!(address.to_string(), "first\\.last.example.net.");
+        let labels: Vec<&[u8]> = address.labels().collect();
+        assert_eq!(labels, [&b"first.last"[..], b"example", b"net"]);
+        assert_eq!(
+            ZoneDefaults::default().responsible().rname(&apex).unwrap(),
+            local
+        );
+        // A local part that fits every short apex passes 255 bytes on a long one.
+        let long = [
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61),
+        ]
+        .join(".");
+        let apex = dns_proto::Name::from_text(&long).unwrap();
+        assert_eq!(
+            read("[zones]\nresponsible = \"hostmaster\"\n")
+                .unwrap()
+                .responsible()
+                .rname(&apex),
+            None
+        );
+    }
+
     /// `tadoru config show` reads a key of the table by its dotted name, and the table whole as a
     /// value that JSON writes as an object. A key that is not there is refused.
     #[test]
@@ -363,7 +507,7 @@ mod tests {
         assert_eq!(zones.default_ttl(), 600);
         assert_eq!(zones.serial(), zone::SerialScheme::Date);
         assert_eq!(zones.name_server().unwrap().to_string(), "ns1.example.net.");
-        assert_eq!(zones.responsible(), "first.last@example.com");
+        assert_eq!(zones.responsible().to_string(), "first.last@example.com");
         assert_eq!(zones.soa_times(), [7200, 60, 30, 90, 0]);
         let back = raw::ZoneDefaults::from(&zones);
         assert_eq!(
@@ -450,6 +594,32 @@ mod tests {
         assert!(why.contains("is the root"), "{why}");
         let why = refused("[zones]\nresponsible = \"\"\n");
         assert!(why.contains("zones.responsible"), "{why}");
+        let long = "x".repeat(Responsible::MAX_LOCAL + 1);
+        for text in [
+            "a@b@c",
+            "@example.com",
+            "first@",
+            "first..last",
+            ".first",
+            "last.",
+            "first last",
+            "\\\"quoted\\\"@example.com",
+            "\u{e9}@example.com",
+            "hostmaster@\u{e9}.example",
+            "x@.",
+            long.as_str(),
+        ] {
+            let why = refused(&format!("[zones]\nresponsible = \"{text}\"\n"));
+            assert!(why.contains("zones.responsible"), "{text}: {why}");
+        }
+        let at_the_bound = "x".repeat(Responsible::MAX_LOCAL);
+        read(&format!("[zones]\nresponsible = \"{at_the_bound}\"\n")).unwrap();
+        let domain = ["a".repeat(63), "b".repeat(63), "c".repeat(63)].join(".");
+        let why = refused(&format!(
+            "[zones]\nresponsible = \"{}@{domain}\"\n",
+            "x".repeat(63)
+        ));
+        assert!(why.contains("255 bytes"), "{why}");
         let why = refused("[zones]\nquery_from = [\"192.168.1.0/33\"]\n");
         assert!(why.contains("zones.query_from"), "{why}");
         let why = refused("[zones]\nquery_from = [\"10.0.0.0/8\", \"10.0.0.0/8\"]\n");

@@ -1024,6 +1024,13 @@ one. `unixtime` writes the current time, and `date` writes today as `YYYYMMDD00`
 ahead of the old serial, and adds one where it is not. A zone with more than a hundred changes a
 day keeps `increment`, because `date` then runs ahead of the calendar.
 
+`responsible` is a local part, which the name of each zone completes, or a whole address. The SOA
+writes it as its RNAME, a name whose first label is the local part with each dot in it escaped:
+`hostmaster` on `example.com` is `hostmaster.example.com.`, and `first.last@example.com` is
+`first\.last.example.com.`. A local part is letters, digits, dots and the signs of a plain mailbox,
+63 bytes at most, with no dot at an end and no two dots together. A quoted local part, a space and a
+mailbox outside ASCII are refused, because a domain name has no plain form for them.
+
 `name_server` has no default: no name is right for every network, and a wrong NS set breaks a
 public zone. `query_from` takes addresses and subnets, as `allow_recursion` does. An entry named
 twice is refused.
