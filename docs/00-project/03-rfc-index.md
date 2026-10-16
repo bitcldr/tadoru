@@ -12,12 +12,14 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1123](https://datatracker.ietf.org/doc/html/rfc1123)                                              | Requirements for Internet Hosts - Application          | 02         | planned |
 | [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                              | New DNS RR Definitions                                 | 09         | partial |
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                              | DNS Extensions to support IPv6 (historic, see 3596)    | 01         | planned |
+| [1912](https://datatracker.ietf.org/doc/html/rfc1912)                                              | Common DNS Operational and Configuration Errors        | 09         | partial |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 09, 10 | partial |
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 10         | planned |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 10         | planned |
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09, 10     | partial |
+| [2142](https://datatracker.ietf.org/doc/html/rfc2142)                                              | Mailbox Names for Common Services, Roles and Functions | 09         | partial |
 | [2181](https://datatracker.ietf.org/doc/html/rfc2181)                                              | Clarifications to the DNS Specification                | 01, 04, 05, 09 | partial |
-| [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04, 05 | partial |
+| [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04, 05, 09 | partial |
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                              | DNS SRV record                                         | 01         | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                              | TSIG (obsoleted by 8945)                               | 10         | planned |
 | [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                              | NAPTR record (replaced by 3403)                        | 09         | done    |
@@ -147,6 +149,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 7517](https://datatracker.ietf.org/doc/html/rfc7517)                     | JSON Web Key (JWK)                                  | 08     | partial |
 | [RFC 7518](https://datatracker.ietf.org/doc/html/rfc7518)                     | JSON Web Algorithms (JWA)                           | 08     | partial |
 | [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280)                     | Internet X.509 Public Key Infrastructure Certificate and CRL Profile | 08 | partial |
+| [RFC 5322](https://datatracker.ietf.org/doc/html/rfc5322)                     | Internet Message Format                             | 09     | partial |
 | [RFC 8259](https://datatracker.ietf.org/doc/html/rfc8259)                     | The JavaScript Object Notation (JSON) Data Interchange Format | 08 | done |
 | [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077)                     | TLS Session Resumption without Server-Side State    | 08     | partial |
 | [RFC 7250](https://datatracker.ietf.org/doc/html/rfc7250)                     | Using Raw Public Keys in TLS and DTLS               | 08     | planned |

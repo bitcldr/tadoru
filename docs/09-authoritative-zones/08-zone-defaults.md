@@ -270,6 +270,27 @@ recursion, the blocking test still answers before the zone, as it does for every
 name, the canary name and the Private Relay names inside a narrowed zone get their answer from the
 lists. The manual says so.
 
+### What this file takes from each RFC
+
+The RFC index lists these rows as `partial`, and this section is their owner for phase 09.
+
+- [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982): the addition of section 3.1 and the
+  comparison of section 3.2, for the three schemes and for the update. Both are built, in
+  `zone::serial`. A distance of exactly 2^31 is not ahead, where section 3.2 leaves it undefined.
+  The resolver and the cache keep comparisons of their own, and phase 10 uses the same rules for a
+  transfer.
+- [RFC 1912](https://datatracker.ietf.org/doc/html/rfc1912): only the values of the SOA in section
+  2.2, as the defaults of the table. The rest of the RFC is advice on the content of a zone, which
+  this file does not check. The table holds the SOA timers to 2^31 - 1, where the field holds 32
+  bits. That is a choice of this file, so that one bound covers every time of the table.
+- [RFC 2142](https://datatracker.ietf.org/doc/html/rfc2142): only the `hostmaster` of section 7, as
+  the default of `responsible`. The server does not check that the mailbox takes mail.
+- [RFC 5322](https://datatracker.ietf.org/doc/html/rfc5322): only the dot-atom of section 3.2.3, as
+  the form of a local part. A quoted local part and a mailbox outside ASCII are refused, where the
+  RFC allows the first and RFC 6531 the second, because RNAME has no plain form for them.
+- [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 4: the `minimum` of the table is
+  the field that sets the lifetime of a negative answer from a zone that the API creates.
+
 ## Tasks
 
 - [x] `[zones]` in `server.toml`, read and checked by `config`, with each value bounded: lifetimes up
@@ -294,9 +315,9 @@ lists. The manual says so.
       of `zone.toml` above.
 - [x] `manual/configuration.md` and `manual/zones.md`: the table, the schemes, the note on `date`
       for a busy zone, and `query_from` for a private zone on a public listener.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 1982 and RFC 2142 gain rows, or their rows say what this
-      file uses.
-      `manual/rfcs.md` gets the same change for the operator.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 1982 and RFC 2142 gain rows, or their rows say what this
+      file uses. RFC 1912 and RFC 5322 gain rows too, and RFC 2308 names phase 09.
+      `manual/rfcs.md` gets the same change for the operator, without RFC 5322.
 
 ## Testing
 
