@@ -61,9 +61,10 @@ pub const RECURSION_FAILURES: &str = "dns_recursion_failures_total";
 
 /// Queries this server refused to serve, labelled by the reason.
 ///
-/// Two labels (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). `recursion` is a
-/// client outside `allow_recursion`, and `rebinding` is an answer from outside that points at a
-/// private address. The first makes a scan visible: a resolver on a public address gets found,
+/// Three labels (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). `recursion` is a
+/// client outside `allow_recursion`, `rebinding` is an answer from outside that points at a
+/// private address, and `zone` is a client outside `query_from` of a zone
+/// (`09-authoritative-zones/08-zone-defaults.md`). The first makes a scan visible: a resolver on a public address gets found,
 /// and without this an operator reads a busy server and cannot tell whose queries those are.
 /// The response counter beside it says the response code without saying why, and a refusal that
 /// is a protocol rule is a different event from a refusal that is somebody probing.
@@ -76,6 +77,10 @@ pub const REFUSED: &str = "dns_refused_total";
 
 /// The reason label of [`REFUSED`] for a client outside the recursion access list.
 pub const REFUSED_RECURSION: &str = "recursion";
+
+/// The reason label of [`REFUSED`] for a client outside `query_from` of the zone that holds the
+/// name, or of a zone that an alias led into.
+pub const REFUSED_ZONE: &str = "zone";
 
 /// The reason label of [`REFUSED`] for an answer that leads a client into this network.
 ///
