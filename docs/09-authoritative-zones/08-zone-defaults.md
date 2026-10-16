@@ -186,7 +186,7 @@ chain. It never gets the data of the zone that it has no right to ask.
 
 ## Tasks
 
-- [ ] `[zones]` in `server.toml`, read and checked by `config`, with each value bounded: lifetimes up
+- [x] `[zones]` in `server.toml`, read and checked by `config`, with each value bounded: lifetimes up
       to 2^31 - 1 (RFC 2181 section 8), `refresh` at least 60, `expire` at least `refresh` plus
       `retry`.
 - [ ] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
