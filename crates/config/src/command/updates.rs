@@ -6668,6 +6668,309 @@ mod tests {
         assert!(manager.frozen.lock().unwrap().is_empty());
     }
 
+    /// A start whose reconcile publishes a generation before the replay already publishes a frozen
+    /// zone frozen, because the check of the generation reads the journal too.
+    #[test]
+    fn the_reconcile_of_a_start_publishes_a_frozen_zone_frozen() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        let serial = last_serial(&dir);
+        append_marks(
+            &dir,
+            &manager,
+            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+        );
+        drop(manager);
+        let (_manager, live, _replayed) = restarted_with(&dir, |manager| {
+            generation(manager, "reconcile", note(), 250);
+            let live = manager.live.as_ref().unwrap();
+            assert_eq!(
+                example_served(live).frozen(),
+                Some(freeze_at(serial)),
+                "the reconciled snapshot"
+            );
+        });
+        assert_eq!(example_served(&live).frozen(), Some(freeze_at(serial)));
+    }
+
+    /// A zone that a generation deletes keeps its journal, so a zone made again over it by a
+    /// generation is frozen again, as its journal says, in this process and after a restart alike.
+    #[test]
+    fn a_zone_made_again_over_a_frozen_journal_is_frozen_alike() {
+        let (dir, manager, live, _replayed, serial) = frozen_start();
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+            content: content.into(),
+        };
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                },
+            ]),
+            300,
+        );
+        assert!(manager.frozen.lock().unwrap().is_empty(), "deleted");
+        generation(
+            &manager,
+            "again",
+            Payload::Batch(vec![
+                files("zone.toml", ZONE_META),
+                files("records.zone", ZONE_RECORDS),
+            ]),
+            310,
+        );
+        let in_process = example_served(&live).frozen();
+        assert_eq!(in_process, Some(freeze_at(serial)));
+        assert_eq!(
+            manager.frozen.lock().unwrap().get(&example_test()).copied(),
+            in_process
+        );
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert_eq!(
+            example_served(&live).frozen(),
+            in_process,
+            "after a restart"
+        );
+        assert!(
+            replayed
+                .at_files
+                .iter()
+                .any(|(zone, _)| *zone == example_test()),
+            "the journal is of another revision, so the zone is at its files: {:?}",
+            replayed.at_files
+        );
+    }
+
+    /// A generation that stops a frozen zone for the order of its marks drops it from the freezes
+    /// that the applier keeps, as the published zone is stopped and thawed.
+    #[test]
+    fn a_generation_that_stops_a_frozen_zone_forgets_its_freeze() {
+        let (dir, manager, live, _replayed, serial) = frozen_start();
+        let mut change = Transaction::freeze(3, serial, 1_791_374_500, [7; 16]);
+        change.kind = Kind::Change;
+        change.serial_after = serial + 1;
+        append_marks(&dir, &manager, &[change]);
+        generation(&manager, "note", note(), 300);
+        let served = example_served(&live);
+        assert!(served.stopped().is_some() && served.frozen().is_none());
+        assert!(manager.frozen.lock().unwrap().is_empty());
+
+        // A zone that this process holds stopped, whose journal replays and ends in a freeze, is
+        // not kept frozen by a generation either.
+        let (_dir, manager, live, _replayed, _serial) = frozen_start();
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"));
+        generation(&manager, "note", note(), 300);
+        assert_eq!(example_served(&live).frozen(), None);
+        assert!(manager.frozen.lock().unwrap().is_empty());
+    }
+
+    /// A journal that the applier did not make, and that no revision marks, leaves its zone at
+    /// its files, and is read for its freeze all the same.
+    #[test]
+    fn a_journal_of_unknown_origin_is_read_for_its_freeze() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        update_n(&manager, 0, 200);
+        let serial = last_serial(&dir);
+        append_marks(
+            &dir,
+            &manager,
+            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+        );
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(
+            replayed
+                .at_files
+                .iter()
+                .any(|(zone, reason)| *zone == example_test() && reason.contains("made while")),
+            "{:?}",
+            replayed.at_files
+        );
+        assert_eq!(example_served(&live).frozen(), Some(freeze_at(serial)));
+    }
+
+    /// A triggered checkpoint of a frozen zone is refused, whatever path brings it: the reading
+    /// of a trigger that does not read leads to it, and so does this direct call.
+    #[test]
+    fn a_triggered_checkpoint_of_a_frozen_zone_is_refused() {
+        let (_dir, manager, _live, _replayed, _serial) = frozen_start();
+        let current = manager.generations.current().unwrap();
+        let error = manager
+            .checkpoint_locked(
+                &example_test(),
+                400,
+                current,
+                super::super::checkpoint::Asked::ByTrigger,
+            )
+            .expect_err("a trigger takes no frozen zone");
+        assert!(error.to_string().contains("frozen"), "{error}");
+    }
+
+    /// A listed zone serves its files, and its journal is read all the same: a freeze at its end
+    /// publishes it frozen, and a change after the freeze stops it.
+    #[test]
+    fn a_listed_zone_is_read_for_its_freeze() {
+        let listed = |transactions: &[Transaction]| {
+            let (dir, manager, _live) = serving();
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let mut made =
+                Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header)
+                    .unwrap();
+            for transaction in transactions {
+                made.append(transaction).unwrap();
+            }
+            drop(made);
+            let rename = |from: &str, to: &str| {
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                    .unwrap();
+            };
+            rename("journal_highest", "journal_highest_gone");
+            generation_of_files(&manager, "note", note(), 250);
+            rename("journal_highest_gone", "journal_highest");
+            let running = manager.generations.current().unwrap().unwrap();
+            assert!(marks_at(&manager, running).1, "the zone is listed");
+            drop(manager);
+            let (_manager, live, replayed) = restarted(&dir);
+            (example_served(&live), replayed)
+        };
+        let mut change = Transaction::freeze(1, 1, 1, [5; 16]);
+        change.kind = Kind::Change;
+        change.serial_after = 2;
+        let freeze = Transaction::freeze(2, 2, 1_791_374_400, [6; 16]);
+        let (served, replayed) = listed(&[change.clone(), freeze.clone()]);
+        assert!(
+            replayed
+                .at_files
+                .iter()
+                .any(|(zone, _)| *zone == example_test())
+        );
+        assert_eq!(served.frozen(), Some(freeze_at(2)));
+
+        let mut after = change.clone();
+        after.sequence = 3;
+        after.serial_before = 2;
+        after.serial_after = 3;
+        let (served, replayed) = listed(&[change, freeze, after]);
+        assert!(
+            replayed
+                .stopped
+                .iter()
+                .any(|(zone, reason)| *zone == example_test() && reason.contains("out of order")),
+            "{:?}",
+            replayed.stopped
+        );
+        assert_eq!(served.frozen(), None);
+    }
+
+    /// A freeze that the reconcile of a start cached is forgotten where the replay of the start then
+    /// stops the zone: here its journal cannot be opened for its appends.
+    #[cfg(unix)]
+    #[test]
+    fn a_freeze_cached_by_the_reconcile_goes_where_the_start_stops_the_zone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        let serial = last_serial(&dir);
+        append_marks(
+            &dir,
+            &manager,
+            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+        );
+        drop(manager);
+        let path = journal(&dir);
+        let (manager, live, replayed) = restarted_with(&dir, |manager| {
+            generation(manager, "reconcile", note(), 250);
+            assert!(
+                manager.frozen.lock().unwrap().contains_key(&example_test()),
+                "the reconcile caches the freeze"
+            );
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        });
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            replayed
+                .stopped
+                .iter()
+                .any(|(zone, _)| *zone == example_test()),
+            "{:?}",
+            replayed.stopped
+        );
+        assert!(manager.frozen.lock().unwrap().is_empty());
+        assert_eq!(example_served(&live).frozen(), None);
+    }
+
+    /// A zone whose journal ends in a freeze, and that the rules of the set stop at the start, is
+    /// not kept frozen: the start keeps no freeze of a zone that it stops.
+    #[test]
+    fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
+        let (dir, manager, _live) = serving();
+        let delegated =
+            format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
+        generation(
+            &manager,
+            "cut",
+            super::super::tests::replace("zones/example-test/records.zone", &delegated),
+            150,
+        );
+        let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
+        manager.submit_update(command("u1", delete), 200).unwrap();
+        generation_of_files(
+            &manager,
+            "forward",
+            super::super::tests::replace(
+                "server.toml",
+                "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
+            ),
+            280,
+        );
+        let serial = last_serial(&dir);
+        append_marks(
+            &dir,
+            &manager,
+            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+        );
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(
+            replayed.stopped.iter().any(
+                |(zone, reason)| *zone == example_test() && reason.contains("across the files")
+            ),
+            "{:?}",
+            replayed.stopped
+        );
+        assert_eq!(replayed.frozen, [(example_test(), freeze_at(serial))]);
+        assert!(manager.frozen.lock().unwrap().is_empty());
+        assert_eq!(example_served(&live).frozen(), None);
+    }
+
     /// A frozen zone takes no checkpoint from a trigger: the start notes it not, though it is past
     /// its limit, and the tick drops an entry that names it.
     #[test]
@@ -6694,6 +6997,36 @@ mod tests {
                 .is_none()
         );
         assert!(!due(&manager), "the tick drops it");
+
+        // The same zone with no freeze is due at the start, and the tick checkpoints it. A thaw
+        // after the freeze is no control: it is a base, and no replay crosses it before its task.
+        let (dir, manager, _live) = serving();
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        drop(manager);
+        let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
+            manager.set_checkpoint_limits_for_tests(1, u64::MAX)
+        });
+        assert!(due(&manager), "the control is due at the start");
+        assert!(matches!(
+            manager.run_one_due_checkpoint(300, std::time::Instant::now(), false),
+            Some((_, Ok(super::super::Checkpointed::Made(_))))
+        ));
+    }
+
+    /// A frozen zone takes no quiet checkpoint either: a generation that takes its policy away
+    /// notes it not, where the same zone with no freeze is noted quiet.
+    #[test]
+    fn a_frozen_zone_takes_no_quiet_checkpoint() {
+        let (_dir, manager, _live, _replayed, _serial) = frozen_start();
+        without_policy(&manager, 1_200);
+        assert!(!due(&manager), "frozen");
+
+        let (_dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        without_policy(&manager, 1_200);
+        assert!(due(&manager), "the control is quiet");
     }
 
     /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by
