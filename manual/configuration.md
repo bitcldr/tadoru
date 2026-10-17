@@ -163,6 +163,10 @@ The server refuses these values:
   off, one whose `query_from` does not hold every address, and an owner at or below a delegation or
   below a DNAME. A zone that `$INCLUDE` splits is refused too, because the server cannot write a
   record back into it.
+- With `acme_challenge = "dns-01"`, an owner that holds a record of another type than TXT, turned
+  off or not, or an ANAME of its own. TXT records at the owner are fine, because the record joins
+  them. A wildcard that answers the owner is fine too, because the record makes the owner a name of
+  its own.
 - With `acme_challenge = "dns-01"`, a CNAME at `_acme-challenge.` and the name whose target is in no
   zone of yours, or is a CNAME as well. The zone of the target holds the record, so the rules above
   hold for it too.
