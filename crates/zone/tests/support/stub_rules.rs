@@ -3,9 +3,56 @@
 //! includes this file by its path, and neither crate exports it.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use dns_proto::Name;
-use zone::{StubServer, StubServers};
+use zone::{LearnedStub, StubServer, StubServers, StubState};
+
+/// Hold the reader of a `stub.zone` to its rules on any text: a stub or a refusal, never a panic.
+/// A stub holds the rules of its servers and timers within their bounds, its text reads back
+/// equal, and its state follows its age.
+pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
+    let Ok(stub) = LearnedStub::read(apex, text) else {
+        return;
+    };
+    // The body with its first line blank, as the reader gives it to the reader of a static stub.
+    let body = format!("\n{}", text.split_once('\n').map_or("", |(_, body)| body));
+    stub_holds(apex, &body, named);
+    let servers = StubServers::read(apex, &body).expect("the body of a learned stub");
+    assert_eq!(stub.servers(), &servers, "{named}: the servers of the body");
+    // The bounds of the design, written here rather than taken from the constants, so a change
+    // of a bound fails the check.
+    let secs = Duration::from_secs;
+    let timers = stub.timers();
+    assert!(
+        (secs(300)..=secs(86_400)).contains(&timers.refresh()),
+        "{named}: {timers:?}"
+    );
+    assert!(
+        (secs(60)..=secs(3_600)).contains(&timers.retry()) && timers.retry() <= timers.refresh(),
+        "{named}: {timers:?}"
+    );
+    assert!(
+        (timers.refresh()..=secs(2_419_200)).contains(&timers.expire()),
+        "{named}: {timers:?}"
+    );
+    let again = LearnedStub::read(apex, &stub.to_text()).expect("the text of a learned stub");
+    assert_eq!(again, stub, "{named}: the text does not read back");
+    let refreshed = stub.refreshed();
+    let at = |seconds: Duration| refreshed + seconds;
+    assert_eq!(stub.state(at(Duration::ZERO)), StubState::Fresh, "{named}");
+    if timers.refresh() < timers.expire() {
+        assert_eq!(stub.state(at(timers.refresh())), StubState::Due, "{named}");
+    }
+    assert_eq!(
+        stub.state(at(timers.expire())),
+        StubState::Expired,
+        "{named}"
+    );
+    if let Some(before) = refreshed.checked_sub(Duration::from_secs(1)) {
+        assert_eq!(stub.state(before), StubState::Due, "{named}");
+    }
+}
 
 /// Hold the static stub reader to its rules on the text of `records.zone`, as `config` reads a
 /// static stub: the servers or a refusal, never a panic. `named` says where the text came from.
