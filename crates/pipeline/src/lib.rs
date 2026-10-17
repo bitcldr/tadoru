@@ -1178,6 +1178,46 @@ impl Policy {
         self.stubs.iter().find(|stub| stub.apex == *zone.apex())
     }
 
+    /// Whether an answer of `forwarder` may put what it says about `owner` in the cache: the route
+    /// of a stub keeps the names of that stub, and every other route keeps no name of a stub. The
+    /// cache key holds no route yet, so the sets of two routes for one name would meet there. A
+    /// public answer that leads back under a stub then answered for the stub. Found by review.
+    fn caches_at(&self, forwarder: &Forwarder, owner: &Name<'_>) -> bool {
+        let route = match &forwarder.walk {
+            Some(RouteWalk::Stub(walk)) => Some(walk.start().apex()),
+            _ => None,
+        };
+        let owner = match self.elsewhere(owner) {
+            Route::Stub(stub) => Some(&stub.apex),
+            Route::Zone(_) | Route::Forwarded(_) | Route::Upstream => None,
+        };
+        route == owner
+    }
+
+    /// The kind of route that answers `name` for a question of `qtype`, as the chase of an alias
+    /// reads it: a name below a cut of a zone takes the route of a name that no zone holds.
+    fn route_kind(&self, name: &Name<'_>, qtype: RecordType, dnssec_ok: bool) -> RouteKind {
+        let question = Question {
+            name: name.clone(),
+            qtype,
+            qclass: Class::IN,
+        };
+        let kind = |route: Route<'_>| match route {
+            Route::Zone(_) => RouteKind::Zone,
+            Route::Forwarded(forwarder) => {
+                RouteKind::Forward(forwarder.suffix.clone().unwrap_or_else(Name::root))
+            }
+            Route::Stub(stub) => RouteKind::Stub(stub.apex.clone()),
+            Route::Upstream => RouteKind::Ordinary,
+        };
+        match self.route(&question, dnssec_ok) {
+            Route::Zone(zone) if matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) => {
+                kind(self.elsewhere(name))
+            }
+            route => kind(route),
+        }
+    }
+
     /// The route of a name that no zone holds: the stub or the `[[forward]]` of the longest apex
     /// that covers `name`, and the ordinary route otherwise (ADR-067). A stub and a forward at one
     /// apex are refused where the revision is checked, so the two never tie. Never a zone.
@@ -1732,6 +1772,204 @@ fn build_stub_routes(
             StubRoute { apex, forwarder }
         })
         .collect()
+}
+
+/// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
+/// `question` leaves the stub and holds no record of the type asked at its end. The walk of a stub
+/// gives such a chain, and the rest is chased on the route of the name it ends at
+/// (`09-authoritative-zones/07-zone-types.md`). A question for the alias itself is left as it is:
+/// an alias is followed only where the type asked does not match it, and ANY matches every type
+/// (RFC 1034 section 4.3.2).
+fn chain_exit_outside(
+    records: &[Record<'_>],
+    question: &Question<'_>,
+    apex: &Name<'_>,
+) -> Option<Name<'static>> {
+    if matches!(question.qtype, RecordType::CNAME | RecordType::ANY) {
+        return None;
+    }
+    let mut name = question.name.clone().into_owned();
+    // Each step takes one record, so a chain ends within as many steps as there are records.
+    for _ in 0..records.len() {
+        match alias_step(records, &name) {
+            Some((next, _)) if next != name => name = next,
+            _ => break,
+        }
+    }
+    let held = records
+        .iter()
+        .any(|record| record.name == name && record.record_type() == question.qtype);
+    (name != question.name && !name.is_subdomain_of(apex) && !held).then_some(name)
+}
+
+/// The next name of a chain of aliases after `name` in `records`, and the places of the records
+/// that make the step: a CNAME at the name, with the DNAME it was made from where there is one, or
+/// a DNAME above the name with no CNAME made from it. A DNAME and its CNAME are one step.
+fn alias_step(records: &[Record<'_>], name: &Name<'_>) -> Option<(Name<'static>, Vec<usize>)> {
+    let dname_of = |target: &Name<'_>| {
+        records.iter().position(|record| match &record.rdata {
+            RData::Dname(to) => {
+                rewritten_by(name, &record.name, to).is_some_and(|made| made == *target)
+            }
+            _ => false,
+        })
+    };
+    if let Some((at, target)) =
+        records
+            .iter()
+            .enumerate()
+            .find_map(|(at, record)| match &record.rdata {
+                RData::Cname(target) if record.name == *name => {
+                    Some((at, target.clone().into_owned()))
+                }
+                _ => None,
+            })
+    {
+        let mut used: Vec<usize> = dname_of(&target).into_iter().collect();
+        used.push(at);
+        return Some((target, used));
+    }
+    records
+        .iter()
+        .enumerate()
+        .find_map(|(at, record)| match &record.rdata {
+            RData::Dname(to) => rewritten_by(name, &record.name, to).map(|made| (made, vec![at])),
+            _ => None,
+        })
+}
+
+/// The names that one chase of aliases passed and the alias steps it took, across every route it
+/// went through. A name passed twice is a loop, and a step past [`zone::MAX_CHAIN`] is a chain
+/// longer than any that a zone of this server may hold. Review found the chase across routes
+/// bounded by its records and with no check of a loop.
+#[derive(Debug, Clone)]
+struct ChaseState {
+    visited: Vec<Name<'static>>,
+    steps: usize,
+}
+
+impl ChaseState {
+    /// A chase that starts at `name`.
+    fn starting_at(name: &Name<'_>) -> Self {
+        Self {
+            visited: vec![name.clone().into_owned()],
+            steps: 0,
+        }
+    }
+
+    /// Take one alias step to `next`. `false` where the chase passed `next` before, or where the
+    /// step passes the bound.
+    fn step(&mut self, next: &Name<'_>) -> bool {
+        self.steps += 1;
+        if self.steps > zone::MAX_CHAIN || self.visited.iter().any(|known| known == next) {
+            return false;
+        }
+        self.visited.push(next.clone().into_owned());
+        true
+    }
+}
+
+/// The SERVFAIL of a chase of aliases that looped or passed its bound: a failure of this server,
+/// with no record of the routes it went through, counted with the failures of the walk.
+fn chain_failure<'a>() -> Answer<'a> {
+    counter!(telemetry::RECURSION_FAILURES, "reason" => resolver::Bound::Aliases.label())
+        .increment(1);
+    Answer::code(Rcode::SERVFAIL)
+}
+
+/// Where an answer came from, by the route of its name, as the chase reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RouteKind {
+    /// A zone of this server holds the name as data.
+    Zone,
+    /// A `[[forward]]` at this suffix.
+    Forward(Name<'static>),
+    /// A stub at this apex.
+    Stub(Name<'static>),
+    /// The ordinary route.
+    Ordinary,
+}
+
+/// The part of `held` that the route that answered may say: its chain from `from` up to the first
+/// name for which `crosses` holds, with the signatures at the names it passed. `None` where its
+/// chain loops or passes the bound of `state`. A client with CD set reads it in place of the
+/// failure (RFC 4035 section 3.2.2).
+fn held_within(
+    held: tadoru_core::BadAnswer,
+    from: &Name<'_>,
+    mut state: ChaseState,
+    crosses: impl Fn(&Name<'_>) -> bool,
+) -> Option<tadoru_core::BadAnswer> {
+    let mut name = from.clone().into_owned();
+    let mut used: Vec<usize> = Vec::new();
+    while let Some((next, at)) = alias_step(&held.answers, &name) {
+        if !state.step(&next) {
+            return None;
+        }
+        used.extend(at);
+        if crosses(&next) {
+            let owners: Vec<Name<'static>> = used
+                .iter()
+                .map(|at| held.answers[*at].name.clone())
+                .collect();
+            let answers = held
+                .answers
+                .iter()
+                .enumerate()
+                .filter(|(at, record)| {
+                    used.contains(at)
+                        || (record.record_type() == RecordType::RRSIG
+                            && owners.contains(&record.name))
+                })
+                .map(|(_, record)| record.clone())
+                .collect();
+            return Some(tadoru_core::BadAnswer {
+                rcode: Rcode::NOERROR,
+                answers,
+                authorities: Vec::new(),
+            });
+        }
+        name = next;
+    }
+    Some(held)
+}
+
+/// `chased` behind `prefix`: the aliases of the earlier routes, and then what the last one said.
+/// The AA bit is the one of `prefix`, and the answer is no stronger than `Unchecked`, because the
+/// aliases in front were not judged. The answer that a client with CD set reads holds the aliases
+/// in front too. Review found it without them.
+fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
+    let verdict = chased.verdict.clone().map(|verdict| resolver::Verdict {
+        validation: verdict
+            .validation
+            .weakest(tadoru_core::Validation::Unchecked),
+        ..verdict
+    });
+    let held = chased.held.map(|held| {
+        Box::new(tadoru_core::BadAnswer {
+            answers: prefix
+                .records
+                .iter()
+                .map(|record| record.clone().into_owned())
+                .chain(held.answers)
+                .collect(),
+            ..*held
+        })
+    });
+    Answer {
+        arrived: None,
+        rcode: chased.rcode,
+        records: prefix.records.into_iter().chain(chased.records).collect(),
+        // The authority section of the chased answer, so a negative one stays worth remembering
+        // downstream. It is the external zone's SOA and not this server's, which is what the name
+        // in it says.
+        authorities: chased.authorities,
+        // Still true about the question's name, whoever answered for the target.
+        authoritative: prefix.authoritative,
+        verdict,
+        held,
+        ..chased
+    }
 }
 
 /// Where the walk of `stub` starts: the servers of a static stub. A learned stub has none until
@@ -3931,12 +4169,126 @@ impl DnsService {
         stub: &StubRoute,
         deciding: &Deciding<'_>,
     ) -> Answer<'a> {
-        match &stub.forwarder {
-            Some(forwarder) => {
-                self.ask_elsewhere(request, policy, Some(Arc::clone(forwarder)), deciding)
-                    .await
+        let Some(forwarder) = &stub.forwarder else {
+            return Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
+        };
+        let answer = self
+            .ask_elsewhere(request, policy, Some(Arc::clone(forwarder)), deciding)
+            .await;
+        // The walk of a stub stops at an alias that leaves the stub, with the chain so far. The
+        // target takes the route of its own name, as the target of an alias of a zone does, so the
+        // store and the servers of the stub never meet a name outside it.
+        let name = request.questions[0].name.clone().into_owned();
+        let state = ChaseState::starting_at(&name);
+        self.continue_chain(
+            request,
+            None,
+            answer,
+            name,
+            RouteKind::Stub(stub.apex.clone()),
+            state,
+            policy,
+            *deciding,
+        )
+        .await
+    }
+
+    /// Read the chain of `segment`, the answer of the route `answering` for `from`, and go on where
+    /// it crosses into another route: a name outside the stub that answered, or a name of a stub
+    /// that did not. The records from there on are what the wrong route said, so they are cut, and
+    /// the chase asks the route of that name. Each step counts in `state`, so a loop or a chain
+    /// past the bound answers SERVFAIL before any data at its end is taken. `prefix` holds the
+    /// aliases of the routes before, and the answer is `segment` behind them. Review found the
+    /// chase going on only where the target was a stub.
+    #[allow(clippy::too_many_arguments)]
+    async fn continue_chain<'a>(
+        &self,
+        request: &Message<'a>,
+        prefix: Option<Answer<'a>>,
+        segment: Answer<'a>,
+        from: Name<'static>,
+        answering: RouteKind,
+        mut state: ChaseState,
+        policy: &Arc<Policy>,
+        deciding: Deciding<'_>,
+    ) -> Answer<'a> {
+        let question = &request.questions[0];
+        // A name of another route than the one that answered: a name outside the stub that
+        // answered, and a name of a stub or a forward that it does not serve. Review found the
+        // forwards crossed without a cut. A name of a zone of this server in an answer from outside
+        // is left to the guards that read such an answer, the stopped zones and the check of
+        // rebinding, as before. A stub stops at it, and the zone answers it.
+        let crosses = |next: &Name<'_>| {
+            let kind = policy.route_kind(next, question.qtype, dnssec_ok(request));
+            kind != answering
+                && (kind != RouteKind::Zone || matches!(answering, RouteKind::Stub(_)))
+        };
+        let follows = !matches!(question.qtype, RecordType::CNAME | RecordType::ANY);
+        // The answer that a client with CD set reads is held to the same rules: its chain stops at
+        // the first name of another route, and it is dropped where its chain loops or passes the
+        // bound. Review found it read whole.
+        let segment = Answer {
+            held: match follows {
+                true => segment
+                    .held
+                    .and_then(|held| held_within(*held, &from, state.clone(), crosses))
+                    .map(Box::new),
+                false => segment.held,
+            },
+            ..segment
+        };
+        let mut name = from;
+        let mut used: Vec<usize> = Vec::new();
+        // A denial is read as an answer is: its aliases lead to the name that the route denied,
+        // which can be a name of another route. Review found it joined uncut.
+        let ends =
+            matches!(segment.rcode, Rcode::NOERROR | Rcode::NXDOMAIN) && !segment.failed && follows;
+        while ends && let Some((next, at)) = alias_step(&segment.records, &name) {
+            if !state.step(&next) {
+                return chain_failure();
             }
-            None => Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY),
+            used.extend(at);
+            if crosses(&next) {
+                // What the chase keeps of this route: the aliases that led to the crossing, and
+                // the signatures at their names.
+                let owners: Vec<Name<'static>> = used
+                    .iter()
+                    .map(|at| segment.records[*at].name.clone().into_owned())
+                    .collect();
+                let kept: Vec<Record<'a>> = segment
+                    .records
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, record)| {
+                        used.contains(at)
+                            || (record.record_type() == RecordType::RRSIG
+                                && owners.contains(&record.name.clone().into_owned()))
+                    })
+                    .map(|(_, record)| record.clone())
+                    .collect();
+                let source = segment.source;
+                let aliased = match prefix {
+                    Some(prefix) => Answer {
+                        records: prefix.records.into_iter().chain(kept).collect(),
+                        source,
+                        held: None,
+                        ..prefix
+                    },
+                    None => Answer {
+                        records: kept,
+                        held: None,
+                        ..segment
+                    },
+                };
+                return self
+                    .follow_target(request, aliased, next, state, policy, deciding)
+                    .await;
+            }
+            name = next;
+        }
+        match prefix {
+            Some(prefix) => joined_chain(prefix, segment),
+            None => segment,
         }
     }
 
@@ -3963,11 +4315,41 @@ impl DnsService {
         deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
+        let name = request.questions[0].name.clone();
+        let state = ChaseState::starting_at(&name);
+        self.answer_in_zone_from(
+            request,
+            zone,
+            name,
+            Vec::new(),
+            state,
+            true,
+            policy,
+            deciding,
+            recursion,
+        )
+        .await
+    }
+
+    /// The answer of `zone` for `name`, with `answer` in front of it: the aliases that led there.
+    /// [`DnsService::answer_in_zone`] starts at the name of the question, with no alias, and the
+    /// chase out of a stub starts at the target of its last alias.
+    #[allow(clippy::too_many_arguments)]
+    async fn answer_in_zone_from<'a, 'z>(
+        &self,
+        request: &Message<'a>,
+        zone: &'z zone::Zone,
+        mut name: Name<'a>,
+        mut answer: Vec<Record<'a>>,
+        mut state: ChaseState,
+        authoritative: bool,
+        policy: &'z Arc<Policy>,
+        deciding: Deciding<'_>,
+        recursion: bool,
+    ) -> Answer<'a> {
         let question = &request.questions[0];
         // The answer being built: each alias of the chain, and then the records the last name
         // holds. Empty for the answers with no alias in them, which are most of them.
-        let mut answer: Vec<Record<'a>> = Vec::new();
-        let mut name = question.name.clone();
         // The zone that holds the name being looked up, which moves when an alias crosses into
         // another local zone.
         let mut holder = zone;
@@ -4016,7 +4398,18 @@ impl DnsService {
                     // The chase takes the forward too: it reads the forward of its target first.
                     let target = name.clone().into_owned();
                     return self
-                        .chase_outside(request, answer, target, policy, deciding, recursion)
+                        .chase_outside(
+                            request,
+                            Answer {
+                                authoritative,
+                                ..Answer::authoritative(answer)
+                            },
+                            target,
+                            state,
+                            policy,
+                            deciding,
+                            recursion,
+                        )
                         .await;
                 }
                 match policy
@@ -4202,7 +4595,18 @@ impl DnsService {
                     }
                     let target = name.clone().into_owned();
                     return self
-                        .chase_outside(request, answer, target, policy, deciding, recursion)
+                        .chase_outside(
+                            request,
+                            Answer {
+                                authoritative,
+                                ..Answer::authoritative(answer)
+                            },
+                            target,
+                            state,
+                            policy,
+                            deciding,
+                            recursion,
+                        )
                         .await;
                 }
             };
@@ -4212,6 +4616,10 @@ impl DnsService {
             // found `Zones::covering` here, which sent such a target into the empty served zone
             // instead of to the destination the operator named. The chase asks about the target
             // with the question's own type and bits.
+            // Each step of the chain counts in the chase, which can run across routes and back.
+            if !state.step(&target) {
+                return chain_failure();
+            }
             let chased = Question {
                 name: target.clone(),
                 qtype: question.qtype,
@@ -4224,7 +4632,18 @@ impl DnsService {
                 }
                 Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => {
                     return self
-                        .chase_outside(request, answer, target, policy, deciding, recursion)
+                        .chase_outside(
+                            request,
+                            Answer {
+                                authoritative,
+                                ..Answer::authoritative(answer)
+                            },
+                            target,
+                            state,
+                            policy,
+                            deciding,
+                            recursion,
+                        )
                         .await;
                 }
             }
@@ -4234,7 +4653,8 @@ impl DnsService {
         Answer::code(Rcode::SERVFAIL)
     }
 
-    /// Follow a local alias whose target no local zone holds.
+    /// Follow a local alias whose target no local zone holds, or an alias that leaves a stub, where
+    /// the walk of the stub stopped. `aliased` holds the aliases, and its AA bit stays on the answer.
     ///
     /// The chase goes through the ordinary path, which is the cache and then the forwarder. So
     /// it takes what that path takes: the deadline of the request that caused it, because this
@@ -4261,16 +4681,21 @@ impl DnsService {
     /// for a query that did go out would hide the query. The upstream column stays empty, because
     /// the resolver returns a message and not the address that gave it (`11-query-log.md` holds
     /// that task).
+    #[allow(clippy::too_many_arguments)]
     async fn chase_outside<'a>(
         &self,
         request: &Message<'a>,
-        aliases: Vec<Record<'a>>,
+        aliased: Answer<'a>,
         target: Name<'static>,
+        state: ChaseState,
         policy: &Arc<Policy>,
         deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
+        // The AA bit of the answer that holds the aliases: set for a zone of this server, and clear
+        // for the walk of a stub, which holds no data of its zone.
+        let authoritative = aliased.authoritative;
         // The destination the target's own suffix names, and the ordinary list otherwise. The chase
         // is an ordinary query rather than a path beside one, so an alias into a forwarded suffix
         // goes where that suffix says (`12-reverse-forwarding.md`). The route is the one the caller
@@ -4295,18 +4720,37 @@ impl DnsService {
             Route::Stub(stub) => (stub.forwarder.clone(), stub.forwarder.is_none()),
             Route::Zone(_) | Route::Upstream => (policy.forwarder.clone(), false),
         };
+        // The kind of the route that answers the target, whose chain the chase reads on.
+        let answering = match route {
+            Route::Zone(_) => RouteKind::Zone,
+            Route::Forwarded(forwarder) => {
+                RouteKind::Forward(forwarder.suffix.clone().unwrap_or_else(Name::root))
+            }
+            Route::Stub(stub) => RouteKind::Stub(stub.apex.clone()),
+            Route::Upstream => RouteKind::Ordinary,
+        };
         if !request.flags.recursion_desired() || !recursion {
-            return Answer::authoritative(aliases);
+            return aliased;
         }
         if unreached {
             return Answer {
                 rcode: Rcode::SERVFAIL,
-                ..Answer::authoritative(aliases)
+                ..aliased
             }
             .with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
         }
+        // Nobody to ask. The aliases of a zone of this server are its own data, and stand. The
+        // chain of a stub is what the stub said, and no answer: it answers SERVFAIL with code 22
+        // behind the chain. Review found it answering NOERROR.
         let Some(forwarder) = chosen else {
-            return Answer::authoritative(aliases);
+            if authoritative {
+                return aliased;
+            }
+            return Answer {
+                rcode: Rcode::SERVFAIL,
+                ..aliased
+            }
+            .with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
         };
         let Some(mut outside) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
@@ -4353,8 +4797,8 @@ impl DnsService {
             // zone gets the chain that explains the answer.
             return Answer {
                 arrived: None,
-                records: aliases.into_iter().chain(blocked.records).collect(),
-                authoritative: true,
+                records: aliased.records.into_iter().chain(blocked.records).collect(),
+                authoritative,
                 ..blocked
             };
         }
@@ -4386,27 +4830,87 @@ impl DnsService {
             Asked::of(request),
             chased,
         );
-        // The aliases of a zone here are not judged, so the answer is no stronger than
-        // `Unchecked`. A Bogus target stays Bogus.
-        let verdict = chased.verdict.clone().map(|verdict| resolver::Verdict {
-            validation: verdict
-                .validation
-                .weakest(tadoru_core::Validation::Unchecked),
-            ..verdict
-        });
-        Answer {
-            arrived: None,
-            rcode: chased.rcode,
-            records: aliases.into_iter().chain(chased.records).collect(),
-            // The authority section of the chased answer, so a negative one stays worth
-            // remembering downstream. It is the external zone's SOA and not this server's,
-            // which is what the name in it says.
-            authorities: chased.authorities,
-            // Still true about the question's name, whoever answered for the target.
-            authoritative: true,
-            verdict,
-            ..chased
-        }
+        self.continue_chain(
+            request,
+            Some(aliased),
+            chased,
+            outside.question.name.clone().into_owned(),
+            answering,
+            state,
+            policy,
+            deciding,
+        )
+        .await
+    }
+
+    /// Follow the alias at the end of `aliased` to `target`, on the route of the target: the zone of
+    /// this server that holds it, or the chase of [`DnsService::chase_outside`] for any other
+    /// route. The chase out of a stub takes it, whose walk stops at an alias that leaves the stub
+    /// (`09-authoritative-zones/07-zone-types.md`). The AA bit of `aliased` stays on the answer.
+    ///
+    /// Boxed, because a chase can lead to another stub whose walk stops at an alias again. `state`
+    /// holds the names and the steps of the whole chase, so a loop or a chain longer than
+    /// [`zone::MAX_CHAIN`] steps answers SERVFAIL.
+    fn follow_target<'s, 'a, 'd>(
+        &'s self,
+        request: &'s Message<'a>,
+        aliased: Answer<'a>,
+        target: Name<'static>,
+        state: ChaseState,
+        policy: &'s Arc<Policy>,
+        deciding: Deciding<'d>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Answer<'a>> + Send + 's>>
+    where
+        'a: 's,
+        'd: 's,
+    {
+        Box::pin(async move {
+            let question = &request.questions[0];
+            let chased = Question {
+                name: target.clone(),
+                qtype: question.qtype,
+                qclass: question.qclass,
+            };
+            match policy.route(&chased, dnssec_ok(request)) {
+                Route::Zone(zone) => {
+                    let authoritative = aliased.authoritative;
+                    let source = aliased.source;
+                    // The zone chase keeps the AA state of the answer it started from, so a chain of a
+                    // stub with nobody to ask past the zone is still no answer. Review found it
+                    // reading as the aliases of the zone.
+                    let answer = self
+                        .answer_in_zone_from(
+                            request,
+                            zone,
+                            target,
+                            aliased.records,
+                            state,
+                            authoritative,
+                            policy,
+                            deciding,
+                            true,
+                        )
+                        .await;
+                    // The query log names where the chase went before the zone, as the answer of a
+                    // chase out of a zone names the route it went to. Review found it named local.
+                    // A failure of this server, such as a chain that loops, holds no record and
+                    // stays local. Found by review.
+                    let source = match answer.source {
+                        Source::Local if !answer.records.is_empty() => source,
+                        other => other,
+                    };
+                    Answer {
+                        authoritative,
+                        source,
+                        ..answer
+                    }
+                }
+                _ => {
+                    self.chase_outside(request, aliased, target, state, policy, deciding, true)
+                        .await
+                }
+            }
+        })
     }
 
     /// An answer from outside to `question`, as it leaves for the client, held to the zones in
@@ -5766,7 +6270,11 @@ impl DnsService {
             // the same signatures. The spans then prove the next name under that wildcard, and
             // the set there answers it (`07-dnssec-validation/03-denial-of-existence.md`). A
             // tailored answer is not stored there, because its network is not every network.
-            for set in answer.cacheable.iter().filter(|_| unflushed()) {
+            for set in answer
+                .cacheable
+                .iter()
+                .filter(|set| unflushed() && policy.caches_at(forwarder, set.name()))
+            {
                 let unsigned = set.signatures().is_empty();
                 if let Some(kept) =
                     answer.kept(set.name(), set.class(), Some(set.rtype()), unsigned)
@@ -5784,6 +6292,7 @@ impl DnsService {
         }
         if let Some(denial) = &answer.denial
             && unflushed()
+            && policy.caches_at(forwarder, &denial.name)
             && let Some(kept) = answer.kept(&denial.name, denial.class, denial.rtype, false)
         {
             self.cache
@@ -6381,6 +6890,19 @@ impl Forwarder {
                     u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX)
                 });
                 let kept = cacheable(&reply, &request.question);
+                // A chain that leaves a stub is no answer to the question until it is chased on the
+                // route of its target, so the cache does not take it as one. Found by review.
+                let leaves = match walk {
+                    RouteWalk::Stub(walk) => {
+                        chain_exit_outside(&reply.answers, &request.question, walk.start().apex())
+                            .is_some()
+                    }
+                    RouteWalk::Root(_) => false,
+                };
+                let kept = match leaves {
+                    true => resolver::Cacheable::default(),
+                    false => kept,
+                };
                 // The SCOPE the servers returned to the client subnet option, which the walk
                 // carries back on its reply. None came back is SCOPE 0.
                 let scope = reply
