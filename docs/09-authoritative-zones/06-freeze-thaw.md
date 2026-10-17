@@ -282,6 +282,19 @@ time and the digest of the command. `ThawRecord::transaction` makes the transact
 the frame alone, so the thaw can be made, and its mark recorded, before it is in the journal. A
 start that finds the journal without it makes it again with the same checksum.
 
+Every reader of a journal takes what the revision records of its zone as one `ZoneRecord`: its
+marks, whether it lists the zone, and the thaw of the zone that it commits. The flip of a thaw comes
+before its append, so the check of the generation of the thaw reads a journal that does not hold the
+thaw yet. `replay_one` reads that journal as the zone thawed at its files, with nothing replayed,
+where every part says that the thaw is the next transaction: the marks are the thaw as both base and
+head, the last whole transaction is its freeze, at the sequence before it and from its serial, the
+thaw made again has the checksum of the marks, and the ledger knows nothing past the freeze. It
+reads it so before the marks and the lost reading of ADR-079, which would read the mark of the thaw
+as a transaction that the journal lost. A journal that differs in any part is read by its marks, and
+stops the zone. The start appends a missing thaw before it replays, so a start that still finds the
+thaw missing could not append it, and stops the zone with `the thaw of its generation is not in its
+journal`.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or

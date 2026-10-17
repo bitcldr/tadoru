@@ -97,18 +97,12 @@ impl ConfigManager {
         let record = self
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
-        let marks = record
-            .journals
-            .iter()
-            .find(|marks| marks.zone == zone.as_str());
-        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let reading = self
             .replay_one(
                 &zones_dir,
                 &served,
-                marks,
-                listed,
+                super::updates::ZoneRecord::in_generation(&record, zone),
                 revision,
                 super::updates::ReadFor::Generation,
             )
