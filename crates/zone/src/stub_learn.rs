@@ -532,4 +532,452 @@ mod tests {
         );
         assert_eq!(stub.refreshed(), now());
     }
+
+    /// An address question answered by a referral without the AA bit gives no address, and its
+    /// glue is not taken. NXDOMAIN with the AA bit gives no address either. The server is then a
+    /// warning of the stub, beside a reachable one.
+    #[test]
+    fn a_referral_for_an_address_gives_no_address_and_no_glue() {
+        for (authoritative, rcode) in [(false, Rcode::NOERROR), (true, Rcode::NXDOMAIN)] {
+            let (learned, _) = run(|learning| {
+                if learning.question().name == name("dc2.corp.example") {
+                    let mut referral = reply(learning, authoritative, rcode, Vec::new());
+                    referral.authorities.push(record(
+                        "dc2.corp.example",
+                        RData::Ns(name("dc2.corp.example")),
+                    ));
+                    referral.additionals.push(record(
+                        "dc2.corp.example",
+                        RData::A(Ipv4Addr::new(192, 0, 2, 99)),
+                    ));
+                    return referral;
+                }
+                primary(learning)
+            });
+            let stub = learned.expect("dc1 is reachable");
+            let dc2 = &stub.servers().servers()[1];
+            assert!(dc2.addresses().is_empty(), "{dc2:?}");
+            assert_eq!(stub.servers().warnings().len(), 1);
+        }
+    }
+
+    /// An empty reply without the AA bit to an address question is a referral only with an NS set
+    /// of class IN at a cut below the apex and at or above the server, and no SOA. Any other ends
+    /// the refresh as not authoritative: a lame primary is a reason to ask the next one. Review
+    /// found every empty reply without the AA bit read as a referral.
+    #[test]
+    fn an_empty_reply_without_the_aa_bit_is_no_referral() {
+        let dc2 = || name("dc2.corp.example");
+        let cut = |owner: &str, class: Class| {
+            Record::new(name(owner), class, Ttl::new(300).unwrap(), RData::Ns(dc2()))
+        };
+        for (label, authorities) in [
+            ("lame and empty", vec![]),
+            ("pointing up", vec![cut(".", Class::IN)]),
+            ("at the apex", vec![cut("corp.example", Class::IN)]),
+            (
+                "beside the server",
+                vec![cut("other.corp.example", Class::IN)],
+            ),
+            ("of another class", vec![cut("dc2.corp.example", Class::CH)]),
+            (
+                "with a SOA",
+                vec![
+                    cut("dc2.corp.example", Class::IN),
+                    record("dc2.corp.example", soa()),
+                ],
+            ),
+        ] {
+            let (learned, _) = run(|learning| {
+                if learning.question().name == dc2() {
+                    let mut empty = reply(learning, false, Rcode::NOERROR, Vec::new());
+                    empty.authorities = authorities.clone();
+                    return empty;
+                }
+                primary(learning)
+            });
+            assert_eq!(
+                learned.expect_err(label),
+                LearnError::NotAuthoritative {
+                    asked: RecordType::A
+                },
+                "{label}"
+            );
+        }
+    }
+
+    /// A record of another class than IN is refused at each step, as a record of another owner or
+    /// type is. Review found the class unread, and a CH record written out as one of class IN.
+    #[test]
+    fn a_record_of_another_class_is_refused() {
+        for qtype in [RecordType::SOA, RecordType::NS, RecordType::A] {
+            let (learned, _) = run(|learning| {
+                let mut answer = primary(learning);
+                if learning.question().qtype == qtype {
+                    for record in &mut answer.answers {
+                        record.class = Class::CH;
+                    }
+                }
+                answer
+            });
+            let owner = match qtype {
+                RecordType::A => name("dc1.corp.example"),
+                _ => apex(),
+            };
+            assert_eq!(
+                learned.expect_err("a record of class CH"),
+                LearnError::Unexpected {
+                    asked: qtype,
+                    name: owner,
+                    rtype: qtype
+                },
+                "{qtype}"
+            );
+        }
+    }
+
+    /// A record that a reply repeats is one address, as a set holds each record once (RFC 2181
+    /// section 5), and the bound counts distinct addresses. Review found each copy kept.
+    #[test]
+    fn a_repeated_address_counts_once() {
+        let (learned, _) = run(|learning| {
+            let mut answer = primary(learning);
+            if learning.question().name == name("dc1.corp.example") {
+                let copies = answer.answers.clone();
+                answer.answers.extend(copies);
+            }
+            answer
+        });
+        let stub = learned.expect("the copies are one address");
+        assert_eq!(stub.servers().servers()[0].addresses().len(), 2);
+
+        let (learned, _) = run(|learning| {
+            let mut answer = primary(learning);
+            if learning.question().name == name("dc1.corp.example") {
+                let eight: Vec<Record<'static>> = (0..8)
+                    .map(|at| match learning.question().qtype {
+                        RecordType::A => {
+                            record("dc1.corp.example", RData::A(Ipv4Addr::new(10, 0, 2, at)))
+                        }
+                        _ => record("dc1.corp.example", RData::A(Ipv4Addr::new(10, 0, 2, at))),
+                    })
+                    .collect();
+                if learning.question().qtype == RecordType::A {
+                    answer.answers = eight.iter().chain(&eight).cloned().collect();
+                } else {
+                    answer.answers.clear();
+                }
+            }
+            answer
+        });
+        let stub = learned.expect("eight distinct addresses, each twice");
+        assert_eq!(stub.servers().servers()[0].addresses().len(), 8);
+    }
+
+    /// The sentences of a failure of the servers say what the primary did, and name no file and no
+    /// line.
+    #[test]
+    fn a_failure_of_the_servers_names_the_primary() {
+        let unreachable = LearnError::Servers(StubError::Unreachable { apex: apex() });
+        assert_eq!(
+            unreachable.to_string(),
+            "every server that the primary names for corp.example. is inside the zone, and the \
+             primary gives an address for none"
+        );
+        let local = LearnError::Servers(StubError::LocalServer {
+            line: 3,
+            server: name("ns.localhost"),
+        });
+        assert_eq!(
+            local.to_string(),
+            "the primary names the server ns.localhost., which is under localhost and so is this \
+             machine"
+        );
+    }
+
+    /// Each fault of a reply ends the refresh with this primary, with its reason.
+    #[test]
+    fn a_reply_that_breaks_a_rule_ends_the_refresh() {
+        // The control: the primary of these tests, with no fault, gives a stub.
+        assert!(run(primary).0.is_ok(), "the primary without a fault");
+        let at = |qtype: RecordType| move |learning: &Learning| learning.question().qtype == qtype;
+        let ns = at(RecordType::NS);
+        let a = at(RecordType::A);
+        let failure = |change: &dyn Fn(&Learning, Message<'static>) -> Message<'static>| {
+            run(|learning| change(learning, primary(learning)))
+                .0
+                .expect_err("a fault")
+        };
+
+        let failed = failure(&|learning, mut reply| {
+            if at(RecordType::SOA)(learning) {
+                reply.flags = reply.flags.with_authoritative(false);
+            }
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::NotAuthoritative {
+                asked: RecordType::SOA
+            }
+        );
+        let failed = failure(&|learning, mut reply| {
+            if ns(learning) {
+                reply.set_rcode(Rcode::SERVFAIL);
+            }
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::Rcode {
+                asked: RecordType::NS,
+                rcode: Rcode::SERVFAIL
+            }
+        );
+        let failed = failure(&|learning, mut reply| {
+            if a(learning) {
+                reply.set_rcode(Rcode::NXDOMAIN);
+                reply.flags = reply.flags.with_authoritative(false);
+                reply.answers.clear();
+            }
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::Rcode {
+                asked: RecordType::A,
+                rcode: Rcode::NXDOMAIN
+            }
+        );
+        let failed = failure(&|_, mut reply| {
+            reply.flags = reply.flags.with_truncated(true);
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::Truncated {
+                asked: RecordType::SOA
+            }
+        );
+        let failed = failure(&|_, mut reply| {
+            reply.flags = reply.flags.with_kind(MessageKind::Query);
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::NotAReply {
+                asked: RecordType::SOA
+            }
+        );
+        let failed = failure(&|_, mut reply| {
+            reply.questions[0].qtype = RecordType::TXT;
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::OtherQuestion {
+                asked: RecordType::SOA
+            }
+        );
+        let failed = failure(&|learning, mut reply| {
+            if a(learning) {
+                reply.answers.push(record(
+                    "dc1.corp.example",
+                    RData::Cname(name("other.example")),
+                ));
+            }
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::Unexpected {
+                asked: RecordType::A,
+                name: name("dc1.corp.example"),
+                rtype: RecordType::CNAME
+            }
+        );
+        let failed = failure(&|learning, mut reply| {
+            if at(RecordType::SOA)(learning) {
+                reply.answers.push(record("corp.example", soa()));
+            }
+            reply
+        });
+        assert_eq!(failed, LearnError::NoSoa);
+        let failed = failure(&|learning, mut reply| {
+            if ns(learning) {
+                reply.answers.clear();
+            }
+            reply
+        });
+        assert_eq!(failed, LearnError::NoServers);
+        let failed = failure(&|learning, mut reply| {
+            if ns(learning) {
+                reply.answers = (0..9)
+                    .map(|at| {
+                        record(
+                            "corp.example",
+                            RData::Ns(name(&format!("ns{at}.corp.example"))),
+                        )
+                    })
+                    .collect();
+            }
+            reply
+        });
+        assert_eq!(failed, LearnError::TooManyServers { servers: 9 });
+        // Nine addresses in the A reply alone, and none of AAAA, so the ninth is the one refused.
+        let failed = failure(&|learning, mut reply| {
+            if a(learning) {
+                reply.answers = (0..9)
+                    .map(|at| record("dc1.corp.example", RData::A(Ipv4Addr::new(10, 0, 1, at))))
+                    .collect();
+            }
+            if learning.question().qtype == RecordType::AAAA {
+                reply.answers.clear();
+            }
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::TooManyAddresses {
+                server: name("dc1.corp.example")
+            }
+        );
+        let failed = failure(&|learning, mut reply| {
+            if ns(learning) {
+                reply.answers = vec![record("corp.example", RData::Ns(name("ns.localhost")))];
+            }
+            reply
+        });
+        // Line 2 of the text that the servers are written into: the `$TTL` line, then the NS.
+        assert_eq!(
+            failed,
+            LearnError::Servers(StubError::LocalServer {
+                line: 2,
+                server: name("ns.localhost")
+            })
+        );
+        assert!(!failed.to_string().contains("line"), "{failed}");
+        let failed = failure(&|learning, mut reply| {
+            if learning.question().qtype == RecordType::A
+                || learning.question().qtype == RecordType::AAAA
+            {
+                reply.answers.clear();
+            }
+            if ns(learning) {
+                reply.answers.truncate(2);
+            }
+            reply
+        });
+        assert_eq!(
+            failed,
+            LearnError::Servers(StubError::Unreachable { apex: apex() })
+        );
+    }
+
+    /// The code of a reply and its AA bit decide before what the reply holds: an empty reply
+    /// without the AA bit to the question of the NS set is no answer of the primary, and NXDOMAIN
+    /// to the question of the SOA is its code, each before the count of the records.
+    #[test]
+    fn the_code_and_the_aa_bit_come_before_the_records() {
+        let (learned, _) = run(|learning| {
+            if learning.question().qtype == RecordType::NS {
+                return reply(learning, false, Rcode::NOERROR, Vec::new());
+            }
+            primary(learning)
+        });
+        assert_eq!(
+            learned.expect_err("no AA bit"),
+            LearnError::NotAuthoritative {
+                asked: RecordType::NS
+            }
+        );
+        let (learned, _) = run(|learning| {
+            if learning.question().qtype == RecordType::SOA {
+                return reply(learning, true, Rcode::NXDOMAIN, Vec::new());
+            }
+            primary(learning)
+        });
+        assert_eq!(
+            learned.expect_err("NXDOMAIN"),
+            LearnError::Rcode {
+                asked: RecordType::SOA,
+                rcode: Rcode::NXDOMAIN
+            }
+        );
+    }
+
+    /// The bound of addresses counts the A and the AAAA records of a server together: four of
+    /// each are taken, and a fifth A with four AAAA is refused at the AAAA reply. Eight servers are
+    /// taken, and so are nine NS records of which one names a server again, in another case.
+    #[test]
+    fn the_bounds_count_addresses_together_and_servers_once() {
+        let addresses = |a: u8, aaaa: u16| {
+            move |learning: &Learning| {
+                let mut answer = primary(learning);
+                let question = learning.question();
+                if question.name == name("dc1.corp.example") {
+                    answer.answers = match question.qtype {
+                        RecordType::A => (0..a)
+                            .map(|at| {
+                                record("dc1.corp.example", RData::A(Ipv4Addr::new(10, 0, 3, at)))
+                            })
+                            .collect(),
+                        _ => (0..aaaa)
+                            .map(|at| {
+                                record(
+                                    "dc1.corp.example",
+                                    RData::Aaaa(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 3, at)),
+                                )
+                            })
+                            .collect(),
+                    };
+                }
+                answer
+            }
+        };
+        let (learned, _) = run(addresses(4, 4));
+        let stub = learned.expect("four of each");
+        assert_eq!(stub.servers().servers()[0].addresses().len(), 8);
+        let (learned, asked) = run(addresses(5, 4));
+        assert_eq!(
+            learned.expect_err("nine together"),
+            LearnError::TooManyAddresses {
+                server: name("dc1.corp.example")
+            }
+        );
+        assert_eq!(
+            asked.last(),
+            Some(&(String::from("dc1.corp.example."), RecordType::AAAA)),
+            "refused at the AAAA reply"
+        );
+
+        let servers = |names: Vec<String>| {
+            move |learning: &Learning| {
+                let mut answer = primary(learning);
+                if learning.question().qtype == RecordType::NS {
+                    answer.answers = names
+                        .iter()
+                        .map(|server| record("corp.example", RData::Ns(name(server))))
+                        .collect();
+                }
+                answer
+            }
+        };
+        let eight: Vec<String> = (0..8)
+            .map(|at| format!("ns{at}.elsewhere.example"))
+            .collect();
+        let (learned, _) = run(servers(eight.clone()));
+        assert_eq!(learned.expect("eight servers").servers().servers().len(), 8);
+        let mut nine = eight;
+        nine.push(String::from("NS3.elsewhere.example"));
+        let (learned, _) = run(servers(nine));
+        assert_eq!(
+            learned
+                .expect("eight servers, one named twice")
+                .servers()
+                .servers()
+                .len(),
+            8
+        );
+    }
 }
