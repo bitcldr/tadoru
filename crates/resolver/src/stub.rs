@@ -194,8 +194,8 @@ impl StubWalk {
 
     /// The walk of the stub of `start`, from the settings of `base`: its client, its bounds and its
     /// health of the servers. The store is its own and of one shard. The walk reads and writes no
-    /// answer cache, and does not validate, until the tasks of the route of a stub say
-    /// how (`09-authoritative-zones/07-zone-types.md`).
+    /// answer cache, and neither asks for DNSSEC nor validates, until the tasks of the route of a
+    /// stub say how (`09-authoritative-zones/07-zone-types.md`).
     pub fn new(base: &Iteration, start: StubStart) -> Self {
         let start = Arc::new(start);
         let iteration = base.bound_to(
@@ -235,8 +235,16 @@ impl StubWalk {
                 apex: self.start.apex.clone(),
             });
         }
+        // The walk neither asks for DNSSEC nor validates, so the bits of the client stay home as
+        // well. A DO bit stops the retry without OPT against a server that does not know EDNS, and
+        // CD asks a server to skip a check that nobody here makes. Found by review.
+        let request = Request {
+            dnssec_ok: false,
+            checking_disabled: false,
+            ..request.clone()
+        };
         self.seed();
-        self.iteration.resolve(request, deadline).await
+        self.iteration.resolve(&request, deadline).await
     }
 
     /// Put the start in the store where it is gone. A bound walk writes nothing at the apex, so the
