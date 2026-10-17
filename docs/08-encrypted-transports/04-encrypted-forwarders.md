@@ -136,7 +136,8 @@ forwarders = [
 The part before the parentheses is the name on the certificate, an optional port and, for HTTPS,
 the path. The parentheses hold the IP addresses that the client connects to, up to 8, with no port.
 The port comes from the scheme: 853 for `tls` and `quic`, 443 for `https`. A port after the name
-replaces it, as in `tls://dns.example.net:8853 (192.0.2.1)`.
+replaces it, as in `tls://dns.example.net:8853 (192.0.2.1)`. The address list is the last
+parenthesis, because a DoH path can hold one and an address cannot.
 
 These forms are refused, each with a reason that names the entry:
 
@@ -145,9 +146,11 @@ These forms are refused, each with a reason that names the entry:
 3. An `https` entry with no path. The message names `/dns-query` as the common path.
 4. An `https` entry with a query string. A trailing `{?dns}` is the exception. Operators publish
    the URI template in that form, so the reader drops it.
-5. A name that is not a host name of letters, digits and hyphens, and is not an IP address.
-6. An address that `forwarders` refuses today: a wildcard, a port of zero, or an address of this
-   machine. The last check now covers `tls_listen` as well as `listen`.
+5. A name that is not a host name of letters, digits and hyphens, and is not an IP address. A
+   host name whose last label is digits alone, such as `resolver.123`, is refused too. rustls
+   refuses it, so the entry would have no upstream.
+6. An address that `forwarders` refuses today: a wildcard, `::ffff:0.0.0.0` included, a port of
+   zero, or an address of this machine. The last check now covers `tls_listen` as well as `listen`.
 7. A list that mixes plain and encrypted entries. The section on fallback says why.
 8. A `tls` or `quic` entry with port 53. RFC 7858 section 3.1 and RFC 9250 section 4.1.1 forbid
    it. An `https` entry can name any port other than zero.

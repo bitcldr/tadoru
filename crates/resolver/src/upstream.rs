@@ -313,4 +313,71 @@ mod tests {
             "plain UDP has no certificate to check a name against"
         );
     }
+
+    /// A name `PeerName` takes is one rustls takes, so a checked entry does not turn into an
+    /// upstream with a name that TLS refuses. The test asks every text of up to five characters
+    /// from letters, digits, a hyphen, a dot and an underscore, each with and without a trailing
+    /// dot. It also asks the limits of length, 63 octets to a label and 253 to a name, and long
+    /// `xn--` labels. It samples the two parsers and proves nothing past those cases. The last
+    /// label of digits alone was the case review found: `resolver.123`.
+    #[test]
+    fn every_peer_name_is_a_name_tls_can_check() {
+        let alphabet = ['a', '1', '-', '.', '_'];
+        let mut texts = vec![String::new()];
+        let mut asked = 0;
+        for _ in 0..5 {
+            texts = texts
+                .iter()
+                .flat_map(|text| alphabet.iter().map(move |c| format!("{text}{c}")))
+                .collect();
+            for text in texts
+                .iter()
+                .flat_map(|text| [text.clone(), format!("{text}.")])
+            {
+                let Some(name) = tadoru_core::PeerName::parse(&text) else {
+                    continue;
+                };
+                asked += 1;
+                assert!(
+                    ServerName::try_from(name.to_string()).is_ok(),
+                    "{text:?} reads as {name}, and rustls refuses it"
+                );
+            }
+        }
+        assert!(asked > 100, "the alphabet makes names the parser takes");
+
+        let label = |c: char, octets: usize| c.to_string().repeat(octets);
+        let longest = [
+            label('a', 63),
+            label('b', 63),
+            label('c', 63),
+            label('d', 61),
+        ]
+        .join(".");
+        assert_eq!(longest.len(), 253);
+        let idna = format!("xn--{}", label('9', 59));
+        for text in [
+            format!("{}.example", label('a', 63)),
+            longest.clone(),
+            format!("{longest}."),
+            format!("{idna}.example"),
+            format!("dns.{idna}"),
+            format!("{}.xn--{}", label('a', 63), label('z', 59)),
+        ] {
+            let name = tadoru_core::PeerName::parse(&text).expect("a name at the limits");
+            assert!(
+                ServerName::try_from(name.to_string()).is_ok(),
+                "{text:?} reads as {name}, and rustls refuses it"
+            );
+        }
+        for text in [
+            "resolver.123".to_owned(),
+            "Resolver.123.".to_owned(),
+            "123".to_owned(),
+            format!("{}.example", label('a', 64)),
+            format!("{longest}d"),
+        ] {
+            assert_eq!(tadoru_core::PeerName::parse(&text), None, "{text:?}");
+        }
+    }
 }
