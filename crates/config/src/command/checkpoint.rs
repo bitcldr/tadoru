@@ -460,21 +460,10 @@ impl ConfigManager {
         CHECKPOINT_REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let root = &self.roots.config.path;
         let served = crate::zones::one(root, zone, parts)?;
-        let marks = record
-            .journals
-            .iter()
-            .find(|marks| marks.zone == zone.as_str());
-        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
+        let recorded = super::updates::ZoneRecord::in_generation(record, zone);
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let one = self
-            .replay_one(
-                &zones_dir,
-                &served,
-                marks,
-                listed,
-                revision,
-                ReadFor::Generation,
-            )
+            .replay_one(&zones_dir, &served, recorded, revision, ReadFor::Generation)
             .map_err(|stop| {
                 refused(
                     self,
@@ -487,7 +476,7 @@ impl ConfigManager {
         match one.replayed_zone() {
             Some(at_head) => Ok(at_head),
             // A listed zone serves its files, and the checkpoint binds its journal to them.
-            None if listed && asked == Asked::Hand => Ok(served),
+            None if recorded.listed && asked == Asked::Hand => Ok(served),
             None => Err(refused(
                 self,
                 zone,

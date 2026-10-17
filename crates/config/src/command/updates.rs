@@ -1332,16 +1332,10 @@ impl ConfigManager {
             let Some(at_files) = at_files else {
                 continue;
             };
-            let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-            let marks = record
-                .journals
-                .iter()
-                .find(|marks| marks.zone == id.as_str());
             let reading = self.replay_one(
                 &zones_dir,
                 &at_files,
-                marks,
-                listed,
+                ZoneRecord::in_generation(&record, &id),
                 revision,
                 ReadFor::Generation,
             );
@@ -1414,12 +1408,13 @@ impl ConfigManager {
             .collect();
         for served in operators {
             let id = served.id().clone();
-            let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-            let marks = record
-                .journals
-                .iter()
-                .find(|marks| marks.zone == id.as_str());
-            match self.replay_one(&zones_dir, served, marks, listed, revision, ReadFor::Start) {
+            match self.replay_one(
+                &zones_dir,
+                served,
+                ZoneRecord::in_generation(&record, &id),
+                revision,
+                ReadFor::Start,
+            ) {
                 Ok(one) => {
                     if let Some(reason) = one.at_files {
                         tracing::warn!(
@@ -1645,13 +1640,11 @@ impl ConfigManager {
             if served.origin() != Origin::Operator {
                 continue;
             }
-            let listed = marks.unmarked.iter().any(|zone| zone == id.as_str());
             let marked = marks.zones.iter().find(|marks| marks.zone == id.as_str());
             let reading = self.replay_one(
                 &zones_dir,
                 served,
-                marked,
-                listed,
+                ZoneRecord::in_marks(marks, id),
                 unserved.revision,
                 ReadFor::Generation,
             );
@@ -2080,11 +2073,15 @@ impl ConfigManager {
         &self,
         zones_dir: &std::path::Path,
         served: &zone::Zone,
-        marks: Option<&crate::generation::ZoneMarks>,
-        listed: bool,
+        recorded: ZoneRecord<'_>,
         revision: u64,
         reader: ReadFor,
     ) -> Result<OneReplay, Stop> {
+        let ZoneRecord {
+            marks,
+            listed,
+            thaw,
+        } = recorded;
         let id = served.id();
         let directory = zones_dir.join(id.as_str());
         let path = directory.join(FILE);
@@ -2113,6 +2110,29 @@ impl ConfigManager {
             .and_then(|bytes| zone::journal::read(bytes).ok())
             .filter(|reading| reading.header.zone == *id)
             .filter(|reading| !matches!(reading.end, zone::journal::End::Damaged { .. }));
+        // A thaw that the revision commits and the journal does not hold yet: the flip of the
+        // thaw comes before its append (`06-freeze-thaw.md`). The check of the generation of the
+        // thaw reads the zone thawed at its files, before the marks and the lost reading, which
+        // would read the mark of the thaw as a transaction that the journal lost. The start
+        // appends the thaw before it replays, so a start that still finds it missing could not
+        // append it, and stops the zone. A torn frame after the freeze is the torn append of the
+        // thaw, which the start cuts before it appends.
+        if let (Some(thaw), Some(marks), Some(reading)) = (thaw, marks, header.as_ref())
+            && thaw_pending(reading, marks, thaw)
+            && !*self
+                .try_knows_past(reading.header.id.octets(), thaw.sequence.saturating_sub(1))
+                .as_ref()
+                .unwrap_or(&true)
+        {
+            return match reader {
+                ReadFor::Generation => Ok(OneReplay::default()),
+                ReadFor::Start => Err(Stop::Journal(
+                    "the thaw of its generation is not in its journal, and the start could not \
+                     append it"
+                        .to_string(),
+                )),
+            };
+        }
         let short = bytes.as_deref().is_some_and(|bytes| {
             matches!(Header::read(bytes), Err(zone::journal::HeaderError::Short))
         });
@@ -3626,6 +3646,70 @@ pub(super) fn freeze_in(
         return Err(format!("the journal is damaged at octet {offset}: {why:?}"));
     }
     frozen_of(&reading)
+}
+
+/// Whether the thaw `thaw`, which a revision commits with the marks `marks`, waits to be appended
+/// to the journal of `reading`: the marks are the thaw as both base and head, the last whole
+/// transaction is its freeze, at the sequence before it and the serial it starts from, and the
+/// thaw made again from its record has the checksum of the marks (`06-freeze-thaw.md`). A journal
+/// that holds the thaw already, or that differs in any of these, is read by the rules of its marks.
+fn thaw_pending(
+    reading: &zone::journal::Reading,
+    marks: &crate::generation::ZoneMarks,
+    thaw: &crate::generation::ThawRecord,
+) -> bool {
+    let Ok(mark) = thaw.mark(reading.header.id.octets()) else {
+        return false;
+    };
+    let freeze = reading
+        .transactions
+        .last()
+        .map(|(transaction, _)| transaction);
+    marks.base == mark
+        && marks.head == mark
+        && thaw.zone == reading.header.zone.as_str()
+        && freeze.is_some_and(|freeze| {
+            freeze.kind == zone::journal::Kind::Freeze
+                && freeze.sequence.checked_add(1) == Some(thaw.sequence)
+                && freeze.serial_after == thaw.serial_before
+        })
+}
+
+/// What a revision records of the journal of one zone: its marks, whether it lists the zone as
+/// unmarked, and the thaw of the zone that it commits (`06-freeze-thaw.md`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ZoneRecord<'a> {
+    pub(super) marks: Option<&'a crate::generation::ZoneMarks>,
+    pub(super) listed: bool,
+    pub(super) thaw: Option<&'a crate::generation::ThawRecord>,
+}
+
+impl<'a> ZoneRecord<'a> {
+    /// What generation `record` records of zone `id`.
+    pub(super) fn in_generation(
+        record: &'a crate::generation::ConfigGeneration,
+        id: &zone::ZoneId,
+    ) -> Self {
+        Self::of(&record.journals, &record.unmarked, &record.thaws, id)
+    }
+
+    /// What the marks `marks` of a new generation record of zone `id`.
+    pub(super) fn in_marks(marks: &'a crate::generation::Marks, id: &zone::ZoneId) -> Self {
+        Self::of(&marks.zones, &marks.unmarked, &marks.thaws, id)
+    }
+
+    fn of(
+        journals: &'a [crate::generation::ZoneMarks],
+        unmarked: &'a [String],
+        thaws: &'a [crate::generation::ThawRecord],
+        id: &zone::ZoneId,
+    ) -> Self {
+        Self {
+            marks: journals.iter().find(|marks| marks.zone == id.as_str()),
+            listed: unmarked.iter().any(|zone| zone == id.as_str()),
+            thaw: thaws.iter().find(|thaw| thaw.zone == id.as_str()),
+        }
+    }
 }
 
 /// The journal of one zone replayed onto it.
@@ -6666,6 +6750,170 @@ mod tests {
         (dir, manager, live, replayed, serial)
     }
 
+    /// The marks of a generation that thaws the frozen zone of [`frozen_start`], with its thaw at
+    /// `time`, and the thaw. The journal ends in the freeze, so it does not hold the thaw yet.
+    fn thawing(
+        dir: &tempfile::TempDir,
+        manager: &ConfigManager,
+        time: u64,
+    ) -> (crate::generation::Marks, crate::generation::ThawRecord) {
+        let reading = zone::journal::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
+        let (freeze, _) = reading.transactions.last().unwrap();
+        let thaw = crate::generation::ThawRecord {
+            zone: "example-test".into(),
+            sequence: freeze.sequence + 1,
+            serial_before: freeze.serial_after,
+            serial_after: freeze.serial_after + 1,
+            time,
+            command: [7; 16],
+        };
+        let mark = thaw.mark(reading.header.id.octets()).unwrap();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let mut marks = marks_of(manager, revision);
+        marks.unmarked.retain(|zone| zone != "example-test");
+        marks.zones.retain(|marks| marks.zone != "example-test");
+        marks.zones.push(crate::generation::ZoneMarks {
+            zone: "example-test".into(),
+            base: mark,
+            head: mark,
+        });
+        marks.thaws.push(thaw.clone());
+        (marks, thaw)
+    }
+
+    /// The journal of `example-test` read for `marks`, as `reader` reads it.
+    fn read_for(
+        manager: &ConfigManager,
+        marks: &crate::generation::Marks,
+        reader: ReadFor,
+    ) -> Result<OneReplay, Stop> {
+        let revision = manager.generations.current().unwrap().unwrap();
+        let snapshot = super::super::tests::served_of(manager, revision);
+        let served = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .clone();
+        let zones = manager.roots.state.path.join(crate::zones::DIR);
+        manager.replay_one(
+            &zones,
+            &served,
+            ZoneRecord::in_marks(marks, &example_test()),
+            revision,
+            reader,
+        )
+    }
+
+    /// A thaw that a generation commits and the journal does not hold yet reads, for the check of
+    /// that generation, as the zone thawed at its files, with nothing replayed. The start appends
+    /// the thaw before it reads, so a start that still finds it missing stops the zone and says
+    /// why.
+    #[test]
+    fn a_thaw_that_its_journal_does_not_hold_yet_reads_thawed() {
+        let (dir, manager, _live, _replayed, _serial) = frozen_start();
+        let (marks, _thaw) = thawing(&dir, &manager, 1_791_400_000);
+        let one = read_for(&manager, &marks, ReadFor::Generation).expect("read thawed");
+        assert!(one.frozen.is_none(), "thawed");
+        assert!(one.replayed.is_none() && one.at_files.is_none() && one.count == 0);
+        let Err(Stop::Journal(reason)) = read_for(&manager, &marks, ReadFor::Start) else {
+            panic!("the start stops the zone");
+        };
+        assert!(reason.contains("the thaw of its generation"), "{reason}");
+
+        // The check of the generation serves it thawed, and keeps no freeze of it.
+        let revision = manager.generations.current().unwrap().unwrap();
+        let (snapshot, out) = manager
+            .replay_for_generation(manager.snapshot_of(revision).unwrap(), &marks, &|_| true)
+            .unwrap();
+        assert!(out.frozen.is_empty() && out.stopped.is_empty());
+        let served = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap();
+        assert!(served.frozen().is_none() && served.stopped().is_none());
+    }
+
+    /// A thaw that the journal holds reads by the marks, thawed, for the check and the start alike.
+    #[test]
+    fn a_thaw_that_its_journal_holds_reads_by_its_marks() {
+        let (dir, manager, _live, _replayed, _serial) = frozen_start();
+        let (marks, thaw) = thawing(&dir, &manager, 1_791_400_000);
+        append_marks(&dir, &manager, &[thaw.transaction()]);
+        for reader in [ReadFor::Generation, ReadFor::Start] {
+            let one = read_for(&manager, &marks, reader).expect("read thawed");
+            assert!(one.frozen.is_none() && one.count == 0);
+        }
+    }
+
+    /// A thaw that the journal does not hold is read thawed only where everything says it is the
+    /// next transaction of the journal. Otherwise the zone stops, as for any mark that the journal
+    /// does not hold, or a journal that lost it: a mark of another thaw, a thaw from another serial or past the next
+    /// sequence, a journal whose last transaction is no freeze, and a journal that the ledger
+    /// knows to go further.
+    #[test]
+    fn a_thaw_that_its_journal_does_not_match_stops_the_zone() {
+        let stops = |manager: &ConfigManager, marks: &crate::generation::Marks, case: &str| {
+            let reading = read_for(manager, marks, ReadFor::Generation);
+            assert!(
+                matches!(&reading, Err(Stop::Journal(_))),
+                "{case}: {:?}",
+                reading.as_ref().err()
+            );
+        };
+        let (dir, manager, _live, _replayed, _serial) = frozen_start();
+        let (mut marks, _) = thawing(&dir, &manager, 1_791_400_000);
+        marks.thaws[0].time += 1;
+        stops(&manager, &marks, "another time than its mark");
+
+        let (mut marks, thaw) = thawing(&dir, &manager, 1_791_400_000);
+        let mark = |thaw: &crate::generation::ThawRecord| {
+            let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+            thaw.mark(reading.header.id.octets()).unwrap()
+        };
+        let set = |marks: &mut crate::generation::Marks, thaw: crate::generation::ThawRecord| {
+            let at = mark(&thaw);
+            marks.zones.last_mut().unwrap().base = at;
+            marks.zones.last_mut().unwrap().head = at;
+            marks.thaws[0] = thaw;
+        };
+        set(
+            &mut marks,
+            crate::generation::ThawRecord {
+                serial_before: thaw.serial_before + 1,
+                ..thaw.clone()
+            },
+        );
+        stops(&manager, &marks, "another serial");
+        set(
+            &mut marks,
+            crate::generation::ThawRecord {
+                sequence: thaw.sequence + 1,
+                ..thaw.clone()
+            },
+        );
+        stops(&manager, &marks, "past the next sequence");
+
+        // The ledger knows the journal past its freeze.
+        let (marks, _) = thawing(&dir, &manager, 1_791_400_000);
+        let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        manager
+            .control
+            .record_highest(state::JournalPlace {
+                journal: reading.header.id.octets(),
+                sequence: thaw.sequence,
+            })
+            .unwrap();
+        stops(&manager, &marks, "the ledger knows more");
+
+        // A journal whose last transaction is a change, not the freeze.
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        let (marks, _) = thawing(&dir, &manager, 1_791_400_000);
+        stops(&manager, &marks, "no freeze");
+    }
+
     /// A journal that ends in a freeze starts its zone frozen, with the serial and the time of
     /// the freeze, and the zone answers as before.
     #[test]
@@ -8957,8 +9205,10 @@ mod tests {
             .replay_one(
                 &zones_dir,
                 &after_one,
-                Some(&marks),
-                false,
+                ZoneRecord {
+                    marks: Some(&marks),
+                    ..ZoneRecord::default()
+                },
                 running,
                 ReadFor::Start,
             )
@@ -10646,13 +10896,14 @@ mod tests {
             .unwrap()
             .clone();
         let record = manager.recorded_generation(revision).unwrap().unwrap();
-        let marks = record
-            .journals
-            .iter()
-            .find(|marks| marks.zone == "example-test");
-        let listed = record.unmarked.iter().any(|zone| zone == "example-test");
         let zones = manager.roots.state.path.join(crate::zones::DIR);
-        manager.replay_one(&zones, &served, marks, listed, revision, ReadFor::Start)
+        manager.replay_one(
+            &zones,
+            &served,
+            ZoneRecord::in_generation(&record, &example_test()),
+            revision,
+            ReadFor::Start,
+        )
     }
 
     /// A stop that comes after a read of the ledger that failed is a failure, not a stop for the
