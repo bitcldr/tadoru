@@ -94,6 +94,14 @@ pub struct Iteration {
     /// name inside the stub, it takes the start itself, and it never primes the root. Nothing it
     /// learns is written at the apex, so the start always wins (`crate::stub`).
     bound: Option<Arc<crate::stub::StubStart>>,
+    /// The ordinary route of a walk bound to a stub, which finds the address of a server of the
+    /// stub named outside it. `None` for a walk that is not bound, and for a bound walk of a server
+    /// with no ordinary route, which then does not ask such a server.
+    outside: Option<Arc<crate::stub::Outside>>,
+    /// The private names of this server, where this walk is the ordinary route of a stub: the walk
+    /// asks about no name at or below one of them, and it follows no alias
+    /// (`crate::stub::Outside`). `None` for every other walk.
+    fence: Option<Arc<[Name<'static>]>>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(any(test, feature = "test-routes"))]
@@ -129,6 +137,10 @@ pub enum IterationError {
     /// is outside it. The walk of a stub never goes to the root.
     #[error("the walk of the stub {apex} does not reach a name outside the stub")]
     OutsideStub { apex: Name<'static> },
+    /// A name at or below `private`, a private name of this server, which the ordinary route of a
+    /// stub does not ask about (`crate::stub::Outside`).
+    #[error("the ordinary route of a stub does not ask about {private}, a private name")]
+    PrivateName { private: Name<'static> },
 }
 
 impl IterationError {
@@ -158,6 +170,7 @@ impl IterationError {
             Self::DeadlineSpent => "deadline_spent",
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::OutsideStub { .. } => "outside_stub",
+            Self::PrivateName { .. } => "private_name",
         }
     }
 }
@@ -354,6 +367,8 @@ impl Iteration {
             flushes: None,
             validator: None,
             bound: None,
+            outside: None,
+            fence: None,
             #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
         }
@@ -367,6 +382,7 @@ impl Iteration {
         &self,
         start: Arc<crate::stub::StubStart>,
         delegations: Arc<Delegations>,
+        outside: Option<Arc<crate::stub::Outside>>,
     ) -> Self {
         Self {
             client: self.client.clone().with_dnssec(false),
@@ -375,6 +391,16 @@ impl Iteration {
             cache: None,
             validator: None,
             bound: Some(start),
+            outside,
+            ..self.clone()
+        }
+    }
+
+    /// This walk as the ordinary route of a stub, which asks about no name at or below one of
+    /// `private` and follows no alias (`crate::stub::Outside`).
+    pub(crate) fn fenced(&self, private: Arc<[Name<'static>]>) -> Self {
+        Self {
+            fence: Some(private),
             ..self.clone()
         }
     }
@@ -769,6 +795,18 @@ impl Iteration {
                         evidence: tadoru_core::Evidence::default(),
                     });
                 }
+                // The ordinary route of a stub asks about no private name of this server, whether it
+                // is a server of the stub or a server on the way to it. Review found the public walk
+                // asking the root for one.
+                if let Some(private) = self.fence.as_deref().and_then(|fence| {
+                    fence
+                        .iter()
+                        .find(|private| effective.is_subdomain_of(private))
+                }) {
+                    return Err(IterationError::PrivateName {
+                        private: private.clone(),
+                    });
+                }
                 // The root comes from priming, which answers from the store where it holds a live
                 // one. Every other zone comes from the store alone.
                 let mut zone = match self.delegations.closest(&effective, qtype, now) {
@@ -975,6 +1013,16 @@ impl Iteration {
                 // bound ends it as well, but only after twelve more rounds of queries.
                 if target == request.question.name || collected.passed(&target) {
                     return Err(IterationError::AliasLoop);
+                }
+                // The ordinary route of a stub follows no alias. The address of a server named by
+                // an alias is not used (RFC 2181 section 10.3), and the target can be a private
+                // name. So the chain so far is the answer. Found by review.
+                if self.fence.is_some() {
+                    return Ok(Resolved::Answer {
+                        records: collected.into_records(),
+                        zone: zone.apex().clone(),
+                        evidence: tadoru_core::Evidence::default(),
+                    });
                 }
                 effective = target;
             }
@@ -2208,7 +2256,14 @@ impl Iteration {
         if !walk.begin_lookup(server).map_err(IterationError::Spent)? {
             return Ok(Vec::new());
         }
-        let found = self.look_up(walk, apex, server, until).await;
+        // A server of a stub named outside it is looked up on the ordinary route, where the walk has
+        // one. Without one, the walk of the stub meets the name outside, which the arm below reads.
+        let found = match (&self.bound, self.outside.as_deref()) {
+            (Some(start), Some(outside)) if !server.is_subdomain_of(start.apex()) => {
+                self.look_up_outside(outside, walk, server, until).await
+            }
+            _ => self.look_up(walk, Some(apex), server, until).await,
+        };
         walk.end_lookup(server);
         // A bound ends the whole resolution, whoever spent it. Recovering from a spent bound here let
         // the outer walk send queries after the refused-reply bound fired. Found by review.
@@ -2218,6 +2273,9 @@ impl Iteration {
             // left alone: every clone shares it, and the public walk can find that address. Review
             // found the mark keeping the server out of the explore turns of the public walk.
             Err(IterationError::OutsideStub { .. }) => return Ok(Vec::new()),
+            // A server named under a private name of this server is passed over by the ordinary
+            // route of a stub, and its health is left alone for the same reason.
+            Err(IterationError::PrivateName { .. }) => return Ok(Vec::new()),
             Err(IterationError::DeadlineSpent) if until < deadline => {
                 tracing::debug!(%server, "name server address not found in its time");
                 Ok(Vec::new())
@@ -2422,23 +2480,17 @@ impl Iteration {
         Ok(reply_of(&request, resolved?))
     }
 
+    /// The addresses of the name server `server`, by the family rule of [`Iteration::families`].
+    /// `keep` is the zone whose delegation keeps the addresses found, or `None` to keep them in no
+    /// delegation, for the ordinary route of a stub.
     async fn look_up(
         &self,
         walk: &mut Walk,
-        apex: &Name<'static>,
+        keep: Option<&Name<'static>>,
         server: &Name<'static>,
         deadline: Instant,
     ) -> Result<Vec<IpAddr>, IterationError> {
-        // The families a lookup asks for, in the order of the mode: IPv4 alone where IPv6 is
-        // off, and IPv6 first where it is preferred (`09-outbound-network.md`). `Preferred` asks
-        // for both, because it falls back to IPv4 where IPv6 fails, and a server found by its
-        // AAAA records alone has no IPv4 address to fall back to. Found by review. `Enabled`
-        // stops at the first family that has an address, which is the rule it had before.
-        let (families, both): (&[RecordType], bool) = match self.family {
-            Family::Enabled => (&[RecordType::A, RecordType::AAAA], false),
-            Family::Disabled => (&[RecordType::A], false),
-            Family::Preferred => (&[RecordType::AAAA, RecordType::A], true),
-        };
+        let (families, both) = self.families();
         let mut all = Vec::new();
         for rtype in families.iter().copied() {
             let request = Request::new(Question {
@@ -2477,7 +2529,8 @@ impl Iteration {
                 .collect();
             // The whole set is kept, the addresses the walk never sends to included, because it is
             // what the zone says now and it replaces an older copy. Found by review.
-            if let (Some(answered_by), Some(set)) = (answered_by, RecordSet::new(found))
+            if let (Some(apex), Some(answered_by), Some(set)) =
+                (keep, answered_by, RecordSet::new(found))
                 && self.unflushed(walk)
                 && !self.pins(apex)
             {
@@ -2492,6 +2545,44 @@ impl Iteration {
             }
         }
         Ok(all)
+    }
+
+    /// The families a lookup of an address asks for, in the order of the mode, and whether it asks
+    /// for both: IPv4 alone where IPv6 is off, and IPv6 first where it is preferred
+    /// (`09-outbound-network.md`). `Preferred` asks for both, because it falls back to IPv4 where
+    /// IPv6 fails, and a server found by its AAAA records alone has no IPv4 address to fall back
+    /// to. Found by review. `Enabled` stops at the first family that has an address, which is the
+    /// rule it had before.
+    fn families(&self) -> (&'static [RecordType], bool) {
+        match self.family {
+            Family::Enabled => (&[RecordType::A, RecordType::AAAA], false),
+            Family::Disabled => (&[RecordType::A], false),
+            Family::Preferred => (&[RecordType::AAAA, RecordType::A], true),
+        }
+    }
+
+    /// The addresses of `server`, a server of the stub of this walk named outside the stub, through
+    /// the ordinary route `outside`, by the rules of [`Iteration::look_up`]. The lookup spends the
+    /// bounds of this walk, and no delegation keeps what it finds, so nothing of it enters the
+    /// store of the stub (`09-authoritative-zones/07-zone-types.md`). A server named under a
+    /// private name of this server is not looked up.
+    async fn look_up_outside(
+        &self,
+        outside: &crate::stub::Outside,
+        walk: &mut Walk,
+        server: &Name<'static>,
+        until: Instant,
+    ) -> Result<Vec<IpAddr>, IterationError> {
+        if let Some(private) = outside.private_of(server) {
+            return Err(IterationError::PrivateName {
+                private: private.clone(),
+            });
+        }
+        // The public walk, fenced by the private names, with the walk state of this resolution, so
+        // its queries count against the same bounds. It writes what it learns on the way in the
+        // public store, because those are public names.
+        let crate::stub::Ordinary::Walk(public) = outside.ordinary();
+        public.look_up(walk, None, server, until).await
     }
 
     /// Where a query to `address` goes.
@@ -7510,7 +7601,10 @@ mod tests {
         /// The walk of the stub `corp.example` from `dc1_start`, over the routes of `routes`.
         fn stub_walk(routes: &[(Ipv4Addr, &FakeServer)]) -> (StubWalk, Namespace) {
             let namespace = Namespace::new(routes, Limits::default());
-            (StubWalk::new(&namespace.iteration, dc1_start()), namespace)
+            (
+                StubWalk::new(&namespace.iteration, dc1_start(), None).expect("a walk"),
+                namespace,
+            )
         }
 
         fn request(qname: &str) -> Request<'static> {
@@ -7718,7 +7812,7 @@ mod tests {
             .await;
             let mut namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
             namespace.iteration.client = namespace.iteration.client.clone().with_dnssec(true);
-            let walk = StubWalk::new(&namespace.iteration, dc1_start());
+            let walk = StubWalk::new(&namespace.iteration, dc1_start(), None).expect("a walk");
             let walked = walk
                 .resolve(&request("www.corp.example"), deadline())
                 .await
@@ -7749,7 +7843,7 @@ mod tests {
             }))
             .await;
             let namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
-            let walk = StubWalk::new(&namespace.iteration, dc1_start());
+            let walk = StubWalk::new(&namespace.iteration, dc1_start(), None).expect("a walk");
             let mut asked = request("www.corp.example");
             asked.dnssec_ok = true;
             asked.checking_disabled = true;
@@ -7859,11 +7953,10 @@ mod tests {
                 Err(StartError::NobodyToAsk)
             );
             assert!(StubStart::new(apex(), vec![server(0)]).is_ok());
-            // A server outside the stub has no address that the walk of the stub finds, so a start
-            // of such servers alone sends no query. Found by review.
-            assert_eq!(
-                StubStart::new(apex(), vec![(name("ns.elsewhere.example"), Vec::new())]),
-                Err(StartError::NobodyToAsk)
+            // A server outside the stub is one to ask, through the ordinary route. A walk with no
+            // such route refuses a start of such servers alone (`stub_walk_outside`).
+            assert!(
+                StubStart::new(apex(), vec![(name("ns.elsewhere.example"), Vec::new())]).is_ok()
             );
             assert!(
                 StubStart::new(
@@ -7896,7 +7989,7 @@ mod tests {
     /// The names of a stub that lead outside it (`crate::stub`).
     mod stub_walk_outside {
         use super::*;
-        use crate::stub::{StubStart, StubWalk};
+        use crate::stub::{Ordinary, Outside, StartError, StubStart, StubWalk};
 
         fn request(qname: &str) -> Request<'static> {
             Request::new(Question {
@@ -7920,7 +8013,164 @@ mod tests {
                 .iteration
                 .clone()
                 .with_hints(vec![IpAddr::V4(ip(1))]);
-            (StubWalk::new(&base, start), namespace)
+            (
+                StubWalk::new(&base, start, None).expect("a walk"),
+                namespace,
+            )
+        }
+
+        /// A walk bound to `start`, with `limits`, and the ordinary route that `ordinary` makes of
+        /// the public walk of the namespace, whose root is at `ip(1)`.
+        fn walk_outside(
+            routes: &[(Ipv4Addr, &FakeServer)],
+            start: StubStart,
+            limits: Limits,
+            ordinary: impl FnOnce(&Iteration) -> Ordinary,
+        ) -> (StubWalk, Namespace) {
+            walk_private(routes, start, limits, &[], ordinary)
+        }
+
+        /// The same, with the private names `private` of this server.
+        fn walk_private(
+            routes: &[(Ipv4Addr, &FakeServer)],
+            start: StubStart,
+            limits: Limits,
+            private: &[&str],
+            ordinary: impl FnOnce(&Iteration) -> Ordinary,
+        ) -> (StubWalk, Namespace) {
+            let namespace = Namespace::new(routes, limits);
+            let outside = Outside::new(
+                ordinary(&namespace.iteration),
+                private.iter().map(|text| name(text)).collect(),
+            );
+            let walk = StubWalk::new(&namespace.iteration, start, Some(outside)).expect("a walk");
+            (walk, namespace)
+        }
+
+        /// A server that answers with `answer`, and keeps the name of each question it hears.
+        async fn hearing(
+            answer: impl Fn(&Message<'_>) -> Option<Message<'static>> + Send + Sync + 'static,
+        ) -> (FakeServer, Arc<std::sync::Mutex<Vec<String>>>) {
+            let heard: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+            let log = Arc::clone(&heard);
+            let server = FakeServer::serve(Box::new(move |query| {
+                let (qname, _) = asked(query);
+                log.lock().unwrap().push(qname);
+                answer(query)
+            }))
+            .await;
+            (server, heard)
+        }
+
+        /// A stub whose one server is named outside it.
+        fn elsewhere() -> StubStart {
+            start(vec![("ns.elsewhere.example", Vec::new())])
+        }
+
+        /// The server of the stub at `ip(55)`, which answers every name with `ip(80)`.
+        async fn stub_server() -> FakeServer {
+            FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(answer(query, vec![a(&qname, ip(80))]))
+            }))
+            .await
+        }
+
+        /// In recursive mode, the public walk finds the address of a server of the stub named
+        /// outside it, and the walk of the stub asks that server. Nothing of the lookup enters the
+        /// store of the stub, and no delegation of the public store keeps the address, so each walk
+        /// looks it up again.
+        #[tokio::test]
+        async fn the_public_walk_finds_a_server_outside_the_stub() {
+            let root = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                (qname == "ns.elsewhere.example")
+                    .then(|| answer(query, vec![a("ns.elsewhere.example", ip(55))]))
+            }))
+            .await;
+            let server = stub_server().await;
+            let (walk, namespace) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                Limits::default(),
+                |public| Ordinary::Walk(public.clone()),
+            );
+            for round in 1..=2 {
+                let qname = format!("www{round}.corp.example");
+                let walked = walk.resolve(&request(&qname), deadline()).await.unwrap();
+                assert_eq!(walked.reply.answers, vec![a(&qname, ip(80))]);
+            }
+            // No store kept the address, so the second walk looked it up again. Review found the
+            // first version of this test reading a name that no store could hold.
+            assert_eq!(root.queries(), 2);
+            assert_eq!(server.queries(), 2);
+            let now = std::time::Instant::now();
+            let outside = name("ns.elsewhere.example");
+            let holds = |zone: &Delegation| {
+                zone.addresses()
+                    .iter()
+                    .any(|known| known.value().name() == &outside)
+            };
+            let start = walk
+                .delegations()
+                .closest(&name("corp.example"), RecordType::NS, now)
+                .expect("the start");
+            assert!(!holds(&start), "the store of the stub");
+            let public = namespace.iteration.delegations();
+            let root_zone = public
+                .closest(&name("corp.example"), RecordType::NS, now)
+                .expect("the root");
+            assert!(root_zone.apex().is_root());
+            assert!(!holds(&root_zone), "the public store");
+        }
+
+        /// A server named under a private name of this server, an apex of another stub, a suffix of a
+        /// `[[forward]]` or an apex of a zone of the operator, is passed over. The public root never
+        /// hears it, and its health is left alone. Review found the private name asked on the
+        /// public route.
+        #[tokio::test]
+        async fn a_server_under_a_private_name_is_passed_over() {
+            let private = ["lab.example", "router.example", "home.example"];
+            for server_name in ["ns.lab.example", "ns.router.example", "ns.home.example"] {
+                let (root, heard) = hearing(|query| {
+                    let (qname, _) = asked(query);
+                    Some(answer(query, vec![a(&qname, ip(55))]))
+                })
+                .await;
+                let server = stub_server().await;
+                let (walk, namespace) = walk_private(
+                    &[(ip(1), &root), (ip(55), &server)],
+                    start(vec![(server_name, Vec::new())]),
+                    Limits::default(),
+                    &private,
+                    |public| Ordinary::Walk(public.clone()),
+                );
+                let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+                assert!(
+                    matches!(&failed, Err(IterationError::Unresolvable { .. })),
+                    "{server_name}: {failed:?}"
+                );
+                assert!(heard.lock().unwrap().is_empty(), "{server_name}");
+                assert_eq!(server.queries(), 0, "{server_name}");
+                let health = &namespace.iteration.health;
+                assert!(!health.unfound(&name(server_name), std::time::Instant::now()));
+            }
+        }
+
+        /// A walk with no ordinary route refuses a start of servers outside the stub alone, which it
+        /// could never ask, and takes one with a server inside.
+        #[tokio::test]
+        async fn a_walk_without_an_ordinary_route_needs_a_server_inside() {
+            let namespace = Namespace::new(&[], Limits::default());
+            assert!(matches!(
+                StubWalk::new(&namespace.iteration, elsewhere(), None),
+                Err(StartError::NobodyToAsk)
+            ));
+            let both = start(vec![
+                ("ns.elsewhere.example", Vec::new()),
+                ("dc1.corp.example", vec![IpAddr::V4(ip(53))]),
+            ]);
+            assert!(StubWalk::new(&namespace.iteration, both, None).is_ok());
         }
 
         fn start(servers: Vec<(&str, Vec<IpAddr>)>) -> StubStart {
