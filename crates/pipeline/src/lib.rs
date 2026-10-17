@@ -3689,11 +3689,13 @@ impl DnsService {
             // everybody, and the lookups of the server itself have no client. Each zone of a chase
             // is checked. Ahead of the stopped zone below, so a refusal says nothing about the state
             // of the zone.
+            // The list of the zone's own `zone.toml`, and else the one of `[zones]`.
             if let Origin::Client { address, transport } = deciding.origin
                 && holder.origin() == zone::Origin::Operator
-                && !policy
-                    .settings
-                    .zone_query_from
+                && !holder
+                    .overrides()
+                    .query_from()
+                    .unwrap_or(&policy.settings.zone_query_from)
                     .iter()
                     .any(|range| range.contains(address))
             {
@@ -3710,8 +3712,8 @@ impl DnsService {
                 // it. A built-in zone answers anybody: `home.arpa` above a zone of the operator, or
                 // a private reverse range that the operator's zone of the same apex shadows.
                 //
-                // Every zone of an operator has the same list until `zone.toml` has the key, so
-                // the route past all of them is the route past this one.
+                // A zone of the operator above this one does not answer for it, even where the
+                // client may ask that zone: the names of the narrowed zone stay its own.
                 if let Some((_, forwarder)) = policy.forward_for(&name) {
                     if !recursion {
                         return Answer::refused_in_zone(answer, transport);
@@ -31286,9 +31288,106 @@ mod tests {
             }
         }
 
+        /// A zone of an operator from `text`, with `list` as its own `query_from` where it names
+        /// one.
+        fn listed(id: &str, apex: &str, text: &str, list: Option<&[&str]>) -> zone::Zone {
+            zone::Zone::read(
+                zone::ZoneId::new(id).expect("an id this test wrote"),
+                Name::from_text(apex).expect("a name this test wrote"),
+                text,
+            )
+            .expect("a zone this test wrote")
+            .with_overrides(zone::Overrides::new(None, None, list.map(ranges)))
+        }
+
+        /// `open.test`, which holds an alias into `home.test`.
+        const OPEN: &str = "$TTL 300\n\
+             @   IN SOA ns.open.test. admin.open.test. ( 1 3600 600 604800 300 )\n\
+             @   IN NS  ns.open.test.\n\
+             ns  IN A   192.0.2.1\n\
+             www IN CNAME nas.home.test.\n";
+
+        /// The list of a zone's `zone.toml` wins over `[zones]`, both ways: an open zone under a
+        /// narrowed table answers a stranger, and a narrowed zone under an open table refuses it.
+        #[tokio::test]
+        async fn the_list_of_a_zone_wins_over_the_table() {
+            let nas = query_for(b"\x03nas\x04home\x04test\x00", RecordType::A);
+            for (table, zone_list, rcode) in [
+                (
+                    &["192.168.1.0/24"][..],
+                    Some(&["0.0.0.0/0", "::/0"][..]),
+                    Rcode::NOERROR,
+                ),
+                (
+                    &["0.0.0.0/0", "::/0"][..],
+                    Some(&["192.168.1.0/24"][..]),
+                    Rcode::REFUSED,
+                ),
+                (&["192.168.1.0/24"][..], None, Rcode::REFUSED),
+            ] {
+                let zones = zone::Zones::new(
+                    vec![listed("home-test", "home.test.", HOME, zone_list)],
+                    zone::Served::Upstream,
+                )
+                .expect("the zones this test wrote");
+                let service = DnsService::new().built_with(Settings {
+                    zones: Arc::new(zones),
+                    zone_query_from: ranges(table),
+                    recursion: tadoru_core::Recursion::default(),
+                    ..settings()
+                });
+                let answer = answer_as(&service, &nas, OUTSIDE).await;
+                assert_eq!(answer.rcode(), rcode, "{table:?} {zone_list:?}");
+            }
+        }
+
+        /// A chase from a zone the client may ask into a zone that it may not stops there: the
+        /// alias, REFUSED, AA clear, and code 18 over a connection alone. A client inside both
+        /// lists gets the whole chain.
+        #[tokio::test]
+        async fn a_chase_into_a_narrower_zone_stops_with_its_alias() {
+            let zones = zone::Zones::new(
+                vec![
+                    listed(
+                        "open-test",
+                        "open.test.",
+                        OPEN,
+                        Some(&["0.0.0.0/0", "::/0"]),
+                    ),
+                    listed("home-test", "home.test.", HOME, Some(&["192.168.1.0/24"])),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote");
+            let service = DnsService::new().built_with(Settings {
+                zones: Arc::new(zones),
+                recursion: tadoru_core::Recursion::default(),
+                ..settings()
+            });
+            let www: &[u8] = b"\x03www\x04open\x04test\x00";
+            for (transport, codes_wanted) in [(Transport::Udp, 0), (Transport::Tcp, 1)] {
+                let (refused, ..) =
+                    asked(&service, www, RecordType::A, true, (OUTSIDE, transport)).await;
+                assert_eq!(refused.rcode(), Rcode::REFUSED, "{transport:?}");
+                assert!(!refused.flags.authoritative(), "AA on a refusal");
+                let types: Vec<RecordType> =
+                    refused.answers.iter().map(Record::record_type).collect();
+                assert_eq!(types, [RecordType::CNAME], "{transport:?}");
+                assert_eq!(codes(&refused).len(), codes_wanted, "{transport:?}");
+                if codes_wanted == 1 {
+                    assert_eq!(codes(&refused), [18]);
+                }
+            }
+            let (whole, ..) =
+                asked(&service, www, RecordType::A, true, (INSIDE, Transport::Udp)).await;
+            assert_eq!(whole.rcode(), Rcode::NOERROR);
+            let types: Vec<RecordType> = whole.answers.iter().map(Record::record_type).collect();
+            assert_eq!(types, [RecordType::CNAME, RecordType::A]);
+        }
+
         /// A refusal partway through a chase keeps the aliases that led to it, with AA clear, and
-        /// code 18 over a connection alone. Every zone of an operator has the same list until
-        /// `zone.toml` has the key, so the chase test waits for it, and this holds the answer.
+        /// code 18 over a connection alone, at the constructor of the answer. The chase test
+        /// above drives the same answer from the wire.
         #[test]
         fn a_refusal_partway_through_a_chase_keeps_its_aliases_with_aa_clear() {
             let alias = Record::new(

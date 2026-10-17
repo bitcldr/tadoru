@@ -88,7 +88,8 @@ pub fn check_groups(
 pub fn check_zones(root: &Path, server: &Server, zones: &Zones) -> Result<(), ConfigError> {
     no_forward_lands_in_a_zone(root, server, zones)?;
     no_negative_anchor_lands_where_nothing_validates(root, server, zones)?;
-    every_aname_target_has_a_route(root, server, zones)
+    every_aname_target_has_a_route(root, server, zones)?;
+    no_aname_target_is_narrower_than_its_owner(root, server, zones)
 }
 
 /// A `[[forward]]` that points at one of this node's own listeners is refused.
@@ -406,6 +407,84 @@ fn every_aname_target_has_a_route(
                          recurse",
                         zone.id(),
                         owner.name()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An ANAME whose target sits in a zone narrower than the owner's zone is a refused revision
+/// (`09-authoritative-zones/03-aname.md`).
+///
+/// The flattening task asks for the target as the server itself, so `query_from` does not stop it,
+/// and the flattened set goes to every client that may ask the owner's zone. So every zone of an
+/// operator that the chain from the target reads, through a CNAME or a DNAME, must answer at least
+/// those clients: its `query_from` must cover the `query_from` of the owner's zone. The list of a
+/// zone is its own, from `zone.toml`, or else the one of `[zones]`. A network covers another where
+/// it holds the other whole, so a list split into smaller networks that together cover a network is
+/// still refused, which errs on the side of the narrowed zone. The zones that this build serves
+/// itself answer everybody and are not read. A stopped zone, a zone turned off, and an owner that a
+/// deeper zone answers for flatten nothing.
+///
+/// The refusal names the master file of the owner, because the ANAME is the line that hands the
+/// addresses on, and it names both zones and both keys.
+fn no_aname_target_is_narrower_than_its_owner(
+    root: &Path,
+    server: &Server,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
+    let list_of = |zone: &zone::Zone| {
+        zone.overrides()
+            .query_from()
+            .unwrap_or(server.zone_defaults().query_from())
+            .to_vec()
+    };
+    let covers = |outer: &[dns_proto::IpNet], inner: &[dns_proto::IpNet]| {
+        inner.iter().all(|net| {
+            outer
+                .iter()
+                .any(|wide| wide.prefix() <= net.prefix() && wide.contains(net.address()))
+        })
+    };
+    for zone in zones.iter().filter(|zone| {
+        zone.stopped().is_none() && zone.enabled() && zone.origin() == zone::Origin::Operator
+    }) {
+        let open = list_of(zone);
+        for owner in zone.anames() {
+            if zones
+                .covering_query(owner.name())
+                .is_some_and(|answering| answering.apex() != zone.apex())
+            {
+                continue;
+            }
+            for target in owner.targets() {
+                let narrower = zones.zones_on_chain(target).into_iter().find(|reached| {
+                    reached.origin() == zone::Origin::Operator && !covers(&list_of(reached), &open)
+                });
+                let Some(narrower) = narrower else {
+                    continue;
+                };
+                return Err(ConfigError::invalid(
+                    &root
+                        .join(crate::zones::DIR)
+                        .join(zone.id().as_str())
+                        .join(crate::zones::RECORDS),
+                    "zones",
+                    format!(
+                        "zone {} holds an ANAME at {} whose target {target} reaches the zone {}, \
+                         and the query_from of zone {} does not cover the query_from of zone {}. \
+                         The flattened addresses would go to clients that zone {} refuses. Widen \
+                         query_from of zone {}, or narrow that of zone {}",
+                        zone.id(),
+                        owner.name(),
+                        narrower.id(),
+                        narrower.id(),
+                        zone.id(),
+                        narrower.id(),
+                        narrower.id(),
+                        zone.id()
                     ),
                 ));
             }
@@ -1197,6 +1276,97 @@ mod tests {
         )
         .expect("the zone this test wrote");
         Zones::new(vec![one], zone::Served::Locally).expect("one zone and the built-in ones")
+    }
+
+    /// A zone of an operator at `apex`, with `lines` after its SOA and NS records, and `list` as
+    /// its own `query_from` where it names one.
+    fn listed_zone(apex: &str, lines: &str, list: Option<&[&str]>) -> zone::Zone {
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.0.2.1\n{lines}"
+        );
+        let query_from = list.map(|list| {
+            list.iter()
+                .map(|net| dns_proto::IpNet::parse(net).expect("a network this test wrote"))
+                .collect()
+        });
+        zone::Zone::read(
+            zone::ZoneId::new(&apex.replace('.', "-")).expect("an id this test wrote"),
+            dns_proto::Name::from_text(apex).expect("a name this test wrote"),
+            &text,
+        )
+        .expect("the zone this test wrote")
+        .with_overrides(zone::Overrides::new(None, None, query_from))
+    }
+
+    /// An ANAME whose target, or a zone that the chain from it reads, is narrower than the owner's
+    /// zone is refused: a narrow target under an open owner, a narrow zone behind an open one on
+    /// the chain, and a target narrower than a narrowed owner. A target that covers the owner
+    /// passes: the same list, a wider one, and the table for both.
+    #[test]
+    fn an_aname_into_a_narrower_zone_is_refused() {
+        let home: &[&str] = &["192.168.1.0/24"];
+        let house: &[&str] = &["192.168.0.0/16"];
+        let set = |owner: Option<&[&str]>, lab: Option<&[&str]>, private: Option<&[&str]>| {
+            Zones::new(
+                vec![
+                    listed_zone("home.arpa", "@ IN ANAME web.lab.example.\n", owner),
+                    listed_zone("lab.example", "web IN CNAME nas.private.example.\n", lab),
+                    listed_zone("private.example", "nas IN A 192.168.1.20\n", private),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote")
+        };
+        for (owner, lab, private, refused) in [
+            (None, Some(home), None, Some("lab-example")),
+            (None, None, Some(home), Some("private-example")),
+            (Some(house), Some(home), Some(home), Some("lab-example")),
+            (Some(home), Some(home), Some(house), None),
+            (Some(home), None, None, None),
+            (None, None, None, None),
+        ] {
+            let checked = zones_with("", &set(owner, lab, private));
+            match refused {
+                None => assert!(
+                    checked.is_ok(),
+                    "{owner:?} {lab:?} {private:?}: {checked:?}"
+                ),
+                Some(narrower) => {
+                    let error = checked.expect_err("a narrower zone on the chain");
+                    assert_eq!(
+                        error.file,
+                        root().join("zones").join("home-arpa").join("records.zone")
+                    );
+                    let said = error.to_string();
+                    assert!(
+                        said.contains(&format!("reaches the zone {narrower}"))
+                            && said.contains("query_from"),
+                        "{said}"
+                    );
+                }
+            }
+        }
+        // A DNAME on the chain counts as a CNAME does: the zone it maps into is read too.
+        let dname = Zones::new(
+            vec![
+                listed_zone("home.arpa", "@ IN ANAME nas.sub.lab.example.\n", None),
+                listed_zone("lab.example", "sub IN DNAME private.example.\n", None),
+                listed_zone("private.example", "nas IN A 192.168.1.20\n", Some(home)),
+            ],
+            zone::Served::Upstream,
+        )
+        .expect("the zones this test wrote");
+        let said = zones_with("", &dname)
+            .expect_err("a narrower zone behind a DNAME")
+            .to_string();
+        assert!(said.contains("reaches the zone private-example"), "{said}");
+        // The table narrowed for every zone is one list, which covers itself.
+        let narrowed = zones_with(
+            "[zones]\nquery_from = [\"192.168.1.0/24\"]\n",
+            &set(None, None, None),
+        );
+        assert!(narrowed.is_ok(), "{narrowed:?}");
     }
 
     /// An ANAME target with no route is refused: one outside every zone, one at or below a cut, and

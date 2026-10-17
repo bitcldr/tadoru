@@ -567,7 +567,13 @@ fn zone_verdict(
         return Err(Verdict::Refused);
     };
     let sender = sender.to_canonical();
-    let named = query_from.iter().any(|range| range.contains(sender))
+    // The list of the zone's own `zone.toml`, and else the one of `[zones]`.
+    let named = zone
+        .overrides()
+        .query_from()
+        .unwrap_or(query_from)
+        .iter()
+        .any(|range| range.contains(sender))
         && zone
             .policy()
             .is_some_and(|policy| policy.rules().iter().any(|rule| rule.covers_sender(sender)));
@@ -1160,6 +1166,58 @@ mod tests {
                 ],
             };
             assert_eq!(answers, expected, "{list}");
+        }
+    }
+
+    /// The list of the zone's `zone.toml` decides an update ahead of `[zones]`: a sender that the
+    /// open table and a rule both name is a stranger to a zone whose own list leaves it out, and
+    /// gets the answers of a named sender from a zone whose own list holds it.
+    #[tokio::test]
+    async fn the_list_of_a_zone_decides_an_update() {
+        let inside = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        let below = update("sub.example.test", RecordType::SOA, &[], true);
+        for (list, expected) in [
+            ("198.51.100.0/24", [Rcode::REFUSED, Rcode::REFUSED]),
+            ("192.0.2.0/24", [Rcode::NOTIMP, Rcode::NOTAUTH]),
+        ] {
+            let listed: Vec<Zone> = zones()
+                .iter()
+                .map(|zone| {
+                    let zone = zone.clone();
+                    match zone.apex() == &Name::from_text("example.test").unwrap() {
+                        true => zone.with_overrides(zone::Overrides::new(
+                            None,
+                            None,
+                            Some(vec![dns_proto::IpNet::parse(list).unwrap()]),
+                        )),
+                        false => zone,
+                    }
+                })
+                .filter(|zone| zone.origin() == Origin::Operator)
+                .collect();
+            let service = DnsService::new().with_zones(Arc::new(
+                Zones::new(listed, zone::Served::Upstream).unwrap(),
+            ));
+            for (query, rcode) in [&inside, &below].into_iter().zip(expected) {
+                let mut out = Vec::new();
+                service
+                    .handle(query, context("192.0.2.1", Transport::Tcp), &mut out)
+                    .await;
+                let message = Message::parse(&out).unwrap();
+                assert_eq!(message.rcode(), rcode, "{list}");
+                assert!(
+                    message
+                        .edns
+                        .as_ref()
+                        .is_none_or(|edns| edns.extended_errors().next().is_none()),
+                    "{list}: a code went with the answer"
+                );
+            }
         }
     }
 

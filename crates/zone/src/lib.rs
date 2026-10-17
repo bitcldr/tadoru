@@ -3283,6 +3283,29 @@ impl Zones {
         }
     }
 
+    /// Every zone that the chain from `name` reads, in the order the chain reaches them and each
+    /// once: the zone that holds `name`, and the zone of each CNAME or DNAME target after it, as
+    /// [`Zones::exit`] follows the chain. A stopped zone ends the chain and is not in the list.
+    /// The check of `query_from` reads it for the target of an ANAME (`03-aname.md`), because the
+    /// flattened set carries what each of these zones answered.
+    pub fn zones_on_chain(&self, name: &Name<'_>) -> Vec<&Zone> {
+        let reached: std::cell::RefCell<Vec<&Zone>> = std::cell::RefCell::new(Vec::new());
+        let served = |at: &Name<'_>| {
+            let zone = self
+                .covering_query(at)
+                .filter(|zone| zone.stopped.is_none());
+            if let Some(zone) = zone {
+                let mut reached = reached.borrow_mut();
+                if !reached.iter().any(|seen| std::ptr::eq(*seen, zone)) {
+                    reached.push(zone);
+                }
+            }
+            zone
+        };
+        let _ = follow(name, served);
+        reached.into_inner()
+    }
+
     /// The DNAME owners that the query path reads, with the id of each zone, sorted by both.
     ///
     /// A zone whose owner another zone answers for holds none here ([`Zones::covering_query`]): a
