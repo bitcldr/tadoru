@@ -68,9 +68,10 @@ zones in the preflight of each revision, against the zones of the snapshot it is
   an owner that holds a CNAME other than the alias of the rule above, and one that holds data of
   another type than TXT.
 - A wildcard name with `http-01` or `tls-alpn-01` is refused.
-- `dns-01` on a server with no forwarders and no recursion is refused where a name server of the
-  zone lies outside every zone of this server. The wait resolves the address of each name server
-  through the ordinary path, and such a server has none.
+- `dns-01` on a server with no forwarders and no recursion is refused where the server finds no
+  address for a name server of the zone. The wait resolves the address of each name server through
+  the ordinary path. Such a server finds one only as an A or AAAA record of a zone of its own, or
+  through a `[[forward]]` that the query for the name reaches.
 
 The plan put this check in the validation of a generation. It runs in the preflight instead,
 because `node.toml` is the file of one node and a generation is shared by every node. A generation
@@ -118,6 +119,17 @@ the test `a_wildcard_at_the_owner_or_the_target_is_no_alias` holds why it is not
 
 `Zone::split` tells a zone that `$INCLUDE` splits, from the reader of its files. A zone stopped for
 its journal is not refused here, because a stop clears at the next start.
+
+A server has no route where it does not recurse and its forwarders are empty. On such a server, the
+rule of the name servers reads the NS set at the apex of each zone on the way. It follows the query
+path of the A and the AAAA question for each name server: a zone of an operator first, then a
+`[[forward]]`, then a built-in zone. An A or AAAA record of the zone that answers is an address, and
+so is one that a wildcard makes, because the query path answers with it. Any other answer of that
+zone is none. A referral goes on to a `[[forward]]` at or below the cut, and glue alone does not
+count, because such a server does not follow its own referral. A zone turned off answers nothing,
+so the zone above answers in its place. The built-in zone of `resolver.arpa` answers ahead of a
+forward and holds no address of a server. A zone refuses an NS name that is an alias or below a
+DNAME itself.
 
 ### The responder
 
@@ -201,7 +213,7 @@ does is a broken delegation, and the authority's failure says so.
 
 ## Tasks
 
-- [ ] `dns-01` in `acme_challenge`, and the checks of the pair of `node.toml` and the zones.
+- [x] `dns-01` in `acme_challenge`, and the checks of the pair of `node.toml` and the zones.
 - [x] Wildcard names in `acme_names`, refused without `dns-01`.
 - [ ] `acme_dns01_skip` in `node.toml`, with `manual/configuration.md`, and the warning that names NAT
       loopback.
