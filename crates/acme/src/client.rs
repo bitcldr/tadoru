@@ -454,7 +454,8 @@ mod tests {
         let order_object = |status: &str| {
             json!({
                 "status": status,
-                "authorizations": [url("/authz/1")],
+                "identifiers": [{ "type": "dns", "value": "dns.example.net" }],
+            "authorizations": [url("/authz/1")],
                 "finalize": url("/order/1/finalize"),
                 "certificate": url("/cert/1"),
             })
