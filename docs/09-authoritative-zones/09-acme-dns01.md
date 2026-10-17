@@ -65,7 +65,8 @@ zones in the preflight of each revision, against the zones of the snapshot it is
   the zone of the name and for the zone of the alias.
 - The owner of the record, after the CNAME where there is one, must be a name that the zone can hold
   as data. An owner at or below a cut, or below a DNAME owner, is refused (`01-zone-lookup.md`). So is
-  an owner that holds a CNAME other than the alias of the rule above.
+  an owner that holds a CNAME other than the alias of the rule above, and one that holds data of
+  another type than TXT.
 - A wildcard name with `http-01` or `tls-alpn-01` is refused.
 - `dns-01` on a server with no forwarders and no recursion is refused where a name server of the
   zone lies outside every zone of this server. The wait resolves the address of each name server
@@ -104,7 +105,16 @@ apex above the owner names the reason.
 
 The owner is looked up as a TXT question. A referral is an owner at or below a cut, and a DNAME
 rewrite is an owner below a DNAME. A CNAME at the owner sends the checks to its target, and a target
-that is a CNAME too is refused.
+that is a CNAME too is refused. Then the owner is read as an ANY question, with the records turned
+off at it. Data of another type than TXT is refused, and so is an ANAME of the owner itself. The
+apex of a zone of its own for the challenge keeps its SOA and NS records.
+
+Two cases pass on purpose. TXT records at the owner pass, because the five steps add one record to
+the set and remove that one record with class NONE. A wildcard that answers the owner passes too,
+even a wildcard CNAME or ANAME. The record that the five steps write makes the owner a name of its
+own, and a wildcard answers only a name that does not exist (RFC 4592 section 3.3.1). So no alias
+and no chain is served once the record stands. Review asked for a wildcard CNAME to be refused, and
+the test `a_wildcard_at_the_owner_or_the_target_is_no_alias` holds why it is not.
 
 `Zone::split` tells a zone that `$INCLUDE` splits, from the reader of its files. A zone stopped for
 its journal is not refused here, because a stop clears at the next start.
