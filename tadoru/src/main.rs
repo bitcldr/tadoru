@@ -1615,6 +1615,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // cloned rather than the zones behind it, so building settings for a revision copies no
         // zone. The revision built the table once, where it was checked.
         zones: std::sync::Arc::clone(&snapshot.zones),
+        // No stub zone yet: the configuration reader refuses each one until the route of a stub
+        // serves it (`09-authoritative-zones/07-zone-types.md`).
+        stubs: std::sync::Arc::default(),
         // Derived, not configured. The resolution is the long part and this is
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
