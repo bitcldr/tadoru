@@ -49,3 +49,10 @@ path = "fuzz_targets/zone_rewrite.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "stub_learn"
+path = "fuzz_targets/stub_learn.rs"
+test = false
+doc = false
+bench = false
