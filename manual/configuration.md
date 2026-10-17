@@ -492,9 +492,12 @@ These entries are refused, and the refusal names the entry:
 3. An `https` entry with no path, or a `tls` or `quic` entry with one.
 4. An `https` path with a query in it. A trailing `{?dns}`, the form operators publish, is dropped
    rather than refused.
-5. A name that is neither a host name of letters, digits and hyphens nor an IP address.
-6. An address list that is wrong: an item that is not an IP address, `0.0.0.0` or `::`, more than
-   eight addresses, or one address twice. A port of zero after the name is refused too.
+5. A name that is neither a host name of letters, digits and hyphens nor an IP address. A host
+   name whose last label is digits alone, such as `resolver.123`, is refused too. TLS cannot take
+   it as the name of a certificate.
+6. An address list that is wrong: more than eight addresses, one address twice, or an item that is
+   not an IP address. `0.0.0.0`, `::` and `::ffff:0.0.0.0` are refused as well. A port of zero
+   after the name is refused too.
 7. A `tls` or `quic` entry on port 53, which carries plain DNS.
 8. An entry aimed at this machine: at `listen`, or at the listener of its own kind, such as
    `tls_listen` for a `tls` entry.
