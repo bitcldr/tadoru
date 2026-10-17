@@ -295,6 +295,16 @@ stops the zone. The start appends a missing thaw before it replays, so a start t
 thaw missing could not append it, and stops the zone with `the thaw of its generation is not in its
 journal`.
 
+`Payload::Thaw` carries the changes of the files of the zone and the `ThawRecord`. The applier holds
+every thaw to its zone, its journal and its files in the staging of its generation, whoever sends it
+(`ConfigManager::check_thaw`). The zone is not stopped or unsettled, and no unfinished command but
+its own comes first. The journal ends in the freeze that the thaw follows, and the files make a zone
+that reads, has a `zone.toml` and a `records.zone`, is not turned off, and is at the serial that the
+thaw records. Where its records differ from the zone at the freeze, that serial is ahead of the
+serial of the freeze by RFC 1982. The records served and the records turned off compare apart, so a
+record turned on or off is a change. A thaw is no member of a batch. The staging makes the mark of
+the thaw the base and the head of the zone, takes the zone out of `unmarked`, and records the thaw.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
