@@ -6,6 +6,10 @@
 //! stub learns never enter the public store. That is the route key of ADR-049, applied to
 //! delegations. A walk of a stub needs no root hints, so a server in forward mode can run one.
 //!
+//! A server of the stub whose name is outside it gets its address from the ordinary route,
+//! [`Outside`], and nothing that route answers enters the store of the stub. That route asks about
+//! no private name of this server, so a server named under one is passed over.
+//!
 //! The start is pinned, as the static stub of BIND is: the servers that the operator wrote, or that
 //! the primary of a learned stub named, always win. Nothing that a server of the stub says
 //! replaces them, and where the store lost them, the walk reads them from the start itself.
@@ -49,8 +53,7 @@ pub enum StartError {
     /// stub does not speak for that name.
     AddressOutside { server: Name<'static> },
     /// No server that the walk can send to: none inside the stub with an address that leaves this
-    /// machine. A server outside the stub does not count, because the walk of a stub finds no
-    /// address for it.
+    /// machine, and none outside it with an ordinary route to find its address.
     NobodyToAsk,
 }
 
@@ -75,7 +78,8 @@ impl fmt::Display for StartError {
             ),
             Self::NobodyToAsk => write!(
                 out,
-                "no server of the stub is inside it with an address that a query can go to"
+                "no server of the stub is inside it with an address that a query can go to, and \
+                 none is outside it with an ordinary route to find its address"
             ),
         }
     }
@@ -87,7 +91,9 @@ impl StubStart {
     /// The start of the stub at `apex` with `servers`, held to what one delegation of the store
     /// takes: one to [`Delegations::MAX_SERVERS`] servers, each named once, with
     /// [`Delegations::MAX_ADDRESSES`] addresses at most, no address for a server outside the stub,
-    /// and one server at least that the walk can send to.
+    /// and one server at least that a walk can send to: inside the stub with an address that
+    /// leaves this machine, or outside it. [`StubWalk::new`] refuses a start of servers outside
+    /// the stub alone where the walk has no ordinary route.
     pub fn new(
         apex: Name<'static>,
         servers: Vec<(Name<'static>, Vec<IpAddr>)>,
@@ -120,14 +126,26 @@ impl StubStart {
                 });
             }
         }
-        // Only a server inside the stub has an address here, by the check above.
-        let reachable = servers
-            .iter()
-            .any(|(_, addresses)| addresses.iter().any(|address| sendable(*address)));
-        if !reachable {
+        let start = Self { apex, servers };
+        if !start.has_address() && !start.has_outside() {
             return Err(StartError::NobodyToAsk);
         }
-        Ok(Self { apex, servers })
+        Ok(start)
+    }
+
+    /// Whether a server inside the stub has an address that leaves this machine. Only a server
+    /// inside has an address, by the check of [`StubStart::new`].
+    fn has_address(&self) -> bool {
+        self.servers
+            .iter()
+            .any(|(_, addresses)| addresses.iter().any(|address| sendable(*address)))
+    }
+
+    /// Whether a server of the stub is named outside it.
+    fn has_outside(&self) -> bool {
+        self.servers
+            .iter()
+            .any(|(server, _)| !server.is_subdomain_of(&self.apex))
     }
 
     /// The apex of the stub.
@@ -172,6 +190,63 @@ impl StubStart {
     }
 }
 
+/// The ordinary route, which finds the address of a server of a stub whose name is outside the
+/// stub (`09-authoritative-zones/07-zone-types.md`). The walk of the stub never goes above its
+/// apex, so it cannot find that address itself.
+///
+/// The route asks about no private name of this server: no name at or below an apex of a zone of
+/// the operator, a suffix of a `[[forward]]`, or an apex of a stub. Those names answer on a route
+/// of their own, and the public root or the plain forwarders must not hear them. A server of the
+/// stub named under one is passed over. Review found the first version asking for them.
+#[derive(Debug, Clone)]
+pub struct Outside {
+    ordinary: Ordinary,
+    private: Arc<[Name<'static>]>,
+}
+
+/// The ordinary routes.
+#[derive(Debug, Clone)]
+pub enum Ordinary {
+    /// The walk from the root of a server in recursive mode.
+    Walk(Iteration),
+}
+
+impl Outside {
+    /// The route `ordinary`, which asks about no name at or below one of `private`.
+    pub fn new(ordinary: Ordinary, private: Vec<Name<'static>>) -> Self {
+        Self {
+            ordinary,
+            private: private.into(),
+        }
+    }
+
+    /// The route that a lookup takes.
+    pub(crate) fn ordinary(&self) -> &Ordinary {
+        &self.ordinary
+    }
+
+    /// The private name that `name` sits at or below, where it sits under one.
+    pub(crate) fn private_of(&self, name: &Name<'_>) -> Option<&Name<'static>> {
+        self.private
+            .iter()
+            .find(|private| name.is_subdomain_of(private))
+    }
+
+    /// The route for the walk of the stub at `apex`: the apex joins the private names, and the walk
+    /// from the root is fenced by them, so an alias or a server on its way never leads it to ask
+    /// about one.
+    fn for_stub(self, apex: &Name<'static>) -> Self {
+        let mut private = self.private.to_vec();
+        if !private.iter().any(|known| known == apex) {
+            private.push(apex.clone());
+        }
+        let private: Arc<[Name<'static>]> = private.into();
+        let Ordinary::Walk(walk) = self.ordinary;
+        let ordinary = Ordinary::Walk(walk.fenced(Arc::clone(&private)));
+        Self { ordinary, private }
+    }
+}
+
 /// The walk of one stub route: a walk that starts at the servers of the stub, with a store of its
 /// own, and no way above the apex.
 #[derive(Debug, Clone)]
@@ -196,11 +271,24 @@ impl StubWalk {
     /// health of the servers. The store is its own and of one shard. The walk reads and writes no
     /// answer cache, and neither asks for DNSSEC nor validates, until the tasks of the route of a
     /// stub say how (`09-authoritative-zones/07-zone-types.md`).
-    pub fn new(base: &Iteration, start: StubStart) -> Self {
+    ///
+    /// `outside` is the ordinary route of the server, which finds the address of a server of the
+    /// stub named outside it. With none, such a server is not asked, and a start of such servers
+    /// alone is refused with [`StartError::NobodyToAsk`].
+    pub fn new(
+        base: &Iteration,
+        start: StubStart,
+        outside: Option<Outside>,
+    ) -> Result<Self, StartError> {
+        let outside = outside.map(|outside| outside.for_stub(&start.apex));
+        if outside.is_none() && !start.has_address() {
+            return Err(StartError::NobodyToAsk);
+        }
         let start = Arc::new(start);
         let iteration = base.bound_to(
             Arc::clone(&start),
             Arc::new(Delegations::single(Self::STORE_BYTES)),
+            outside.map(Arc::new),
         );
         let walk = Self {
             iteration,
@@ -208,7 +296,7 @@ impl StubWalk {
             warned: Arc::default(),
         };
         walk.seed();
-        walk
+        Ok(walk)
     }
 
     /// The start of the walk.
@@ -226,8 +314,8 @@ impl StubWalk {
     /// A name above the apex ends in [`IterationError::OutsideStub`] rather than a walk from the
     /// root. An alias from inside the stub to a name outside it ends the walk with the records of
     /// the chain so far and no set of the type asked for, so the caller chases the rest on the
-    /// route of that name. A server of the stub whose name is outside it, and that has no address,
-    /// is not asked.
+    /// route of that name. A server of the stub whose name is outside it gets its address from the
+    /// ordinary route. Where the walk has none, or the name is private, it is not asked.
     pub async fn resolve(
         &self,
         request: &Request<'_>,
