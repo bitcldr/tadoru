@@ -845,6 +845,13 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `acme_http_listen` `is empty`                      | Name the address for port 80, or set `acme_challenge = "tls-alpn-01"` |
 | `acme_challenge` `is not a challenge`              | Write `"http-01"`, `"tls-alpn-01"` or `"dns-01"`                 |
 | `too long for dns-01`                              | Shorten the base name, without `*.`, to 237 characters. Its record name adds `_acme-challenge.` in front |
+| `which is in no zone of this server`               | Add a zone that holds `_acme-challenge.` and the name, or choose another challenge |
+| `is answered by the built-in zone`                 | Hold the record in another zone. A built-in zone, such as the one of `resolver.arpa`, answers that name ahead of yours |
+| `is turned off`                                    | Turn the zone on, or let another zone hold the record           |
+| `is split by $INCLUDE`                             | Put the records of the zone in `records.zone` alone, or give `_acme-challenge` a zone of its own |
+| `answers only the networks of its query_from`      | Write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone |
+| `hands` ... `to other servers`                     | The owner is at or below a delegation. Hold the record in the zone below, or delete the NS records |
+| `maps every name below` ... `with a DNAME`         | Move the name out from under the DNAME                          |
 | `does not answer it yet`                           | Set `acme_challenge = "http-01"` or `"tls-alpn-01"`, and take each wildcard out of `acme_names`. This release reads `dns-01` and does not write its record |
 | `acme_challenge` `is "tls-alpn-01"`                | Name an address in `tls_listen` or `https_listen`. The check runs over TCP |
 | `is an IP address`                                 | Name a host name. The server orders certificates for names alone |
