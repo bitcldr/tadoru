@@ -264,17 +264,27 @@ it. The names of a private zone then stay inside the network. A client with recu
 the zone exists, because its names get REFUSED where other names get an answer, and the manual says
 so. Review found a REFUSED under `home.arpa` that told which names held a zone, and then a built-in
 zone answering ahead of a forward. A wider fix sent every name of the zone to the forwarders for a
-client with recursion, and the maintainer chose to keep the names inside. Every zone of an operator
-has the same list until `zone.toml` has the key, so the routes past all of them are the routes past
-the one.
+client with recursion, and the maintainer chose to keep the names inside. A zone of the operator
+above a narrowed zone does not answer for it either, even where the client may ask that zone: the
+names of the narrowed zone stay its own, and the client gets REFUSED.
+
+Each zone reads its own list from `zone.toml`, and else the list of `[zones]`, in `answer_in_zone`
+and in `update::zone_verdict`. So a chase from a zone that the client may ask into one that it may
+not stops at that zone, with the aliases before it and AA clear, from `Answer::refused_in_zone`.
+
+An ANAME is the one path that the check of a client does not cover, because the flattening task
+asks as the server. So `cross_file::no_aname_target_is_narrower_than_its_owner` refuses a set where
+the target of an ANAME, or a zone that its local chain reads through a CNAME or a DNAME
+(`Zones::zones_on_chain`), has a list that does not cover the list of the owner's zone
+(`03-aname.md`). A network covers another where it holds it whole, so a list split into smaller
+networks is still refused, which errs on the side of the narrowed zone.
 
 The update path reads the same list. In `update::zone_verdict`, a sender outside it is no sender
 that a rule names, so it gets the REFUSED of a stranger at the apex and below it, with no code 18,
 no NOTAUTH and no result of a prerequisite (`05-dynamic-updates.md`).
 
-Until `zone.toml` has the key, every zone of an operator has the same list. So a chase from one zone
-into another cannot meet a refusal yet, and its test comes with the key. For a client with
-recursion, the blocking test still answers before the zone, as it does for every zone. A blocked
+For a client with recursion, the blocking test still answers before the zone, as it does for every
+zone. A blocked
 name, the canary name and the Private Relay names inside a narrowed zone get their answer from the
 lists. The manual says so.
 
@@ -307,8 +317,8 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [x] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
 - [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table, and the
       update reads `serial` of the zone in front of the table. With the key, the chase into another
-      zone meets the `query_from` of that zone, and its test comes here: the check of each zone of a
-      chase is built, and every zone has the same list until then.
+      zone meets the `query_from` of that zone, and its test comes here. The refusal of an ANAME
+      whose target is in a narrower zone comes with it (`03-aname.md`).
 - [x] `SerialScheme` and `next`, with a property test.
 - [x] An update moves the serial by the scheme of `[zones]`.
 - [ ] Every other change that the server makes moves the serial by the scheme of its zone (needs the

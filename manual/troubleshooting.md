@@ -623,6 +623,18 @@ each other would keep each other's old addresses for good.
 The generic form, `\#` and the data in hex, cannot hold an ANAME, because the type has no number.
 Write the target as a name.
 
+A target in a zone that answers fewer clients than the owner's zone is refused, because the server
+looks the target up itself and hands its addresses to every client of the owner's zone. The check
+reads each zone that the target reaches through a CNAME or a DNAME of your zones, and the
+`query_from` of each, from its `zone.toml` or else from `[zones]`:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home holds an ANAME at home.arpa. whose target nas.lab.example. reaches the zone lab, and the query_from of zone lab does not cover the query_from of zone home. The flattened addresses would go to clients that zone lab refuses. Widen query_from of zone lab, or narrow that of zone home
+```
+
+Widen `query_from` of the target's zone, or narrow that of the owner's zone, until each network of
+the owner's list sits inside one network of the target's list.
+
 A target outside your zones needs a route out of this server: the forwarders, recursion, or a
 `[[forward]]` that covers the name. So does a target at or below a delegation. A server with none
 of these refuses the zone, because the name would answer SERVFAIL for good. The refusal comes

@@ -537,7 +537,10 @@ the same as the refusal of a client outside `allow_recursion`. A name of your zo
 your forwarders for such a client, so it stays inside your network. A name under `home.arpa` or a
 private reverse range gets the answer that the server gives where you wrote no zone, and a name that
 a `[[forward]]` covers goes to that forward. An update from a sender outside the list is refused as
-well. In this release the list covers all of your zones at once.
+well. A zone can set its own `query_from` in its `zone.toml`, which wins over the table, so a public
+zone and a private one can sit on the same server. A zone of yours above a narrowed zone does not
+answer for it, and an alias from a public zone into a narrowed one stops at the narrowed one, with
+REFUSED.
 
 The list hides the records of a zone, and not every trace of the zone:
 
