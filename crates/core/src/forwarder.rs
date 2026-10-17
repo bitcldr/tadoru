@@ -147,6 +147,10 @@ impl PeerName {
     /// because that is the form a certificate holds. Its Unicode form is refused. The parser checks
     /// the syntax of each label alone, not the encoding inside an `xn--` label. A label that is not
     /// valid IDNA matches no certificate, so the handshake refuses it.
+    ///
+    /// The last label is not all digits, so `resolver.123` is refused. rustls does not take such a
+    /// name as the name of a certificate. An entry with that name would have no way to connect.
+    /// Found by review.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if let Ok(address) = text.parse::<IpAddr>() {
@@ -154,6 +158,13 @@ impl PeerName {
         }
         let name = text.strip_suffix('.').unwrap_or(text);
         if name.is_empty() || name.len() > 253 {
+            return None;
+        }
+        if name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.bytes().all(|byte| byte.is_ascii_digit()))
+        {
             return None;
         }
         let labels_ok = name.split('.').all(|label| {
@@ -492,12 +503,20 @@ mod tests {
             "dns-.example",
             "dns_example.net",
             "dns.example.net/dns-query",
+            "resolver.123",
+            "Resolver.123.",
+            "123",
+            "1.2.3",
+            "10.0.0.256",
             long_label.as_str(),
             long_name.as_str(),
         ] {
             assert_eq!(PeerName::parse(bad), None, "{bad:?}");
         }
         assert_eq!(host("dns.google").to_string(), "dns.google");
+        // Digits go anywhere but in the whole of the last label.
+        assert_eq!(host("123.example").to_string(), "123.example");
+        assert_eq!(host("dns.123a").to_string(), "dns.123a");
     }
 
     /// The written form names the port only where it is not the transport's own.

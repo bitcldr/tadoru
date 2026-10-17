@@ -2053,8 +2053,9 @@ fn encrypted_forwarder(
             )));
         }
     };
-    // The addresses: the server never looks the name up, so they are written here.
-    let Some((head, list)) = rest.split_once('(') else {
+    // The addresses: the server never looks the name up, so they are written here. The list is
+    // the last parenthesis, because a DoH path can hold one and an address cannot. Found by review.
+    let Some((head, list)) = rest.rsplit_once('(') else {
         return Err(refuse(String::from(
             "names no addresses. The server never looks a forwarder up, because at a cold start \
              the forwarder is the resolver it would ask. Write the addresses after the name, as in \
@@ -2074,7 +2075,8 @@ fn encrypted_forwarder(
                 "names {item:?} in its addresses, and each one is an IP address with no port"
             )));
         };
-        if address.is_unspecified() {
+        // `to_canonical`, because `::ffff:0.0.0.0` is the IPv4 wildcard too. Found by review.
+        if address.to_canonical().is_unspecified() {
             return Err(refuse(format!(
                 "names {address}, which is every address rather than one. Name the address of \
                  the resolver"
@@ -2129,8 +2131,8 @@ fn encrypted_forwarder(
     })?;
     let Some(name) = PeerName::parse(name) else {
         return Err(refuse(format!(
-            "names {name:?}, which is neither a host name of letters, digits and hyphens nor an \
-             IP address"
+            "names {name:?}, which is neither a host name nor an IP address. A host name holds \
+             letters, digits and hyphens, and its last label is not digits alone"
         )));
     };
     EncryptedForwarder::new(protocol, name, port, addresses)
@@ -3457,6 +3459,7 @@ mod tests {
                 "quic://dns.adguard-dns.com:8853 (94.140.14.14)",
                 "https://dns.google/dns-query{?dns} (8.8.8.8)",
                 "tls://[2606:4700:4700::1111]:8853 (2606:4700:4700::1111)",
+                "https://dns.example/a(b) (192.0.2.1)",
             ]"#,
         )
         .unwrap();
@@ -3473,6 +3476,7 @@ mod tests {
                 "quic://dns.adguard-dns.com:8853 (94.140.14.14)",
                 "https://dns.google/dns-query (8.8.8.8)",
                 "tls://[2606:4700:4700::1111]:8853 (2606:4700:4700::1111)",
+                "https://dns.example/a(b) (192.0.2.1)",
             ]
         );
         // An HTTPS entry can name port 53, and TLS and QUIC cannot.
@@ -3508,9 +3512,14 @@ mod tests {
         );
         // 5. A name that is not a host name and not an address.
         refused("tls://dns_example.net (192.0.2.1)", "neither a host name");
+        refused(
+            "tls://resolver.123 (192.0.2.1)",
+            "last label is not digits alone",
+        );
         // 6. A wildcard address, or a port of zero. The address of this machine is the cross-file
         // check, which `cross_file.rs` holds.
         refused("tls://dns.example.net (0.0.0.0)", "every address");
+        refused("tls://dns.example.net (::ffff:0.0.0.0)", "every address");
         refused("tls://dns.example.net:0 (192.0.2.1)", "port 0");
         // 7. A list that mixes plain and encrypted entries.
         let mixed = parse(r#"forwarders = ["9.9.9.9", "tls://dns.quad9.net (9.9.9.9)"]"#)
