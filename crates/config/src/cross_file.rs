@@ -224,7 +224,7 @@ pub fn acme_dns01(
     let Some(acme) = node.acme() else {
         return Ok(());
     };
-    if *acme.challenge() != crate::AcmeChallenge::Dns01 {
+    if !matches!(acme.challenge(), crate::AcmeChallenge::Dns01 { .. }) {
         return Ok(());
     }
     let file = root.join(crate::node::FILE);

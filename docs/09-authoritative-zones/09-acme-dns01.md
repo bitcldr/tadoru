@@ -185,6 +185,11 @@ called hairpinning, drops a query from inside to its public address. `acme_dns01
 lists addresses that the wait does not ask, for that case. The default is empty, and the warning of a
 wait that timed out on an address of this network names NAT loopback as a cause.
 
+As built, `acme_dns01_skip` holds up to 16 IP addresses with no port, and `AcmeChallenge::Dns01`
+carries them as `skip`. An IPv4 address written as an IPv6 one is read as the IPv4 address, so the
+two spellings of one address are one entry. A wildcard address is refused, and so is a list beside
+another challenge, because nothing else waits for a name server. The warning comes with the wait.
+
 The step asks each name server of the NS set at the apex of the zone:
 
 1. Resolve the addresses of the server name through the ordinary path.
@@ -215,8 +220,7 @@ does is a broken delegation, and the authority's failure says so.
 
 - [x] `dns-01` in `acme_challenge`, and the checks of the pair of `node.toml` and the zones.
 - [x] Wildcard names in `acme_names`, refused without `dns-01`.
-- [ ] `acme_dns01_skip` in `node.toml`, with `manual/configuration.md`, and the warning that names NAT
-      loopback.
+- [x] `acme_dns01_skip` in `node.toml`, with `manual/configuration.md`.
 - [x] `ChallengeKind::Dns01` and the record value of section 8.4.
 - [ ] The order machine answers DNS-01 per order rather than per authorization: every record added,
       one wait, then each challenge posted. `06-acme.md` says the machine changes.
@@ -230,7 +234,8 @@ does is a broken delegation, and the authority's failure says so.
       each move the serial by the scheme of the zone (`08-zone-defaults.md`). An order whose record
       falls in a frozen zone fails and names the freeze (`06-freeze-thaw.md`).
 - [ ] The removal at the start of every record that an unfinished order still names.
-- [ ] The wait for the name servers, with its interval and its limit.
+- [ ] The wait for the name servers, with its interval, its limit, and the warning that names NAT
+      loopback.
 - [x] `manual/configuration.md`: the third value of `acme_challenge`, the wildcard names, and the
       refusal of this build.
 - [ ] `manual/encrypted-dns.md`: DNS-01, wildcard names, and the zone that must answer the internet.
