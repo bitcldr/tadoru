@@ -157,7 +157,7 @@ does is a broken delegation, and the authority's failure says so.
 - [ ] Wildcard names in `acme_names`, refused without `dns-01`.
 - [ ] `acme_dns01_skip` in `node.toml`, with `manual/configuration.md`, and the warning that names NAT
       loopback.
-- [ ] `ChallengeKind::Dns01` and the record value of section 8.4.
+- [x] `ChallengeKind::Dns01` and the record value of section 8.4.
 - [ ] The order machine answers DNS-01 per order rather than per authorization: every record added,
       one wait, then each challenge posted. `06-acme.md` says the machine changes.
 - [ ] Wildcard names in the order machine: `on_authorization` in `crates/acme/src/order.rs` reads the

@@ -45,6 +45,8 @@ pub enum ChallengeKind {
     Http01,
     /// TLS-ALPN-01, on port 443 (RFC 8737).
     TlsAlpn01,
+    /// DNS-01, a TXT record in the zone of the name (RFC 8555 section 8.4).
+    Dns01,
 }
 
 impl ChallengeKind {
@@ -53,7 +55,32 @@ impl ChallengeKind {
         match self {
             Self::Http01 => "http-01",
             Self::TlsAlpn01 => "tls-alpn-01",
+            Self::Dns01 => "dns-01",
         }
+    }
+}
+
+/// The TXT record that answers a DNS-01 challenge (RFC 8555 section 8.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dns01Record {
+    /// `_acme-challenge.` before the name, in lower case and without a final dot.
+    pub owner: String,
+    /// The base64url, without padding, of the SHA-256 digest of the key authorization.
+    pub value: String,
+}
+
+/// The record of the DNS-01 challenge of `name`, whose key authorization is `key_authorization`.
+///
+/// A wildcard `*.example.net` has the record name of `example.net`, because its authorization
+/// names the base name (RFC 8555 sections 7.1.4 and 8.4). So a name and its wildcard share one
+/// owner, with one value each.
+pub fn dns01_record(name: &str, key_authorization: &str) -> Dns01Record {
+    let base = name.strip_prefix("*.").unwrap_or(name);
+    let base = base.strip_suffix('.').unwrap_or(base);
+    let digest = ring::digest::digest(&ring::digest::SHA256, key_authorization.as_bytes());
+    Dns01Record {
+        owner: format!("_acme-challenge.{}", base.to_ascii_lowercase()),
+        value: jws::base64url(digest.as_ref()),
     }
 }
 
@@ -1369,5 +1396,43 @@ mod tests {
         let mut broken = directory();
         broken.body = b"not json".to_vec();
         assert!(matches!(order.step(&broken), Step::Failed(_)));
+    }
+
+    /// The value of section 8.4 for the key authorization of the fixed key of `jws`. The digest
+    /// came from `openssl dgst -sha256 -binary` and `openssl base64`, with `+/` turned into `-_`
+    /// and the padding cut, and from the `hashlib` and `base64` modules of Python.
+    #[test]
+    fn the_dns01_value_is_the_digest_of_the_key_authorization() {
+        let key_authorization = "token-1.QjDP0FWh952EF40bmXYMXM556ZDJiKxwrdiuItSbFDE";
+        assert_eq!(
+            dns01_record("dns.example.net", key_authorization),
+            Dns01Record {
+                owner: "_acme-challenge.dns.example.net".to_owned(),
+                value: "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk".to_owned(),
+            }
+        );
+        assert_eq!(ChallengeKind::Dns01.wire(), "dns-01");
+    }
+
+    /// A wildcard shares the record name of its base name, and the name is read in lower case and
+    /// without a final dot. Only the leading `*.` goes.
+    #[test]
+    fn the_record_name_of_a_wildcard_is_the_name_below_it() {
+        for name in [
+            "*.example.net",
+            "example.net",
+            "*.Example.NET.",
+            "EXAMPLE.net.",
+        ] {
+            assert_eq!(
+                dns01_record(name, "k").owner,
+                "_acme-challenge.example.net",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            dns01_record("www.*.example.net", "k").owner,
+            "_acme-challenge.www.*.example.net"
+        );
     }
 }
