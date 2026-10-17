@@ -47,6 +47,7 @@ mod replay;
 mod serial;
 mod served;
 mod stub;
+mod stub_learn;
 mod update;
 
 pub use document::{Document, Rewrite};
@@ -61,6 +62,7 @@ pub use serial::SerialScheme;
 pub use stub::{
     MAX_STUB_ADDRESSES, MAX_STUB_SERVERS, StubError, StubServer, StubServers, StubWarning,
 };
+pub use stub_learn::{LearnError, Learned, Learning};
 pub use update::{Applied, Change, MAX_UPDATE_RECORDS, UpdateError};
 
 use std::borrow::Cow;
