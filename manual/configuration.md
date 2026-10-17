@@ -37,6 +37,13 @@ because every setting in it is about this machine's own network.
 | `clock_grace_names` | `["pool.ntp.org.", "ntp.ubuntu.com.", "time.cloudflare.com.", "time.google.com.", "time1.google.com.", "time2.google.com.", "time3.google.com.", "time4.google.com.", "time.apple.com.", "time.windows.com.", "time.nist.gov."]` | Up to 64 names | Names that answer while no time client has set the clock |
 | `clock_grace_minutes` | `10`             | 0 to 60 minutes | How long after a start the clock counts as unconfirmed |
 | `clock_synchronized_file` | `"/run/systemd/timesync/synchronized"` | An absolute path, or empty | The file that says a time client set the clock |
+| `log_level`         | `"info"`             | `"error"`, `"warn"`, `"info"`, `"debug"`, `"trace"` | How much the server logs. A new value takes effect at once. `TADORU_LOG` wins where it is set |
+| `log_format`        | `"text"`             | `"text"`, `"json"` | How the server writes a log line. A new value takes effect at once. `TADORU_LOG_FORMAT` wins where it is set |
+
+`log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
+level for every part of the server. A level for each part, such as `info,resolver=debug`, is a value of
+the environment variable `TADORU_LOG` alone. Before the server reads the first revision, the log writes at
+`info` and as text, unless `TADORU_LOG` or `TADORU_LOG_FORMAT` says otherwise.
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file

@@ -417,6 +417,19 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # clock_synchronized_file = "/run/systemd/timesync/synchronized"
 
+#: How much the server logs, for every part of it. One of "error", "warn",
+#: "info", "debug" or "trace". The environment variable TADORU_LOG wins where it
+#: is set, and it also takes a level for each part, such as
+#: "info,resolver=debug". A new value takes effect at once.
+
+# log_level = "info"
+
+#: How the server writes a log line. "text" is for a person. "json" is one JSON
+#: object to a line, for a log collector. The environment variable
+#: TADORU_LOG_FORMAT wins where it is set. A new value takes effect at once.
+
+# log_format = "text"
+
 #: }}}
 "#;
 
@@ -1573,9 +1586,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file` and `tls_server_name` are not among the
-        // 35, for the reason `root_hints` gives below: they have no default, so the file names them
+        // 37, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 35);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 37);
         // `root_hints` is not among the 42. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

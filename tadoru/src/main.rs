@@ -12,6 +12,7 @@ mod cli;
 mod clock;
 mod designation;
 mod listeners;
+mod logging;
 mod negative;
 mod renewal;
 mod snapshots;
@@ -504,96 +505,23 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
     }
 }
 
-/// The environment variable that chooses what the server logs, in the syntax of `RUST_LOG`. It
-/// carries the name of the product, because many Rust programs of a host or a container read
-/// `RUST_LOG`, and a value meant for another one would change what this server logs.
-const LOG_ENV: &str = "TADORU_LOG";
-
-/// What the server logs for a value of [`LOG_ENV`]: the value where it reads, and `info` where the
-/// variable is not set or does not read. A value that does not read also gives the warning to log
-/// once the log is up.
-fn log_filter(value: Option<&str>) -> (tracing_subscriber::EnvFilter, Option<String>) {
-    let Some(value) = value else {
-        return (tracing_subscriber::EnvFilter::new("info"), None);
-    };
-    match tracing_subscriber::EnvFilter::try_new(value) {
-        Ok(filter) => (filter, None),
-        Err(error) => (
-            tracing_subscriber::EnvFilter::new("info"),
-            Some(format!(
-                "{LOG_ENV} is {value:?}, which does not read ({error}), so the log is at info"
-            )),
-        ),
-    }
-}
-
-/// The environment variable that chooses how a log line is written: `text` or `json`.
-const LOG_FORMAT_ENV: &str = "TADORU_LOG_FORMAT";
-
-/// How the server writes a log line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LogFormat {
-    /// A line for a person: time, level, target, message and `name=value` fields.
-    Text,
-    /// One JSON object per line, with the fields of the event as keys beside the message.
-    Json,
-}
-
-/// The format for a value of [`LOG_FORMAT_ENV`], and the warning to log once the log is up when the
-/// value is neither `text` nor `json`. A variable that is not set gives `text` and no warning.
-fn log_format(value: Option<&str>) -> (LogFormat, Option<String>) {
-    match value {
-        None | Some("text") => (LogFormat::Text, None),
-        Some("json") => (LogFormat::Json, None),
-        Some(other) => (
-            LogFormat::Text,
-            Some(format!(
-                "{LOG_FORMAT_ENV} is {other:?}, which is not a format, so the log is written as \
-                 text. The formats are \"text\" and \"json\""
-            )),
-        ),
-    }
-}
-
-/// The subscriber that writes the log in `format` to `writer`. The JSON form flattens the event, so
-/// the message and each field of the event are keys of the object, beside `timestamp`, `level` and
-/// `target`.
-fn log_subscriber<W>(
-    format: LogFormat,
-    filter: tracing_subscriber::EnvFilter,
-    writer: W,
-) -> Box<dyn tracing::Subscriber + Send + Sync>
-where
-    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
-{
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(writer);
-    match format {
-        LogFormat::Text => Box::new(builder.finish()),
-        LogFormat::Json => Box::new(builder.json().flatten_event(true).finish()),
-    }
-}
-
 fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    let chosen = std::env::var(LOG_ENV).ok();
-    let chosen_format = std::env::var(LOG_FORMAT_ENV).ok();
-    let (format, format_warning) = log_format(chosen_format.as_deref());
-    let (filter, filter_warning) = log_filter(chosen.as_deref());
+    let (level, level_warning) =
+        logging::env_filter(std::env::var(logging::LEVEL_ENV).ok().as_deref());
+    let (format, format_warning) =
+        logging::env_format(std::env::var(logging::FORMAT_ENV).ok().as_deref());
+    let (subscriber, log) = logging::build(level, format, std::io::stdout);
     // `try_init` and not `set_global_default`: it also installs the bridge for the `log` crate,
     // whose records rustls, notify and mio write.
-    tracing_subscriber::util::SubscriberInitExt::try_init(log_subscriber(
-        format,
-        filter,
-        std::io::stdout,
-    ))?;
-    for warning in [filter_warning, format_warning].into_iter().flatten() {
+    tracing_subscriber::util::SubscriberInitExt::try_init(subscriber)?;
+    for warning in [level_warning, format_warning].into_iter().flatten() {
         tracing::warn!("{warning}");
     }
     // An operator who set the old name learns why it does nothing.
-    if chosen.is_none() && std::env::var_os("RUST_LOG").is_some() {
+    if std::env::var_os(logging::LEVEL_ENV).is_none() && std::env::var_os("RUST_LOG").is_some() {
         tracing::warn!(
-            "RUST_LOG is set, and this server reads {LOG_ENV} instead, so RUST_LOG changes nothing"
+            "RUST_LOG is set, and this server reads {} instead, so RUST_LOG changes nothing",
+            logging::LEVEL_ENV
         );
     }
 
@@ -778,6 +706,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         signatures: Arc::clone(&signatures),
         runtime: runtime.handle().clone(),
         renewal: renewal::Renewal::new(&roots.state.path),
+        log,
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -1891,6 +1820,8 @@ struct Reload {
     metrics: std::sync::OnceLock<SocketAddr>,
     /// The ACME renewal task, which each commit wakes.
     renewal: renewal::Renewal,
+    /// The log, which each commit gives the level and the format of `node.toml`.
+    log: logging::Log,
 }
 
 impl Reload {
@@ -1992,6 +1923,9 @@ impl Reload {
     /// tasks.
     fn commit(&self, snapshot: &config::Snapshot) {
         let settings = &snapshot.server;
+
+        // The log first, so that what the rest of this function logs follows the new revision.
+        self.log.apply(&snapshot.node);
 
         // The log's privacy first, before anything else reads the new generation. A query
         // that started under the old policy carries what that policy allowed, and it can
@@ -2424,91 +2358,6 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
-    /// The server logs by `TADORU_LOG`, and at `info` where it is not set or does not read.
-    #[test]
-    fn the_log_follows_its_own_variable() {
-        assert_eq!(LOG_ENV, "TADORU_LOG");
-        let filter = |value| log_filter(value).0.to_string();
-        assert_eq!(filter(None), "info");
-        assert_eq!(filter(Some("debug")), "debug");
-        assert_eq!(filter(Some("resolver=debug")), "resolver=debug");
-        assert_eq!(log_filter(None).1, None);
-        assert_eq!(log_filter(Some("debug")).1, None);
-        // A value that does not read gives the default and a warning that names the value.
-        assert_eq!(filter(Some("resolver=loud")), "info");
-        let warning = log_filter(Some("resolver=loud")).1.unwrap();
-        assert!(warning.contains("resolver=loud"), "{warning}");
-    }
-
-    /// The server writes text by default, and JSON where `TADORU_LOG_FORMAT` says `json`. A value
-    /// that is neither gives text and one warning that names the value and both choices.
-    #[test]
-    fn the_log_format_follows_its_variable() {
-        assert_eq!(LOG_FORMAT_ENV, "TADORU_LOG_FORMAT");
-        assert_eq!(log_format(None), (LogFormat::Text, None));
-        assert_eq!(log_format(Some("text")), (LogFormat::Text, None));
-        assert_eq!(log_format(Some("json")), (LogFormat::Json, None));
-        let (format, warning) = log_format(Some("yaml"));
-        assert_eq!(format, LogFormat::Text);
-        let warning = warning.unwrap();
-        assert!(warning.contains("yaml"), "{warning}");
-        assert!(
-            warning.contains("text") && warning.contains("json"),
-            "{warning}"
-        );
-        // The names are exact: a different case is not a format.
-        assert_eq!(log_format(Some("JSON")).0, LogFormat::Text);
-    }
-
-    /// A writer that keeps what the log writes, for a test to read.
-    #[derive(Clone, Default)]
-    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// The JSON log is one object per line, and the message and the fields of the event are keys
-    /// of it. The text log of the same event is not JSON.
-    #[test]
-    fn a_json_line_holds_the_message_and_the_fields() {
-        let json = Captured::default();
-        let sink = json.clone();
-        let subscriber = log_subscriber(LogFormat::Json, log_filter(Some("info")).0, move || {
-            sink.clone()
-        });
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(state = "/var/lib/tadoru", count = 3, "storage roots");
-            tracing::debug!("below the filter");
-        });
-        let written = String::from_utf8(json.0.lock().unwrap().clone()).unwrap();
-        let lines: Vec<&str> = written.lines().collect();
-        assert_eq!(lines.len(), 1, "{written}");
-        let line: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-        assert_eq!(line["level"], "INFO");
-        assert_eq!(line["message"], "storage roots");
-        assert_eq!(line["state"], "/var/lib/tadoru");
-        assert_eq!(line["count"], 3);
-        assert!(line["timestamp"].is_string() && line["target"].is_string());
-
-        let text = Captured::default();
-        let sink = text.clone();
-        let subscriber = log_subscriber(LogFormat::Text, log_filter(Some("info")).0, move || {
-            sink.clone()
-        });
-        tracing::subscriber::with_default(subscriber, || tracing::info!("storage roots"));
-        let written = String::from_utf8(text.0.lock().unwrap().clone()).unwrap();
-        assert!(written.contains("storage roots"), "{written}");
-        assert!(serde_json::from_str::<serde_json::Value>(&written).is_err());
-    }
 
     /// With no pointer, only a store listed whole and empty is a first boot. A revision, an entry
     /// named like one, and a store that cannot be listed each stop the start with their own
@@ -3265,6 +3114,7 @@ mod tests {
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),
             renewal: renewal::Renewal::new(config_root),
+            log: logging::build(None, None, std::io::sink).1,
         }
     }
 

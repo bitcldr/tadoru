@@ -48,10 +48,20 @@ A terminal shows the levels in color. The journal and `docker logs` keep those c
 
 ## Write the log as JSON
 
-The server writes text lines by default. The environment variable `TADORU_LOG_FORMAT` chooses the
-form: `text` or `json`. The server reads it once at the start, like `TADORU_LOG`, so a new value
-needs a restart. A value that is neither gives text, and the server logs one `WARN` line at the
-start that names the value and the two choices. The names are in lower case.
+The server writes text lines by default. The setting `log_format` in `node.toml` chooses the
+form: `"text"` or `"json"`. A new value takes effect with the revision that holds it, and the
+server needs no restart. A value that is neither is refused, as any other bad value in the file is.
+The names are in lower case.
+
+```toml
+log_format = "json"
+```
+
+The environment variable `TADORU_LOG_FORMAT` chooses the same form and wins over the file. The
+server reads the variable once at the start, so a new value needs a restart. Where the variable is
+set, a revision that changes `log_format` changes nothing, and the log says so once in a `WARN` line, where the level in force shows warnings. A value of the
+variable that is neither `text` nor `json` is ignored, and the server logs one `WARN` line at the
+start that names the value and the two choices. Then the file chooses.
 
 With `json` each line is one JSON object. The message and each field of the event are keys of the
 object, beside `timestamp` (UTC), `level` and `target`:
@@ -60,11 +70,13 @@ object, beside `timestamp` (UTC), `level` and `target`:
 {"timestamp":"2026-10-17T03:04:05.123456Z","level":"INFO","message":"storage roots","config":"/etc/tadoru","state":"/var/lib/tadoru","runtime":"/run/tadoru","target":"tadoru"}
 ```
 
-Where `TADORU_LOG` turns on `trace` for `server`, a line that is written inside a query carries
-two more keys, `span` and `spans`, that hold the client and the transport of the query. The span of
+Where `log_level` is `"trace"`, or `TADORU_LOG` turns on `trace` for `server`, a line that is
+written inside a query carries two more keys, `span` and `spans`, that hold the client and the transport of the query. The span of
 a query exists at `trace` level only, so at other levels these keys are absent.
 The JSON form has no color codes, so `NO_COLOR` changes nothing there.
-Set `TADORU_LOG_FORMAT` the way the server is run:
+The server reads `node.toml` after it starts to log, so the first lines of a start are written as
+text unless the environment variable says otherwise. Set `TADORU_LOG_FORMAT` where those lines
+matter to a collector. Set it the way the server is run:
 
 ```bash
 # The systemd unit. This opens an override file for the unit in an editor.
@@ -98,17 +110,29 @@ what makes the keys searchable. `journalctl -u tadoru -o cat | jq .` reads them 
 
 ## Choose what is logged
 
-The environment variable `TADORU_LOG` chooses what is logged. The default is `info`, which shows
-`INFO`, `WARN` and `ERROR` lines from every part of the server. At the start, the server reads
-`TADORU_LOG` once. So a new value needs a restart. A value that does not read gives the default, and the server logs one `WARN` line at the start that
-names the value.
+The setting `log_level` in `node.toml` chooses what is logged. The default is `"info"`, which shows
+`INFO`, `WARN` and `ERROR` lines from every part of the server. The other levels are `"error"`,
+`"warn"`, `"debug"` and `"trace"`. A new value takes effect with the revision that holds it, and
+the server needs no restart. The log says when the level changes, in an `INFO` line. A change to a
+quieter level says it before the change takes effect, where the old level shows `INFO` lines.
+
+```toml
+log_level = "debug"
+```
+
+The environment variable `TADORU_LOG` chooses what is logged too, and it wins over the file. The
+server reads the variable once at the start, so a new value needs a restart. Where the variable is
+set, a revision that changes `log_level` changes nothing, and the log says so once in a `WARN` line, where the level in force shows warnings. A value that
+does not read is ignored, and the server logs one `WARN` line at the start that names the value.
+Then the file chooses.
 
 The server does not read `RUST_LOG`, which many programs written in Rust read, so a value meant for
 another program of the host changes nothing here. Where `RUST_LOG` is set and `TADORU_LOG` is not,
 the server logs one warning at the start that says so.
 
-`TADORU_LOG` takes one level for everything, a level per target, or both, in the syntax of
-`RUST_LOG`. A comma separates the parts, and the most specific part wins:
+`log_level` takes one level for everything. `TADORU_LOG` takes one level for everything, a level per
+target, or both, in the syntax of `RUST_LOG`. A comma separates the parts, and the most specific
+part wins:
 
 | `TADORU_LOG`                        | What it logs                                                      |
 | ----------------------------------- | ----------------------------------------------------------------- |
@@ -138,7 +162,7 @@ The targets are the crates of the server:
 | `api`               | The HTTP API, accounts and the setup token                             |
 | `state`             | The query log and the files under the state root                       |
 
-Set `TADORU_LOG` the way the server is run:
+A level per target is a tool for one investigation. Set `TADORU_LOG` the way the server is run:
 
 ```bash
 # The systemd unit. This opens an override file for the unit in an editor.
@@ -181,8 +205,10 @@ These lines say that a part of the server is not working, while the rest goes on
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `could not serve /metrics`                                                              | Another program holds the port of `metrics_listen`. Free it, or name another address |
 | `RUST_LOG is set, and this server reads TADORU_LOG instead, so RUST_LOG changes nothing` | Set `TADORU_LOG` with the same value, and restart the server |
-| `TADORU_LOG is "...", which does not read (...), so the log is at info` | The value after `TADORU_LOG` is not a level or a list of targets. Correct it, and restart the server |
-| `TADORU_LOG_FORMAT is "...", which is not a format, so the log is written as text. The formats are "text" and "json"` | Set `TADORU_LOG_FORMAT` to `text` or `json`, and restart the server |
+| `TADORU_LOG is "...", which does not read (...), so log_level in node.toml chooses what is logged` | The value after `TADORU_LOG` is not a level or a list of targets. Correct it, and restart the server |
+| `TADORU_LOG_FORMAT is "...", which is not a format, so log_format in node.toml chooses how the log is written. The formats are "text" and "json"` | Set `TADORU_LOG_FORMAT` to `text` or `json`, and restart the server |
+| `TADORU_LOG is set, so log_level = "..." in node.toml changes nothing` | The variable wins over the file. The line also appears where the file repeats the value of the variable. Otherwise take the variable out of the environment of the server, and restart it |
+| `TADORU_LOG_FORMAT is set, so log_format = "..." in node.toml changes nothing` | The variable wins over the file. The line also appears where the file repeats the value of the variable. Otherwise take the variable out of the environment of the server, and restart it |
 | `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root        |
 | `the blocklist refresh task stopped, and no source will be fetched again`               | Restart the server. The lists it holds keep serving until then |
 | `a blocklist source could not be reached, so it keeps the content it had`               | Look at the source URL from this machine. [Blocking](blocking.md) says what to alert on |

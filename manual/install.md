@@ -356,8 +356,9 @@ a port, and a network address is refused until the encrypted transports arrive.
 ## Logging and stopping
 
 The log goes to standard output, so `journalctl -u tadoru` reads it under the systemd unit, and
-`docker logs` reads it in a container. Set `TADORU_LOG` to change what is logged. The default is
-`info`. Set `TADORU_LOG_FORMAT=json` to write one JSON object to a line, for a log collector.
+`docker logs` reads it in a container. Set `log_level` in `node.toml` to change what is logged. The default is
+`info`. Set `log_format = "json"` to write one JSON object to a line, for a log collector. The
+environment variables `TADORU_LOG` and `TADORU_LOG_FORMAT` do the same and win over the file.
 [Logs and metrics](observability.md) says how to read a line and how to choose what is logged.
 
 `SIGTERM` and `SIGINT` both stop the server through the same path, which writes the cache

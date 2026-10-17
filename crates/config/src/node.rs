@@ -148,9 +148,21 @@ pub struct Node {
     clock_grace_names: Vec<dns_proto::Name<'static>>,
     clock_grace_minutes: u32,
     clock_synchronized_file: Option<std::path::PathBuf>,
+    log_level: crate::LogLevel,
+    log_format: crate::LogFormat,
 }
 
 impl Node {
+    /// How much the server logs, for every part of it. `TADORU_LOG` wins where it is set.
+    pub fn log_level(&self) -> crate::LogLevel {
+        self.log_level
+    }
+
+    /// How the server writes a log line. `TADORU_LOG_FORMAT` wins where it is set.
+    pub fn log_format(&self) -> crate::LogFormat {
+        self.log_format
+    }
+
     /// The source ports no query goes out from. Empty leaves the operating system to pick.
     pub fn exclude_ports(&self) -> &[std::ops::RangeInclusive<u16>] {
         &self.exclude_ports
@@ -837,6 +849,29 @@ impl Node {
             None => defaults.clock_synchronized_file,
             Some(text) => witness_file(file, &text)?,
         };
+        let log_level = match raw.log_level.as_deref() {
+            None => defaults.log_level,
+            Some(word) => crate::LogLevel::from_word(word).ok_or_else(|| {
+                ConfigError::invalid(
+                    file,
+                    "log_level",
+                    format!(
+                        "{word:?} is not a level. Write \"error\", \"warn\", \"info\", \"debug\" or \"trace\". \
+                         A level for each part of the server is a value of TADORU_LOG alone"
+                    ),
+                )
+            })?,
+        };
+        let log_format = match raw.log_format.as_deref() {
+            None => defaults.log_format,
+            Some(word) => crate::LogFormat::from_word(word).ok_or_else(|| {
+                ConfigError::invalid(
+                    file,
+                    "log_format",
+                    format!("{word:?} is not a format. Write \"text\" or \"json\""),
+                )
+            })?,
+        };
 
         Ok(Self {
             listen,
@@ -873,6 +908,8 @@ impl Node {
             clock_grace_names,
             clock_grace_minutes,
             clock_synchronized_file,
+            log_level,
+            log_format,
         })
     }
 }
@@ -958,6 +995,9 @@ impl Default for Node {
             clock_synchronized_file: Some(std::path::PathBuf::from(
                 "/run/systemd/timesync/synchronized",
             )),
+            // What the server logged before the file had a say.
+            log_level: crate::LogLevel::Info,
+            log_format: crate::LogFormat::Text,
         }
     }
 }
@@ -1552,6 +1592,8 @@ impl From<&Node> for raw::Node {
                     .map(|path| path.display().to_string())
                     .unwrap_or_default(),
             ),
+            log_level: Some(node.log_level.word().to_owned()),
+            log_format: Some(node.log_format.word().to_owned()),
         }
     }
 }
@@ -1603,6 +1645,44 @@ mod tests {
             );
             assert!(refused.to_string().contains(says), "{text}: {refused}");
         }
+    }
+
+    /// The log is at `info` and written as text where the file says nothing, and a file that names
+    /// a level and a format reads back the same, through the projection the API answers with.
+    #[test]
+    fn the_log_settings_read_and_round_trip() {
+        let node = parse("").unwrap();
+        assert_eq!(node.log_level(), crate::LogLevel::Info);
+        assert_eq!(node.log_format(), crate::LogFormat::Text);
+        let node = parse("log_level = \"debug\"\nlog_format = \"json\"\n").unwrap();
+        assert_eq!(node.log_level(), crate::LogLevel::Debug);
+        assert_eq!(node.log_format(), crate::LogFormat::Json);
+        let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(text.contains("log_level = \"debug\""), "{text}");
+        assert!(text.contains("log_format = \"json\""), "{text}");
+        assert_eq!(parse(&text).unwrap(), node);
+    }
+
+    /// A level that is not one, a list of targets, and a format that is not one are each refused
+    /// with the setting named. The list stays with `TADORU_LOG`.
+    #[test]
+    fn a_log_setting_that_does_not_read_is_refused() {
+        for (text, setting) in [
+            ("log_level = \"loud\"\n", "log_level"),
+            ("log_level = \"INFO\"\n", "log_level"),
+            ("log_level = \"info,resolver=debug\"\n", "log_level"),
+            ("log_level = \"\"\n", "log_level"),
+            ("log_format = \"yaml\"\n", "log_format"),
+            ("log_format = \"JSON\"\n", "log_format"),
+        ] {
+            let refused = parse(text).expect_err(text);
+            assert_eq!(refused.setting.as_deref(), Some(setting), "{text}");
+        }
+        let refused = parse("log_level = \"loud\"\n").unwrap_err().to_string();
+        assert!(
+            refused.contains("\"error\", \"warn\", \"info\", \"debug\" or \"trace\""),
+            "{refused}"
+        );
     }
 
     /// `resolver.arpa` and every name under it, in any case, is the name a client asks about,
