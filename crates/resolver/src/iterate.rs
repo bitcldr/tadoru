@@ -360,13 +360,16 @@ impl Iteration {
     }
 
     /// This walk, bound to the stub of `start` with `delegations` as its store: no root, no answer
-    /// cache and no validation, and the rest of its settings as they are (`crate::stub`).
+    /// cache, no validation and no DO bit, and the rest of its settings as they are
+    /// (`crate::stub`). The DO bit and the validator go and come back together, so a private server
+    /// that knows no EDNS still answers a walk that validates nothing.
     pub(crate) fn bound_to(
         &self,
         start: Arc<crate::stub::StubStart>,
         delegations: Arc<Delegations>,
     ) -> Self {
         Self {
+            client: self.client.clone().with_dnssec(false),
             delegations,
             disbelieved: Arc::default(),
             cache: None,
@@ -7680,6 +7683,70 @@ mod tests {
                     cname("host.lab.corp.example", "y.corp.example"),
                     a("y.corp.example", ip(82))
                 ]
+            );
+        }
+
+        /// The walk of a stub sends no DO bit and may drop the OPT record for a server that does
+        /// not know EDNS, even where the walk it was made from validates. Review found the DO bit of
+        /// the base walk kept.
+        #[tokio::test]
+        async fn the_walk_of_a_stub_asks_without_dnssec() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                if query.edns.is_some() {
+                    // A server that knows no EDNS answers FORMERR with no OPT record of its own.
+                    let mut refused = reply(query, true);
+                    refused.edns = None;
+                    refused.set_rcode(Rcode::FORMERR);
+                    return Some(refused);
+                }
+                Some(answer(query, vec![a("www.corp.example", ip(80))]))
+            }))
+            .await;
+            let mut namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
+            namespace.iteration.client = namespace.iteration.client.clone().with_dnssec(true);
+            let walk = StubWalk::new(&namespace.iteration, dc1_start());
+            let walked = walk
+                .resolve(&request("www.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
+        }
+
+        /// The DO and CD bits of the client do not go out either. A DO bit stops the retry without
+        /// OPT, so a client that sets it would fail against a server that does not know EDNS.
+        /// Review found the bits of the request kept.
+        #[tokio::test]
+        async fn the_walk_of_a_stub_drops_the_dnssec_bits_of_the_client() {
+            let seen: Arc<std::sync::Mutex<Vec<(bool, bool)>>> = Arc::default();
+            let heard = Arc::clone(&seen);
+            let dc1 = FakeServer::serve(Box::new(move |query| {
+                let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                heard
+                    .lock()
+                    .unwrap()
+                    .push((dnssec_ok, query.flags.checking_disabled()));
+                if query.edns.is_some() {
+                    let mut refused = reply(query, true);
+                    refused.edns = None;
+                    refused.set_rcode(Rcode::FORMERR);
+                    return Some(refused);
+                }
+                Some(answer(query, vec![a("www.corp.example", ip(80))]))
+            }))
+            .await;
+            let namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
+            let walk = StubWalk::new(&namespace.iteration, dc1_start());
+            let mut asked = request("www.corp.example");
+            asked.dnssec_ok = true;
+            asked.checking_disabled = true;
+            let walked = walk.resolve(&asked, deadline()).await.unwrap();
+            assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
+            let seen = seen.lock().unwrap();
+            assert!(!seen.is_empty());
+            assert!(
+                seen.iter()
+                    .all(|&(dnssec_ok, checking_disabled)| !dnssec_ok && !checking_disabled),
+                "{seen:?}"
             );
         }
 
