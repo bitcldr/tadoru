@@ -1420,6 +1420,9 @@ impl ConfigManager {
                         tracing::warn!(zone = %id, cut, "the start cut the journal of the zone");
                         replayed.cut.push(id.clone());
                     }
+                    if let Some(frozen) = one.frozen {
+                        replayed.frozen.push((id.clone(), frozen));
+                    }
                     if let Some((zone, head)) = one.replayed {
                         zones_after.push(zone);
                         heads.push((id, head, one.count));
@@ -1642,6 +1645,9 @@ impl ConfigManager {
             let refuses = marked.is_some() && changed(id);
             match reading {
                 Ok(one) => {
+                    if let Some(frozen) = one.frozen {
+                        out.frozen.push((id.clone(), frozen));
+                    }
                     if let Some((zone, head)) = one.replayed {
                         if !held_stopped.contains(id) {
                             out.heads.push((id.clone(), head));
@@ -1691,7 +1697,9 @@ impl ConfigManager {
             })?;
         // The set holds each zone stopped for its journal already, those of `out.stopped`
         // included, so the snapshot publishes those stops.
-        let snapshot = unserved.serve(Arc::new(set));
+        // Each zone whose journal ends in a freeze is published frozen, as the journal says. A
+        // stopped zone stays thawed.
+        let snapshot = unserved.serve(Arc::new(set.with_frozen(&out.frozen)));
         // The checks of the zones across the files, every time, on the set as the next start
         // serves it. A zone stopped for its journal counts by its name alone, a zone held stopped
         // whose journal replays counts with its replay, and a listed zone with its files.
@@ -1717,6 +1725,20 @@ impl ConfigManager {
         for (id, reason) in &replay.stopped {
             stopped.insert(id.clone(), Arc::clone(reason));
         }
+        // The freezes as the journals of this generation say, which every operator's zone of it
+        // was read for, and no zone that this process holds stopped. The map is a cache of them
+        // for the triggers.
+        let mut frozen = self
+            .frozen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        frozen.clear();
+        for (id, freeze) in &replay.frozen {
+            if !stopped.contains_key(id) {
+                frozen.insert(id.clone(), *freeze);
+            }
+        }
+        drop(frozen);
         drop(stopped);
         for (id, _) in &replay.stopped {
             if let Some(Head::At { place, .. }) = self.head(id) {
@@ -1760,6 +1782,10 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| held(id));
         self.at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| held(id));
+        self.frozen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| held(id));
@@ -1932,6 +1958,25 @@ impl ConfigManager {
             at_files.insert(id.clone(), Arc::from(reason.as_str()));
         }
         drop(at_files);
+        // The freezes as the journals of the start say, and no zone stopped, by the start or by
+        // this process. The map is a cache for the triggers, so a freeze that the reconcile of the
+        // start cached goes where the replay stops its zone.
+        let stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut frozen = self
+            .frozen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        frozen.clear();
+        for (id, freeze) in &replayed.frozen {
+            if !stopped.contains_key(id) {
+                frozen.insert(id.clone(), *freeze);
+            }
+        }
+        drop(frozen);
+        drop(stopped);
         // A zone at its files can hold a head `At` as a stopped zone can: an update before the
         // replay onto a journal that held no transaction passes `bound`, and the replay then finds
         // history that the ledger does not place. Review found the head of such a zone taking the
@@ -1983,6 +2028,8 @@ impl ConfigManager {
             .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
             .collect();
         snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
+        // Each zone whose journal ends in a freeze answers frozen. A stopped zone stays thawed.
+        snapshot.zones = Arc::new(snapshot.zones.with_frozen(&replayed.frozen));
         // The checks across the files, on the set that the start serves, whatever it replayed. The
         // passes above kept no replay that breaks one, so a refusal here does not come from a
         // journal. A zone at its files, or a name, breaks it with every replayed zone stopped. The
@@ -2225,6 +2272,7 @@ impl ConfigManager {
                     "the journal is damaged after transaction {last}"
                 )));
             }
+            let frozen = frozen_of(&reading).map_err(journal_stop)?;
             let past = self.try_knows_past(reading.header.id.octets(), last);
             if *past.as_ref().unwrap_or(&true) {
                 return Err(Stop::of_reading(
@@ -2236,10 +2284,13 @@ impl ConfigManager {
                      where the journal ends",
                 ));
             }
-            return Ok(OneReplay::at_files(
-                "the revision lists the zone as unmarked, so nothing says which transactions its \
-                 files hold",
-            ));
+            return Ok(OneReplay {
+                frozen,
+                ..OneReplay::at_files(
+                    "the revision lists the zone as unmarked, so nothing says which transactions \
+                     its files hold",
+                )
+            });
         }
         // The start opens the journal for its appends. The check of a generation opens it as the
         // start does, and writes nothing.
@@ -2286,6 +2337,10 @@ impl ConfigManager {
                 "the journal is damaged after transaction {last}: {tail}"
             )));
         }
+        // The marks in the order that a writer makes them, and the freeze that stands. Every
+        // reader holds the same rule, so the check of a generation stops the zone as the start
+        // does.
+        let frozen = frozen_of(&reading).map_err(journal_stop)?;
         let journal_id = reading.header.id.octets();
         let header_base = crate::generation::JournalMark {
             journal: journal_id,
@@ -2366,10 +2421,14 @@ impl ConfigManager {
                              process knows a transaction past its end",
                         ));
                     }
-                    return Ok(OneReplay::at_files(
-                        "the ledger does not say that the journal was made while this revision \
-                         was served, so nothing says which transactions its files hold",
-                    ));
+                    return Ok(OneReplay {
+                        frozen,
+                        ..OneReplay::at_files(
+                            "the ledger does not say that the journal was made while this \
+                             revision was served, so nothing says which transactions its files \
+                             hold",
+                        )
+                    });
                 }
                 Err(error) => {
                     tracing::warn!(zone = %id, %error, "the ledger cannot give a first revision");
@@ -2429,6 +2488,7 @@ impl ConfigManager {
             count,
             cut,
             at_files: None,
+            frozen,
         })
     }
 
@@ -3336,6 +3396,9 @@ pub struct Replayed {
     /// The head of each replayed zone, which [`ConfigManager::settle_replayed`] sets once the
     /// snapshot is published.
     heads: Vec<(zone::ZoneId, Head)>,
+    /// The zones whose journal ends in a freeze that stands, with the freeze. The start publishes
+    /// each one frozen, where it does not stop it (`09-authoritative-zones/06-freeze-thaw.md`).
+    pub frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
 }
 
 impl Replayed {
@@ -3345,7 +3408,10 @@ impl Replayed {
     /// the start can publish the revision first, with each journal replayed. The start still
     /// publishes what its own reading decided, which can differ where it writes.
     fn needs_publish(&self, live: u64, revision: u64) -> bool {
-        live != revision || !self.replayed.is_empty() || !self.stopped.is_empty()
+        live != revision
+            || !self.replayed.is_empty()
+            || !self.stopped.is_empty()
+            || !self.frozen.is_empty()
     }
 }
 
@@ -3356,6 +3422,8 @@ pub(super) struct GenerationReplay {
     heads: Vec<(zone::ZoneId, Head)>,
     /// The zones that the start would stop for their journal, published stopped with the reason.
     stopped: Vec<(zone::ZoneId, Arc<str>)>,
+    /// The zones whose journal ends in a freeze that stands, with the freeze, published frozen.
+    frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
 }
 
 #[cfg(test)]
@@ -3506,6 +3574,14 @@ impl std::fmt::Display for Stop {
     }
 }
 
+/// The freeze that stands in `reading`, or why the order of its marks is one that no writer makes
+/// (`zone::journal::state`), as the reason of a stop.
+fn frozen_of(reading: &zone::journal::Reading) -> Result<Option<zone::journal::Frozen>, String> {
+    zone::journal::state(reading)
+        .map(zone::journal::Freezing::frozen)
+        .map_err(|error| format!("the marks of the journal are out of order: {error}"))
+}
+
 /// The journal of one zone replayed onto it.
 #[derive(Default)]
 pub(super) struct OneReplay {
@@ -3517,6 +3593,8 @@ pub(super) struct OneReplay {
     /// Why the zone serves its files and takes no update, where nothing places its files against
     /// the journal (ADR-078).
     pub(super) at_files: Option<&'static str>,
+    /// The freeze that stands, where the journal ends in one (`06-freeze-thaw.md`).
+    frozen: Option<zone::journal::Frozen>,
 }
 
 impl OneReplay {
@@ -6426,6 +6504,196 @@ mod tests {
         assert_eq!(checkpoint_replays(), 1);
         drop(manager);
         assert!(files_serve(&dir, &["h0", "h1"]));
+    }
+
+    /// The serial of `example-test` after the last transaction of its journal in `dir`.
+    fn last_serial(dir: &tempfile::TempDir) -> u32 {
+        let reading = zone::journal::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
+        reading.transactions.last().unwrap().0.serial_after
+    }
+
+    /// Append `transactions` to the journal of `example-test` in `dir`, and record the last of them
+    /// in the ledger of `manager`, as the command that appends a freeze records it.
+    fn append_marks(
+        dir: &tempfile::TempDir,
+        manager: &ConfigManager,
+        transactions: &[Transaction],
+    ) {
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut opened, reading) = Journal::open(&zones, &example_test()).unwrap();
+        for transaction in transactions {
+            opened.append(transaction).unwrap();
+        }
+        let last = transactions.last().unwrap().sequence;
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                &format!(
+                    "INSERT INTO journal_highest (journal, sequence) VALUES (?1, {last})
+                     ON CONFLICT (journal) DO UPDATE SET sequence = {last}"
+                ),
+                [reading.header.id.octets().as_slice()],
+            )
+            .unwrap();
+    }
+
+    /// The freeze at sequence 2 of `example-test`, after one update at `serial`.
+    fn freeze_at(serial: u32) -> zone::journal::Frozen {
+        zone::journal::Frozen {
+            sequence: 2,
+            serial,
+            since: 1_791_374_400,
+        }
+    }
+
+    /// The zone `example-test` as `live` serves it.
+    fn example_served(live: &Live) -> zone::Zone {
+        live.load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .clone()
+    }
+
+    /// A manager whose `example-test` took one update and then a freeze, started again over it.
+    fn frozen_start() -> (tempfile::TempDir, ConfigManager, Arc<Live>, Replayed, u32) {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        let serial = last_serial(&dir);
+        append_marks(
+            &dir,
+            &manager,
+            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+        );
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        (dir, manager, live, replayed, serial)
+    }
+
+    /// A journal that ends in a freeze starts its zone frozen, with the serial and the time of
+    /// the freeze, and the zone answers as before.
+    #[test]
+    fn a_journal_that_ends_in_a_freeze_starts_its_zone_frozen() {
+        let (_dir, manager, live, replayed, serial) = frozen_start();
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.frozen, [(example_test(), freeze_at(serial))]);
+        assert_eq!(example_served(&live).frozen(), Some(freeze_at(serial)));
+        assert!(serves(&live, "h0"), "a frozen zone answers as before");
+        assert_eq!(
+            manager.frozen.lock().unwrap().get(&example_test()),
+            Some(&freeze_at(serial))
+        );
+    }
+
+    /// A change after a freeze is an order that no writer makes. The check of a generation stops
+    /// the zone, and so does the start, and the zone is not frozen.
+    #[test]
+    fn a_change_after_a_freeze_stops_the_zone() {
+        let (dir, manager, live) = serving();
+        update_n(&manager, 0, 200);
+        let serial = last_serial(&dir);
+        let record = dns_proto::Record::new(
+            dns_proto::Name::from_text("late.example.test").unwrap(),
+            dns_proto::Class::IN,
+            dns_proto::Ttl::new(300).unwrap(),
+            dns_proto::RData::A([192, 0, 2, 9].into()),
+        );
+        let change = Transaction {
+            kind: Kind::Change,
+            sequence: 3,
+            serial_before: serial,
+            serial_after: serial + 1,
+            time: 1_791_374_500,
+            command: [7; 16],
+            removed: Vec::new(),
+            added: vec![Added {
+                record,
+                refreshed: None,
+                how: Addition::New,
+            }],
+        };
+        append_marks(
+            &dir,
+            &manager,
+            &[
+                Transaction::freeze(2, serial, 1_791_374_400, [6; 16]),
+                change,
+            ],
+        );
+        generation(&manager, "note", note(), 210);
+        let stopped = example_served(&live);
+        assert!(
+            stopped
+                .stopped()
+                .is_some_and(|reason| reason.contains("out of order")),
+            "{:?}",
+            stopped.stopped()
+        );
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(
+            replayed
+                .stopped
+                .iter()
+                .any(|(id, reason)| *id == example_test() && reason.contains("out of order")),
+            "{:?}",
+            replayed.stopped
+        );
+        assert!(replayed.frozen.is_empty());
+        assert_eq!(example_served(&live).frozen(), None);
+    }
+
+    /// A generation keeps a frozen zone frozen, though it builds the zone from its files, and a
+    /// generation that deletes the zone forgets its freeze.
+    #[test]
+    fn a_generation_keeps_a_frozen_zone_frozen() {
+        let (_dir, manager, live, _replayed, serial) = frozen_start();
+        generation(&manager, "note", note(), 300);
+        assert_eq!(example_served(&live).frozen(), Some(freeze_at(serial)));
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                },
+            ]),
+            310,
+        );
+        assert!(manager.frozen.lock().unwrap().is_empty());
+    }
+
+    /// A frozen zone takes no checkpoint from a trigger: the start notes it not, though it is past
+    /// its limit, and the tick drops an entry that names it.
+    #[test]
+    fn a_frozen_zone_takes_no_checkpoint_from_a_trigger() {
+        let (dir, manager, _live) = serving();
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        let serial = last_serial(&dir);
+        append_marks(
+            &dir,
+            &manager,
+            &[Transaction::freeze(4, serial, 1_791_374_400, [6; 16])],
+        );
+        drop(manager);
+        let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
+            manager.set_checkpoint_limits_for_tests(1, u64::MAX)
+        });
+        assert!(!due(&manager), "not at the start");
+        manager.note_due_for_tests(&example_test());
+        assert!(
+            manager
+                .run_one_due_checkpoint(300, std::time::Instant::now(), false)
+                .is_none()
+        );
+        assert!(!due(&manager), "the tick drops it");
     }
 
     /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by

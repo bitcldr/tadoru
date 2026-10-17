@@ -173,6 +173,22 @@ a thaw from another serial are orders that no writer makes, and the start stops 
 target `journal_read` holds the reader to the rule of the marks and `state` to a second reading of
 the order.
 
+### The frozen state
+
+The journal holds the state, so the state survives a restart. Every replay of a journal, at the
+start and in the check of a generation alike, reads the order of its marks with `journal::state`, and
+an order that no writer makes stops the zone with the reason `the marks of the journal are out of
+order`. Where the journal ends in a freeze that stands, the zone is published frozen (`Zone::frozen`,
+set by `Zones::with_frozen`), with the serial and the time of the freeze: by the start, and by each
+generation, which reads the journal again. The command applier keeps the freezes that each replay
+read, as a cache for the triggers, and no zone stopped. A generation that deletes a zone keeps its
+journal, so a zone made again over it is frozen again, in process and after a restart. A frozen zone
+keeps its records and answers as before. A stopped zone is never frozen. An update and a replay keep
+the freeze of the zone. No trigger checkpoints a frozen zone: the scans note it not, the tick drops an
+entry that names it, and a triggered checkpoint is refused, from the freeze that the command applier
+keeps. So a triggered checkpoint never writes `records.zone` over an edit in progress. The refusals
+of a frozen zone come with the task of the refusals.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
