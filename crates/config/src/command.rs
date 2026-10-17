@@ -859,6 +859,14 @@ impl ConfigManager {
                  to agree on"
             );
         }
+        // The lock was let go after the pass that refused the deletion, so the zone of a file can
+        // be frozen since. Its deletion then waits for the thaw (`06-freeze-thaw.md`).
+        let digests: crate::generation::Digests = generation
+            .manifest
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.digest))
+            .collect();
+        let mut waiting = Waiting::new(self, &digests, revision);
         for entry in &generation.manifest {
             let path = &entry.path;
             if !wanted.contains(path) {
@@ -866,6 +874,10 @@ impl ConfigManager {
             }
             let target = root.join(path);
             if target.exists() {
+                continue;
+            }
+            if waiting.waits(path).is_some() {
+                projected.frozen.push(path.clone());
                 continue;
             }
             let contents = match read_recorded(&source, entry) {
@@ -8404,6 +8416,10 @@ pub struct Projected {
     /// Files of the generation that are not what its manifest records, with why, which nothing
     /// was written for ([`read_recorded`]).
     pub damaged: Vec<(PathBuf, String)>,
+    /// Files of a frozen zone that differ from the generation, which wait for its thaw, whoever
+    /// wrote them. Nothing was written, removed or kept for them, and the record of each is as it
+    /// was (`09-authoritative-zones/06-freeze-thaw.md`).
+    pub frozen: Vec<PathBuf>,
 }
 
 impl Projected {
@@ -8484,6 +8500,14 @@ impl ConfigManager {
         // this server's own work, and the next pass would write over it without
         // keeping a copy.
         let mut rebuilt = Projection::default();
+        // The files of a frozen zone wait for its thaw, which reads them, whatever the generation
+        // holds and whoever wrote them (`09-authoritative-zones/06-freeze-thaw.md`).
+        let digests: crate::generation::Digests = generation
+            .manifest
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.digest))
+            .collect();
+        let mut waiting = Waiting::new(self, &digests, generation.revision);
 
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
@@ -8525,8 +8549,14 @@ impl ConfigManager {
                 continue;
             }
 
-            // Different, so it is about to be overwritten. Whether that loses
-            // anything depends on who put it there.
+            // Different. A file of a frozen zone waits for the thaw, so this writes nothing over
+            // it, keeps no copy and records nothing, whatever asked for the projection and whoever
+            // wrote the file: an edit, a deletion by hand, or this server's own unfinished write.
+            if waiting.waits(&entry.path).is_some() {
+                projected.frozen.push(entry.path.clone());
+                continue;
+            }
+            // About to be overwritten. Whether that loses anything depends on who put it there.
             let edited = !written.matches(&entry.path, existing.as_deref());
             if edited && overwrite == Overwrite::NotEdits {
                 // Somebody's save, and the watcher is about to turn it into
@@ -8601,8 +8631,21 @@ impl ConfigManager {
         // Whatever the config root holds that the generation does not. A
         // deleted zone has to leave the directory a person reads, or the next
         // reconcile sees it as a file somebody added.
-        for (path, (contents, _)) in read_set(root)? {
+        let on_disk = read_set(root)?;
+        // A zone that the generation does not hold, moved there from a frozen one, waits as a
+        // whole.
+        waiting.note_new(
+            on_disk
+                .iter()
+                .filter(|(path, _)| !wanted.contains(*path))
+                .map(|(path, (contents, _))| (path.as_path(), contents.as_slice())),
+        );
+        for (path, (contents, _)) in on_disk {
             if wanted.contains(&path) {
+                continue;
+            }
+            if waiting.waits(&path).is_some() {
+                projected.frozen.push(path);
                 continue;
             }
             // Removing it takes its text with it, so an edit goes the same way
@@ -8638,9 +8681,13 @@ impl ConfigManager {
         // would otherwise keep its hash for ever, and a later recreation that
         // stopped before its projection would read as somebody's deletion.
         // Found by review.
+        // The record of a file of a frozen zone stays, as the file does, until the thaw.
         let stale: Vec<PathBuf> = written
             .paths()
             .filter(|path| !wanted.contains(path) && !root.join(path).exists())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter(|path| waiting.waits(path).is_none())
             .collect();
         if recording && !stale.is_empty() {
             for path in stale {
@@ -8659,7 +8706,10 @@ impl ConfigManager {
         // it, and a record built then would name bytes nobody wrote. Found by
         // review.
         if !recording {
-            if projected.left.is_empty() && projected.damaged.is_empty() {
+            if projected.left.is_empty()
+                && projected.damaged.is_empty()
+                && projected.frozen.is_empty()
+            {
                 rebuilt.write(state)?;
                 tracing::warn!(
                     "rebuilt the record of what this server wrote into the \
@@ -8669,6 +8719,7 @@ impl ConfigManager {
                 tracing::error!(
                     left = projected.left.len(),
                     damaged = projected.damaged.len(),
+                    frozen = projected.frozen.len(),
                     "there is no record this server can use of what it wrote, \
                      and the config root still differs from what is running, so \
                      no record is written"
