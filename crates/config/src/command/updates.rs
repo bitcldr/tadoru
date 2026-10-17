@@ -7513,6 +7513,40 @@ mod tests {
         assert!(!record.unmarked.iter().any(|zone| zone == "example-test"));
     }
 
+    /// After the flip of its generation and before the publish, the applier appends the thaw to
+    /// the journal: the zone is thawed, its files take changes, it takes an update, and a start
+    /// reads it thawed.
+    #[test]
+    fn a_thaw_is_appended_after_its_flip() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let next = frozen.serial + 1;
+        manager
+            .submit(
+                thaw_command(
+                    "thaw-right",
+                    records_at(next, "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, next),
+                ),
+                410,
+            )
+            .unwrap();
+        assert_eq!(
+            *journal_of(&dir).last().unwrap(),
+            thaw_of(frozen, next).transaction()
+        );
+        assert_eq!(
+            manager.files_held(&example_test()),
+            super::super::Held::Free
+        );
+        manager
+            .submit_update(command("u-after", add("after", 7)), 500)
+            .expect("a thawed zone takes an update");
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.frozen.is_empty() && replayed.stopped.is_empty());
+        assert!(holds_new(&live));
+    }
+
     /// A thaw nested in a batch is refused: it commits a transaction of the journal, so it is a
     /// command on its own.
     #[test]
