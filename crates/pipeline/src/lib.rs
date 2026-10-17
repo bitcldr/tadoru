@@ -480,6 +480,10 @@ pub struct Settings {
     /// error case. Behind an `Arc` for the reason the two above are: every clone of the service
     /// and every query under this revision read one copy of the table.
     pub zones: Arc<zone::Zones>,
+    /// The stub zones of the revision, beside its zones (`09-authoritative-zones/07-zone-types.md`).
+    /// A name under a stub that is on goes to the walk from its servers, for a client that has
+    /// recursion and sets RD. Checked against `zones` where the revision was. Empty by default.
+    pub stubs: Arc<zone::Stubs>,
     /// The networks whose clients get answers from a zone an operator wrote, from `query_from` of
     /// `[zones]` in `server.toml` (`09-authoritative-zones/08-zone-defaults.md`). Every other
     /// client gets REFUSED for the names of such a zone. The zones that this build serves itself
@@ -790,6 +794,7 @@ impl Default for Settings {
             clients: Arc::default(),
             groups: Arc::default(),
             zones: Arc::default(),
+            stubs: Arc::default(),
             zone_query_from: ["0.0.0.0/0", "::/0"]
                 .iter()
                 .filter_map(|range| dns_proto::IpNet::parse(range))
@@ -831,6 +836,9 @@ struct Policy {
     /// found the pair drifting apart without a sound: a missing client answered `None`, and the
     /// query then fell through to a route the operator did not ask for.
     by_suffix: Vec<(tadoru_core::Forward, Arc<Forwarder>)>,
+    /// Each stub zone that is on, with the client that walks from its servers, in the order of
+    /// `settings.stubs`.
+    stubs: Vec<StubRoute>,
     /// What the cache keys entries under, from the settings that decide what an
     /// answer **is** rather than how it was fetched.
     ///
@@ -1157,8 +1165,36 @@ impl Policy {
     /// list alone (`12-reverse-forwarding.md`). Named for what it answers rather than for
     /// forwarding, which stopped being the only way once the walk existed
     /// (`05-recursive-resolver/01-iterative-resolution.md`).
+    ///
+    /// A stub zone is such a route too, so a server whose only route is a stub sets the bit
+    /// (`09-authoritative-zones/07-zone-types.md`).
     fn offers_recursion(&self) -> bool {
-        self.forwarder.is_some() || !self.by_suffix.is_empty()
+        self.forwarder.is_some() || !self.by_suffix.is_empty() || !self.stubs.is_empty()
+    }
+
+    /// The stub zone that covers `name`, the one of the longest apex that is on, where one does.
+    fn stub_for(&self, name: &Name<'_>) -> Option<&StubRoute> {
+        let zone = self.settings.stubs.covering(name)?;
+        self.stubs.iter().find(|stub| stub.apex == *zone.apex())
+    }
+
+    /// The route of a name that no zone holds: the stub or the `[[forward]]` of the longest apex
+    /// that covers `name`, and the ordinary route otherwise (ADR-067). A stub and a forward at one
+    /// apex are refused where the revision is checked, so the two never tie. Never a zone.
+    fn elsewhere(&self, name: &Name<'_>) -> Route<'_> {
+        let stub = self.stub_for(name);
+        let forward = self.forward_for(name);
+        match (stub, forward) {
+            (Some(stub), Some((forward, forwarder))) => {
+                match stub.apex.is_subdomain_of(forward.suffix()) {
+                    true => Route::Stub(stub),
+                    false => Route::Forwarded(forwarder),
+                }
+            }
+            (Some(stub), None) => Route::Stub(stub),
+            (None, Some((_, forwarder))) => Route::Forwarded(forwarder),
+            (None, None) => Route::Upstream,
+        }
     }
 
     /// Whether `client` may ask `holder` about `name` of type `qtype`, by `query_from`
@@ -1255,8 +1291,10 @@ impl Policy {
             }
             return Route::Zone(zone);
         }
-        if let Some((_, forwarder)) = self.forward_for(name) {
-            return Route::Forwarded(forwarder);
+        // A stub or a forward beats a zone this build serves, as an operator's route does.
+        let elsewhere = self.elsewhere(name);
+        if !matches!(elsewhere, Route::Upstream) {
+            return elsewhere;
         }
         match self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
             Some(zone) => Route::Zone(zone),
@@ -1365,7 +1403,7 @@ impl Policy {
             };
             match self.route(&question, dnssec_ok) {
                 Route::Zone(zone) => zone.stopped().is_some(),
-                Route::Forwarded(_) | Route::Upstream => false,
+                Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => false,
             }
         };
         if cname {
@@ -1425,6 +1463,7 @@ impl Policy {
         };
         match self.route(&routed, true) {
             Route::Forwarded(forwarder) => Some(forwarder),
+            Route::Stub(stub) => stub.forwarder.as_ref(),
             Route::Upstream => self.forwarder.as_ref(),
             Route::Zone(_) => None,
         }
@@ -1462,8 +1501,21 @@ enum Route<'p> {
     /// reads `dnssec` and `note` through, and the suffix travels on the [`Forwarder`] because that
     /// is what names it in a log line.
     Forwarded(&'p Arc<Forwarder>),
+    /// A stub zone an operator wrote, whose servers a walk starts at
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    Stub(&'p StubRoute),
     /// The ordinary upstream list, which is every name nothing above covers.
     Upstream,
+}
+
+/// A stub zone that is on, with the client that walks from its servers.
+#[derive(Debug, Clone)]
+struct StubRoute {
+    apex: Name<'static>,
+    /// The client whose walk starts at the servers of the stub. `None` for a stub with no servers
+    /// to start at, such as a learned stub before its first refresh, which answers SERVFAIL to the
+    /// walk.
+    forwarder: Option<Arc<Forwarder>>,
 }
 
 impl Route<'_> {
@@ -1474,7 +1526,7 @@ impl Route<'_> {
     /// Asking a router on a client's behalf is still work done for them
     /// (`11-first-deploy-safety.md`).
     fn asks_elsewhere(&self) -> bool {
-        matches!(self, Self::Forwarded(_) | Self::Upstream)
+        matches!(self, Self::Forwarded(_) | Self::Stub(_) | Self::Upstream)
     }
 }
 
@@ -1567,6 +1619,123 @@ fn build_suffix_forwarders(
         .collect()
 }
 
+/// The walk that one route runs, where it walks rather than forwards: the walk from the root of the
+/// ordinary route, or the walk of one stub zone. Each is made from the [`WalkBase`] of the settings.
+#[derive(Debug)]
+enum RouteWalk {
+    /// The walk from the root of the ordinary route.
+    Root(resolver::Iteration),
+    /// The walk of one stub zone, from its servers (`09-authoritative-zones/07-zone-types.md`).
+    Stub(resolver::StubWalk),
+}
+
+impl RouteWalk {
+    /// The store of zone cuts the walk reads.
+    fn delegations(&self) -> &Arc<resolver::Delegations> {
+        match self {
+            Self::Root(walk) => walk.delegations(),
+            Self::Stub(walk) => walk.delegations(),
+        }
+    }
+}
+
+/// One route per stub zone that is on (`09-authoritative-zones/07-zone-types.md`).
+///
+/// The walk of each stub is made from [`Settings::stub_base`]. A server of a stub named outside it
+/// gets its address from `ordinary`, the ordinary route of the policy, which asks about no private
+/// name of this server: no name at or below an apex of a zone that is on, of an operator or of
+/// this build, a suffix of a `[[forward]]` or an apex of a stub that is on. A stub with no servers to start at, a learned stub before its
+/// first refresh among them, gets no client, and its walk answers SERVFAIL.
+fn build_stub_routes(settings: &Settings, ordinary: Option<&Arc<Forwarder>>) -> Vec<StubRoute> {
+    if settings.stubs.is_empty() {
+        return Vec::new();
+    }
+    let ordinary = ordinary.and_then(|ordinary| match &ordinary.walk {
+        Some(RouteWalk::Root(walk)) => Some(resolver::stub::Ordinary::Walk(walk.clone())),
+        Some(RouteWalk::Stub(_)) => None,
+        None => Some(resolver::stub::Ordinary::Forward(
+            resolver::stub::Forwarders::new(
+                ordinary.resolution.clone(),
+                ordinary.upstreams.clone(),
+                Arc::clone(&ordinary.health),
+            ),
+        )),
+    });
+    // The names that answer on a route of their own: each zone that is on, of an operator or of
+    // this build, each forward, and each stub that is on. A zone or a stub that is off sends its
+    // names to the next class, so it hides nothing. Review found them in the set.
+    let private: Vec<Name<'static>> = settings
+        .zones
+        .iter()
+        .filter(|zone| zone.enabled())
+        .map(|zone| zone.apex().clone())
+        .chain(
+            settings
+                .forwards
+                .iter()
+                .map(|forward| forward.suffix().clone()),
+        )
+        .chain(
+            settings
+                .stubs
+                .iter()
+                .filter(|stub| stub.enabled())
+                .map(|stub| stub.apex().clone()),
+        )
+        .collect();
+    settings
+        .stubs
+        .iter()
+        .filter(|stub| stub.enabled())
+        .map(|stub| {
+            let apex = stub.apex().clone();
+            let walk = settings
+                .stub_base()
+                .zip(start_of(stub))
+                .and_then(|(base, start)| {
+                    let outside = ordinary
+                        .clone()
+                        .map(|ordinary| resolver::stub::Outside::new(ordinary, private.clone()));
+                    resolver::StubWalk::new(base, start, outside)
+                        .inspect_err(|error| {
+                            tracing::warn!(%error, apex = %stub.apex(), "a stub zone has no walk");
+                        })
+                        .ok()
+                });
+            let forwarder = walk.map(|walk| {
+                Arc::new(Forwarder {
+                    suffix: Some(apex.clone()),
+                    exempt: None,
+                    walk: Some(RouteWalk::Stub(walk)),
+                    validator: None,
+                    resolution: settings.forwarding.resolution.clone(),
+                    upstreams: Vec::new(),
+                    health: Arc::new(UpstreamHealth::new(&[])),
+                })
+            });
+            StubRoute { apex, forwarder }
+        })
+        .collect()
+}
+
+/// Where the walk of `stub` starts: the servers of a static stub. A learned stub has none until
+/// its refresh task gives them.
+fn start_of(stub: &zone::StubZone) -> Option<resolver::StubStart> {
+    let zone::StubSource::Static(servers) = stub.source() else {
+        return None;
+    };
+    let named = servers
+        .servers()
+        .iter()
+        .map(|server| (server.name().clone(), server.addresses().to_vec()))
+        .collect();
+    resolver::StubStart::new(stub.apex().clone(), named)
+        .inspect_err(
+            |error| tracing::warn!(%error, apex = %stub.apex(), "a stub zone has no start"),
+        )
+        .ok()
+}
+
 /// Whether a `[[forward]]` at `suffix` sits inside another one the operator took out of validation.
 ///
 /// Every other entry that covers the suffix counts, at any depth. A chain that runs through a name
@@ -1634,7 +1803,7 @@ fn build_ordinary(
                 None => walk,
             };
             Some(Arc::new(Forwarder {
-                walk: Some(walk),
+                walk: Some(RouteWalk::Root(walk)),
                 validator: settings.dnssec.clone(),
                 ..forwarder_of(&settings.forwarding, None)
             }))
@@ -1710,9 +1879,10 @@ struct Forwarder {
     /// forward covering a record's own name is this one, so a nested forward keeps its own names
     /// whatever its setting is.
     exempt: Option<Name<'static>>,
-    /// The walk from the root, where this server recurses. `Some` only for the ordinary route, and
-    /// then `upstreams` is empty and `resolution` gives the walk its deadline.
-    walk: Option<resolver::Iteration>,
+    /// The walk, where this route walks rather than forwards: the walk from the root of the
+    /// ordinary route where this server recurses, or the walk of a stub zone. `upstreams` is then
+    /// empty, and `resolution` gives the walk its deadline.
+    walk: Option<RouteWalk>,
     /// What this route validates with, with its own chain store, where validation is on. The
     /// walk carries the same one inside `walk`.
     validator: Option<Arc<resolver::Validator>>,
@@ -1951,6 +2121,7 @@ impl DnsService {
                 settings,
                 forwarder: None,
                 by_suffix: Vec::new(),
+                stubs: Vec::new(),
                 asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
                 names_epoch: Arc::new(()),
             })),
@@ -2273,6 +2444,8 @@ impl DnsService {
             // An entry over a zone this server holds changes no answer.
             Route::Zone(_) => return Probed::Skipped,
             Route::Forwarded(forwarder) => forwarder,
+            // The walk of a stub validates nothing, so its probe would read every chain as failed.
+            Route::Stub(_) => return Probed::Skipped,
             Route::Upstream => match &policy.forwarder {
                 Some(forwarder) => forwarder,
                 None => return Probed::Skipped,
@@ -2374,7 +2547,7 @@ impl DnsService {
                     zone.stopped().is_some()
                         || matches!(zone.look_up(name, qtype), zone::Found::Flattened { .. })
                 }
-                Route::Forwarded(_) | Route::Upstream => false,
+                Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => false,
             }
         });
         // An answer that failed validation is SERVFAIL to a client, and it fails the lookup the
@@ -2756,15 +2929,17 @@ impl DnsService {
         // A map of sets of its own, as it has a policy of its own: a set read under the zones of
         // the clone is no answer under these (`09-authoritative-zones/03-aname.md`).
         self.flattened = Arc::new(flattened::Flattened::at(running.revision));
+        let forwarder = build_ordinary(
+            &settings,
+            None,
+            (&self.cache, cache_generation),
+            &self.flushes,
+        );
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
             cache_generation,
-            forwarder: build_ordinary(
-                &settings,
-                None,
-                (&self.cache, cache_generation),
-                &self.flushes,
-            ),
+            stubs: build_stub_routes(&settings, forwarder.as_ref()),
+            forwarder,
             by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             names_epoch,
@@ -2821,6 +2996,7 @@ impl DnsService {
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
         let by_suffix = build_suffix_forwarders(&settings, Some(&running));
+        let stubs = build_stub_routes(&settings, forwarder.as_ref());
         let aggressive = settings
             .dnssec
             .as_ref()
@@ -2837,6 +3013,7 @@ impl DnsService {
             settings,
             forwarder,
             by_suffix,
+            stubs,
             cache_generation,
             // One map per policy. Carrying it while the upstream list was
             // unchanged looked like a saving and let a query under new timeouts
@@ -2895,6 +3072,7 @@ impl DnsService {
             },
             forwarder: running.forwarder.clone(),
             by_suffix: running.by_suffix.clone(),
+            stubs: running.stubs.clone(),
             cache_generation: running.cache_generation,
             asking: Arc::clone(&running.asking),
             names_epoch: Arc::clone(&running.names_epoch),
@@ -3714,7 +3892,35 @@ impl DnsService {
                 self.ask_elsewhere(request, policy, Some(forwarder), &deciding)
                     .await
             }
+            // This server holds no data of a stub zone, so a client that asks for no recursion
+            // gets REFUSED, with code 20, rather than an answer of the cache. A stub at or below a
+            // cut of a zone never arrives here: the zone answers the cut first.
+            Route::Stub(stub) => {
+                if !request.flags.recursion_desired() {
+                    return Answer::code(Rcode::REFUSED).with_extended(InfoCode::NOT_AUTHORITATIVE);
+                }
+                let stub = stub.clone();
+                self.ask_stub(request, policy, &stub, &deciding).await
+            }
             Route::Upstream => self.ask_elsewhere(request, policy, None, &deciding).await,
+        }
+    }
+
+    /// The answer of the walk of `stub`, or SERVFAIL with code 22 where the stub has no servers to
+    /// start at (`09-authoritative-zones/07-zone-types.md`).
+    async fn ask_stub<'a>(
+        &self,
+        request: &Message<'a>,
+        policy: &Arc<Policy>,
+        stub: &StubRoute,
+        deciding: &Deciding<'_>,
+    ) -> Answer<'a> {
+        match &stub.forwarder {
+            Some(forwarder) => {
+                self.ask_elsewhere(request, policy, Some(Arc::clone(forwarder)), deciding)
+                    .await
+            }
+            None => Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY),
         }
     }
 
@@ -3963,10 +4169,20 @@ impl DnsService {
                         return Answer::referral(holder, cut, answer);
                     }
                     if answer.is_empty() {
-                        let suffix = policy
-                            .forward_for(&name)
-                            .map(|(_, forwarder)| Arc::clone(forwarder));
-                        return self.ask_elsewhere(request, policy, suffix, &deciding).await;
+                        return match policy.elsewhere(&name) {
+                            Route::Stub(stub) => {
+                                let stub = stub.clone();
+                                self.ask_stub(request, policy, &stub, &deciding).await
+                            }
+                            Route::Forwarded(forwarder) => {
+                                let forwarder = Arc::clone(forwarder);
+                                self.ask_elsewhere(request, policy, Some(forwarder), &deciding)
+                                    .await
+                            }
+                            Route::Zone(_) | Route::Upstream => {
+                                self.ask_elsewhere(request, policy, None, &deciding).await
+                            }
+                        };
                     }
                     let target = name.clone().into_owned();
                     return self
@@ -3990,7 +4206,7 @@ impl DnsService {
                     holder = next;
                     name = target;
                 }
-                Route::Forwarded(_) | Route::Upstream => {
+                Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => {
                     return self
                         .chase_outside(request, answer, target, policy, deciding, recursion)
                         .await;
@@ -4050,22 +4266,32 @@ impl DnsService {
             qtype: question.qtype,
             qclass: question.qclass,
         };
-        let chosen = match policy.route(&chased, dnssec_ok(request)) {
-            Route::Forwarded(forwarder) => Some(Arc::clone(forwarder)),
-            Route::Upstream => policy.forwarder.clone(),
+        let route = match policy.route(&chased, dnssec_ok(request)) {
             // A target below a cut of a local zone takes the route of a name no zone holds: a
-            // `[[forward]]` that covers it, and the ordinary list otherwise (ADR-067).
-            Route::Zone(_) => policy
-                .forward_for(&target)
-                .map(|(_, forwarder)| Arc::clone(forwarder))
-                .or_else(|| policy.forwarder.clone()),
+            // stub or a `[[forward]]` that covers it, and the ordinary list otherwise (ADR-067).
+            Route::Zone(_) => policy.elsewhere(&target),
+            route => route,
         };
-        let Some(forwarder) = chosen else {
-            return Answer::authoritative(aliases);
+        // A stub with no servers to start at has somebody to ask, and cannot yet. Review found it
+        // read as nobody to ask, which answered NOERROR with the aliases alone.
+        let (chosen, unreached) = match route {
+            Route::Forwarded(forwarder) => (Some(Arc::clone(forwarder)), false),
+            Route::Stub(stub) => (stub.forwarder.clone(), stub.forwarder.is_none()),
+            Route::Zone(_) | Route::Upstream => (policy.forwarder.clone(), false),
         };
         if !request.flags.recursion_desired() || !recursion {
             return Answer::authoritative(aliases);
         }
+        if unreached {
+            return Answer {
+                rcode: Rcode::SERVFAIL,
+                ..Answer::authoritative(aliases)
+            }
+            .with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
+        }
+        let Some(forwarder) = chosen else {
+            return Answer::authoritative(aliases);
+        };
         let Some(mut outside) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
@@ -4278,7 +4504,7 @@ impl DnsService {
         }
         // The walk alone tells a server where a client is. A forwarder is a recursive resolver of
         // somebody else's, and the option is for the authoritative server that answers.
-        if forwarder.walk.is_some() {
+        if matches!(forwarder.walk, Some(RouteWalk::Root(_))) {
             forward.client_subnet =
                 outbound_subnet(deciding.subnet, deciding.client(), &policy.settings.subnets);
         }
@@ -5358,12 +5584,12 @@ impl DnsService {
                 system_time,
             })
         });
-        match &forwarder.walk {
-            Some(walk) => resolver::assemble_reaching(
+        match forwarder.walk.as_ref().map(RouteWalk::delegations) {
+            Some(delegations) => resolver::assemble_reaching(
                 &self.cache,
                 &request.question,
                 policy.cache_generation,
-                walk.delegations(),
+                delegations,
                 prefetch,
                 aggressive,
                 now,
@@ -6059,9 +6285,16 @@ impl Forwarder {
             ..Request::new(question.clone())
         };
         match &self.walk {
-            Some(walk) => {
+            Some(RouteWalk::Root(walk)) => {
                 let deadline = tokio::time::Instant::now() + self.resolution.deadline();
                 walk.resolve_unjudged(&request, deadline).await.ok()
+            }
+            Some(RouteWalk::Stub(walk)) => {
+                let deadline = tokio::time::Instant::now() + self.resolution.deadline();
+                walk.resolve(&request, deadline)
+                    .await
+                    .ok()
+                    .map(|walked| walked.reply)
             }
             None => self
                 .resolution
@@ -6085,8 +6318,11 @@ impl Forwarder {
         policy: &Arc<Policy>,
     ) -> Vec<Option<tadoru_core::Validation>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-        if let Some(walk) = &self.walk {
-            return walk.probe(&question.name, deadline).await;
+        match &self.walk {
+            Some(RouteWalk::Root(walk)) => return walk.probe(&question.name, deadline).await,
+            // The walk of a stub validates nothing, so it has no state to give.
+            Some(RouteWalk::Stub(_)) => return vec![None],
+            None => {}
         }
         let Some(reply) = self.ask_with_dnssec(question).await else {
             return vec![None];
@@ -6112,9 +6348,13 @@ impl Forwarder {
     /// a full socket budget and a root that could not be primed say nothing about the name, and
     /// caching one denies a name that works (RFC 9520 section 3,
     /// `05-recursive-resolver/01-iterative-resolution.md`).
-    async fn recurse(&self, walk: &resolver::Iteration, request: &Request<'_>) -> Answer<'static> {
+    async fn recurse(&self, walk: &RouteWalk, request: &Request<'_>) -> Answer<'static> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-        match walk.resolve(request, deadline).await {
+        let walked = match walk {
+            RouteWalk::Root(walk) => walk.resolve(request, deadline).await,
+            RouteWalk::Stub(walk) => walk.resolve(request, deadline).await,
+        };
+        match walked {
             Ok(walked) => {
                 let verdict = walked.verdict;
                 let failed = bogus(verdict.as_ref());
@@ -31988,6 +32228,174 @@ mod tests {
             assert_eq!(Probed::of(&[None, None]), Probed::Failed);
             assert_eq!(Probed::of(&[secure, undecided]), Probed::Failed);
             assert_eq!(Probed::of(&[]), Probed::Skipped);
+        }
+    }
+
+    /// The route of a stub zone (`09-authoritative-zones/07-zone-types.md`).
+    mod stub_route {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn name(text: &str) -> Name<'static> {
+            Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"))
+        }
+
+        /// The one server of the stubs here.
+        const DC1: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 53);
+
+        /// A server on loopback that answers every A question with `203.0.113.80`, and counts the
+        /// questions.
+        async fn dc1() -> (SocketAddr, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let question = query.questions[0].clone().into_owned();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    reply.answers.push(Record::new(
+                        question.name.clone(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80)),
+                    ));
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (local, asked)
+        }
+
+        /// A static stub at `apex` whose one server `dc1.<apex>` is at [`DC1`].
+        fn stub(apex: &str) -> zone::StubZone {
+            let text = format!("{apex}. 300 IN NS dc1.{apex}.\ndc1.{apex}. 300 IN A {DC1}\n");
+            let servers =
+                zone::StubServers::read(&name(apex), &text).expect("a stub this test wrote");
+            zone::StubZone::new(
+                zone::ZoneId::new(&apex.replace('.', "-")).expect("an id"),
+                name(apex),
+                true,
+                zone::StubSource::Static(servers),
+            )
+            .expect("a stub zone")
+        }
+
+        /// The settings of a server in forward mode with no forwarder, whose stub walk sends the
+        /// questions for [`DC1`] to `server`, with `stubs` beside `zones`.
+        fn with_stubs(
+            server: SocketAddr,
+            stubs: Vec<zone::StubZone>,
+            zones: Arc<zone::Zones>,
+        ) -> Settings {
+            let base = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(Vec::new())
+            .with_route(std::net::IpAddr::V4(DC1), server);
+            let stubs = zone::Stubs::new(stubs, &zones).expect("a set of stubs");
+            Settings {
+                walk: Some(WalkBase::Stubs(base)),
+                stubs: Arc::new(stubs),
+                zones,
+                ..settings()
+            }
+        }
+
+        fn rd_clear(mut query: Vec<u8>) -> Vec<u8> {
+            query[2] &= !0x01;
+            query
+        }
+
+        fn codes(message: &Message<'_>) -> Vec<u16> {
+            message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                edns.extended_errors()
+                    .map(|error| error.expect("an option this server wrote").code().value())
+                    .collect()
+            })
+        }
+
+        /// A recursive client gets the answer of the walk from the servers of the stub, without the
+        /// AA bit. A server whose only route is a stub offers recursion, so the RA bit is set.
+        #[tokio::test]
+        async fn a_recursive_client_gets_the_walk_of_a_stub() {
+            let (server, asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            assert_eq!(message.answers.len(), 1);
+            assert!(!message.flags.authoritative());
+            assert!(message.flags.recursion_available());
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// A client that asks for no recursion gets REFUSED with code 20 under a stub that no zone
+        /// holds, and the servers of the stub hear nothing. So does a client outside the list.
+        #[tokio::test]
+        async fn a_client_without_recursion_is_refused_under_a_stub() {
+            let (server, asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let name = b"\x03www\x04corp\x07example\x00";
+            let message = answer_from(
+                &service,
+                &rd_clear(query_with_edns(name, RecordType::A, 1232)),
+            )
+            .await;
+            assert_eq!(message.rcode(), Rcode::REFUSED);
+            assert_eq!(codes(&message), [20]);
+            let outside = DnsService::new().built_with(Settings {
+                recursion: tadoru_core::Recursion::of(Vec::new()),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let message = answer_from(&outside, &query_for(name, RecordType::A)).await;
+            assert_eq!(message.rcode(), Rcode::REFUSED);
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// A client that asks for no recursion gets REFUSED with code 20 under a stub even where the
+        /// cache holds the answer of its walk. This server holds no data of the zone, so the cache
+        /// is not read for it, as it is for a name of the ordinary route.
+        #[tokio::test]
+        async fn a_cached_answer_of_a_stub_is_not_given_without_recursion() {
+            let (server, asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let name = b"\x03www\x04corp\x07example\x00";
+            let walked = answer_from(&service, &query_for(name, RecordType::A)).await;
+            assert_eq!(walked.answers.len(), 1, "the walk answered");
+            // The cache holds it: a second recursive client is answered without the walk. Review
+            // found the test passing with no cache at all.
+            let cached = answer_from(&service, &query_for(name, RecordType::A)).await;
+            assert_eq!(cached.answers.len(), 1);
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "the cache did not answer");
+            let message = answer_from(
+                &service,
+                &rd_clear(query_with_edns(name, RecordType::A, 1232)),
+            )
+            .await;
+            assert_eq!(message.rcode(), Rcode::REFUSED);
+            assert!(message.answers.is_empty());
+            assert_eq!(codes(&message), [20]);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
         }
     }
 }
