@@ -682,7 +682,7 @@ An entry has no name of its own, so `forward[1]` is the second `[[forward]]` in 
 tadoru: ./data/config/server.toml, setting forward[0].suffix: is localhost or a name under it, and this server answers those itself. Every name there answers a loopback address, because a program that connects to one connects to this machine
 ```
 
-Nine refusals come from `server.toml` alone, so `tadoru config validate` reports them:
+The common refusals come from `server.toml` alone, so `tadoru config validate` reports them:
 
 | The refusal says                      | What to change                                                         |
 | ------------------------------------- | ---------------------------------------------------------------------- |
@@ -694,7 +694,12 @@ Nine refusals come from `server.toml` alone, so `tadoru config validate` reports
 | `already sends that suffix somewhere` | Delete one of the two entries with the same suffix                     |
 | `holds no address`                    | Write an address in `to`, or delete the entry                          |
 | `holds a control character`           | The note. Write one line of plain text                                 |
-| `is a tls destination`                | A forward sends to a plain resolver. Write its address, or move the encrypted entry to `forwarders`. The same holds for `https` and `quic` |
+| `mixes plain and encrypted destinations` | Make every destination of the forward encrypted, or every one plain  |
+| `addresses in all`                    | A forward carries 8 addresses. Each address in the parentheses of an encrypted destination counts |
+
+An encrypted destination in `to` is refused for the reasons an encrypted entry of `forwarders` is.
+The refusal names it by its place, such as `forward[0].to[1]`. [Configuration](configuration.md)
+lists those reasons.
 
 Two more need the zones beside the file, so they come from `tadoru config validate` with no
 file named, and from any change you apply:
@@ -1499,7 +1504,8 @@ address. Most upstreams list their name alone, so write the name.
 
 ## A trust store with no certificate
 
-A revision with an encrypted forwarder is refused, with:
+A revision with an encrypted forwarder, in `forwarders` or in the `to` of a `[[forward]]`, is
+refused, with:
 
 ```
 server.toml: forwarders[0] is encrypted, and the trust store of this machine holds no certificate this build can use, so no certificate of a forwarder can be checked. Certificates that did not parse: 0. Install the CA bundle of the system, such as the ca-certificates package, and restart the server
@@ -1511,6 +1517,9 @@ query. Install the CA bundle, such as with `sudo apt install ca-certificates` on
 and restart the server. A count of certificates that did not parse above zero means the store holds
 certificates this build cannot read. The message ends with what the store said when it was read,
 where it said something.
+
+The message names the destination: `forwarders[0]`, or `forward[0].to[0]` for the first
+destination of the first `[[forward]]`.
 
 The container image carries the bundle, so this happens there only where a mount replaced it.
 
