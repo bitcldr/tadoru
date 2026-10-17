@@ -527,11 +527,67 @@ fn log_filter(value: Option<&str>) -> (tracing_subscriber::EnvFilter, Option<Str
     }
 }
 
+/// The environment variable that chooses how a log line is written: `text` or `json`.
+const LOG_FORMAT_ENV: &str = "TADORU_LOG_FORMAT";
+
+/// How the server writes a log line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogFormat {
+    /// A line for a person: time, level, target, message and `name=value` fields.
+    Text,
+    /// One JSON object per line, with the fields of the event as keys beside the message.
+    Json,
+}
+
+/// The format for a value of [`LOG_FORMAT_ENV`], and the warning to log once the log is up when the
+/// value is neither `text` nor `json`. A variable that is not set gives `text` and no warning.
+fn log_format(value: Option<&str>) -> (LogFormat, Option<String>) {
+    match value {
+        None | Some("text") => (LogFormat::Text, None),
+        Some("json") => (LogFormat::Json, None),
+        Some(other) => (
+            LogFormat::Text,
+            Some(format!(
+                "{LOG_FORMAT_ENV} is {other:?}, which is not a format, so the log is written as \
+                 text. The formats are \"text\" and \"json\""
+            )),
+        ),
+    }
+}
+
+/// The subscriber that writes the log in `format` to `writer`. The JSON form flattens the event, so
+/// the message and each field of the event are keys of the object, beside `timestamp`, `level` and
+/// `target`.
+fn log_subscriber<W>(
+    format: LogFormat,
+    filter: tracing_subscriber::EnvFilter,
+    writer: W,
+) -> Box<dyn tracing::Subscriber + Send + Sync>
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(writer);
+    match format {
+        LogFormat::Text => Box::new(builder.finish()),
+        LogFormat::Json => Box::new(builder.json().flatten_event(true).finish()),
+    }
+}
+
 fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let chosen = std::env::var(LOG_ENV).ok();
+    let chosen_format = std::env::var(LOG_FORMAT_ENV).ok();
+    let (format, format_warning) = log_format(chosen_format.as_deref());
     let (filter, filter_warning) = log_filter(chosen.as_deref());
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-    if let Some(warning) = filter_warning {
+    // `try_init` and not `set_global_default`: it also installs the bridge for the `log` crate,
+    // whose records rustls, notify and mio write.
+    tracing_subscriber::util::SubscriberInitExt::try_init(log_subscriber(
+        format,
+        filter,
+        std::io::stdout,
+    ))?;
+    for warning in [filter_warning, format_warning].into_iter().flatten() {
         tracing::warn!("{warning}");
     }
     // An operator who set the old name learns why it does nothing.
@@ -2383,6 +2439,75 @@ mod tests {
         assert_eq!(filter(Some("resolver=loud")), "info");
         let warning = log_filter(Some("resolver=loud")).1.unwrap();
         assert!(warning.contains("resolver=loud"), "{warning}");
+    }
+
+    /// The server writes text by default, and JSON where `TADORU_LOG_FORMAT` says `json`. A value
+    /// that is neither gives text and one warning that names the value and both choices.
+    #[test]
+    fn the_log_format_follows_its_variable() {
+        assert_eq!(LOG_FORMAT_ENV, "TADORU_LOG_FORMAT");
+        assert_eq!(log_format(None), (LogFormat::Text, None));
+        assert_eq!(log_format(Some("text")), (LogFormat::Text, None));
+        assert_eq!(log_format(Some("json")), (LogFormat::Json, None));
+        let (format, warning) = log_format(Some("yaml"));
+        assert_eq!(format, LogFormat::Text);
+        let warning = warning.unwrap();
+        assert!(warning.contains("yaml"), "{warning}");
+        assert!(
+            warning.contains("text") && warning.contains("json"),
+            "{warning}"
+        );
+        // The names are exact: a different case is not a format.
+        assert_eq!(log_format(Some("JSON")).0, LogFormat::Text);
+    }
+
+    /// A writer that keeps what the log writes, for a test to read.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The JSON log is one object per line, and the message and the fields of the event are keys
+    /// of it. The text log of the same event is not JSON.
+    #[test]
+    fn a_json_line_holds_the_message_and_the_fields() {
+        let json = Captured::default();
+        let sink = json.clone();
+        let subscriber = log_subscriber(LogFormat::Json, log_filter(Some("info")).0, move || {
+            sink.clone()
+        });
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(state = "/var/lib/tadoru", count = 3, "storage roots");
+            tracing::debug!("below the filter");
+        });
+        let written = String::from_utf8(json.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = written.lines().collect();
+        assert_eq!(lines.len(), 1, "{written}");
+        let line: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(line["level"], "INFO");
+        assert_eq!(line["message"], "storage roots");
+        assert_eq!(line["state"], "/var/lib/tadoru");
+        assert_eq!(line["count"], 3);
+        assert!(line["timestamp"].is_string() && line["target"].is_string());
+
+        let text = Captured::default();
+        let sink = text.clone();
+        let subscriber = log_subscriber(LogFormat::Text, log_filter(Some("info")).0, move || {
+            sink.clone()
+        });
+        tracing::subscriber::with_default(subscriber, || tracing::info!("storage roots"));
+        let written = String::from_utf8(text.0.lock().unwrap().clone()).unwrap();
+        assert!(written.contains("storage roots"), "{written}");
+        assert!(serde_json::from_str::<serde_json::Value>(&written).is_err());
     }
 
     /// With no pointer, only a store listed whole and empty is a first boot. A revision, an entry
