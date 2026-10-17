@@ -45,8 +45,8 @@ use zone::ZoneId;
 
 use dns_proto::{Class, Name, RData, Record, Ttl};
 use zone::journal::{
-    Added, Addition, Damage, End, Freezing, Header, HeaderError, JournalId, Kind, OrderError,
-    Reading, Removal, Removed, Transaction, read, state,
+    Added, Addition, Damage, End, Header, HeaderError, JournalId, Kind, OrderError, Reading,
+    Removal, Removed, Transaction, read, state,
 };
 
 /// The magic of the format, written here a second time.
@@ -243,13 +243,10 @@ fn check_marks(read: &Reading) {
             assert_eq!(transaction.serial_before, transaction.serial_after);
         }
     }
-    let said = state(read).map(|freezing| match freezing {
-        Freezing::Thawed => None,
-        Freezing::Frozen {
-            sequence,
-            serial,
-            since,
-        } => Some((sequence, serial, since)),
+    let said = state(read).map(|freezing| {
+        freezing
+            .frozen()
+            .map(|frozen| (frozen.sequence, frozen.serial, frozen.since))
     });
     assert_eq!(
         said,

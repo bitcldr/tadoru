@@ -323,6 +323,7 @@ impl Zone {
         zone.check_targets()?;
         zone.policy = self.policy.clone();
         zone.stopped = self.stopped.clone();
+        zone.frozen = self.frozen;
         zone.enabled = self.enabled;
         zone.overrides = self.overrides.clone();
         Ok(zone)

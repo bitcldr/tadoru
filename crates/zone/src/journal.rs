@@ -531,18 +531,32 @@ fn fields(bytes: &[u8]) -> Option<Transaction> {
     })
 }
 
+/// A freeze that stands: the freeze at `sequence`, of the zone at `serial`, made at `since` in
+/// seconds since 1970 (`06-freeze-thaw.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frozen {
+    pub sequence: u64,
+    pub serial: u32,
+    pub since: u64,
+}
+
 /// Whether a zone is frozen, as the marks of its journal say ([`state`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freezing {
     /// No freeze stands: the journal holds none, or a thaw after the last one.
     Thawed,
-    /// The freeze at `sequence` stands, of the zone at `serial`, made at `since` in seconds since
-    /// 1970.
-    Frozen {
-        sequence: u64,
-        serial: u32,
-        since: u64,
-    },
+    /// This freeze stands.
+    Frozen(Frozen),
+}
+
+impl Freezing {
+    /// The freeze that stands, or `None` where the zone is thawed.
+    pub fn frozen(self) -> Option<Frozen> {
+        match self {
+            Self::Thawed => None,
+            Self::Frozen(frozen) => Some(frozen),
+        }
+    }
 }
 
 /// Why the marks of a journal are in an order that no writer makes (`06-freeze-thaw.md`).
@@ -588,20 +602,18 @@ pub fn state(reading: &Reading) -> Result<Freezing, OrderError> {
     for (transaction, _) in &reading.transactions {
         let sequence = transaction.sequence;
         freezing = match (transaction.kind, freezing) {
-            (Kind::Freeze, Freezing::Thawed) => Freezing::Frozen {
+            (Kind::Freeze, Freezing::Thawed) => Freezing::Frozen(Frozen {
                 sequence,
                 serial: transaction.serial_before,
                 since: transaction.time,
-            },
-            (
-                Kind::Freeze,
-                Freezing::Frozen {
-                    sequence: freeze, ..
-                },
-            ) => {
-                return Err(OrderError::FrozenTwice { sequence, freeze });
+            }),
+            (Kind::Freeze, Freezing::Frozen(frozen)) => {
+                return Err(OrderError::FrozenTwice {
+                    sequence,
+                    freeze: frozen.sequence,
+                });
             }
-            (Kind::Thaw, Freezing::Frozen { serial, .. }) => {
+            (Kind::Thaw, Freezing::Frozen(Frozen { serial, .. })) => {
                 if transaction.serial_before != serial {
                     return Err(OrderError::ThawSerial {
                         sequence,
@@ -615,16 +627,11 @@ pub fn state(reading: &Reading) -> Result<Freezing, OrderError> {
             (Kind::Thaw, Freezing::Thawed) => {
                 return Err(OrderError::ThawWithoutFreeze { sequence });
             }
-            (
-                kind @ (Kind::Change | Kind::Base),
-                Freezing::Frozen {
-                    sequence: freeze, ..
-                },
-            ) => {
+            (kind @ (Kind::Change | Kind::Base), Freezing::Frozen(frozen)) => {
                 return Err(OrderError::WhileFrozen {
                     sequence,
                     kind,
-                    freeze,
+                    freeze: frozen.sequence,
                 });
             }
             (Kind::Change | Kind::Base, Freezing::Thawed) => Freezing::Thawed,
@@ -900,11 +907,11 @@ mod tests {
         assert_eq!(state_of(Vec::new()), Ok(Freezing::Thawed));
         assert_eq!(
             state_of(vec![transaction(42), freeze(43)]),
-            Ok(Freezing::Frozen {
+            Ok(Freezing::Frozen(Frozen {
                 sequence: 43,
                 serial: 7,
                 since: 1_043
-            })
+            }))
         );
         assert_eq!(
             state_of(vec![freeze(42), thaw(43), transaction(44)]),
