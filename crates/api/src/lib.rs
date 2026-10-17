@@ -345,8 +345,26 @@ impl Listening {
         // The published name, not the listener's own: the socket is bound under a
         // private name and renamed into place, so its own address is the name nobody
         // calls.
-        tracing::info!(socket = %path.display(), owner = ?owner, "the management API is listening");
+        say_listening(&path, owner);
         serve_on(listener, state, owner).await
+    }
+}
+
+/// The line that says the socket is up, with the uid as a bare number.
+///
+/// A uid that could not be read is a warning instead. No caller then matches the owner, so only
+/// root reaches the API without a token. Every other caller logs in, as a client off the machine
+/// does.
+fn say_listening(path: &std::path::Path, owner: Option<u32>) {
+    match owner {
+        Some(uid) => {
+            tracing::info!(socket = %path.display(), owner = uid, "the management API is listening");
+        }
+        None => tracing::warn!(
+            socket = %path.display(),
+            "the management API is listening, and the owner of the socket could not be read, so \
+             only root uses it without a token"
+        ),
     }
 }
 
@@ -816,6 +834,54 @@ pub(crate) mod testing {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A writer that keeps what the log writes, for a test to read.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The log line of a socket that is up, for an owner.
+    fn listening_line(owner: Option<u32>) -> String {
+        let captured = Captured::default();
+        let sink = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            say_listening(std::path::Path::new("/run/tadoru/api.sock"), owner);
+        });
+        String::from_utf8(captured.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The uid is a bare number, and the line holds no `Some(` or `None`.
+    #[test]
+    fn the_listening_line_gives_the_uid_as_a_number() {
+        let line = listening_line(Some(501));
+        assert!(line.contains("owner=501"), "{line}");
+        assert!(line.contains("INFO"), "{line}");
+        assert!(!line.contains("Some(") && !line.contains("None"), "{line}");
+    }
+
+    /// A uid that could not be read is a warning that says what follows from it: a token for every
+    /// caller but root.
+    #[test]
+    fn a_missing_uid_is_a_warning() {
+        let line = listening_line(None);
+        assert!(line.contains("WARN"), "{line}");
+        assert!(line.contains("only root uses it without a token"), "{line}");
+        assert!(!line.contains("owner=") && !line.contains("None"), "{line}");
+    }
 
     /// Two uids count, and the rest of the service group does not.
     ///
