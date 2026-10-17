@@ -1450,23 +1450,45 @@ fn forwards(
             // Both indexes, because an entry holds up to eight destinations and a
             // refusal that names the entry alone leaves the operator counting.
             let one = format!("{setting}[{which}]");
-            // A destination here is a plain resolver, most often the router of the house. The
-            // encrypted forms belong to `forwarders` for now
-            // (`08-encrypted-transports/04-encrypted-forwarders.md`).
-            if let Some((scheme @ ("tls" | "https" | "quic"), _)) = text.split_once("://") {
-                return Err(ConfigError::invalid(
-                    file,
-                    &one,
-                    format!(
-                        "{text} is a {scheme} destination, and a forward sends to a plain \
-                         resolver alone. Write its address, or move the encrypted entry to \
-                         forwarders"
-                    ),
-                ));
-            }
-            to.push(tadoru_core::Forwarder::Plain(check::destination(
-                file, &one, text, DNS_PORT,
-            )?));
+            // A destination takes every form of `forwarders`: a plain address, most often the
+            // router of the house, or `tls://`, `https://` and `quic://` with the certificate check
+            // of `08-encrypted-transports/04-encrypted-forwarders.md` (ADR-072).
+            to.push(forwarder(file, &one, text)?);
+        }
+        // One forward holds one kind, for the reason `forwarders` does: a plain destination answers
+        // whenever the encrypted ones fail, so anybody on the path can force it.
+        let encrypted = to
+            .iter()
+            .filter(|destination| matches!(destination, tadoru_core::Forwarder::Encrypted(_)))
+            .count();
+        if encrypted > 0 && encrypted < to.len() {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                "mixes plain and encrypted destinations. A plain one answers whenever the \
+                 encrypted ones fail, so anybody on the path can force the plain one. Make every \
+                 destination encrypted, or every destination plain",
+            ));
+        }
+        // Each address is an upstream of its own, so the retry floor of one attempt per upstream
+        // and the sockets of one forward stay those of eight addresses.
+        let addresses: usize = to
+            .iter()
+            .map(|destination| match destination {
+                tadoru_core::Forwarder::Plain(_) => 1,
+                tadoru_core::Forwarder::Encrypted(entry) => entry.addresses().len(),
+            })
+            .sum();
+        if addresses > Server::MAX_DESTINATIONS {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "holds {addresses} addresses in all, and one forward carries {}, counting \
+                     each address in the parentheses of an encrypted destination",
+                    Server::MAX_DESTINATIONS
+                ),
+            ));
         }
         // The first destination on its own, because `Forward::new` takes it that way and an entry
         // with none cannot be built. The refusal above is what makes this `Some`.
@@ -3544,31 +3566,79 @@ mod tests {
         refused("tls:// (192.0.2.1)", "where the name goes");
     }
 
-    /// A `[[forward]]` sends to a plain resolver alone, and an encrypted destination is refused
-    /// with a message that says where the encrypted form goes.
+    /// A `[[forward]]` reads every form of `forwarders` in `to`, and a revision writes each back as
+    /// it read it. A `to` that mixes plain and encrypted destinations is refused, and so is one of
+    /// more than 8 addresses in all. The refusals of an encrypted form name the destination.
     #[test]
-    fn a_forward_refuses_an_encrypted_destination() {
+    fn a_forward_reads_the_encrypted_forms() {
+        let forward_of = |to: &str| format!("[[forward]]\nsuffix = \"corp.example\"\nto = {to}\n");
         for destination in [
             "tls://dns.quad9.net (9.9.9.9)",
-            "https://dns.google/dns-query (8.8.8.8)",
-            "quic://dns.adguard-dns.com (94.140.14.14)",
+            "https://dns.google/dns-query (8.8.8.8, 8.8.4.4)",
+            "quic://dns.adguard-dns.com:8853 (94.140.14.14)",
+            "https://dns.example/a(b (192.0.2.1)",
         ] {
-            let error = parse(&format!(
-                "[[forward]]\nsuffix = \"corp.example\"\nto = [\"192.168.1.1\", {destination:?}]\n"
-            ))
-            .expect_err(destination);
-            let message = error.to_string();
-            assert!(message.contains("forward[0].to[1]"), "{message}");
+            let server = parse(&forward_of(&format!("[{destination:?}]"))).expect(destination);
+            let forward = server.forwards().iter().next().expect("one forward");
             assert!(
-                message.contains("move the encrypted entry to forwarders"),
-                "{message}"
+                matches!(forward.first(), tadoru_core::Forwarder::Encrypted(_)),
+                "{destination}"
             );
+            assert_eq!(forward.first().to_string(), destination);
+            let written = toml::to_string(&raw::Server::from(&server)).unwrap();
+            let again = parse(&written).expect("the written file reads");
+            assert_eq!(again.forwards(), server.forwards(), "{destination}");
         }
-        // Another scheme is no encrypted form, and the address check refuses it as it refuses any
-        // text that is not an address.
-        let other = parse("[[forward]]\nsuffix = \"corp.example\"\nto = [\"ldap://resolver\"]\n")
-            .expect_err("not an address");
-        assert!(!other.to_string().contains("forwarders"), "{other}");
+
+        let refused = |to: &str, setting: &str, said: &str| {
+            let error = parse(&forward_of(to)).expect_err(to);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{to}: {error}");
+            assert!(error.to_string().contains(said), "{to}: {error}");
+        };
+        refused(
+            "[\"192.168.1.1\", \"tls://dns.quad9.net (9.9.9.9)\"]",
+            "forward[0].to",
+            "mixes plain and encrypted",
+        );
+        let addresses = |from: u8, to: u8| -> String {
+            (from..=to)
+                .map(|last| format!("192.0.2.{last}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let nine = format!(
+            "[\"tls://a.example ({})\", \"tls://b.example ({})\"]",
+            addresses(1, 5),
+            addresses(6, 9)
+        );
+        refused(&nine, "forward[0].to", "holds 9 addresses in all");
+        let eight = format!(
+            "[\"tls://a.example ({})\", \"tls://b.example ({})\"]",
+            addresses(1, 5),
+            addresses(6, 8)
+        );
+        assert!(parse(&forward_of(&eight)).is_ok());
+        refused(
+            "[\"tls://dns.example.net/dns-query (192.0.2.1)\"]",
+            "forward[0].to[0]",
+            "has a path",
+        );
+        refused(
+            "[\"ldap://resolver (192.0.2.1)\"]",
+            "forward[0].to[0]",
+            "ldap",
+        );
+        // A name rustls refuses, and the IPv4 wildcard written as an IPv6 address.
+        refused(
+            "[\"tls://resolver.123 (192.0.2.1)\"]",
+            "forward[0].to[0]",
+            "last label is not digits alone",
+        );
+        refused(
+            "[\"tls://dns.example.net (::ffff:0.0.0.0)\"]",
+            "forward[0].to[0]",
+            "every address",
+        );
     }
 
     /// Every plain entry of phase 02 reads as before, and a plain list holds no encrypted entry.

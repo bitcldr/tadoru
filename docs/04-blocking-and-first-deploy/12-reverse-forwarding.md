@@ -415,6 +415,9 @@ forward that beats a zone this build serves itself is the point of the feature. 
 the whole set, so a served zone below an operator's zone answers instead and the refusal goes
 missing.
 
+`to` takes the encrypted forms of `forwarders` since `09-authoritative-zones/07-zone-types.md`
+(ADR-072). One forward holds plain destinations or encrypted ones, and 8 addresses in all.
+
 ## Tasks
 
 - [x] `[[forward]]` in `server.toml` with `suffix`, `to`, `dnssec` and `note`, with rows in

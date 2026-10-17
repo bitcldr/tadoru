@@ -915,7 +915,7 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: forward and the server refuses the file.
 
 #: Which names go to a resolver you choose, rather than to the forwarders above.
-#: Each one is a table with a suffix and one or more addresses:
+#: Each one is a table with a suffix and one or more destinations:
 #:
 #:     [[forward]]
 #:     suffix = "home.lan"
@@ -932,12 +932,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: with the name the router handed out. Until this server runs DHCP itself, the
 #: router is the machine that knows those names.
 #:
-#: This release reads these entries and checks them. Routing a query through one
-#: arrives in a later release, the same as the api_listen address of node.toml.
-#:
 #: A query whose name is inside a suffix goes to those addresses and nowhere else.
 #: The longest matching suffix wins, so an entry for 1.168.192.in-addr.arpa and
-#: one for in-addr.arpa can both exist, and the specific one decides.
+#: one for in-addr.arpa can both exist, and the specific one decides. The one
+#: exception is the DS question for the suffix itself. DS is data of the parent
+#: zone, so that question goes to the forwarders above, or to recursion.
 #:
 #: A forward beats a reverse zone this server answers itself, which is the point
 #: of it. A zone of your own beats a forward. A zone holds every name below its
@@ -945,7 +944,10 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: A forward at or below a delegation of the zone, an NS record below its apex,
 #: is allowed, and a delegation to a server inside your network needs one.
 #:
-#: A destination goes through the same checks as an entry in forwarders above: no
+#: A destination takes every form of an entry in forwarders above, so
+#: to = ["tls://dns.corp.example (10.0.0.53)"] asks over DNS over TLS. One forward
+#: holds plain destinations or encrypted ones, not both, and 8 addresses in all.
+#: A destination goes through the same checks as an entry in forwarders: no
 #: wildcard address, no port of zero, and not an address this machine listens on.
 #:
 #: Both examples turn rebind_protection off. Your router answers private addresses for

@@ -211,6 +211,24 @@ of `forwarders`: a plain address, `tls://`, `https://` and `quic://`, with the c
 `Forwarder` values rather than socket addresses. The self-loop check, the rebinding setting and the
 DNSSEC setting of a forward apply to every form.
 
+As built, `Forward::new` takes the first `Forwarder` and the rest, so a forward is never empty, and
+`Forward::to` gives them in the order of the file. `config` reads each destination with the reader
+of `forwarders`. A `to` that mixes plain and encrypted destinations is refused, for the downgrade
+reason of `forwarders`. A forward holds 8 addresses in all, counting each address of an encrypted
+destination, because each address is an upstream of its own. `resolver::Upstream::of` turns one
+`Forwarder` into its upstreams for `forwarders` and for each forward alike. The self-loop check
+meets each destination against `listen` and the listener of its own transport. The trust store
+refusal names `forward[i].to[j]`. `AnswerIdentity` holds each destination as the file writes it,
+so a forward that moves to an encrypted form keeps no answer that came in plain text.
+
+Review found three gaps in the reader of `forwarders`, which `to` now shares, and closed them for
+both. The address list is the last parenthesis, because a DoH path can hold one. `PeerName` refuses
+a last label of digits alone, such as `resolver.123`, because rustls refuses it and the entry would
+have no upstream. `::ffff:0.0.0.0` is refused as a wildcard, as `0.0.0.0` is. The DS question for
+the suffix itself still goes by the ordinary route, because DS is data of the parent zone. So
+recursion or a plain `forwarders` list sends the name of the suffix in plain text. The manual says
+so next to the encrypted forms of `to`.
+
 An override of one name inside a forwarded suffix is a primary zone for that name. It beats the
 forward, as an operator's zone always does.
 
@@ -333,7 +351,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       (`03-aname.md`).
 - [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
 - [ ] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
-- [ ] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
+- [x] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
       and `quic://`. This closes the open task of `08-encrypted-transports/04-encrypted-forwarders.md`.
 - [ ] The routes of the table, with the `Batch` of `POST /api/zones`. A record change moves the
       serial by the scheme of the zone (`08-zone-defaults.md`). This closes the three open tasks of

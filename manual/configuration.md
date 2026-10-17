@@ -507,9 +507,10 @@ encrypted ones fail, so anybody on the path can block port 853 and read every na
 entry encrypted, or every entry plain.
 
 The server checks each certificate against the trust store of the machine, which it reads at
-start. A revision with an encrypted entry is refused where that store holds no certificate. The
-part on encrypted forwarders in [Encrypted DNS](encrypted-dns.md) has the entries of the four
-large services and the steps for a private root.
+start. A revision with an encrypted entry, here or in the `to` of a `[[forward]]`, is refused where
+that store holds no certificate. The part on encrypted forwarders in
+[Encrypted DNS](encrypted-dns.md) has the entries of the four large services and the steps for a
+private root.
 
 ### DNSSEC
 
@@ -829,7 +830,7 @@ says what it does.
 | ------------------- | ------------ | ------------------------ | ----------------------------------------------------------- |
 | `forward`           | `[]`         | Up to 32 entries         | One `[[forward]]` per suffix, longest matching suffix first |
 | `suffix`            |              | A name                   | The name this entry is about, and every name under it       |
-| `to`                |              | 1 to 8 addresses         | Where to send a query for a name inside the suffix          |
+| `to`                |              | 1 to 8 addresses in all  | Where to send a query for a name inside the suffix          |
 | `dnssec`            | `"validate"` | `validate` or `insecure` | Whether the names in the suffix are validated               |
 | `note`              |              | 255 bytes                | Why the suffix is `insecure`, in your own words             |
 | `rebind_protection` | `true`       | On or off                | Whether a private answer from this destination is refused   |
@@ -838,6 +839,26 @@ A query whose name is inside a suffix goes to those addresses and nowhere else. 
 matching suffix wins, so an entry for `1.168.192.in-addr.arpa` and one for `in-addr.arpa`
 can both exist, and the specific one decides. An address takes a port after it, or leaves
 one out to default to 53, the same as `forwarders`.
+
+A destination in `to` takes every form of `forwarders`. So a suffix can go to a resolver over DNS
+over TLS, HTTPS or QUIC. The certificate check and the refusals are the same:
+
+```toml
+[[forward]]
+suffix = "corp.example"
+to = ["tls://dns.corp.example (10.0.0.53, 10.0.1.53)"]
+```
+
+One forward holds plain destinations or encrypted ones, not both. The reason is that of a
+`forwarders` list: a plain one answers whenever the encrypted ones fail. A forward holds 8
+addresses in all, and each address in the parentheses of an encrypted destination counts. An
+encrypted destination needs the trust store, as an encrypted `forwarders` entry does.
+
+The DS question for the suffix itself does not go to the forward. DS is data of the parent zone, so
+it goes by the ordinary route: `forwarders`, or recursion. Recursion and a plain `forwarders` list
+send the name of the suffix in plain text. For a private suffix with no chain of trust, write
+`dnssec = "insecure"`, which turns validation off for it. Where the server forwards, an encrypted
+`forwarders` list keeps that question encrypted too.
 
 A forward beats a reverse name this server answers itself, which is the point of it. A zone
 of your own beats a forward. A zone holds every name below its own name, so a forward for a

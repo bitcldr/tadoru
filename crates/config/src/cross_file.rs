@@ -118,11 +118,11 @@ pub fn no_forward_points_here(
 ) -> Result<(), ConfigError> {
     let mine: Vec<(std::net::IpAddr, u16, u32)> =
         node.listen().iter().copied().map(endpoint).collect();
-    // An encrypted forwarder reaches the listener of its own transport: TLS reaches `tls_listen`,
-    // HTTPS reaches `https_listen` over TCP, and QUIC reaches `quic_listen`. Each also meets
-    // `listen`, which is an address of this machine. `[[forward]]`, the root hints and a plain
-    // forwarder are plain, and an encrypted listener does not answer them, so they meet `listen`
-    // alone.
+    // An encrypted destination reaches the listener of its own transport: TLS reaches
+    // `tls_listen`, HTTPS reaches `https_listen` over TCP, and QUIC reaches `quic_listen`. Each also
+    // meets `listen`, which is an address of this machine. The root hints and a plain destination,
+    // of `forwarders` or of `[[forward]]`, are plain, and an encrypted listener does not answer
+    // them, so they meet `listen` alone.
     let with = |extra: &[std::net::SocketAddr]| -> Vec<(std::net::IpAddr, u16, u32)> {
         node.listen()
             .iter()
@@ -134,23 +134,25 @@ pub fn no_forward_points_here(
     let tls = with(node.tls_listen());
     let https = with(node.https_listen());
     let quic = with(node.quic_listen());
-    for (at, forwarder) in server.forwarders().iter().enumerate() {
-        let destinations: Vec<std::net::SocketAddr> = match forwarder {
-            tadoru_core::Forwarder::Plain(address) => vec![*address],
-            tadoru_core::Forwarder::Encrypted(entry) => entry.sockets().collect(),
+    // The first socket of `forwarder` that a listener of its transport on this machine holds.
+    let loops = |forwarder: &tadoru_core::Forwarder| -> Option<std::net::SocketAddr> {
+        let (sockets, listeners): (Vec<std::net::SocketAddr>, _) = match forwarder {
+            tadoru_core::Forwarder::Plain(address) => (vec![*address], &mine),
+            tadoru_core::Forwarder::Encrypted(entry) => (
+                entry.sockets().collect(),
+                match entry.protocol() {
+                    tadoru_core::Encryption::Tls => &tls,
+                    tadoru_core::Encryption::Https { .. } => &https,
+                    tadoru_core::Encryption::Quic => &quic,
+                },
+            ),
         };
-        let listeners = match forwarder {
-            tadoru_core::Forwarder::Plain(_) => &mine,
-            tadoru_core::Forwarder::Encrypted(entry) => match entry.protocol() {
-                tadoru_core::Encryption::Tls => &tls,
-                tadoru_core::Encryption::Https { .. } => &https,
-                tadoru_core::Encryption::Quic => &quic,
-            },
-        };
-        let Some(destination) = destinations
+        sockets
             .into_iter()
-            .find(|destination| listeners.contains(&endpoint(*destination)))
-        else {
+            .find(|socket| listeners.contains(&endpoint(*socket)))
+    };
+    for (at, forwarder) in server.forwarders().iter().enumerate() {
+        let Some(destination) = loops(forwarder) else {
             continue;
         };
         return Err(ConfigError::invalid(
@@ -182,15 +184,7 @@ pub fn no_forward_points_here(
         ));
     }
     for (at, forward) in server.forwards().iter().enumerate() {
-        // A plain destination meets `listen` alone.
-        let Some(mine) = forward
-            .to()
-            .filter_map(|destination| match destination {
-                tadoru_core::Forwarder::Plain(address) => Some(*address),
-                tadoru_core::Forwarder::Encrypted(_) => None,
-            })
-            .find(|destination| mine.contains(&endpoint(*destination)))
-        else {
+        let Some(mine) = forward.to().find_map(loops) else {
             continue;
         };
         return Err(ConfigError::invalid(
@@ -803,6 +797,33 @@ mod tests {
         }
         let plain = server("forwarders = [\"192.168.1.5:853\"]\n");
         assert!(no_forward_points_here(root(), &plain, &node).is_ok());
+
+        // The `to` of a `[[forward]]` meets the same listeners, for each of its destinations.
+        let forward = |to: &str| {
+            server(&format!(
+                "[[forward]]\nsuffix = \"corp.example\"\nto = [\"tls://dns.example.net (192.168.1.9)\", {to:?}]\n"
+            ))
+        };
+        let error = no_forward_points_here(
+            root(),
+            &forward("tls://dns.example.net (192.168.1.5)"),
+            &node,
+        )
+        .expect_err("the second destination is this server's TLS listener");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].to"));
+        assert!(error.to_string().contains("192.168.1.5:853"), "{error}");
+        assert!(
+            no_forward_points_here(
+                root(),
+                &forward("quic://dns.example.net:853 (192.168.1.5)"),
+                &node
+            )
+            .is_ok(),
+            "QUIC at the TLS port gets no answer there"
+        );
+        let plain_forward =
+            server("[[forward]]\nsuffix = \"corp.example\"\nto = [\"192.168.1.5:853\"]\n");
+        assert!(no_forward_points_here(root(), &plain_forward, &node).is_ok());
     }
 
     /// An IPv4 range written as an IPv6 one matches no client, because a rule of one family

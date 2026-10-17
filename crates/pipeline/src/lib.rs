@@ -19988,6 +19988,61 @@ mod tests {
         )
     }
 
+    /// A `[[forward]]` to an encrypted destination asks it over its protocol: one upstream per
+    /// address, each with the name that the certificate is checked against and the port of the
+    /// entry (`08-encrypted-transports/04-encrypted-forwarders.md`). The handshake and the check of
+    /// the certificate are those of `forwarders`, which `resolver` tests against DoT servers.
+    #[test]
+    fn a_forward_to_an_encrypted_destination_asks_it_over_its_protocol() {
+        let entry = tadoru_core::EncryptedForwarder::new(
+            tadoru_core::Encryption::Tls,
+            tadoru_core::PeerName::parse("dns.corp.example").expect("a host name"),
+            Some(8853),
+            vec!["192.0.2.53".parse().unwrap(), "192.0.2.54".parse().unwrap()],
+        )
+        .expect("an entry this test wrote");
+        let service = forwarding_suffixes(
+            Arc::default(),
+            vec![tadoru_core::Forward::new(
+                Name::from_text("corp.example").expect("a name"),
+                tadoru_core::Forwarder::Encrypted(entry),
+                Vec::new(),
+                tadoru_core::Dnssec::default(),
+                true,
+            )],
+            Vec::new(),
+        );
+        let policy = service.policy.load();
+        let upstreams = &policy.by_suffix[0].1.upstreams;
+        let seen: Vec<(resolver::UpstreamProtocol, SocketAddr, Option<String>)> = upstreams
+            .iter()
+            .map(|upstream| {
+                let address = &upstream.addresses()[0];
+                (
+                    upstream.protocol(),
+                    address.socket(),
+                    address.server_name().map(|name| name.to_str().into_owned()),
+                )
+            })
+            .collect();
+        let name = Some(String::from("dns.corp.example"));
+        assert_eq!(
+            seen,
+            [
+                (
+                    resolver::UpstreamProtocol::Tls,
+                    "192.0.2.53:8853".parse().unwrap(),
+                    name.clone()
+                ),
+                (
+                    resolver::UpstreamProtocol::Tls,
+                    "192.0.2.54:8853".parse().unwrap(),
+                    name
+                ),
+            ]
+        );
+    }
+
     /// A service with these forwards, these zones, and this ordinary upstream list.
     fn forwarding_suffixes(
         zones: Arc<zone::Zones>,
