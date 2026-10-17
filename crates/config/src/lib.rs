@@ -35,10 +35,12 @@ mod peak;
 
 use std::path::Path;
 
+#[cfg(feature = "test-support")]
+pub use command::fail_next_thaw_append_for_tests;
 pub use command::{
     Applied, Checkpointed, Command, CommandError, CommandOutcome, ConfigManager, Cut, CutDecision,
     Freeze, Gone, JournalCommandError, Overwrite, Payload, Projected, Remake, RemakeDecision,
-    Replayed, UpdateDone, UpdateFailed, ZoneState, command_id, command_id_for_key,
+    Replayed, Thaw, UpdateDone, UpdateFailed, ZoneState, command_id, command_id_for_key,
 };
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
