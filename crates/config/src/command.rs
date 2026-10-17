@@ -3779,6 +3779,7 @@ impl ConfigManager {
         let marks = crate::generation::Marks {
             zones: generation.journals.clone(),
             unmarked: generation.unmarked.clone(),
+            thaws: generation.thaws.clone(),
         };
         let (snapshot, _) = self.replay_for_generation(checked, &marks, &changed)?;
         if let Some(preflight) = &self.preflight
