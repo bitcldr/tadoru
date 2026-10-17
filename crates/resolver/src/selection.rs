@@ -501,6 +501,15 @@ impl ServerHealth {
         !supported && !was
     }
 
+    /// Whether the last lookup of the name server `name` found nothing, and its mark lives at `now`.
+    #[cfg(test)]
+    pub(crate) fn unfound(&self, name: &Name<'_>, now: Instant) -> bool {
+        let name = name.clone().into_owned();
+        lock(&self.unfound)
+            .get(&name)
+            .is_some_and(|until| *until > now)
+    }
+
     /// Record that a lookup of the name server `name` found an address, which ends its mark.
     pub fn mark_found(&self, name: &Name<'_>) {
         let name = name.clone().into_owned();
