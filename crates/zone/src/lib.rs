@@ -1295,8 +1295,9 @@ struct Delegations {
 
 /// One zone, compiled from its master file, ready to answer.
 ///
-/// Equality is every record of it, because a caller holding two revisions asks whether the zones
-/// changed. `config` is that caller: a snapshot compares equal to another one or it does not.
+/// Equality is every record of it and every state it holds, frozen and stopped included, because a
+/// caller holding two revisions asks whether the zones changed. `config` is that caller: a snapshot
+/// compares equal to another one or it does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zone {
     id: ZoneId,
@@ -1341,6 +1342,10 @@ pub struct Zone {
     /// stops a zone whose files are known to be behind its journal at the start
     /// (`09-authoritative-zones/05-dynamic-updates.md`).
     stopped: Option<Arc<str>>,
+    /// The freeze that stands, or `None` where the zone is thawed. `config` reads it from the
+    /// journal at the start, and keeps it for each generation (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// A frozen zone answers as before.
+    frozen: Option<journal::Frozen>,
     /// Whether the zone answers. `false` for a zone that `zone.toml` turns off: it stays in its
     /// set with its journal, and what answers passes over it (`09-authoritative-zones/07-zone-types.md`).
     enabled: bool,
@@ -1758,6 +1763,7 @@ impl Zone {
             anames,
             policy: None,
             stopped: None,
+            frozen: None,
             enabled: true,
             off: Vec::new(),
             overrides: Overrides::default(),
@@ -2442,6 +2448,7 @@ impl Zone {
             anames: HashMap::new(),
             policy: self.policy.clone(),
             stopped: Some(reason),
+            frozen: None,
             enabled: self.enabled,
             off: Vec::new(),
             overrides: self.overrides.clone(),
@@ -2524,6 +2531,18 @@ impl Zone {
     /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers.
     pub fn stopped(&self) -> Option<&str> {
         self.stopped.as_deref()
+    }
+
+    /// The zone with `frozen` as the freeze that stands, or thawed with `None`. A stopped zone is
+    /// never frozen, so it stays thawed. An update and a replay keep it.
+    pub fn with_frozen(mut self, frozen: Option<journal::Frozen>) -> Self {
+        self.frozen = frozen.filter(|_| self.stopped.is_none());
+        self
+    }
+
+    /// The freeze that stands, or `None` where the zone is thawed.
+    pub fn frozen(&self) -> Option<journal::Frozen> {
+        self.frozen
     }
 
     /// The zone turned on or off ([`Zone::enabled`]). An update and a replay keep it.
@@ -3045,6 +3064,23 @@ impl Zones {
             }
             if let Some((_, reason)) = stops.iter().find(|(id, _)| *id == held.id) {
                 *held = Arc::new(held.stopped_with(Arc::clone(reason)));
+            }
+        }
+        set
+    }
+
+    /// This set with each operator's zone that `frozen` names frozen with its freeze
+    /// ([`Zone::with_frozen`]). A frozen zone keeps its records and answers as before, so no rule of
+    /// a set runs again. A stopped zone stays thawed, and an id that the set does not hold is
+    /// passed over.
+    pub fn with_frozen(&self, frozen: &[(ZoneId, journal::Frozen)]) -> Self {
+        let mut set = self.clone();
+        for held in &mut set.zones {
+            if held.origin != Origin::Operator {
+                continue;
+            }
+            if let Some((_, freeze)) = frozen.iter().find(|(id, _)| *id == held.id) {
+                *held = Arc::new(held.as_ref().clone().with_frozen(Some(*freeze)));
             }
         }
         set
@@ -7681,6 +7717,74 @@ ns.iot     IN A  192.168.6.2
             .expect("the stopped zone");
         assert_eq!((again.stopped(), again.records()), (Some("damaged"), 0));
         assert_eq!(live.with_stopped(&[]), live);
+    }
+
+    /// A set freezes the operator's zones it is given, and no other: not a zone this build serves,
+    /// and not an id it does not hold. A frozen zone keeps its records and answers as before, and
+    /// a zone made again from records, or after the replay of its freeze, stays frozen. A stopped
+    /// zone is never frozen, and a frozen zone that is stopped is thawed.
+    #[test]
+    fn a_set_freezes_the_zones_it_is_given() {
+        let zone = |id_text: &str, apex: &str| {
+            let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                        ns IN A 192.0.2.1\n";
+            Zone::read(id(id_text), name(apex), text).expect("a zone this test wrote")
+        };
+        let live = Zones::new(
+            vec![zone("lab", "lab.test"), zone("home", "home.arpa")],
+            Served::Locally,
+        )
+        .unwrap();
+        let built_in = live
+            .iter()
+            .find(|zone| zone.origin() == Origin::BuiltIn)
+            .expect("a zone this build serves")
+            .id()
+            .clone();
+        let freeze = journal::Frozen {
+            sequence: 7,
+            serial: 1,
+            since: 1_791_374_400,
+        };
+        let frozen = live.with_frozen(&[
+            (id("home"), freeze),
+            (built_in, freeze),
+            (id("other"), freeze),
+        ]);
+        assert_eq!(frozen.len(), live.len());
+        for zone in frozen.iter() {
+            let expected = (zone.id() == &id("home")).then_some(freeze);
+            assert_eq!(zone.frozen(), expected, "{}", zone.id());
+        }
+        let home = frozen
+            .covering(&name("home.arpa"))
+            .expect("the zone frozen above");
+        let served = live.covering(&name("home.arpa")).expect("the zone served");
+        assert_eq!(home.holds().count(), served.holds().count());
+        assert!(home.records() > 0, "a frozen zone keeps its records");
+        let again = home
+            .with_records(served.holds().cloned().collect())
+            .expect("the frozen zone made again");
+        assert_eq!(again.frozen(), Some(freeze));
+        let replayed = home
+            .replay(&journal::Transaction::freeze(8, 1, 1, [1; 16]))
+            .expect("the freeze replays");
+        assert_eq!(replayed.frozen(), Some(freeze));
+        assert_eq!(
+            served
+                .clone()
+                .with_stopped(Arc::from("damaged"))
+                .with_frozen(Some(freeze))
+                .frozen(),
+            None,
+            "a stopped zone is never frozen"
+        );
+        let stopped = frozen.with_stopped(&[(id("home"), Arc::from("damaged"))]);
+        assert!(
+            stopped.iter().all(|zone| zone.frozen().is_none()),
+            "a frozen zone that is stopped is thawed"
+        );
+        assert_eq!(live.with_frozen(&[]), live);
     }
 
     /// A set with one zone changed shares each other zone of an operator, keeps their order and
