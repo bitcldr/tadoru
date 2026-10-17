@@ -103,7 +103,8 @@ name to the zone above, as a query does. Where no zone answers, a zone turned of
 apex above the owner names the reason.
 
 The owner is looked up as a TXT question. A referral is an owner at or below a cut, and a DNAME
-rewrite is an owner below a DNAME.
+rewrite is an owner below a DNAME. A CNAME at the owner sends the checks to its target, and a target
+that is a CNAME too is refused.
 
 `Zone::split` tells a zone that `$INCLUDE` splits, from the reader of its files. A zone stopped for
 its journal is not refused here, because a stop clears at the next start.
