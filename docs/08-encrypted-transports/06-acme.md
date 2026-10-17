@@ -532,7 +532,12 @@ request that asks for the check of the first. After that answer it asks for each
 turn, and after the last it polls the authorizations from the first that was pending. A pending
 authorization after the publish is polled, not answered again. An authorization with `wildcard`
 set is matched to the `*.` name of the plan, and the challenge keeps that name. The CSR names the
-wildcard as it is.
+wildcard as it is. An identifier that holds a `*` is refused, because the wildcard comes from the
+field alone (RFC 8555 section 7.1.4).
+
+The answer to each check is read. One that calls the challenge invalid ends the order with its
+error, the first check as the last. The first poll after the checks waits for the longest
+`Retry-After` of their answers, at most a minute.
 
 The states follow the flow of RFC 8555 section 7: directory, nonce, account, order, authorizations,
 challenges, finalize, poll, download. The machine reads JSON with `serde_json` into raw types, and

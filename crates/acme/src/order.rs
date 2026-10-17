@@ -329,6 +329,15 @@ struct ChallengeObject {
     error: Option<ProblemDocument>,
 }
 
+/// The answer to the POST that asks for a check: the status of the challenge, and its error.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ChallengeAnswer {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    error: Option<ProblemDocument>,
+}
+
 /// A problem document (RFC 8555 section 6.7, RFC 7807).
 #[derive(Debug, Clone, Deserialize)]
 struct ProblemDocument {
@@ -433,6 +442,9 @@ pub struct Order<'a> {
     pending: Vec<(usize, Challenge, String)>,
     /// Whether [`Step::Publish`] went out, after which a pending authorization is polled.
     published: bool,
+    /// The longest `Retry-After` of the answers to the checks that the publish asked for, so the
+    /// first poll waits for each of them.
+    challenge_wait: Duration,
 }
 
 impl<'a> Order<'a> {
@@ -461,6 +473,7 @@ impl<'a> Order<'a> {
             finalize: None,
             pending: Vec::new(),
             published: false,
+            challenge_wait: Duration::ZERO,
         }
     }
 
@@ -695,6 +708,17 @@ impl<'a> Order<'a> {
 
     fn on_authorization(&mut self, index: usize, answer: &Answer) -> Result<Step, Problem> {
         let object: AuthorizationObject = read(&answer.body, "authorization")?;
+        // The wildcard comes from the field alone, and the identifier holds the name below it
+        // (RFC 8555 section 7.1.4). Found by review.
+        if object.identifier.value.contains('*') {
+            return Err(Problem::client(
+                "authorization",
+                format!(
+                    "an authorization names {}, and an identifier holds no wildcard",
+                    object.identifier.value
+                ),
+            ));
+        }
         let name = planned_name(&object);
         if !self.plan.names.contains(&name) {
             return Err(Problem::client(
@@ -870,9 +894,29 @@ impl<'a> Order<'a> {
     }
 
     fn on_challenge(&mut self, index: usize, answer: &Answer) -> Result<Step, Problem> {
+        // A check that the authority calls invalid at once ends the order here, with its error,
+        // rather than after the next poll. Found by review.
+        let checked: ChallengeAnswer = serde_json::from_slice(&answer.body).unwrap_or_default();
+        if checked.status.as_deref() == Some("invalid") {
+            let error = checked.error;
+            return Err(Problem {
+                step: "challenge",
+                kind: error
+                    .as_ref()
+                    .and_then(|error| error.kind.clone())
+                    .unwrap_or_else(|| Problem::CLIENT.to_owned()),
+                detail: error
+                    .and_then(|error| error.detail)
+                    .unwrap_or_else(|| "the authority calls the challenge invalid".to_owned()),
+                retry_after: None,
+            });
+        }
         // After the records of DNS-01 stand, each check is asked for in turn, and the
-        // authorizations are polled after the last, from the first that was pending.
+        // authorizations are polled after the last, from the first that was pending. The first
+        // poll waits for the longest `Retry-After` that any of those answers named.
         if self.published {
+            let named = answer.retry_after.unwrap_or_default().min(MAX_POLL_WAIT);
+            self.challenge_wait = self.challenge_wait.max(named);
             let at = self
                 .pending
                 .iter()
@@ -882,7 +926,7 @@ impl<'a> Order<'a> {
             }
             let first = self.pending.first().map_or(index, |(first, ..)| *first);
             self.polls = 0;
-            let wait = self.poll_wait(answer);
+            let wait = self.poll_wait(answer).max(self.challenge_wait);
             return self.read_authorization(first, Some(wait));
         }
         // The challenge answer says the check started. The authorization says how it ended.
@@ -1885,6 +1929,146 @@ mod tests {
                 problem.detail
             );
         }
+    }
+
+    /// A DNS-01 order of a name and its wildcard at its publish, with the request of the first check.
+    fn published(order: &mut Order<'_>) -> Request {
+        at_two_authorizations(order);
+        sent(order.step(&answer(200, dns01_authorization("pending", false, 1))));
+        let Step::Publish { then, .. } =
+            order.step(&answer(200, dns01_authorization("pending", true, 2)))
+        else {
+            panic!("both are pending, so the records go out");
+        };
+        then
+    }
+
+    /// A check that the authority calls invalid in its answer ends the order with its error, the
+    /// first as the last, and no later check is asked for.
+    #[test]
+    fn an_invalid_check_ends_a_dns01_order() {
+        let (account_key, certificate_key) = keys();
+        let invalid = serde_json::json!({
+            "status": "invalid",
+            "error": { "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "no TXT" },
+        });
+        let plan = dns01_plan(&["example.net", "*.example.net"]);
+        let mut order = Order::new(plan.clone(), &account_key, &certificate_key);
+        published(&mut order);
+        let Step::Failed(problem) = order.step(&answer(200, invalid.clone())) else {
+            panic!("the first check is invalid, so the second is not asked for");
+        };
+        assert_eq!(
+            (problem.step, problem.kind.as_str(), problem.detail.as_str()),
+            (
+                "challenge",
+                "urn:ietf:params:acme:error:incorrectResponse",
+                "no TXT"
+            )
+        );
+        let mut order = Order::new(plan, &account_key, &certificate_key);
+        published(&mut order);
+        sent(order.step(&answer(200, serde_json::json!({ "status": "pending" }))));
+        let Step::Failed(problem) = order.step(&answer(200, invalid)) else {
+            panic!("the last check is invalid, so nothing is polled");
+        };
+        assert_eq!(problem.detail, "no TXT");
+    }
+
+    /// The first poll after the checks waits for the longest `Retry-After` of their answers, at
+    /// most a minute.
+    #[test]
+    fn the_first_poll_waits_for_the_longest_retry_after_of_the_checks() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(
+            dns01_plan(&["example.net", "*.example.net"]),
+            &account_key,
+            &certificate_key,
+        );
+        published(&mut order);
+        let mut first = answer(200, serde_json::json!({ "status": "pending" }));
+        first.retry_after = Some(Duration::from_secs(30));
+        sent(order.step(&first));
+        let Step::Wait { until, .. } =
+            order.step(&answer(200, serde_json::json!({ "status": "pending" })))
+        else {
+            panic!("the authorizations are polled");
+        };
+        assert_eq!(until, Duration::from_secs(30));
+    }
+
+    /// A pending authorization that offers no DNS-01 challenge ends the order, and so does one that
+    /// turns invalid after the publish, with the error of its DNS-01 challenge.
+    #[test]
+    fn a_dns01_authorization_without_the_challenge_or_turned_invalid_ends_the_order() {
+        let (account_key, certificate_key) = keys();
+        let plan = dns01_plan(&["example.net", "*.example.net"]);
+        let mut order = Order::new(plan.clone(), &account_key, &certificate_key);
+        at_two_authorizations(&mut order);
+        let mut http_alone = dns01_authorization("pending", false, 1);
+        http_alone["challenges"] = serde_json::json!([
+            { "type": "http-01", "url": "https://ca.test/chall/h1", "token": "h" },
+        ]);
+        let Step::Failed(problem) = order.step(&answer(200, http_alone)) else {
+            panic!("no DNS-01 challenge to answer");
+        };
+        assert!(
+            problem.detail.contains("offers no dns-01"),
+            "{}",
+            problem.detail
+        );
+
+        let mut order = Order::new(plan, &account_key, &certificate_key);
+        published(&mut order);
+        sent(order.step(&answer(200, serde_json::json!({ "status": "pending" }))));
+        order.step(&answer(200, serde_json::json!({ "status": "pending" })));
+        let mut invalid = dns01_authorization("invalid", false, 1);
+        invalid["challenges"][1]["error"] =
+            serde_json::json!({ "type": "urn:ietf:params:acme:error:dns", "detail": "SERVFAIL" });
+        let Step::Failed(problem) = order.step(&answer(200, invalid)) else {
+            panic!("the authorization turned invalid");
+        };
+        assert_eq!(
+            (problem.kind.as_str(), problem.detail.as_str()),
+            ("urn:ietf:params:acme:error:dns", "SERVFAIL")
+        );
+    }
+
+    /// An identifier never holds a wildcard, which comes from the `wildcard` field alone. A base in
+    /// capitals still matches the wildcard of the plan.
+    #[test]
+    fn an_identifier_with_a_star_is_refused() {
+        let (account_key, certificate_key) = keys();
+        for wildcard in [false, true] {
+            let mut order = Order::new(
+                dns01_plan(&["example.net", "*.example.net"]),
+                &account_key,
+                &certificate_key,
+            );
+            at_two_authorizations(&mut order);
+            let mut starred = dns01_authorization("pending", wildcard, 1);
+            starred["identifier"]["value"] = serde_json::json!("*.example.net");
+            let Step::Failed(problem) = order.step(&answer(200, starred)) else {
+                panic!("an identifier with a star is refused, wildcard {wildcard}");
+            };
+            assert!(
+                problem.detail.contains("holds no wildcard"),
+                "{}",
+                problem.detail
+            );
+        }
+        let mut order = Order::new(
+            dns01_plan(&["*.example.net"]),
+            &account_key,
+            &certificate_key,
+        );
+        sent(at_order(&mut order, order_for(&["*.example.net"])));
+        let mut capitals = dns01_authorization("pending", true, 1);
+        capitals["identifier"]["value"] = serde_json::json!("EXAMPLE.net");
+        let Step::Publish { challenges, .. } = order.step(&answer(200, capitals)) else {
+            panic!("the base in capitals matches the wildcard of the plan");
+        };
+        assert_eq!(challenges[0].name, "*.example.net");
     }
 
     /// The value of section 8.4 for the key authorization of the fixed key of `jws`. The digest
