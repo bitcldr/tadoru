@@ -1,0 +1,353 @@
+//! The freeze of a zone: the changes of its journal written into `records.zone`, and a freeze
+//! transaction appended, so the operator can edit the files and no change comes in that does not
+//! come from them (`09-authoritative-zones/06-freeze-thaw.md`).
+//!
+//! The command applier freezes under its lock, so no update, generation or checkpoint comes
+//! between the steps. The journal holds the state, so a start reads it again
+//! (`zone::journal::state`).
+
+use state::Outcome;
+use tadoru_core::{ChangeOrigin, CommandState};
+use zone::journal::Frozen;
+
+use super::checkpoint::Asked;
+use super::updates::{Append, Bound, Head};
+use super::{CommandError, CommandId, ConfigManager, UpdateFailed};
+use crate::error::ConfigError;
+
+/// What a freeze did ([`ConfigManager::freeze`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freeze {
+    /// The zone is frozen by this freeze.
+    Made(Frozen),
+    /// A freeze stood already, and nothing was written.
+    Already(Frozen),
+}
+
+impl ConfigManager {
+    /// Freeze zone `zone` with the command `id` from `origin` at the time `now`.
+    ///
+    /// Under the lock of the applier, it first refuses a zone that this process holds stopped or
+    /// whose last update did not settle, and a ledger that holds an unfinished command of a
+    /// revision, or of this zone, which a start settles first. It reads the running revision
+    /// verified, as the live snapshot serves it where the server serves. It refuses a zone that the
+    /// revision does not hold or that its configuration turns off, finishes what a writer of the
+    /// journal left (ADR-079), and then reads the journal as the next start reads it. A zone that
+    /// reading stops, and a zone left at its files because nothing places them against its
+    /// journal, are refused: a freeze never binds a journal to files that may lack its changes. A
+    /// zone whose journal ends in a freeze that the reading holds answers that freeze and writes
+    /// nothing. Otherwise it checkpoints the zone where change transactions sit after its base, so
+    /// `records.zone` holds the zone at the head. A zone with none, such as a static zone, gets no
+    /// checkpoint. It then records the command, makes the first journal of a zone that has none,
+    /// and appends the freeze at the serial of the zone in its files, synced. The zone is
+    /// unsettled until it is published frozen, and the ledger records the place of the freeze, as
+    /// it records the place of an update, so a lost journal reads as lost.
+    pub fn freeze(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<Freeze, CommandError> {
+        let _applying = self.hold_applying()?;
+        if let Some(reason) = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(zone)
+        {
+            return Err(refused(
+                self,
+                zone,
+                &format!("the zone is stopped: {reason}"),
+            ));
+        }
+        if let Some(Head::Unsettled { .. }) = self.head(zone) {
+            return Err(refused(
+                self,
+                zone,
+                "the last update of the zone did not settle, and the next update or start \
+                 settles it",
+            ));
+        }
+        self.no_unfinished_command(zone)?;
+        let Some(revision) = self.verified_current()? else {
+            return Err(refused(self, zone, "no revision runs"));
+        };
+        if let Some(live) = &self.live {
+            let live = live.revision();
+            if live != crate::live::Live::NOTHING_PUBLISHED && live != revision {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!(
+                        "revision {revision} runs and revision {live} serves, so a start or a \
+                         generation settles them first"
+                    ),
+                ));
+            }
+        }
+        let served = self.served_at_files(zone, revision)?;
+        self.finish_journal(zone, revision)
+            .map_err(|failure| match failure {
+                UpdateFailed::Command(error) => error,
+                other => refused(self, zone, &other.to_string()),
+            })?;
+        // The journal as the next start reads it, its order and the serial of a freeze included.
+        let record = self
+            .recorded_generation(revision)?
+            .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == zone.as_str());
+        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let reading = self
+            .replay_one(
+                &zones_dir,
+                &served,
+                marks,
+                listed,
+                revision,
+                super::updates::ReadFor::Generation,
+            )
+            .map_err(|stop| {
+                refused(
+                    self,
+                    zone,
+                    &format!("the next start stops it for its journal: {stop}"),
+                )
+            })?;
+        if let Some(reason) = reading.at_files {
+            return Err(refused(
+                self,
+                zone,
+                &format!(
+                    "it serves its files, because {reason}. A freeze would bind its journal to \
+                     files that may lack its updates, so a checkpoint by hand comes first"
+                ),
+            ));
+        }
+        if let Some(frozen) = reading.frozen() {
+            return Ok(Freeze::Already(frozen));
+        }
+        // An id that the ledger holds already writes nothing, checked before the checkpoint, so a
+        // repeated id makes no revision either. The row below still refuses one that comes between.
+        if self.control.get(&id)?.is_some() {
+            return Err(refused(
+                self,
+                zone,
+                &format!("command {id} was recorded before, so this freeze writes nothing"),
+            ));
+        }
+        let revision = if self.changes_past_base(zone, revision)? {
+            self.checkpoint_locked(zone, now, Some(revision), Asked::Freeze)?;
+            self.verified_current()?
+                .ok_or_else(|| refused(self, zone, "no revision runs after the checkpoint"))?
+        } else {
+            revision
+        };
+        // The zone at its files after the checkpoint is the zone at the head of its journal.
+        let serial = self.served_at_files(zone, revision)?.soa().serial;
+
+        let summary = format!("zone freeze {zone} at serial {serial}");
+        match self
+            .control
+            .record_without_revision(&id, &origin, &summary, &[zone.as_str()], now)?
+        {
+            Outcome::Recorded(()) => {}
+            Outcome::AlreadyRecorded(_) => {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!("command {id} was recorded before, so this freeze writes nothing"),
+                ));
+            }
+        }
+        let fail = |problem: String| -> CommandError {
+            match self
+                .control
+                .set_state(&id, CommandState::Failed, Some(&problem), now)
+            {
+                Ok(()) => refused(self, zone, &problem),
+                Err(error) => CommandError::from(error),
+            }
+        };
+        let bound = self
+            .bound(zone, revision)
+            .map_err(|failure| fail(failure.to_string()))?;
+        let mut journal = match bound {
+            Bound::Journal(journal) => journal,
+            Bound::None => self
+                .made_journal(zone, revision)
+                .map_err(|failure| fail(failure.to_string()))?,
+        };
+        let held = journal.place();
+        let (place, history) = match journal.append_freeze(&id, serial, now) {
+            Ok(appended) => appended,
+            // A write to the disk that failed can leave the freeze whole or not at all, so the
+            // zone is unsettled, as after such an append of an update. The row stays at
+            // `received`, and the recovery of the next start decides it by its digest.
+            Err(Append::Io(reason)) => {
+                self.set_head(zone, Head::Unsettled { known: held });
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!("the freeze may not be on the disk: {reason}"),
+                ));
+            }
+            Err(Append::Refused(reason)) => return Err(fail(reason)),
+        };
+        let frozen = Frozen {
+            sequence: place.sequence,
+            serial,
+            since: u64::try_from(now).unwrap_or(0),
+        };
+        // The zone is unsettled until the publish returns, as after the append of an update: a
+        // zones hook that panics leaves the freeze on the disk and the query path thawed, and the
+        // next update meets the unsettled zone rather than the thawed one.
+        self.set_head(zone, Head::Unsettled { known: place });
+        if let Some(live) = &self.live {
+            let published = live.snapshot();
+            live.publish_zones(
+                std::sync::Arc::new(published.zones.with_frozen(&[(zone.clone(), frozen)])),
+                |zones| {
+                    if let Some(commit) = &self.zones_commit {
+                        commit(zones);
+                    }
+                },
+            );
+        }
+        self.frozen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(zone.clone(), frozen);
+        self.set_head(
+            zone,
+            Head::At {
+                place,
+                history,
+                revision,
+            },
+        );
+        // As an update: the freeze is on the disk and served, so a ledger that does not finish the
+        // row takes its place alone, and the recovery of the next start finishes the row from the
+        // journal by its digest.
+        let finished = || {
+            self.control
+                .finish_in_journals(&id, CommandState::Activated, None, now, &[place])
+        };
+        if let Err(error) = finished().or_else(|_| finished()) {
+            self.control
+                .record_highest(place)
+                .map_err(CommandError::from)?;
+            tracing::warn!(
+                command = %id,
+                %zone,
+                %error,
+                "a zone is frozen, and the ledger took the place of the freeze alone, so the next \
+                 start normally finishes its row"
+            );
+        }
+        Ok(Freeze::Made(frozen))
+    }
+
+    /// Refuse a freeze while the ledger holds an unfinished command of a revision, or of `zone`:
+    /// a start settles it first, and a freeze before it can append against a revision that the
+    /// recovery replaces.
+    fn no_unfinished_command(&self, zone: &zone::ZoneId) -> Result<(), CommandError> {
+        for command in self.control.unfinished()? {
+            // A command that names no zone, from before the ledger named them, waits for every
+            // zone (ADR-079).
+            let of_zone = command.revision.is_none() && {
+                let zones = self.control.zones_of(&command.id)?;
+                zones.is_empty() || zones.iter().any(|held| held == zone.as_str())
+            };
+            if command.revision.is_some() || of_zone {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!(
+                        "command {} is {}, and a start settles it first",
+                        command.id,
+                        command.state.label()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The zone `zone` at the files of revision `revision`. A zone that the revision does not hold,
+    /// or that its configuration turns off, is refused.
+    fn served_at_files(
+        &self,
+        zone: &zone::ZoneId,
+        revision: u64,
+    ) -> Result<zone::Zone, CommandError> {
+        let files = self.current_files(Some(revision))?;
+        let root = &self.roots.config.path;
+        let parts = crate::zones::parts_in_set(root, &files, zone)?;
+        if parts.meta.is_none() {
+            return Err(refused(
+                self,
+                zone,
+                &format!("revision {revision} holds no such zone"),
+            ));
+        }
+        let served = crate::zones::one(root, zone, &parts)?;
+        if !served.enabled() {
+            return Err(refused(
+                self,
+                zone,
+                "its configuration turns it off, and a zone that answers nothing takes no freeze",
+            ));
+        }
+        Ok(served)
+    }
+
+    /// Whether the journal of `zone` holds a change transaction past the point that its files
+    /// hold under revision `revision`: the floor of its chain, the base of its marks, or else the
+    /// base of its header. A zone with no journal holds none.
+    fn changes_past_base(&self, zone: &zone::ZoneId, revision: u64) -> Result<bool, CommandError> {
+        if std::fs::symlink_metadata(self.journal_path(zone)).is_err() {
+            return Ok(false);
+        }
+        let reading = self.journal_reading(zone)?;
+        let record = self
+            .recorded_generation(revision)?
+            .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == zone.as_str());
+        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
+        let anchored = self
+            .chain_of_zone(zone, revision, marks, listed, Some(&reading.header))
+            .map_err(CommandError::from)?;
+        let base = super::checkpoint::base_of(
+            anchored.as_ref().map(|(chain, _)| chain),
+            marks,
+            reading.header.base,
+        );
+        Ok(reading.transactions.iter().any(|(transaction, _)| {
+            transaction.sequence > base && transaction.kind == zone::journal::Kind::Change
+        }))
+    }
+}
+
+/// The refusal of a freeze of `zone`, naming its `zone.toml` in the config root.
+fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
+    CommandError::Invalid(ConfigError::invalid(
+        &manager
+            .roots
+            .config
+            .path
+            .join(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(crate::zones::META),
+        "freeze",
+        format!("zone {zone} takes no freeze: {problem}"),
+    ))
+}
