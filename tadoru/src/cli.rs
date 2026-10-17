@@ -247,6 +247,26 @@ pub enum ZoneCommand {
         #[arg(value_name = "FILE")]
         file: String,
     },
+    /// Freeze a zone: write the updates of its journal into its files, and take no change that
+    /// does not come from them, so its files can be edited by hand.
+    ///
+    /// It needs the server stopped, because a freeze of a running server comes with a route of
+    /// the management API that this build does not have yet.
+    Freeze {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
+    /// Thaw a frozen zone: check the files of its directory, and make them the zone, so the
+    /// changes that do not come from them are taken again.
+    ///
+    /// It needs the server stopped, because a thaw of a running server comes with a route of the
+    /// management API that this build does not have yet.
+    Thaw {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
     /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use it.
     ///
     /// It needs the server stopped, because it writes the journal and `control.sqlite`.
@@ -326,6 +346,11 @@ pub fn zone(
             "import",
             roots().and_then(|roots| import_zone(&roots, &zone, name.as_deref(), &file)),
         ),
+        ZoneCommand::Freeze { zone } => (
+            "freeze",
+            roots().and_then(|roots| freeze_zone(&roots, &zone)),
+        ),
+        ZoneCommand::Thaw { zone } => ("thaw", roots().and_then(|roots| thaw_zone(&roots, &zone))),
         ZoneCommand::Journal {
             what: ZoneJournalCommand::Remake { zone },
         } => (
@@ -589,6 +614,87 @@ fn imported(
 
 /// What `zone journal remake` says where the root is held.
 const ZONE_JOURNAL_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards";
+
+/// What `zone freeze` says while the server runs.
+const ZONE_FREEZE_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards. A \
+                                   freeze of a running server comes with a route of the \
+                                   management API, which a later version adds";
+
+/// What `zone thaw` says while the server runs.
+const ZONE_THAW_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards. A \
+                                 thaw of a running server comes with a route of the management \
+                                 API, which a later version adds";
+
+/// The id of a command of the command line that `verb` names, for zone `id`: unique to the
+/// nanosecond, so each run is a command of its own.
+fn command_id_of(verb: &str, id: &zone::ZoneId, now: i64) -> Result<config::CommandId, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    config::CommandId::new(format!("zone-{verb}:{id}:{now}.{nanos:09}"))
+        .ok_or_else(|| format!("could not name the command that records the {verb}"))
+}
+
+/// `zone thaw`: thaw a zone with the server stopped, and say where it stands
+/// (`09-authoritative-zones/06-freeze-thaw.md`).
+fn thaw_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let _claim = claim(roots, ZONE_THAW_WAY_OUT)?;
+    let manager = open(roots)?;
+    let now = state::backup::now();
+    let origin = config::ChangeOrigin::Api { user: whoami() };
+    let thawed = manager
+        .thaw(&id, command_id_of("thaw", &id, now)?, origin, now)
+        .map_err(|error| error.to_string())?;
+    thaw_said(&id, thawed)
+}
+
+/// What `zone thaw` says of the thaw of zone `id`: success where the journal holds the thaw, and a
+/// failure where the revision commits it and the start has to write it.
+fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), String> {
+    match thawed {
+        config::Thaw::Made(applied) => {
+            println!(
+                "thawed zone {id} as revision {}. Its files serve, and it takes updates again. \
+                 Start the server",
+                applied.revision
+            );
+            Ok(())
+        }
+        config::Thaw::Unfinished { applied, why } => Err(format!(
+            "revision {} thaws zone {id}, and the thaw could not be written to its journal \
+             ({why}). The zone does not serve, and no other change of the configuration comes \
+             before the next start, which writes the thaw. Start the server",
+            applied.revision
+        )),
+    }
+}
+
+/// `zone freeze`: freeze a zone with the server stopped, and say where it stands
+/// (`09-authoritative-zones/06-freeze-thaw.md`).
+fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let _claim = claim(roots, ZONE_FREEZE_WAY_OUT)?;
+    let manager = open(roots)?;
+    let now = state::backup::now();
+    let origin = config::ChangeOrigin::Api { user: whoami() };
+    match manager
+        .freeze(&id, command_id_of("freeze", &id, now)?, origin, now)
+        .map_err(|error| error.to_string())?
+    {
+        config::Freeze::Made(frozen) => println!(
+            "froze zone {id} at serial {}. Edit its files, then thaw it with `tadoru zone thaw \
+             {id}`. Until then it takes no change that does not come from its files. Start the \
+             server",
+            frozen.serial
+        ),
+        config::Freeze::Already(frozen) => println!(
+            "zone {id} is frozen already, at serial {}, and this run wrote nothing",
+            frozen.serial
+        ),
+    }
+    Ok(())
+}
 
 /// What a journal command that failed in its steps says. A step that failed leaves what the steps
 /// before it made, and the next run finishes it. A refusal or an unreadable ledger made nothing.
@@ -7189,6 +7295,141 @@ mod tests {
         assert!(again.contains("does not stop it"), "{again}");
         let missing = remake_journal(&roots, "lab").expect_err("no such zone");
         assert!(missing.contains("holds no zone"), "{missing}");
+    }
+
+    /// `zone freeze` freezes a zone with the server stopped: the journal of the zone ends in a
+    /// freeze at the serial of its file, with one audit row. A second run writes nothing. It
+    /// refuses a zone that the configuration does not hold, and a root that another process holds,
+    /// with the way out and the route that comes later.
+    #[test]
+    fn a_zone_freeze_freezes_the_zone_with_the_server_stopped() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+
+        let held = claim(&roots, "x").unwrap();
+        let error = freeze_zone(&roots, "home-arpa").expect_err("the root is held");
+        assert!(error.contains(ZONE_FREEZE_WAY_OUT), "{error}");
+        drop(held);
+
+        freeze_zone(&roots, "home-arpa").unwrap();
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        let bytes = std::fs::read(&journal).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        let freezing = zone::journal::state(&reading).unwrap();
+        assert_eq!(freezing.frozen().map(|frozen| frozen.serial), Some(1));
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let audit = control.audit(0, 10).unwrap();
+        let rows: Vec<_> = audit
+            .iter()
+            .filter(|row| row.summary == "zone freeze home-arpa at serial 1")
+            .collect();
+        assert_eq!(rows.len(), 1, "{audit:?}");
+        assert_eq!(rows[0].state, tadoru_core::CommandState::Activated);
+        drop(control);
+
+        freeze_zone(&roots, "home-arpa").unwrap();
+        assert_eq!(
+            std::fs::read(&journal).unwrap(),
+            bytes,
+            "a second run writes nothing"
+        );
+        let missing = freeze_zone(&roots, "lab").expect_err("no such zone");
+        assert!(missing.contains("holds no such zone"), "{missing}");
+    }
+
+    /// `zone thaw` thaws a frozen zone with the server stopped: its edited file serves in a new
+    /// revision and its journal ends in the thaw. It refuses a root that another process holds,
+    /// with the way out, an edit whose records changed at the serial of the freeze, and a zone that
+    /// is not frozen.
+    #[test]
+    fn a_zone_thaw_thaws_the_zone_with_the_server_stopped() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        freeze_zone(&roots, "home-arpa").unwrap();
+        let records = roots.config.path.join("zones/home-arpa/records.zone");
+        let text = std::fs::read_to_string(&records).unwrap();
+        std::fs::write(&records, format!("{text}added IN A 192.0.2.7\n")).unwrap();
+        let unchanged = thaw_zone(&roots, "home-arpa").expect_err("the serial did not move");
+        assert!(unchanged.contains("the freeze at serial 1"), "{unchanged}");
+
+        let raised = std::fs::read_to_string(&records)
+            .unwrap()
+            .replacen(" 1 ", " 2 ", 1);
+        std::fs::write(&records, raised).unwrap();
+        let held = claim(&roots, "x").unwrap();
+        let error = thaw_zone(&roots, "home-arpa").expect_err("the root is held");
+        assert!(error.contains(ZONE_THAW_WAY_OUT), "{error}");
+        drop(held);
+        thaw_zone(&roots, "home-arpa").unwrap();
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
+        assert_eq!(
+            reading.transactions.last().unwrap().0.kind,
+            zone::journal::Kind::Thaw
+        );
+        assert!(zone::journal::state(&reading).unwrap().frozen().is_none());
+        let again = thaw_zone(&roots, "home-arpa").expect_err("not frozen");
+        assert!(again.contains("is not frozen"), "{again}");
+    }
+
+    /// A thaw whose revision is made and whose journal took no thaw fails the command, and says
+    /// that the start finishes it. A thaw that the journal holds succeeds.
+    #[test]
+    fn a_zone_thaw_that_the_journal_did_not_take_fails_and_says_so() {
+        let id = zone::ZoneId::new("home-arpa").unwrap();
+        let applied = config::Applied {
+            id: config::CommandId::new("zone-thaw:home-arpa:1").unwrap(),
+            revision: 7,
+        };
+        let error = thaw_said(
+            &id,
+            config::Thaw::Unfinished {
+                applied: applied.clone(),
+                why: "a disk that is full".into(),
+            },
+        )
+        .expect_err("the start finishes it");
+        assert!(error.contains("revision 7 thaws zone home-arpa"), "{error}");
+        assert!(error.contains("a disk that is full"), "{error}");
+        assert!(error.contains("Start the server"), "{error}");
+        thaw_said(&id, config::Thaw::Made(applied)).unwrap();
+    }
+
+    /// A thaw whose journal takes no write fails through the manager to the command, and says
+    /// why the write failed and that the start finishes the thaw.
+    #[test]
+    fn a_zone_thaw_says_why_the_journal_took_no_thaw() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        freeze_zone(&roots, "home-arpa").unwrap();
+        let records = roots.config.path.join("zones/home-arpa/records.zone");
+        let raised = std::fs::read_to_string(&records)
+            .unwrap()
+            .replacen(" 1 ", " 2 ", 1);
+        std::fs::write(&records, format!("{raised}added IN A 192.0.2.7\n")).unwrap();
+        config::fail_next_thaw_append_for_tests();
+        let error = thaw_zone(&roots, "home-arpa").expect_err("the journal took no thaw");
+        assert!(error.contains("a write that fails, for a test"), "{error}");
+        assert!(error.contains("Start the server"), "{error}");
+    }
+
+    /// A freeze of a zone whose files hold every update makes no revision.
+    #[test]
+    fn a_zone_freeze_of_a_zone_at_its_files_makes_no_revision() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let current = || {
+            config::Generations::new(&roots.state.path)
+                .current()
+                .unwrap()
+        };
+        let before = current();
+        freeze_zone(&roots, "home-arpa").unwrap();
+        assert_eq!(current(), before);
     }
 
     /// A journal of three updates for the zone `id` of the name `name`, the last frame damaged.

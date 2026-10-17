@@ -49,6 +49,8 @@ one command's own.
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
 | `zone export`       | Works. It reads the running configuration                       |
 | `zone import`       | Refused. Nothing serves a zone over the socket yet              |
+| `zone freeze`       | Refused. Nothing freezes a zone over the socket yet             |
+| `zone thaw`         | Refused. Nothing thaws a zone over the socket yet               |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
@@ -58,12 +60,13 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Six commands need the server stopped. `restore` replaces the files the server is reading,
-so it takes the state root's lock. `blocklist import` and `zone import` write configuration
-files, and the socket serves `server.toml` and `node.toml` and no others yet, so they take the
-lock as well. `acme rotate-account-key` writes the account key, which the running server writes
-too. `zone journal remake` and `zone journal cut` write the journal of a zone and `control.sqlite`,
-which the server holds.
+Eight commands need the server stopped. `restore` replaces the files the server is reading, so it
+takes the state root's lock. `blocklist import` and `zone import` write configuration files, and the
+socket serves `server.toml` and `node.toml` and no others yet, so they take the lock as well. `acme
+rotate-account-key` writes the account key, which the running server writes too. `zone journal
+remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
+holds. `zone freeze` and `zone thaw` write them too, and a freeze or a thaw of a running server
+comes with a route of the management API that a later version adds.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -366,7 +369,7 @@ the one to look at first.
 ## `tadoru zone`
 
 Print a record that a tool computes, take a zone out of the configuration as one master file, put
-one in, or make the journal of a zone again.
+one in, freeze a zone for a hand edit and thaw it, or make the journal of a zone again.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -384,6 +387,8 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone tlsa`   | A PEM certificate file                           | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
+| `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
+| `zone thaw`   | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 
@@ -430,6 +435,39 @@ tadoru zone import lab --name lab.example.org lab.zone
 
 The export can be larger than the files of the zone, because it writes every name in full. An
 export of more than 16 MiB, which is what one master file holds, does not import.
+
+`zone freeze` makes a hand edit of a dynamic zone safe. Where updates sit in the journal past the
+files of the zone, it first writes them into `records.zone`, as a new revision. It then appends a
+freeze to the journal. A zone whose files hold every update gets no new revision. The freeze records
+the serial of the zone. The zone then answers as before, but it takes no update and no checkpoint
+until its thaw. A zone with no journal gets one that holds the freeze alone. A second run on a
+frozen zone writes nothing and says so. The command refuses a zone that the server stops, whose last
+update did not settle, that the configuration does not hold, or that its configuration turns off. It
+refuses a zone that serves its files, because nothing says which updates its files hold. It also
+refuses while a command waits that the next start settles. It needs the server stopped.
+
+```bash
+tadoru zone freeze home-arpa
+# froze zone home-arpa at serial 7. Edit its files, then thaw it with `tadoru zone thaw home-arpa`. Until then it takes no change that does not come from its files. Start the server
+```
+
+`zone thaw` ends the freeze. It reads every file of the directory of the zone in the configuration
+root, checks the zone that they make, and makes it the zone in a new revision, and appends the thaw
+to the journal. The zone then takes updates again. Where the records changed, the serial in the SOA
+record must be ahead of the serial of the freeze, so a secondary takes the change. The command
+refuses a change at the serial of the freeze, and names both serials. It refuses a file that does
+not read, and names the line. It refuses a zone that is not frozen, an edit that turns the zone off,
+and a directory without a `zone.toml` or a `records.zone`. It refuses what the freeze refuses too. A
+refused thaw leaves the zone frozen and its edit in the configuration root, so you can correct the
+edit and run it again. Where the new revision is made and the thaw cannot be written to the journal,
+the command says so and fails: the zone does not serve, and no other change of the configuration is
+taken until the next start, which writes the thaw. It needs the server stopped.
+
+```bash
+# Edit the records and raise the serial, then:
+tadoru zone thaw home-arpa
+# thawed zone home-arpa as revision 12. Its files serve, and it takes updates again. Start the server
+```
 
 `zone journal remake` makes the journal of dynamic updates of a zone again, empty. Run it where the
 server stops a zone for its journal, for example a lost or damaged journal, and the file cannot come
