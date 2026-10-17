@@ -71,6 +71,9 @@ pub struct ConfigGeneration {
     pub journals: Vec<ZoneMarks>,
     /// The zones whose journal this generation cannot mark (ADR-074).
     pub unmarked: Vec<String>,
+    /// The thaw of each zone that this generation thaws: every field of its journal transaction
+    /// (`ThawRecord`, `09-authoritative-zones/06-freeze-thaw.md`).
+    pub thaws: Vec<ThawRecord>,
 }
 
 pub struct FileEntry {
@@ -85,6 +88,11 @@ pub struct FileEntry {
 The manifest carries a hash per file. Without it a generation that was truncated
 by a full disk looks exactly like a generation that is fine, and the server
 would activate it.
+
+`thaws` exists because activating a generation commits a thaw, and the thaw transaction goes into
+the journal after it. Each `ThawRecord` holds every field of that transaction, so a start that finds
+the journal without it makes it again with the same checksum, which the marks of the zone name. A
+generation written before thaws existed reads with none, and one with none writes no key for them.
 
 `deletions` exists because a generation is the whole set: removing a zone has to
 be expressible, and an absent file is otherwise indistinguishable from a file

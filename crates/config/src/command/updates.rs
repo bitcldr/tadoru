@@ -14369,6 +14369,7 @@ mod tests {
                 true => crate::generation::Marks {
                     zones: record.journals.clone(),
                     unmarked: record.unmarked.clone(),
+                    thaws: Vec::new(),
                 },
                 false => crate::generation::Marks::default(),
             };
@@ -14453,6 +14454,7 @@ mod tests {
         crate::generation::Marks {
             zones: record.journals,
             unmarked: record.unmarked,
+            thaws: Vec::new(),
         }
     }
 
@@ -18748,6 +18750,7 @@ mod tests {
                 head: mark(1, reading.transactions[0].1),
             }],
             unmarked: Vec::new(),
+            thaws: Vec::new(),
         };
         let staged = manager
             .generations

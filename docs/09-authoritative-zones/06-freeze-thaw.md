@@ -272,6 +272,16 @@ gone, as after a rollback past a file that somebody deleted. With no record, no 
 while a file of a frozen zone differs. A record built then would name a file deleted by hand as
 never written, and the next pass would put it back as a stale copy.
 
+### The thaw as built
+
+The generation of a thaw records it in `ConfigGeneration::thaws`, one `ThawRecord` for each zone
+that it thaws (`crates/config/src/generation.rs`). The record holds every field of the thaw
+transaction: the zone, the sequence, the serial of the freeze, the serial of the edited file, the
+time and the digest of the command. `ThawRecord::transaction` makes the transaction again, and
+`ThawRecord::mark` gives its mark with the checksum of its frame. The checksum covers the fields of
+the frame alone, so the thaw can be made, and its mark recorded, before it is in the journal. A
+start that finds the journal without it makes it again with the same checksum.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
