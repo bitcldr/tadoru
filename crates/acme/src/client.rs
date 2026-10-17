@@ -523,6 +523,7 @@ mod tests {
                     served.push(challenge);
                     then
                 }
+                Step::Publish { .. } => panic!("an HTTP-01 order publishes no record"),
                 Step::Issued(issued) => break issued,
                 Step::Failed(problem) => panic!("the order failed: {problem:?}"),
             };
