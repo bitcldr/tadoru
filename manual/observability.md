@@ -48,14 +48,19 @@ A terminal shows the levels in color. The journal and `docker logs` keep those c
 
 ## Choose what is logged
 
-The environment variable `RUST_LOG` chooses what is logged. The default is `info`, which shows
-`INFO`, `WARN` and `ERROR` lines from every part of the server. At the start, the server reads `RUST_LOG`
-once. So a new value needs a restart.
+The environment variable `TADORU_LOG` chooses what is logged. The default is `info`, which shows
+`INFO`, `WARN` and `ERROR` lines from every part of the server. At the start, the server reads
+`TADORU_LOG` once. So a new value needs a restart. A value that does not read gives the default, and the server logs one `WARN` line at the start that
+names the value.
 
-`RUST_LOG` takes one level for everything, a level per target, or both. A comma separates the
-parts, and the most specific part wins:
+The server does not read `RUST_LOG`, which many programs written in Rust read, so a value meant for
+another program of the host changes nothing here. Where `RUST_LOG` is set and `TADORU_LOG` is not,
+the server logs one warning at the start that says so.
 
-| `RUST_LOG`                          | What it logs                                                      |
+`TADORU_LOG` takes one level for everything, a level per target, or both, in the syntax of
+`RUST_LOG`. A comma separates the parts, and the most specific part wins:
+
+| `TADORU_LOG`                        | What it logs                                                      |
 | ----------------------------------- | ----------------------------------------------------------------- |
 | `info`                              | The default                                                       |
 | `warn`                              | Only what went wrong                                              |
@@ -83,7 +88,7 @@ The targets are the crates of the server:
 | `api`               | The HTTP API, accounts and the setup token                             |
 | `state`             | The query log and the files under the state root                       |
 
-Set `RUST_LOG` the way the server is run:
+Set `TADORU_LOG` the way the server is run:
 
 ```bash
 # The systemd unit. This opens an override file for the unit in an editor.
@@ -92,7 +97,7 @@ sudo systemctl edit tadoru
 
 ```ini
 [Service]
-Environment=RUST_LOG=info,resolver=debug
+Environment=TADORU_LOG=info,resolver=debug
 ```
 
 ```bash
@@ -102,12 +107,12 @@ sudo systemctl restart tadoru
 ```yaml
 # The compose file: add this under the tadoru service, then run `docker compose up -d`.
 environment:
-  RUST_LOG: info,resolver=debug
+  TADORU_LOG: info,resolver=debug
 ```
 
 ```bash
 # A checkout.
-RUST_LOG=info,resolver=debug cargo run --release -- --data-dir ./data
+TADORU_LOG=info,resolver=debug cargo run --release -- --data-dir ./data
 ```
 
 A level of `debug` or `trace` for `pipeline`, `server` or `resolver` writes lines for each query.
@@ -125,6 +130,8 @@ These lines say that a part of the server is not working, while the rest goes on
 | Line                                                                                   | What to do                                                    |
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `could not serve /metrics`                                                              | Another program holds the port of `metrics_listen`. Free it, or name another address |
+| `RUST_LOG is set, and this server reads TADORU_LOG instead, so RUST_LOG changes nothing` | Set `TADORU_LOG` with the same value, and restart the server |
+| `TADORU_LOG is "...", which does not read (...), so the log is at info` | The value after `TADORU_LOG` is not a level or a list of targets. Correct it, and restart the server |
 | `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root        |
 | `the blocklist refresh task stopped, and no source will be fetched again`               | Restart the server. The lists it holds keep serving until then |
 | `a blocklist source could not be reached, so it keeps the content it had`               | Look at the source URL from this machine. [Blocking](blocking.md) says what to alert on |

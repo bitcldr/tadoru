@@ -21,7 +21,9 @@ there are many `.await` points.
 Our conventions (no RFC):
 
 - **System log** is for humans: startup, config changes, errors, warnings.
-  Default level `info`, per-module override via `RUST_LOG`.
+  Default level `info`, per-module override via `TADORU_LOG`, in the syntax of
+  `RUST_LOG`. The server reads `TADORU_LOG` alone, because `RUST_LOG` is read
+  by many Rust programs of a host (changed 2026-10-17).
 - **Never log query contents at info** - at 100k qps that is a self-inflicted
   DoS. Query-level detail lives at `trace` and, properly, in the phase 03 query
   log.
@@ -79,13 +81,13 @@ the values are known, the work is small, and what says whether it matters is the
 benchmark rather than an argument. The task below carries it.
 
 A span and the event inside it are filtered apart. The span is created in
-`server` and the event in `pipeline`, so `RUST_LOG=pipeline=trace` alone loses
-the client and the transport. Use `RUST_LOG=server=trace,pipeline=trace` to see
+`server` and the event in `pipeline`, so `TADORU_LOG=pipeline=trace` alone loses
+the client and the transport. Use `TADORU_LOG=server=trace,pipeline=trace` to see
 a query with its full context.
 
 ## Tasks
 
-- [x] tracing-subscriber in main, with `RUST_LOG` support.
+- [x] tracing-subscriber in main, with `TADORU_LOG` support (`RUST_LOG` until 2026-10-17).
 - [x] A query span from both transports, carried across await points into the
       pipeline. The span holds the client and the transport, and one trace event
       in the routing stage names the question.

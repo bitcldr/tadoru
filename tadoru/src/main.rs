@@ -504,12 +504,42 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
     }
 }
 
+/// The environment variable that chooses what the server logs, in the syntax of `RUST_LOG`. It
+/// carries the name of the product, because many Rust programs of a host or a container read
+/// `RUST_LOG`, and a value meant for another one would change what this server logs.
+const LOG_ENV: &str = "TADORU_LOG";
+
+/// What the server logs for a value of [`LOG_ENV`]: the value where it reads, and `info` where the
+/// variable is not set or does not read. A value that does not read also gives the warning to log
+/// once the log is up.
+fn log_filter(value: Option<&str>) -> (tracing_subscriber::EnvFilter, Option<String>) {
+    let Some(value) = value else {
+        return (tracing_subscriber::EnvFilter::new("info"), None);
+    };
+    match tracing_subscriber::EnvFilter::try_new(value) {
+        Ok(filter) => (filter, None),
+        Err(error) => (
+            tracing_subscriber::EnvFilter::new("info"),
+            Some(format!(
+                "{LOG_ENV} is {value:?}, which does not read ({error}), so the log is at info"
+            )),
+        ),
+    }
+}
+
 fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    let chosen = std::env::var(LOG_ENV).ok();
+    let (filter, filter_warning) = log_filter(chosen.as_deref());
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+    if let Some(warning) = filter_warning {
+        tracing::warn!("{warning}");
+    }
+    // An operator who set the old name learns why it does nothing.
+    if chosen.is_none() && std::env::var_os("RUST_LOG").is_some() {
+        tracing::warn!(
+            "RUST_LOG is set, and this server reads {LOG_ENV} instead, so RUST_LOG changes nothing"
+        );
+    }
 
     // Where everything lives, before anything writes anything. `bootstrap.toml`
     // is looked for with the flags and the platform default, and nothing in it
@@ -2338,6 +2368,22 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The server logs by `TADORU_LOG`, and at `info` where it is not set or does not read.
+    #[test]
+    fn the_log_follows_its_own_variable() {
+        assert_eq!(LOG_ENV, "TADORU_LOG");
+        let filter = |value| log_filter(value).0.to_string();
+        assert_eq!(filter(None), "info");
+        assert_eq!(filter(Some("debug")), "debug");
+        assert_eq!(filter(Some("resolver=debug")), "resolver=debug");
+        assert_eq!(log_filter(None).1, None);
+        assert_eq!(log_filter(Some("debug")).1, None);
+        // A value that does not read gives the default and a warning that names the value.
+        assert_eq!(filter(Some("resolver=loud")), "info");
+        let warning = log_filter(Some("resolver=loud")).1.unwrap();
+        assert!(warning.contains("resolver=loud"), "{warning}");
+    }
 
     /// With no pointer, only a store listed whole and empty is a first boot. A revision, an entry
     /// named like one, and a store that cannot be listed each stop the start with their own

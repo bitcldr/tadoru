@@ -984,7 +984,7 @@ node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seco
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that
 `[[forward]]` is not answering. A log line names the suffix, so you know which entry. It is at debug
-level, which the default `info` does not show, so set `RUST_LOG=debug` to read it:
+level, which the default `info` does not show, so set `TADORU_LOG=debug` to read it:
 
 ```
 forwarding failed suffix=home.lan error=...
