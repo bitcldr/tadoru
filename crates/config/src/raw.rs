@@ -817,6 +817,16 @@ pub struct Zone {
     /// Who can change the zone with an RFC 2136 update. Without it, the zone takes no update. On a
     /// primary alone.
     pub update: Option<ZoneUpdate>,
+    /// The lifetime of a record that the API adds to this zone without one, in seconds, in place
+    /// of `default_ttl` of `[zones]` in `server.toml`. Between 0 and 2147483647. On a primary
+    /// alone. This release reads and checks it, and a later release acts on it.
+    pub default_ttl: Option<u32>,
+    /// How the server moves the serial of this zone, in place of `serial` of `[zones]`:
+    /// `increment`, `unixtime` or `date`. On a primary alone.
+    pub serial: Option<String>,
+    /// The networks whose clients get answers from this zone, in place of `query_from` of
+    /// `[zones]`, up to 64 entries. On a primary alone.
+    pub query_from: Option<Vec<String>>,
 }
 
 /// `[update]` of `zone.toml`: the rules of the update policy of a zone.
@@ -1117,6 +1127,9 @@ mod tests {
             dnssec: Some(String::from("validate")),
             rebind_protection: Some(true),
             update: Some(ZoneUpdate { allow: None }),
+            default_ttl: Some(3600),
+            serial: Some(String::from("increment")),
+            query_from: Some(vec![String::from("192.168.1.0/24")]),
         };
         let rule = UpdateAllow {
             from: Some(vec![String::from("192.168.1.2")]),

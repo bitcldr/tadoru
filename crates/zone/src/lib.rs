@@ -1340,6 +1340,50 @@ pub struct Zone {
     /// they do not exist for the lookup and satisfy no rule of the zone or of a set. They count
     /// toward [`MAX_RECORDS`] and the budget of a set.
     off: Vec<Record<'static>>,
+    /// The values of `zone.toml` that win over `[zones]` of `server.toml`. `config` sets them, and
+    /// an update, a replay and a stop keep them.
+    overrides: Overrides,
+}
+
+/// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`
+/// (`09-authoritative-zones/08-zone-defaults.md`). `None` where the file names none, so the table
+/// decides. `config` checks each value before it builds one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overrides {
+    default_ttl: Option<u32>,
+    serial: Option<SerialScheme>,
+    query_from: Option<Vec<dns_proto::IpNet>>,
+}
+
+impl Overrides {
+    /// The values a zone sets, each `None` where it sets none.
+    #[must_use]
+    pub fn new(
+        default_ttl: Option<u32>,
+        serial: Option<SerialScheme>,
+        query_from: Option<Vec<dns_proto::IpNet>>,
+    ) -> Self {
+        Self {
+            default_ttl,
+            serial,
+            query_from,
+        }
+    }
+
+    /// The lifetime of a record that the API adds to the zone without one.
+    pub fn default_ttl(&self) -> Option<u32> {
+        self.default_ttl
+    }
+
+    /// How the server moves the serial of the zone.
+    pub fn serial(&self) -> Option<SerialScheme> {
+        self.serial
+    }
+
+    /// The networks whose clients get answers from the zone.
+    pub fn query_from(&self) -> Option<&[dns_proto::IpNet]> {
+        self.query_from.as_deref()
+    }
 }
 
 impl Zone {
@@ -1708,6 +1752,7 @@ impl Zone {
             stopped: None,
             enabled: true,
             off: Vec::new(),
+            overrides: Overrides::default(),
         };
         zone.check_chains()?;
         zone.check_aname_places()?;
@@ -2391,6 +2436,7 @@ impl Zone {
             stopped: Some(reason),
             enabled: self.enabled,
             off: Vec::new(),
+            overrides: self.overrides.clone(),
         }
     }
 
@@ -2476,6 +2522,17 @@ impl Zone {
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    /// This zone with the values of its `zone.toml` that win over `[zones]`.
+    pub fn with_overrides(mut self, overrides: Overrides) -> Self {
+        self.overrides = overrides;
+        self
+    }
+
+    /// The values of its `zone.toml` that win over `[zones]`.
+    pub fn overrides(&self) -> &Overrides {
+        &self.overrides
     }
 
     /// Whether the zone answers. A zone turned off stays in its set, with its records and its
@@ -5456,6 +5513,28 @@ ns.iot     IN A  192.168.6.2
                 lifted(&[&home, &test], &["example-test"], kind);
             }
         }
+    }
+
+    /// A stopped zone keeps the values of its `zone.toml` that win over `[zones]`, as it keeps its
+    /// policy, so the zone answers the same clients when it is served again.
+    #[test]
+    fn a_stopped_zone_keeps_its_overrides() {
+        let zone = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
+        )
+        .unwrap();
+        let overrides = Overrides::new(
+            Some(60),
+            Some(SerialScheme::Date),
+            Some(vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()]),
+        );
+        let stopped = zone
+            .with_overrides(overrides.clone())
+            .with_stopped(Arc::from("behind its journal"));
+        assert!(stopped.stopped().is_some());
+        assert_eq!(stopped.overrides(), &overrides);
     }
 
     /// The NS, MX, SRV and PTR targets of a stopped zone are not checked, because it serves none.

@@ -1030,11 +1030,19 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(id);
 
-        // The serial moves by the scheme of the active generation (`08-zone-defaults.md`), read
-        // per update, so a generation that changes it counts from the next update on. The replay
-        // reads the serials that each transaction recorded, and never a scheme.
+        // The serial moves by the scheme of the zone's `zone.toml`, and else by `[zones]` of the
+        // active generation (`08-zone-defaults.md`), read per update, so a generation that changes
+        // either counts from the next update on. The replay reads the serials that each
+        // transaction recorded, and never a scheme.
         let applied = before
-            .update(update, published.server.zone_defaults().serial(), at)
+            .update(
+                update,
+                before
+                    .overrides()
+                    .serial()
+                    .unwrap_or_else(|| published.server.zone_defaults().serial()),
+                at,
+            )
             .map_err(UpdateFailed::from_update)?;
         if applied.change.is_empty() {
             self.control
@@ -7364,6 +7372,51 @@ mod tests {
             ]
         );
         assert_eq!(served_serial(&live), 2_026_101_700);
+    }
+
+    /// The `serial` of the zone's `zone.toml` wins over `[zones]`: under a table of `date`, a zone
+    /// of `increment` adds one, and a zone of `date` under a table of `increment` writes the day.
+    /// A second update keeps the scheme of the zone, which the zone after an update carries.
+    #[test]
+    fn the_serial_of_zone_toml_wins_over_the_table() {
+        let with_serial = |word: &str| {
+            ZONE_META.replacen(
+                "kind = \"primary\"\n",
+                &format!("kind = \"primary\"\nserial = \"{word}\"\n"),
+                1,
+            )
+        };
+        let (dir, manager, _live) = serving();
+        scheme(&manager, "table", "date", 140);
+        generation(
+            &manager,
+            "zone",
+            super::super::tests::replace("zones/example-test/zone.toml", &with_serial("increment")),
+            150,
+        );
+        for (name, label) in [("u1", "a"), ("u2", "b")] {
+            manager
+                .submit_update(command(name, add(label, 1)), NOON)
+                .unwrap();
+        }
+        assert_eq!(transactions(&dir), [(1, 1, 2), (2, 2, 3)]);
+
+        let (dir, manager, _live) = serving();
+        generation(
+            &manager,
+            "zone",
+            super::super::tests::replace("zones/example-test/zone.toml", &with_serial("date")),
+            150,
+        );
+        for (name, label, now) in [("u1", "a", NOON), ("u2", "b", NOON + 60)] {
+            manager
+                .submit_update(command(name, add(label, 1)), now)
+                .unwrap();
+        }
+        assert_eq!(
+            transactions(&dir),
+            [(1, 1, 2_026_101_600), (2, 2_026_101_600, 2_026_101_601)]
+        );
     }
 
     /// A generation that changes the scheme counts from the next update on, with no restart. The

@@ -270,6 +270,7 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             let checked = zones::validate_meta(&raw, path)?;
             zones::policy_of(&raw, path, checked.apex())?;
+            zones::overrides_of(&raw, &checked, path)?;
             zones::refuse_a_stub(&checked, path)?;
         }
         _ => {}

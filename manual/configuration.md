@@ -1615,14 +1615,23 @@ name = "home.arpa"
 kind = "primary"
 ```
 
-| Key                 | Default      | Range                                   | What it does                                   |
-| ------------------- | ------------ | --------------------------------------- | ---------------------------------------------- |
-| `name`              |              | A domain name, not the root             | What this zone answers for. Required           |
-| `kind`              | `"primary"`  | `primary` or `stub`                     | Where the records are                          |
-| `enabled`           | `true`       | `true` or `false`                       | Whether the zone is served                     |
-| `primaries`         |              | 1 to 8 addresses, port 53 when left out | Where a stub learns its name servers           |
-| `dnssec`            | `"validate"` | `validate` or `insecure`                | Whether the answers under a stub are validated |
-| `rebind_protection` | `true`       | `true` or `false`                       | Whether a stub refuses private addresses       |
+| Key                 | Default        | Range                                   | What it does                                   |
+| ------------------- | -------------- | --------------------------------------- | ---------------------------------------------- |
+| `name`              |                | A domain name, not the root             | What this zone answers for. Required           |
+| `kind`              | `"primary"`    | `primary` or `stub`                     | Where the records are                          |
+| `enabled`           | `true`         | `true` or `false`                       | Whether the zone is served                     |
+| `primaries`         |                | 1 to 8 addresses, port 53 when left out | Where a stub learns its name servers           |
+| `dnssec`            | `"validate"`   | `validate` or `insecure`                | Whether the answers under a stub are validated |
+| `rebind_protection` | `true`         | `true` or `false`                       | Whether a stub refuses private addresses       |
+| `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of a record that the API adds     |
+| `serial`            | From `[zones]` | `increment`, `unixtime` or `date`       | How the server moves the serial of this zone   |
+| `query_from`        | From `[zones]` | Up to 64 entries                        | The networks whose clients get answers here    |
+
+`default_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]` table of
+`server.toml`, for this zone alone, and the value here wins over the table
+([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
+are keys of a primary alone. `serial` acts on the next dynamic update. This release reads and checks
+`default_ttl` and `query_from` here, and the table still decides who gets answers.
 
 A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on other servers,
 and this server knows their names. A stub takes its name servers from `primaries`, or, without

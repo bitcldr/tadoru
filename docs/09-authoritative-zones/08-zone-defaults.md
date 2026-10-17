@@ -148,6 +148,14 @@ The manual page of `server.toml` lists the table, and its test holds it to `raw.
 The SOA fields belong to the SOA record in `records.zone` once the zone exists, so they have no key in
 `zone.toml`.
 
+What is built: `zones::overrides_of` reads the three keys into `zone::Overrides`, each `None` where
+the file writes none. Each key is held to the bound of the table: `default_ttl` to 2^31 - 1,
+`serial` to the three words through `zone_defaults::serial_of`, and `query_from` through the reader
+of `allow_recursion`. A stub takes none of them, and `tadoru config validate` of a `zone.toml`
+refuses what the read refuses. `Zone::with_overrides` carries them, and an update, a replay and a
+stop keep them, beside the policy. The update path reads `serial` of the zone ahead of the table.
+`default_ttl` waits for the record routes of `07-zone-types.md`.
+
 ### The scheme in code
 
 ```rust
