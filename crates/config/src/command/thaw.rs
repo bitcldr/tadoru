@@ -123,6 +123,139 @@ impl ConfigManager {
         }
         Ok(())
     }
+
+    /// Append the thaw `thaw` of zone `zone` to its journal, synced, after the flip of its
+    /// generation `generation`. Where it cannot, the zone is stopped in this process, which the
+    /// publish that follows keeps, and the next start appends it from the record of the generation
+    /// (`06-freeze-thaw.md`).
+    pub(super) fn finish_thaw(
+        &self,
+        zone: &zone::ZoneId,
+        thaw: &ThawRecord,
+        generation: &crate::generation::ConfigGeneration,
+    ) {
+        let outcome = match self.append_waiting_thaw(zone, thaw, generation) {
+            Ok(Waits::Appended(place, history)) => Ok((place, history)),
+            Ok(Waits::Holds) => Err("the journal holds the thaw already".to_string()),
+            Ok(Waits::Not(why)) | Err(why) => Err(why),
+        };
+        match outcome {
+            Ok((place, history)) => self.set_head(
+                zone,
+                Head::At {
+                    place,
+                    history,
+                    revision: generation.revision,
+                },
+            ),
+            Err(problem) => {
+                let reason: std::sync::Arc<str> = std::sync::Arc::from(
+                    format!(
+                        "the thaw could not be appended, and the next start appends it: {problem}"
+                    )
+                    .as_str(),
+                );
+                tracing::error!(%zone, %reason, "the zone is stopped");
+                self.stopped
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(zone.clone(), std::sync::Arc::clone(&reason));
+            }
+        }
+    }
+
+    /// Append the thaw `thaw` of zone `zone` that `generation` commits, where its journal waits
+    /// for it: the journal is the one that the marks of the zone name, its last whole transaction
+    /// is the freeze that the thaw follows, from the serial of the thaw, and the ledger knows
+    /// nothing past the freeze. The same predicate reads the journal of a generation that waits
+    /// ([`super::updates::thaw_pending`]). A torn frame after the freeze is the torn append of the
+    /// thaw, and is cut first.
+    fn append_waiting_thaw(
+        &self,
+        zone: &zone::ZoneId,
+        thaw: &ThawRecord,
+        generation: &crate::generation::ConfigGeneration,
+    ) -> Result<Waits, String> {
+        let Some(marks) = generation
+            .journals
+            .iter()
+            .find(|marks| marks.zone == zone.as_str())
+        else {
+            return Ok(Waits::Not(
+                "the generation marks no journal of the zone".to_string(),
+            ));
+        };
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let (mut journal, reading) =
+            crate::journal::Journal::open(&zones_dir, zone).map_err(|error| error.to_string())?;
+        if holds_thaw(&reading, marks, thaw) {
+            return Ok(Waits::Holds);
+        }
+        let id = reading.header.id.octets();
+        if !super::updates::thaw_pending(&reading, marks, thaw) {
+            return Ok(Waits::Not(
+                "the journal is not the one that the generation marks, or does not end in the \
+                 freeze of the thaw"
+                    .to_string(),
+            ));
+        }
+        if self.knows_past(id, thaw.sequence.saturating_sub(1)) {
+            return Ok(Waits::Not(
+                "the ledger knows a transaction past the freeze".to_string(),
+            ));
+        }
+        if journal.tail() == crate::journal::Tail::Short {
+            journal.cut().map_err(|error| error.to_string())?;
+        }
+        let checksum = journal
+            .append(&thaw.transaction())
+            .map_err(|error| error.to_string())?;
+        let place = state::JournalPlace {
+            journal: id,
+            sequence: thaw.sequence,
+        };
+        if let Err(error) = self.control.record_highest(place) {
+            tracing::warn!(
+                %zone,
+                %error,
+                "a thaw is appended, and the ledger did not take its place"
+            );
+        }
+        let history = super::updates::history_step(
+            super::updates::history_of(&reading),
+            thaw.sequence,
+            &checksum,
+        );
+        Ok(Waits::Appended(place, history))
+    }
+}
+
+/// What a journal says of a thaw that a generation commits ([`ConfigManager::append_waiting_thaw`]).
+enum Waits {
+    /// The thaw is appended now, at this place, with the digest of the journal after it.
+    Appended(state::JournalPlace, [u8; 32]),
+    /// The journal holds the thaw already.
+    Holds,
+    /// The journal does not wait for the thaw, for this reason, and takes it not.
+    Not(String),
+}
+
+/// Whether the journal of `reading` holds the thaw `thaw`, whose marks are `marks`: it is the
+/// journal that the marks name, and it holds the transaction of the mark, or a prune moved its
+/// base past it.
+fn holds_thaw(
+    reading: &zone::journal::Reading,
+    marks: &crate::generation::ZoneMarks,
+    thaw: &ThawRecord,
+) -> bool {
+    let id = reading.header.id.octets();
+    id == marks.base.journal
+        && thaw.mark(id).is_ok_and(|mark| {
+            reading.header.base >= mark.sequence
+                || reading.transactions.iter().any(|(transaction, checksum)| {
+                    transaction.sequence == mark.sequence && *checksum == mark.checksum
+                })
+        })
 }
 
 /// The records of `zone`, written out and in order, the records it serves apart from the records

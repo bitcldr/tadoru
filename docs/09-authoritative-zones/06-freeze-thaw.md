@@ -305,6 +305,13 @@ serial of the freeze by RFC 1982. The records served and the records turned off 
 record turned on or off is a change. A thaw is no member of a batch. The staging makes the mark of
 the thaw the base and the head of the zone, takes the zone out of `unmarked`, and records the thaw.
 
+After the flip and before the publish, the applier reads the journal again and holds it to the whole
+rule of a thaw that waits, the one that the reading of the check holds it to: the journal is the one
+that the marks name, it ends in the freeze of the thaw, from the serial of the thaw, and the ledger
+knows nothing past the freeze. Only then does it append the thaw, synced, record its place in the
+ledger, and set the head of the zone. Where the append fails, the generation is committed all the
+same, and the zone is stopped with `the thaw could not be appended, and the next start appends it`.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
