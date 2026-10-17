@@ -224,6 +224,30 @@ journal that ends in a freeze is refused, because the new journal would drop the
 zone without a thaw. The answer to an update carries no Extended DNS Error yet: code 18 and the text
 `zone frozen` need the query path, which answers before the queue.
 
+### The watcher as built
+
+`watcher::decide` asks `Waiting` (`command/freeze.rs`) of each file that differs from the running
+revision, before it sorts the file as an edit, a file that is not text, or an unfinished write of
+this server. A file under `zones/<id>/` of a frozen zone that the revision holds waits, whatever it
+holds and whoever wrote it, so it makes no command and no put-back. A file there that is no file of
+a zone waits too.
+
+`ConfigManager::files_held` says whether the files of a zone wait. After a replay, the start's or a
+generation's, the frozen state that the replay published says, and no journal is read. The freeze
+puts its zone into that state as soon as the freeze is on the disk, before any hook of its publish
+runs, so a hook that panics leaves the files waiting. Before one, as in the pass of the start, the
+journal says, read as the replay reads it (`freeze_in`). Only a journal that is not there says that
+the zone is not frozen. A journal that does not read, holds another zone, is damaged, or holds its
+marks out of order holds the files until the replay says what the zone is. A zone that the replay
+stops is not frozen, so its files take edits again. Only a zone that the running revision holds
+waits, so a zone added by hand over an old journal that ends in a freeze is added, and its replay
+publishes it frozen.
+
+Each freeze is logged once in the process, by the zone and the sequence of the freeze, whichever
+reconciler sees it first: `the zone is frozen, and the files of the zone wait for its thaw`, at
+`info`. A journal that does not say before the replay is logged once at `warn`. A later freeze of
+the zone is logged again.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or

@@ -234,6 +234,7 @@ pub use checkpoint::{
 };
 pub use cut::{Cut, CutDecision};
 pub use freeze::Freeze;
+pub(crate) use freeze::{Held, Waiting};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 
@@ -305,6 +306,14 @@ pub struct ConfigManager {
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
     /// generation (`09-authoritative-zones/06-freeze-thaw.md`).
     frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
+    /// Whether a replay filled [`ConfigManager::frozen`]: the replay of the start, or the check of
+    /// a generation. From then on the map is what a writer of the files of a zone reads, rather
+    /// than the journal (`command/freeze.rs`).
+    frozen_read: std::sync::atomic::AtomicBool,
+    /// Each freeze of a zone whose waiting files a pass of the watcher logged, by the zone and the
+    /// sequence of the freeze, or no sequence where its journal did not say. Shared by every
+    /// reconciler of the process, so one freeze is logged once (`watcher.rs`).
+    logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, Option<u64>)>>,
     /// The zones due for a checkpoint, the checkpoints that failed, and the limits of the triggers
     /// (`command/checkpoint.rs`).
     checkpoints: Mutex<checkpoint::Checkpoints>,
@@ -394,6 +403,8 @@ impl ConfigManager {
             stopped: Mutex::default(),
             at_files: Mutex::default(),
             frozen: Mutex::default(),
+            frozen_read: std::sync::atomic::AtomicBool::new(false),
+            logged_waiting: Mutex::default(),
             checkpoints: Mutex::default(),
             clock: None,
         };

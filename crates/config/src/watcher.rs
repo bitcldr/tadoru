@@ -19,8 +19,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tadoru_core::{ChangeOrigin, CommandId};
+use zone::ZoneId;
 
-use crate::command::{Command, CommandError, CommandOutcome, ConfigManager, Payload};
+use crate::command::{
+    Command, CommandError, CommandOutcome, ConfigManager, Held, Payload, Waiting,
+};
 use crate::generation::{Digests, digest_of};
 use crate::projected::{Projection, Record};
 
@@ -64,6 +67,11 @@ pub struct Reconciled {
     /// projection would have put them back. Nothing is written for them, and each is logged once
     /// per revision with the way out.
     pub damaged: Vec<PathBuf>,
+    /// The frozen zones whose files differ from what is running. No command comes from them: they
+    /// wait for the thaw of the zone, which reads them (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// A zone whose journal does not say before the replay of the start waits too. The first pass
+    /// of the process that sees a freeze logs it, and the later ones report it here only.
+    pub waiting: Vec<ZoneId>,
     /// Why the pass judged nothing, when it judged nothing. Nothing was
     /// applied, refused or restored in that case, and what an operator has to
     /// do about it is in the message.
@@ -207,8 +215,30 @@ impl Reconciler {
             .apply_all(|revision| decide(&manager, &root, revision), now)?;
         self.forget_logged_except(pass.revision);
 
+        // Once for each freeze in the process, whichever reconciler sees it first: the one of the
+        // start, or the one of the watcher.
+        for (zone, held) in &pass.waiting {
+            if !self.manager.first_wait(zone, held) {
+                continue;
+            }
+            match held {
+                Held::Frozen(frozen) => tracing::info!(
+                    %zone,
+                    serial = frozen.serial,
+                    "the zone is frozen, and the files of the zone wait for its thaw"
+                ),
+                Held::Unread(why) => tracing::warn!(
+                    %zone,
+                    %why,
+                    "the journal of the zone does not say whether it is frozen, so its files wait \
+                     for the replay of the start"
+                ),
+                Held::Free => {}
+            }
+        }
         let mut reconciled = Reconciled {
             unjudged: pass.unjudged,
+            waiting: pass.waiting.into_keys().collect(),
             ..Reconciled::default()
         };
         let deleted = pass.deleted;
@@ -330,6 +360,9 @@ struct Pass {
     /// the command's id. A list per command, because [`grouped`] puts every
     /// zone file of the pass into one command, not only the files of one zone.
     paths: std::collections::HashMap<CommandId, Vec<PathBuf>>,
+    /// The frozen zones whose changed files make no command, and how each is held
+    /// ([`Waiting`]).
+    waiting: std::collections::BTreeMap<ZoneId, Held>,
     /// Why nothing was judged, when nothing was.
     unjudged: Option<Unjudged>,
 }
@@ -363,7 +396,9 @@ fn decide(
         }
     };
 
-    let changes = changes(root, &running, &record)?;
+    let mut waiting = Waiting::new(manager, &running);
+    let changes = changes(root, &running, &record, &mut waiting)?;
+    let waiting = waiting.zones;
     let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
     let mut paths = std::collections::HashMap::new();
@@ -392,6 +427,7 @@ fn decide(
             stale: changes.stale,
             deleted,
             paths,
+            waiting,
             unjudged: None,
         },
     ))
@@ -478,7 +514,12 @@ struct Changes {
     stale: Vec<PathBuf>,
 }
 
-fn changes(root: &Path, running: &Digests, record: &Projection) -> Result<Changes, CommandError> {
+fn changes(
+    root: &Path,
+    running: &Digests,
+    record: &Projection,
+    waiting: &mut Waiting<'_>,
+) -> Result<Changes, CommandError> {
     let mut found: std::collections::BTreeMap<PathBuf, Change> = std::collections::BTreeMap::new();
     let mut stale = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -493,6 +534,11 @@ fn changes(root: &Path, running: &Digests, record: &Projection) -> Result<Change
         seen.insert(path.clone());
         let there = running.get(&path);
         if there == Some(&digest_of(&contents)) {
+            return Ok(());
+        }
+        // A file of a frozen zone waits for its thaw, whoever wrote it and whatever it holds, so it
+        // is no edit, no unfinished write of this server and no file that is not text.
+        if waiting.waits(&path).is_some() {
             return Ok(());
         }
         // It differs. Whether it is a person's or this server's unfinished work
@@ -533,7 +579,7 @@ fn changes(root: &Path, running: &Digests, record: &Projection) -> Result<Change
     }
 
     for path in running.keys() {
-        if seen.contains(path) || ignored(path) {
+        if seen.contains(path) || ignored(path) || waiting.waits(path).is_some() {
             continue;
         }
         if record.matches(path, None) {
@@ -1272,6 +1318,192 @@ mod tests {
         assert!(!generation.join("zones/home-arpa/zone.toml").exists());
     }
 
+    /// The records of a zone `id` at `apex`, with the serial `serial`.
+    fn zone_records(apex: &str, serial: u32) -> String {
+        format!(
+            "$TTL 300\n\
+             @  IN SOA ns.{apex}. admin.{apex}. ( {serial} 3600 600 604800 300 )\n\
+             @  IN NS  ns.{apex}.\n\
+             ns IN A   192.168.1.2\n"
+        )
+    }
+
+    /// Write the two files of zone `id` at `apex` into the config root, and return its directory.
+    fn write_zone(dir: &tempfile::TempDir, id: &str, apex: &str) -> PathBuf {
+        let zone = config(dir).join("zones").join(id);
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), format!("name = \"{apex}\"\n")).unwrap();
+        std::fs::write(zone.join("records.zone"), zone_records(apex, 1)).unwrap();
+        zone
+    }
+
+    /// Zones `home-arpa`, frozen, and `lab-arpa`, not frozen, both in the running revision.
+    fn frozen_beside_thawed() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler, PathBuf) {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let home = write_zone(&dir, "home-arpa", "home.arpa");
+        write_zone(&dir, "lab-arpa", "lab.arpa");
+        assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+        manager
+            .freeze(
+                &ZoneId::new("home-arpa").unwrap(),
+                CommandId::new("freeze-home").unwrap(),
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                250,
+            )
+            .unwrap();
+        (dir, manager, reconciler, home)
+    }
+
+    fn home_arpa() -> ZoneId {
+        ZoneId::new("home-arpa").unwrap()
+    }
+
+    /// An edit of both files of a frozen zone makes no command: the files wait for its thaw, and
+    /// the first pass logs the zone, the later ones not. The edit of a zone that is not frozen,
+    /// saved later, and the edit of another file still become revisions.
+    #[test]
+    fn the_files_of_a_frozen_zone_wait_for_its_thaw() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        let revision = manager.generations().current().unwrap().unwrap();
+        let generation = manager.generations().directory(revision);
+        let records = std::fs::read(generation.join("zones/home-arpa/records.zone")).unwrap();
+        std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+        std::fs::write(home.join("zone.toml"), "# by hand\nname = \"home.arpa\"\n").unwrap();
+
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+        let Held::Frozen(frozen) = manager.files_held(&home_arpa()) else {
+            panic!("the zone is frozen");
+        };
+        assert!(
+            !manager.first_wait(&home_arpa(), &Held::Frozen(frozen)),
+            "logged by the pass"
+        );
+        let done = reconciler.reconcile(400).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+        assert_eq!(manager.generations().current().unwrap(), Some(revision));
+        assert_eq!(
+            std::fs::read_to_string(home.join("records.zone")).unwrap(),
+            zone_records("home.arpa", 2),
+            "the edit stays in the config root"
+        );
+        // A later freeze of the zone is another freeze, and is logged again.
+        let later = zone::journal::Frozen {
+            sequence: frozen.sequence + 2,
+            ..frozen
+        };
+        assert!(manager.first_wait(&home_arpa(), &Held::Frozen(later)));
+
+        let lab = config(&dir).join("zones/lab-arpa/records.zone");
+        std::fs::write(&lab, zone_records("lab.arpa", 2)).unwrap();
+        std::fs::write(config(&dir).join("server.toml"), "# typed by hand\n").unwrap();
+        let done = reconciler.reconcile(500).unwrap();
+        assert!(done.refused.is_empty(), "{done:?}");
+        assert_eq!(
+            done.applied.len(),
+            2,
+            "the server and the lab zone: {done:?}"
+        );
+        assert_eq!(done.waiting, [home_arpa()]);
+        let now = manager.generations().current().unwrap().unwrap();
+        let generation = manager.generations().directory(now);
+        assert_eq!(
+            std::fs::read(generation.join("zones/home-arpa/records.zone")).unwrap(),
+            records,
+            "the frozen zone keeps its files"
+        );
+        assert_eq!(
+            std::fs::read_to_string(generation.join("zones/home-arpa/zone.toml")).unwrap(),
+            "name = \"home.arpa\"\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(generation.join("zones/lab-arpa/records.zone")).unwrap(),
+            zone_records("lab.arpa", 2)
+        );
+    }
+
+    /// Only a zone that the running revision holds waits. A zone removed by a command leaves the
+    /// config root, and a zone added by hand over an old journal that ends in a freeze is added.
+    #[test]
+    fn a_zone_added_over_a_frozen_journal_is_added() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+        let file = |name: &str| PathBuf::from(format!("zones/home-arpa/{name}"));
+        manager
+            .submit(
+                Command {
+                    id: CommandId::new("remove-home").unwrap(),
+                    origin: ChangeOrigin::Api {
+                        user: "test".into(),
+                    },
+                    revision: None,
+                    payload: Payload::Batch(vec![
+                        Payload::DeleteFile {
+                            path: file("zone.toml"),
+                        },
+                        Payload::DeleteFile {
+                            path: file("records.zone"),
+                        },
+                    ]),
+                },
+                300,
+            )
+            .unwrap();
+        let journal = manager
+            .roots()
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join("home-arpa")
+            .join(crate::journal::FILE);
+        assert!(journal.is_file(), "the old journal stays");
+        let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
+        assert!(
+            zone::journal::state(&reading).unwrap().frozen().is_some(),
+            "the old journal ends in its freeze"
+        );
+
+        write_zone(&dir, "home-arpa", "home.arpa");
+        let done = reconciler.reconcile(400).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert!(done.waiting.is_empty(), "{done:?}");
+    }
+
+    /// A file of a frozen zone deleted by hand waits for the thaw too, and the revision keeps it.
+    #[test]
+    fn a_deletion_in_a_frozen_zone_waits_for_its_thaw() {
+        let (_dir, manager, reconciler, home) = frozen_beside_thawed();
+        let revision = manager.generations().current().unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+    }
+
+    /// A pass of a manager that has not replayed, as the pass at the start before the replay,
+    /// reads the freeze from the journal, and makes no command of a frozen zone either.
+    #[test]
+    fn a_pass_before_the_replay_reads_the_freeze_from_the_journal() {
+        let (dir, manager, _reconciler, home) = frozen_beside_thawed();
+        let revision = manager.generations().current().unwrap();
+        let roots = manager.roots().clone();
+        drop(manager);
+        let manager = Arc::new(ConfigManager::open(&roots).unwrap());
+        let reconciler = Reconciler::new(Arc::clone(&manager));
+        std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+        drop(dir);
+    }
+
     /// A file somebody deletes becomes a revision without it.
     #[test]
     fn a_deleted_file_is_picked_up() {
@@ -1351,7 +1583,9 @@ mod tests {
         let mut record = Projection::default();
         record.set(Path::new("node.toml"), b"# ours\n");
         record.set(Path::new("gone.toml"), b"# deleted by a person\n");
-        let found = changes(root, &running, &record).unwrap();
+        let (_state, manager, _reconciler) = setup();
+        let mut waiting = Waiting::new(&manager, &running);
+        let found = changes(root, &running, &record, &mut waiting).unwrap();
         let described: Vec<(&str, String, String)> = found
             .changes
             .iter()

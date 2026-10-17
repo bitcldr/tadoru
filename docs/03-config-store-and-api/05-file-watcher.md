@@ -291,6 +291,21 @@ no new record, because the config root does not hold the whole generation. The
 next command is refused by the check of its base, and the way out is a rollback
 to a revision that verifies, or a restore from a backup.
 
+### The files of a frozen zone wait for the thaw
+
+A frozen zone takes no change that does not come from its files, and its files take no change
+until its thaw, which reads them (`09-authoritative-zones/06-freeze-thaw.md`). So a pass makes no
+command of a changed file of a frozen zone. An edit, an added file and a deletion by hand all
+wait, `zone.toml` included. The other files of the pass, and the other zones, still become
+commands.
+
+After a replay, the frozen state that the replay published says whether a zone is frozen, and no
+journal is read. A pass at the start runs before the replay, so the journal says there, and only a
+journal that is not there says that the zone is not frozen. The files of a zone whose journal does
+not read wait for the replay. Only a zone that the running revision holds waits. A file of such a
+zone waits whoever wrote it, so it is no unfinished write of this server either.
+`Reconciled::waiting` names each zone that waits, and the log says each freeze once in the process.
+
 ### An edit racing a program's write loses, and the log says so
 
 The API and the command-line interface hold the config manager's lock while they
