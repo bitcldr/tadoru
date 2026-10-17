@@ -155,6 +155,14 @@ The server refuses these values:
   both be in the list.
 - With `acme_challenge = "dns-01"`, a name of more than 237 characters, without the `*.` of a
   wildcard. Its record `_acme-challenge.` and the name is a name as well, and a name holds 253.
+- With `acme_challenge = "dns-01"`, a name whose record `_acme-challenge.` and the name is in no
+  zone of yours. A built-in zone, such as `home.arpa` with no zone of yours, does not count. Nor
+  does a zone of yours that a built-in zone answers ahead of, such as `arpa` for a name under
+  `resolver.arpa`.
+- With `acme_challenge = "dns-01"`, a zone of the record that the authority cannot read: one turned
+  off, one whose `query_from` does not hold every address, and an owner at or below a delegation or
+  below a DNAME. A zone that `$INCLUDE` splits is refused too, because the server cannot write a
+  record back into it.
 - `acme_challenge = "dns-01"` on this release. The server reads it and checks the names, and it
   does not write the record into a zone yet. So a revision that names it is refused as it is put
   in force.
