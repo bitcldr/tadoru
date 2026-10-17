@@ -415,6 +415,43 @@ impl ConfigManager {
         }
     }
 
+    /// Append each thaw that the running generation `generation` commits and that the journal of
+    /// its zone does not hold yet, and give the zones of the thaws appended. The last run activated
+    /// the generation and stopped before the append, or could not append it. A journal that holds
+    /// the thaw is left alone. A journal that is not the one the marks name, that does not end in
+    /// the freeze of the thaw, or past which the ledger knows a transaction, is left to the
+    /// replay, which stops the zone for its reason. A torn frame after the freeze is the torn
+    /// append of the thaw, and is cut first.
+    pub(super) fn finish_thaws(
+        &self,
+        generation: &crate::generation::ConfigGeneration,
+    ) -> Vec<zone::ZoneId> {
+        let mut appended = Vec::new();
+        for thaw in &generation.thaws {
+            let Ok(zone) = zone::ZoneId::new(&thaw.zone) else {
+                continue;
+            };
+            match self.append_waiting_thaw(&zone, thaw, generation) {
+                Ok(Waits::Appended(..)) => {
+                    tracing::warn!(
+                        %zone,
+                        sequence = thaw.sequence,
+                        "appended the thaw that the last run committed and did not append"
+                    );
+                    appended.push(zone);
+                }
+                Ok(Waits::Holds | Waits::Not(_)) => {}
+                Err(problem) => tracing::error!(
+                    %zone,
+                    %problem,
+                    "the thaw that the running generation commits cannot be appended, and the \
+                     zone stops"
+                ),
+            }
+        }
+        appended
+    }
+
     /// Append the thaw `thaw` of zone `zone` that `generation` commits, where its journal waits
     /// for it: the journal is the one that the marks of the zone name, its last whole transaction
     /// is the freeze that the thaw follows, from the serial of the thaw, and the ledger knows
@@ -663,7 +700,7 @@ thread_local! {
 
 /// The journal at `path` written again with another id, for a test.
 #[cfg(test)]
-fn replace_journal_for_a_test(path: &std::path::Path) {
+pub(super) fn replace_journal_for_a_test(path: &std::path::Path) {
     let Ok(bytes) = std::fs::read(path) else {
         return;
     };
