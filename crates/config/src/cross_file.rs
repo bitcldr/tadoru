@@ -209,8 +209,8 @@ pub fn no_forward_points_here(
 /// CNAME, the record goes to the target, which such a zone must answer too, because the authority
 /// follows the alias. Each zone on that way is refused where the authority could not read the
 /// record, or where the server could not write it: turned off, answered by a built-in zone ahead
-/// of it, split by `$INCLUDE`, narrowed by `query_from`, and an owner at or below a cut or below a
-/// DNAME.
+/// of it, split by `$INCLUDE`, narrowed by `query_from`, an owner at or below a cut or below a
+/// DNAME, and an owner that holds data of another type than TXT.
 ///
 /// Not from [`check`], for the reason of [`no_forward_points_here`]: `node.toml` is the file of one
 /// node, and every node runs the same generation. So the preflight runs this, on the zones of the
@@ -372,6 +372,10 @@ fn answering<'z>(
 
 /// Whether `zone` can take the record of dns-01 at `owner`: the target where the owner is a CNAME,
 /// `None` where the record goes at the owner, or why the zone cannot take it.
+///
+/// An owner that holds TXT records takes one more, because the record is added to the set. A
+/// wildcard that answers the owner passes too: the record makes the owner a name of its own, and
+/// the wildcard no longer answers it. The same holds for a wildcard CNAME, so that is no alias.
 fn takes<'z>(
     server: &Server,
     zone: &'z zone::Zone,
@@ -413,6 +417,49 @@ fn takes<'z>(
         },
         _ => None,
     };
+    if alias.is_none() {
+        let held = match zone.look_up(owner, RecordType::ANY) {
+            zone::Found::Data(records) => records,
+            // A wildcard ANAME passes, as a wildcard CNAME does: the record makes the owner a name
+            // of its own. Found by review.
+            zone::Found::Flattened {
+                owner: flattened, ..
+            } if flattened == owner => {
+                return Err(format!(
+                    "holds an ANAME at {owner}. The name of the challenge holds TXT records \
+                     alone, so move the ANAME or point the challenge elsewhere with a CNAME"
+                ));
+            }
+            _ => &[],
+        };
+        // The apex of a zone of its own for the challenge holds the SOA and the NS set as well.
+        let at_apex = owner == zone.apex();
+        let other = held
+            .iter()
+            .chain(
+                zone.turned_off()
+                    .iter()
+                    .filter(|record| record.name == *owner),
+            )
+            .find(|record| match record.record_type() {
+                RecordType::TXT => false,
+                RecordType::SOA | RecordType::NS => !at_apex,
+                _ => true,
+            });
+        if let Some(record) = other {
+            let off = if held.contains(record) {
+                ""
+            } else {
+                " turned off"
+            };
+            return Err(format!(
+                "holds a record of type {}{off} at {owner}. The name of the challenge holds TXT \
+                 records alone, so move that record or point the challenge elsewhere with a \
+                 CNAME",
+                record.record_type()
+            ));
+        }
+    }
     Ok(alias)
 }
 
@@ -2283,6 +2330,108 @@ mod tests {
             target,
             "DNAME",
         );
+    }
+
+    /// The owner holds TXT records alone. A TXT set takes one more, because the record is added to
+    /// it, and a TXT record turned off is of the same type. Another type is refused, turned off or
+    /// not, and so is an ANAME of the owner itself, at the owner and at the target of an alias.
+    #[test]
+    fn dns01_refuses_an_owner_that_holds_another_type() {
+        for lines in [
+            "_acme-challenge IN TXT \"old\"\n",
+            ";off _acme-challenge IN TXT \"old\"\n",
+        ] {
+            assert_eq!(
+                dns01_refusal(
+                    r#""example.net""#,
+                    "",
+                    vec![listed_zone("example.net", lines, None)],
+                ),
+                None,
+                "{lines}"
+            );
+        }
+        let owner = "_acme-challenge.example.net";
+        for (lines, words) in [
+            (
+                "_acme-challenge IN A 192.0.2.9\n",
+                "holds a record of type A at",
+            ),
+            (
+                "_acme-challenge IN AAAA 2001:db8::9\n",
+                "holds a record of type AAAA at",
+            ),
+            (
+                "_acme-challenge IN ANAME target.example.org.\n",
+                "holds an ANAME at",
+            ),
+            (
+                ";off _acme-challenge IN A 192.0.2.9\n",
+                "holds a record of type A turned off at",
+            ),
+        ] {
+            dns01_refused(
+                "example.net",
+                "",
+                vec![listed_zone("example.net", lines, None)],
+                owner,
+                Some("example-net"),
+                words,
+            );
+        }
+        dns01_refused(
+            "www.example.net",
+            "",
+            vec![
+                example(None),
+                challenges("www IN ANAME target.example.org.\n", None),
+            ],
+            "_acme-challenge.www.example.net",
+            Some("challenges-example-org"),
+            "holds an ANAME at www.challenges.example.org.",
+        );
+    }
+
+    /// A wildcard that answers the owner, or the target of its alias, is no reason to refuse: the
+    /// record of dns-01 makes the name exist, and a wildcard answers only a name that does not. So
+    /// a wildcard CNAME there is no alias and no chain, and a wildcard ANAME is no ANAME of the
+    /// owner. Review asked for the CNAME to be refused, and the test holds why it is not.
+    #[test]
+    fn a_wildcard_at_the_owner_or_the_target_is_no_alias() {
+        for lines in [
+            "* IN TXT \"wild\"\n",
+            "* IN CNAME target.example.org.\n",
+            "* IN ANAME target.example.org.\n",
+        ] {
+            assert_eq!(
+                dns01_refusal(
+                    r#""www.example.net""#,
+                    "",
+                    vec![listed_zone("example.net", lines, None)],
+                ),
+                None,
+                "{lines}"
+            );
+        }
+        for lines in [
+            "* IN CNAME final.challenges.example.org.\nfinal IN TXT \"old\"\n",
+            "* IN ANAME target.example.org.\n",
+        ] {
+            let owner = listed_zone(
+                "example.net",
+                "_acme-challenge.www IN CNAME first.challenges.example.org.\n",
+                None,
+            );
+            assert_eq!(
+                dns01_refusal(
+                    r#""www.example.net""#,
+                    "",
+                    vec![owner, challenges(lines, None)]
+                ),
+                None,
+                "{lines}"
+            );
+        }
     }
 
     /// Another challenge, or no ACME at all, reads no zone.
