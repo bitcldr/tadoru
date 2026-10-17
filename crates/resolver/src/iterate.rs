@@ -7417,4 +7417,88 @@ mod tests {
             );
         }
     }
+
+    /// The start of the walk of a stub zone (`crate::stub`).
+    mod stub_walk {
+        use super::*;
+        use crate::stub::{StartError, StubStart};
+
+        /// A start of no server, of more servers than a delegation holds, of more addresses of one
+        /// server, of one server twice, of an address of a server outside the stub, or with no
+        /// server to send to, is refused with what it holds.
+        #[test]
+        fn a_start_is_one_that_the_walk_can_use() {
+            let apex = || name("corp.example");
+            let server = |at: usize| {
+                (
+                    name(&format!("ns{at}.corp.example")),
+                    vec![IpAddr::V4(ip(53))],
+                )
+            };
+            assert_eq!(
+                StubStart::new(apex(), Vec::new()),
+                Err(StartError::NoServers)
+            );
+            let many: Vec<_> = (0..=Delegations::MAX_SERVERS).map(server).collect();
+            assert_eq!(
+                StubStart::new(apex(), many),
+                Err(StartError::TooManyServers {
+                    servers: Delegations::MAX_SERVERS + 1,
+                    limit: Delegations::MAX_SERVERS
+                })
+            );
+            let wide = vec![(
+                name("dc1.corp.example"),
+                (0..=Delegations::MAX_ADDRESSES)
+                    .map(|at| IpAddr::V4(Ipv4Addr::new(10, 0, 0, u8::try_from(at).unwrap())))
+                    .collect(),
+            )];
+            assert_eq!(
+                StubStart::new(apex(), wide),
+                Err(StartError::TooManyAddresses {
+                    server: name("dc1.corp.example"),
+                    limit: Delegations::MAX_ADDRESSES
+                })
+            );
+            let twice = vec![server(0), (name("NS0.corp.example"), Vec::new())];
+            assert_eq!(
+                StubStart::new(apex(), twice),
+                Err(StartError::Twice {
+                    server: name("NS0.corp.example")
+                })
+            );
+            let outside = vec![
+                server(0),
+                (name("ns.elsewhere.example"), vec![IpAddr::V4(ip(60))]),
+            ];
+            assert_eq!(
+                StubStart::new(apex(), outside),
+                Err(StartError::AddressOutside {
+                    server: name("ns.elsewhere.example")
+                })
+            );
+            let unsendable = vec![(
+                name("dc1.corp.example"),
+                vec![IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0))],
+            )];
+            assert_eq!(
+                StubStart::new(apex(), unsendable),
+                Err(StartError::NobodyToAsk)
+            );
+            assert!(StubStart::new(apex(), vec![server(0)]).is_ok());
+            // A server outside the stub has no address that the walk of the stub finds, so a start
+            // of such servers alone sends no query. Found by review.
+            assert_eq!(
+                StubStart::new(apex(), vec![(name("ns.elsewhere.example"), Vec::new())]),
+                Err(StartError::NobodyToAsk)
+            );
+            assert!(
+                StubStart::new(
+                    apex(),
+                    vec![server(0), (name("ns.elsewhere.example"), Vec::new())]
+                )
+                .is_ok()
+            );
+        }
+    }
 }
