@@ -538,7 +538,10 @@ your forwarders for such a client, so it stays inside your network. A name under
 private reverse range gets the answer that the server gives where you wrote no zone, and a name that
 a `[[forward]]` covers goes to that forward. An update from a sender outside the list is refused as
 well. A zone can set its own `query_from` in its `zone.toml`, which wins over the table, so a public
-zone and a private one can sit on the same server. A zone of yours above a narrowed zone does not
+zone and a private one can sit on the same server. A zone of yours can sit below another zone of
+yours. A DS question for the lower zone is then answered from the upper zone only to a client in
+both lists. The DS set tells whether the lower zone is signed. Any other client gets the
+answer of a client outside the list. A zone of yours above a narrowed zone does not
 answer for it, and an alias from a public zone into a narrowed one stops at the narrowed one, with
 REFUSED.
 

@@ -281,7 +281,21 @@ networks is still refused, which errs on the side of the narrowed zone.
 
 The update path reads the same list. In `update::zone_verdict`, a sender outside it is no sender
 that a rule names, so it gets the REFUSED of a stranger at the apex and below it, with no code 18,
-no NOTAUTH and no result of a prerequisite (`05-dynamic-updates.md`).
+no NOTAUTH and no result of a prerequisite (`05-dynamic-updates.md`). The command applier reads the
+list again under its lock, in `policy_refusal`, because a generation can narrow it while the update
+waits in the queue. The readers of the journals before the row, the remake and the replays of the
+held zones, ask the same function, so a refused update reads and writes nothing. Its REFUSED carries
+no code, as a stranger's does.
+
+Where a zone of the operator holds the cut of a lower zone of the operator, a DS question at the
+apex of the lower zone goes to the upper zone. The upper zone holds the DS set at its cut (RFC 4035
+section 5), so the set is its data. But a zone above a narrowed zone does not answer for it. The DS
+set, or its absence, tells whether the lower zone is signed. So `Policy::may_ask` answers such a
+question from the upper zone only to a client inside both lists. Any other client takes the path
+of a client outside the list: a `[[forward]]` that covers the name, then a built-in zone that
+covers it, and otherwise REFUSED. A DS question for `home.arpa` with DO set takes the ordinary
+upstream route before any zone is chosen (RFC 8375). Review found the list of the zone above
+deciding alone.
 
 For a client with recursion, the blocking test still answers before the zone, as it does for every
 zone. A blocked
@@ -315,7 +329,7 @@ The RFC index lists these rows as `partial`, and this section is their owner for
       to 2^31 - 1 (RFC 2181 section 8), `refresh` at least 60, `expire` at least `refresh` plus
       `retry`.
 - [x] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
-- [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table, and the
+- [x] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table, and the
       update reads `serial` of the zone in front of the table. With the key, the chase into another
       zone meets the `query_from` of that zone, and its test comes here. The refusal of an ANAME
       whose target is in a narrower zone comes with it (`03-aname.md`).

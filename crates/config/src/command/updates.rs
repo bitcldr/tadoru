@@ -292,10 +292,25 @@ fn policy_refusal(
     _applying: &Applying<'_>,
     zone: &zone::Zone,
     update: &dns_proto::Update<'_>,
-    sender: std::net::IpAddr,
-    transport: tadoru_core::Transport,
+    (sender, transport): (std::net::IpAddr, tadoru_core::Transport),
+    table: &[dns_proto::IpNet],
 ) -> Option<String> {
     let id = zone.id();
+    // `query_from` of the zone, and else `table`, the one of `[zones]`, first, as the query path
+    // reads it (`08-zone-defaults.md`). A generation can narrow the list while the update waits in
+    // the queue, so the applier reads it again here. Its REFUSED carries no code, as a stranger's
+    // does. Review found an update applied after its sender left the list.
+    let sender = sender.to_canonical();
+    if !zone
+        .overrides()
+        .query_from()
+        .unwrap_or(table)
+        .iter()
+        .any(|range| range.contains(sender))
+    {
+        // No address: the reason goes into the row of the command, which a backup keeps.
+        return Some(format!("the sender is outside query_from of zone {id}"));
+    }
     if transport == tadoru_core::Transport::Https {
         return Some(format!(
             "zone {id} takes no update over DNS over HTTPS, whose sender a proxy can name"
@@ -309,16 +324,22 @@ fn policy_refusal(
     })
 }
 
-/// Whether `apply_update` refuses `command` by the policy of `zone`, so the steps before its row
-/// read and write nothing for it. A command that carries no update is no update to admit.
-fn refused_by_policy(applying: &Applying<'_>, zone: &zone::Zone, command: &Command) -> bool {
+/// Whether `apply_update` refuses `command` by the policy of `zone` or by `query_from`, with
+/// `table` the list of `[zones]`, so the steps before its row read and write nothing for it. A
+/// command that carries no update is no update to admit.
+fn refused_by_policy(
+    applying: &Applying<'_>,
+    zone: &zone::Zone,
+    command: &Command,
+    table: &[dns_proto::IpNet],
+) -> bool {
     match &command.payload {
         Payload::ZoneUpdate {
             update,
             sender,
             transport,
             ..
-        } => policy_refusal(applying, zone, update, *sender, *transport).is_some(),
+        } => policy_refusal(applying, zone, update, (*sender, *transport), table).is_some(),
         _ => true,
     }
 }
@@ -904,7 +925,12 @@ impl ConfigManager {
                 return answer_of_recorded(recorded, &summary, &command);
             }
             return Err(UpdateFailed::refused(
-                unserved_rcode(&published.zones, update, *sender),
+                unserved_rcode(
+                    &published.zones,
+                    update,
+                    *sender,
+                    published.server.zone_defaults().query_from(),
+                ),
                 format!("zone {id} is turned off, and takes no update"),
             ));
         }
@@ -992,14 +1018,25 @@ impl ConfigManager {
             .find(|held| held.origin() == Origin::Operator && held.id() == id)
         else {
             return Err(UpdateFailed::refused(
-                unserved_rcode(&published.zones, update, sender),
+                unserved_rcode(
+                    &published.zones,
+                    update,
+                    sender,
+                    published.server.zone_defaults().query_from(),
+                ),
                 format!("zone {id} is not one this server holds"),
             ));
         };
         // The policy again, under the lock, on the zone served now: a generation can narrow or
         // remove a rule while the update waits in the queue. Before the stop, in the order of the
         // query path, so a refusal stays the refusal it is for the zone served.
-        if let Some(reason) = policy_refusal(applying, before, update, sender, transport) {
+        if let Some(reason) = policy_refusal(
+            applying,
+            before,
+            update,
+            (sender, transport),
+            published.server.zone_defaults().query_from(),
+        ) {
             return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
         }
         // A stopped zone takes no update, whatever its journal looks like now: its files are known
@@ -1229,8 +1266,12 @@ impl ConfigManager {
         else {
             return Ok(Held::default());
         };
-        if refused_by_policy(applying, served, command)
-            || served.stopped().is_some()
+        if refused_by_policy(
+            applying,
+            served,
+            command,
+            published.server.zone_defaults().query_from(),
+        ) || served.stopped().is_some()
             || !served.enabled()
             || matches!(self.head(updated), Some(Head::Unsettled { .. }))
         {
@@ -2959,14 +3000,19 @@ impl ConfigManager {
         };
         // A writer finishes what an earlier writer left first (ADR-079): a `.new` of a remake
         // that failed or stopped after step 1 or 2. A finish that fails is a remake that fails.
+        // Before the policy and `query_from`, as ADR-079 orders it.
         self.finish_journal(id, revision).inspect_err(|failure| {
             self.set_at_files(
                 id,
                 format!("a journal that an earlier writer left cannot be finished: {failure}"),
             );
         })?;
-        if refused_by_policy(applying, held, command)
-            || held.stopped().is_some()
+        if refused_by_policy(
+            applying,
+            held,
+            command,
+            published.server.zone_defaults().query_from(),
+        ) || held.stopped().is_some()
             || matches!(self.head(id), Some(Head::Unsettled { .. }))
         {
             return Ok(());
@@ -3221,11 +3267,14 @@ fn answer_of_recorded(
 /// turned off or one that the set does not hold, for the set `zones` (`05-dynamic-updates.md`).
 /// REFUSED for a zone turned off at the name of the zone section, as for a name outside every
 /// zone. NOTAUTH where a zone of an operator that answers covers that name and a rule of it names
-/// the sender. REFUSED otherwise, which tells a stranger nothing.
+/// the sender. The sender must also be inside the `query_from` of that zone: its own, or else
+/// `table`, the list of `[zones]`. REFUSED otherwise, which tells a stranger nothing. Review found NOTAUTH going to a
+/// sender outside the list.
 fn unserved_rcode(
     zones: &zone::Zones,
     update: &dns_proto::Update<'_>,
     sender: std::net::IpAddr,
+    table: &[dns_proto::IpNet],
 ) -> Rcode {
     let section = &update.zone().name;
     if zones.turned_off_at(section).is_some() {
@@ -3234,8 +3283,16 @@ fn unserved_rcode(
     let sender = sender.to_canonical();
     let named = zones
         .covering_in(section, Origin::Operator)
-        .and_then(zone::Zone::policy)
-        .is_some_and(|policy| policy.rules().iter().any(|rule| rule.covers_sender(sender)));
+        .is_some_and(|zone| {
+            zone.overrides()
+                .query_from()
+                .unwrap_or(table)
+                .iter()
+                .any(|range| range.contains(sender))
+                && zone.policy().is_some_and(|policy| {
+                    policy.rules().iter().any(|rule| rule.covers_sender(sender))
+                })
+        });
     match named {
         true => Rcode::NOTAUTH,
         false => Rcode::REFUSED,
@@ -3726,6 +3783,7 @@ mod tests {
 
     /// An update of a zone that the set does not hold is answered as the query path answers it: NOTAUTH
     /// to a sender that a rule of the zone above its zone section names, and REFUSED to a stranger.
+    /// A sender that the rule names and `query_from` leaves out is a stranger too.
     #[test]
     fn an_update_of_a_zone_not_held_is_answered_as_the_query_path_answers() {
         let (_dir, manager, _live) = serving();
@@ -3746,6 +3804,20 @@ mod tests {
         };
         assert_eq!(nowhere("n1", sender()), Rcode::NOTAUTH);
         assert_eq!(nowhere("n2", stranger()), Rcode::REFUSED);
+        generation(
+            &manager,
+            "narrow",
+            super::super::tests::replace(
+                "server.toml",
+                "[zones]\nquery_from = [\"198.51.100.0/24\"]\n",
+            ),
+            300,
+        );
+        assert_eq!(
+            nowhere("n3", sender()),
+            Rcode::REFUSED,
+            "outside query_from"
+        );
     }
 
     /// An update that applied and is sent again after its zone was turned off gets the answer of
@@ -7374,6 +7446,58 @@ mod tests {
         assert_eq!(served_serial(&live), 2_026_101_700);
     }
 
+    /// The applier holds an update to `query_from` itself. An update applied after a generation
+    /// that narrowed the list is refused as a stranger's: REFUSED, and no journal, whatever the
+    /// query path saw before. The reason names no address, because it goes into the row of the
+    /// command. The list of the zone's `zone.toml` and the one of `[zones]` each narrow it, and a
+    /// list that holds the sender lets it apply.
+    #[test]
+    fn an_update_applied_after_the_list_narrowed_is_refused() {
+        let zone_list = |list: &str| {
+            super::super::tests::replace(
+                "zones/example-test/zone.toml",
+                &ZONE_META.replacen(
+                    "kind = \"primary\"\n",
+                    &format!("kind = \"primary\"\nquery_from = [\"{list}\"]\n"),
+                    1,
+                ),
+            )
+        };
+        let table_list = |list: &str| {
+            super::super::tests::replace(
+                "server.toml",
+                &format!("[zones]\nquery_from = [\"{list}\"]\n"),
+            )
+        };
+        for (name, narrowing) in [
+            ("zone", zone_list("198.51.100.0/24")),
+            ("table", table_list("198.51.100.0/24")),
+        ] {
+            let (dir, manager, _live) = serving();
+            generation(&manager, name, narrowing, 150);
+            let refused = manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .expect_err("the sender left the list");
+            assert!(
+                matches!(&refused, UpdateFailed::Refused { rcode: Rcode::REFUSED, reason }
+                    if reason.contains("query_from") && !reason.contains(&sender().to_string())),
+                "{name}: {refused}"
+            );
+            assert!(!journal(&dir).exists(), "{name}: a transaction was written");
+        }
+        for (name, widening) in [
+            ("zone", zone_list("192.0.2.0/24")),
+            ("table", table_list("192.0.2.0/24")),
+        ] {
+            let (dir, manager, _live) = serving();
+            generation(&manager, name, widening, 150);
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            assert_eq!(transactions(&dir), [(1, 1, 2)], "{name}");
+        }
+    }
+
     /// The `serial` of the zone's `zone.toml` wins over `[zones]`: under a table of `date`, a zone
     /// of `increment` adds one, and a zone of `date` under a table of `increment` writes the day.
     /// A second update keeps the scheme of the zone, which the zone after an update carries.
@@ -8641,7 +8765,8 @@ mod tests {
     /// in place of the directory of the zone or of `zones/` make no remake. A remake whose ledger
     /// write fails answers SERVFAIL and writes no row of the update, and the next update finishes
     /// what it left and applies. A retry of an update that the ledger holds as activated makes no
-    /// remake, and is answered from the ledger. An update that the policy refuses makes no remake.
+    /// remake, and is answered from the ledger. An update that the policy refuses makes no remake,
+    /// and neither does one whose sender a generation took out of `query_from`.
     #[test]
     fn a_remake_comes_only_after_its_check() {
         for case in [
@@ -8657,8 +8782,21 @@ mod tests {
             "zones a link to nothing",
             "not a directory",
             "refused",
+            "outside query_from",
         ] {
             let (dir, manager, _live) = serving();
+            // Before the journal is recorded, so its anchor is under the revision that narrows.
+            if case == "outside query_from" {
+                generation(
+                    &manager,
+                    "narrow",
+                    super::super::tests::replace(
+                        "server.toml",
+                        "[zones]\nquery_from = [\"198.51.100.0/24\"]\n",
+                    ),
+                    120,
+                );
+            }
             let header = Header {
                 zone: example_test(),
                 id: new_id(),

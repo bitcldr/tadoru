@@ -1040,9 +1040,10 @@ mailbox outside ASCII are refused, because a domain name has no plain form for t
 public zone. `query_from` takes addresses and subnets, as `allow_recursion` does. An entry named
 twice is refused.
 
-`query_from` here is the fallback: it covers every zone of yours under `zones/` whose `zone.toml`
-names no `query_from` of its own, and a zone that names one follows its own list
-([the keys of `zone.toml`](#zoneszone-idzonetoml-a-name-this-server-holds-records-for)). The list
+`query_from` here is the fallback. It covers every zone of yours under `zones/` whose `zone.toml`
+names no `query_from` of its own. A zone that names one follows its own list
+([`zones/<zone-id>/zone.toml`: a name this server holds records
+for](#zoneszone-idzonetoml-a-name-this-server-holds-records-for)). The list
 covers every answer of the zone: data, a name with nothing of the type, a name that does not exist,
 and a referral below a cut. A client outside the
 list gets REFUSED for all of them, with no records, also where it is on `allow_recursion`. Over TCP,

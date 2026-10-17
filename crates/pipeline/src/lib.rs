@@ -1120,6 +1120,42 @@ impl Policy {
         self.forwarder.is_some() || !self.by_suffix.is_empty()
     }
 
+    /// Whether `client` may ask `holder` about `name` of type `qtype`, by `query_from`
+    /// (`09-authoritative-zones/08-zone-defaults.md`): inside the list of the zone, its own from
+    /// `zone.toml` or else that of `[zones]`.
+    ///
+    /// A DS question at the apex of a zone of the operator below `holder` asks `holder`, which
+    /// holds the DS set at its cut (RFC 4035 section 5). It needs the client inside the list of
+    /// that zone as well, because a zone above a narrowed zone does not answer for it. Review found
+    /// the DS set of a narrowed child zone, or its absence, told to a client that the child
+    /// refuses.
+    fn may_ask(
+        &self,
+        holder: &zone::Zone,
+        name: &Name<'_>,
+        qtype: RecordType,
+        client: std::net::IpAddr,
+    ) -> bool {
+        let inside = |zone: &zone::Zone| {
+            zone.overrides()
+                .query_from()
+                .unwrap_or(&self.settings.zone_query_from)
+                .iter()
+                .any(|range| range.contains(client))
+        };
+        if !inside(holder) {
+            return false;
+        }
+        if qtype != RecordType::DS {
+            return true;
+        }
+        self.settings
+            .zones
+            .covering_in(name, zone::Origin::Operator)
+            .filter(|child| child.apex() == name && child.apex() != holder.apex())
+            .is_none_or(inside)
+    }
+
     /// What answers this name: the four classes of `12-reverse-forwarding.md`, in their order.
     ///
     /// One walk and one rule, because two readers need the answer. The routing step needs to know
@@ -3689,15 +3725,11 @@ impl DnsService {
             // everybody, and the lookups of the server itself have no client. Each zone of a chase
             // is checked. Ahead of the stopped zone below, so a refusal says nothing about the state
             // of the zone.
-            // The list of the zone's own `zone.toml`, and else the one of `[zones]`.
+            // The list of the zone's own `zone.toml`, and else the one of `[zones]`, and for a DS
+            // question at the apex of a zone below, that zone's list too.
             if let Origin::Client { address, transport } = deciding.origin
                 && holder.origin() == zone::Origin::Operator
-                && !holder
-                    .overrides()
-                    .query_from()
-                    .unwrap_or(&policy.settings.zone_query_from)
-                    .iter()
-                    .any(|range| range.contains(address))
+                && !policy.may_ask(holder, &name, question.qtype, address)
             {
                 // Two routes past the zones of the operator are taken, in the order of
                 // `Policy::route`: a `[[forward]]` that covers the name, then a built-in zone that
@@ -31383,6 +31415,73 @@ mod tests {
             assert_eq!(whole.rcode(), Rcode::NOERROR);
             let types: Vec<RecordType> = whole.answers.iter().map(Record::record_type).collect();
             assert_eq!(types, [RecordType::CNAME, RecordType::A]);
+        }
+
+        /// A DS question at the apex of a zone that this server holds below another goes to the
+        /// zone above, which holds the DS set at its cut. It is answered only to a client inside the
+        /// lists of both zones, so a zone above a narrowed zone does not answer for it, and a
+        /// narrowed zone above an open one keeps its data too. With a DS set and without one, an
+        /// outsider gets REFUSED and an insider gets the set or NODATA.
+        #[tokio::test]
+        async fn a_ds_question_at_a_narrowed_child_needs_both_lists() {
+            let parent = |ds: bool| {
+                let mut text = String::from(
+                    "$TTL 300\n\
+                     @      IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                     @      IN NS  ns.example.test.\n\
+                     ns     IN A   192.0.2.1\n\
+                     lab    IN NS  ns.lab.example.test.\n\
+                     ns.lab IN A   192.0.2.2\n",
+                );
+                if ds {
+                    text.push_str(
+                        "lab IN DS 12345 13 2 \
+                         2BB183AF5F22588179A53B0A98631FAD1A292118EE1C2C4B4C6D1E2B3C4D5E6F\n",
+                    );
+                }
+                text
+            };
+            const CHILD: &str = "$TTL 300\n\
+                 @  IN SOA ns.lab.example.test. admin.lab.example.test. ( 1 3600 600 604800 300 )\n\
+                 @  IN NS  ns.lab.example.test.\n\
+                 ns IN A   192.0.2.2\n";
+            let narrow: &[&str] = &["192.168.1.0/24"];
+            let open: &[&str] = &["0.0.0.0/0", "::/0"];
+            let ds = query_for(b"\x03lab\x07example\x04test\x00", RecordType::DS);
+            for (parent_list, child_list) in [(open, narrow), (narrow, open)] {
+                for with_ds in [true, false] {
+                    let zones = zone::Zones::new(
+                        vec![
+                            listed(
+                                "example-test",
+                                "example.test.",
+                                &parent(with_ds),
+                                Some(parent_list),
+                            ),
+                            listed(
+                                "lab-example-test",
+                                "lab.example.test.",
+                                CHILD,
+                                Some(child_list),
+                            ),
+                        ],
+                        zone::Served::Upstream,
+                    )
+                    .expect("the zones this test wrote");
+                    let service = DnsService::new().built_with(Settings {
+                        zones: Arc::new(zones),
+                        recursion: tadoru_core::Recursion::default(),
+                        ..settings()
+                    });
+                    let case = format!("{parent_list:?} above {child_list:?}, DS {with_ds}");
+                    let outsider = answer_as(&service, &ds, OUTSIDE).await;
+                    assert_eq!(outsider.rcode(), Rcode::REFUSED, "{case}");
+                    assert!(outsider.answers.is_empty() && outsider.authorities.is_empty());
+                    let insider = answer_as(&service, &ds, INSIDE).await;
+                    assert_eq!(insider.rcode(), Rcode::NOERROR, "{case}");
+                    assert_eq!(insider.answers.len(), usize::from(with_ds), "{case}");
+                }
+            }
         }
 
         /// A refusal partway through a chase keeps the aliases that led to it, with AA clear, and
