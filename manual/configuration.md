@@ -143,6 +143,7 @@ reads 0 while the server plans nothing, because the source is files or the clock
 | `acme_contact`      | `[]`            | `mailto:` addresses                            | The addresses of the account at the authority         |
 | `acme_challenge`    | `"http-01"`     | `"http-01"`, `"tls-alpn-01"`, `"dns-01"`       | How the authority checks that the names are yours     |
 | `acme_http_listen`  | `[]`            | Addresses                                      | Where to answer the `http-01` challenge               |
+| `acme_dns01_skip`   | `[]`            | Up to 16 IP addresses                          | The addresses that the wait of `dns-01` does not ask  |
 
 The server refuses these values:
 
@@ -179,6 +180,9 @@ The server refuses these values:
   does not write the record into a zone yet. So a revision that names it is refused as it is put
   in force.
 - More than 100 names. One certificate holds 100 at most.
+- An entry of `acme_dns01_skip` that is not an IP address, or that has a port, or is `0.0.0.0` or
+  `::`, or is written twice. More than 16 entries, and a list with another `acme_challenge` than
+  `"dns-01"`.
 - `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One certificate
   serves every name, so it comes from the files or from ACME, not both.
 - `acme_names` with `acme_terms_agreed = false`. Only you can agree to the terms.

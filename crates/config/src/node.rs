@@ -619,6 +619,7 @@ impl Node {
                 contact: raw.acme_contact,
                 challenge: raw.acme_challenge,
                 http_listen: raw.acme_http_listen,
+                dns01_skip: raw.acme_dns01_skip,
             },
             &[
                 ("listen", &listen),
@@ -1458,6 +1459,13 @@ impl From<&Node> for raw::Node {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            acme_dns01_skip: Some(
+                node.acme_settings
+                    .dns01_skip
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             https_listen: Some(node.https_listen.iter().map(ToString::to_string).collect()),
             http_listen: Some(node.http_listen.iter().map(ToString::to_string).collect()),
             http_socket: Some(node.http_socket),
@@ -1775,6 +1783,84 @@ mod tests {
         assert!(text.contains("letsencrypt-staging"), "{text}");
     }
 
+    /// `acme_dns01_skip` reads IP addresses into the dns-01 challenge, an IPv4 address written as an
+    /// IPv6 one in its IPv4 form, and reads back. It is kept while ACME is off, and refused with
+    /// another challenge, for an entry that is not one address, for one written twice, and past 16.
+    #[test]
+    fn acme_dns01_skip_is_read_and_checked() {
+        let dns01 = "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\n\
+                     acme_challenge = \"dns-01\"\nacme_names = [\"example.net\"]\n";
+        let node = parse(&format!(
+            "{dns01}acme_dns01_skip = [\"203.0.113.7\", \"2001:db8::7\", \"::ffff:198.51.100.1\"]\n"
+        ))
+        .unwrap();
+        let skip: Vec<std::net::IpAddr> = ["203.0.113.7", "2001:db8::7", "198.51.100.1"]
+            .iter()
+            .map(|text| text.parse().unwrap())
+            .collect();
+        assert_eq!(
+            node.acme().unwrap().challenge(),
+            &crate::AcmeChallenge::Dns01 { skip }
+        );
+        let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert_eq!(parse(&text).unwrap(), node, "{text}");
+        let off =
+            parse("acme_challenge = \"dns-01\"\nacme_dns01_skip = [\"203.0.113.7\"]\n").unwrap();
+        assert_eq!(off.acme(), None);
+        let text = toml::to_string(&raw::Node::from(&off)).unwrap();
+        assert!(text.contains("203.0.113.7"), "{text}");
+
+        let many: Vec<String> = (1..=17).map(|at| format!("\"203.0.113.{at}\"")).collect();
+        for (list, challenge, says) in [
+            (
+                "\"203.0.113.7\"",
+                "http-01",
+                "Set acme_challenge = \"dns-01\"",
+            ),
+            (
+                "\"203.0.113.7\"",
+                "tls-alpn-01",
+                "Set acme_challenge = \"dns-01\"",
+            ),
+            ("\"203.0.113.7:53\"", "dns-01", "not an IP address"),
+            ("\"router.home.arpa\"", "dns-01", "not an IP address"),
+            ("\"0.0.0.0\"", "dns-01", "every address"),
+            ("\"::\"", "dns-01", "every address"),
+            (
+                "\"203.0.113.7\", \"::ffff:203.0.113.7\"",
+                "dns-01",
+                "named twice",
+            ),
+            (many.join(", ").as_str(), "dns-01", "16 at most"),
+        ] {
+            let error = parse(&format!(
+                "acme_challenge = {challenge:?}\nacme_dns01_skip = [{list}]\n"
+            ))
+            .expect_err(list);
+            assert_eq!(error.setting.as_deref(), Some("acme_dns01_skip"), "{list}");
+            assert!(error.to_string().contains(says), "{list}: {error}");
+        }
+        assert!(
+            parse(&format!("acme_dns01_skip = [{}]\n", many[..16].join(", "))).is_err(),
+            "the default challenge is http-01"
+        );
+        // 16 is the limit, and all 16 are kept, in the order written. The setting is read while
+        // ACME is off, so the list is read back through the file.
+        let sixteen = parse(&format!(
+            "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\nacme_names = [\"example.net\"]\n\
+             acme_challenge = \"dns-01\"\nacme_dns01_skip = [{}]\n",
+            many[..16].join(", ")
+        ))
+        .expect("16 is the limit");
+        let expected: Vec<std::net::IpAddr> = (1..=16)
+            .map(|at| std::net::IpAddr::from([203, 0, 113, at]))
+            .collect();
+        assert_eq!(
+            sixteen.acme().unwrap().challenge(),
+            &crate::AcmeChallenge::Dns01 { skip: expected }
+        );
+    }
+
     /// dns-01 takes a wildcard: one leading `*.` label before a host name, in lower case and without
     /// a final dot, beside its base name. No listener of its own is needed, and the word reads back.
     /// Every other place of a `*` is refused, and so is a wildcard over a name of one label.
@@ -1789,7 +1875,10 @@ mod tests {
         let read = node(r#""example.net", "*.Example.NET.""#).unwrap();
         let acme = read.acme().unwrap();
         assert_eq!(acme.names(), ["example.net", "*.example.net"]);
-        assert_eq!(acme.challenge(), &crate::AcmeChallenge::Dns01);
+        assert_eq!(
+            acme.challenge(),
+            &crate::AcmeChallenge::Dns01 { skip: Vec::new() }
+        );
         let text = toml::to_string(&raw::Node::from(&read)).unwrap();
         assert!(text.contains("acme_challenge = \"dns-01\""), "{text}");
         assert_eq!(parse(&text).unwrap(), read, "{text}");
