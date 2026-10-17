@@ -74,9 +74,15 @@ Where `log_level` is `"trace"`, or `TADORU_LOG` turns on `trace` for `server`, a
 written inside a query carries two more keys, `span` and `spans`, that hold the client and the transport of the query. The span of
 a query exists at `trace` level only, so at other levels these keys are absent.
 The JSON form has no color codes, so `NO_COLOR` changes nothing there.
-The server reads `node.toml` after it starts to log, so the first lines of a start are written as
-text unless the environment variable says otherwise. Set `TADORU_LOG_FORMAT` where those lines
-matter to a collector. Set it the way the server is run:
+The first line of a start is already in the form that `log_format` names. The server reads the
+`node.toml` of the config root before it writes that line. Where that file is missing or does not
+read, it reads the file of the configuration that ran last, and then it uses the defaults. A file
+that reads but that the start then refuses gives the first lines its form, and the first revision
+moves the log to the form of the configuration that runs. The log then says that the format
+changed.
+
+Where the deployment and not the file decides, such as a container image, set
+`TADORU_LOG_FORMAT` the way the server is run:
 
 ```bash
 # The systemd unit. This opens an override file for the unit in an editor.
@@ -113,7 +119,12 @@ what makes the keys searchable. `journalctl -u tadoru -o cat | jq .` reads them 
 The setting `log_level` in `node.toml` chooses what is logged. The default is `"info"`, which shows
 `INFO`, `WARN` and `ERROR` lines from every part of the server. The other levels are `"error"`,
 `"warn"`, `"debug"` and `"trace"`. A new value takes effect with the revision that holds it, and
-the server needs no restart. The log says when the level changes, in an `INFO` line. A change to a
+the server needs no restart. The log says when the level changes, in an `INFO` line. The first
+lines of a start use the louder of two levels: the one in the file, and the one of the configuration
+that ran last. So a refusal of an edit that asks for `"error"` still shows, where the configuration that ran last
+shows warnings. A warning about `TADORU_LOG`, `TADORU_LOG_FORMAT` or `RUST_LOG` raises the first
+lines to `warn` as well, so the warning shows. The quieter level then
+takes effect with the first revision. A change to a
 quieter level says it before the change takes effect, where the old level shows `INFO` lines.
 
 ```toml
