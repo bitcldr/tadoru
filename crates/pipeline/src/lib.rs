@@ -33671,6 +33671,205 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 2);
         }
 
+        /// A forward of `suffix` to one server that answers by `answer`, and a count of its queries.
+        async fn forwarding_to(
+            suffix: &str,
+            answer: impl Fn(&Message<'_>, &mut Message<'static>) + Send + Sync + 'static,
+        ) -> (tadoru_core::Forward, Arc<AtomicUsize>) {
+            let (server, asked) = answering(answer).await;
+            let forward = tadoru_core::Forward::new(
+                name(suffix),
+                tadoru_core::Forwarder::Plain(server),
+                Vec::new(),
+                tadoru_core::Dnssec::Insecure { note: None },
+                true,
+            );
+            (forward, asked)
+        }
+
+        /// An answer of the ordinary route that leads into a forward, and an answer of a forward
+        /// that leads into another forward, go on at the forward of the name they lead to. Each
+        /// route before says nothing for that name, so nothing of it is in the cache: what is tested
+        /// is the cut, and a forward caches as `12-reverse-forwarding.md` records. Review found the
+        /// forwards crossed uncut.
+        #[tokio::test]
+        async fn a_chase_into_a_forward_asks_that_forward() {
+            let the_address = RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80));
+            // The ordinary route leads into `fwd.example`.
+            let (server, _) = aliasing("www.example.net").await;
+            let (public, _) = aliasing("x.fwd.example").await;
+            let (forward, forwarded) = forwarding_to("fwd.example", |query, reply| {
+                reply.answers.push(Record::new(
+                    query.questions[0].name.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80)),
+                ));
+            })
+            .await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([public])]),
+                forwards: tadoru_core::Forwards::of(vec![forward]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(
+                types(&message),
+                [RecordType::CNAME, RecordType::CNAME, RecordType::A]
+            );
+            assert_eq!(message.answers[2].rdata, the_address, "ordinary to forward");
+            assert_eq!(forwarded.load(Ordering::SeqCst), 1);
+            // One forward leads into another.
+            let (server, _) = aliasing("x.one.example").await;
+            let (one, _) = forwarding_to("one.example", |query, reply| {
+                reply.answers.push(Record::new(
+                    query.questions[0].name.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Cname(name("y.two.example")),
+                ));
+            })
+            .await;
+            let (two, second) = forwarding_to("two.example", |query, reply| {
+                reply.answers.push(Record::new(
+                    query.questions[0].name.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80)),
+                ));
+            })
+            .await;
+            let service = DnsService::new().built_with(Settings {
+                forwards: tadoru_core::Forwards::of(vec![one, two]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let message = answer_from(&service, &query).await;
+            assert_eq!(
+                types(&message),
+                [RecordType::CNAME, RecordType::CNAME, RecordType::A]
+            );
+            assert_eq!(message.answers[2].rdata, the_address, "forward to forward");
+            assert_eq!(second.load(Ordering::SeqCst), 1);
+        }
+
+        /// A denial is read as an answer is: a public NXDOMAIN whose alias leads back under the stub
+        /// goes back to the stub for that name. Review found the denial joined uncut.
+        #[tokio::test]
+        async fn a_denial_that_leads_into_the_stub_asks_the_stub() {
+            let (server, asked) = answering(|query, reply| {
+                let qname = query.questions[0].name.clone().into_owned();
+                let rdata = match qname == name("www.corp.example") {
+                    true => RData::Cname(name("www.example.net")),
+                    false => RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80)),
+                };
+                reply
+                    .answers
+                    .push(Record::new(qname, Class::IN, Ttl::new(300).unwrap(), rdata));
+            })
+            .await;
+            let (public, _) = answering(|query, reply| {
+                reply.set_rcode(Rcode::NXDOMAIN);
+                reply.answers.push(Record::new(
+                    query.questions[0].name.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Cname(name("back.corp.example")),
+                ));
+            })
+            .await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([public])]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                types(&message),
+                [RecordType::CNAME, RecordType::CNAME, RecordType::A]
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        }
+
+        /// The answer that a client with CD set reads stops at the first name of another route,
+        /// and is dropped where its chain loops. Review found it read whole.
+        #[test]
+        fn a_held_answer_stops_at_another_route() {
+            let held = tadoru_core::BadAnswer {
+                rcode: Rcode::NOERROR,
+                answers: vec![
+                    record("www.example.net", RData::Cname(name("back.corp.example"))),
+                    record(
+                        "back.corp.example",
+                        RData::A(std::net::Ipv4Addr::new(198, 51, 100, 66)),
+                    ),
+                ],
+                authorities: Vec::new(),
+            };
+            let from = name("www.example.net");
+            let under_stub = |next: &Name<'_>| next.is_subdomain_of(&name("corp.example"));
+            let state = ChaseState::starting_at(&name("www.corp.example"));
+            let cut = held_within(held.clone(), &from, state.clone(), under_stub).expect("a chain");
+            let types: Vec<RecordType> = cut.answers.iter().map(Record::record_type).collect();
+            assert_eq!(types, [RecordType::CNAME]);
+            let whole =
+                held_within(held.clone(), &from, state, |_: &Name<'_>| false).expect("a chain");
+            assert_eq!(whole.answers.len(), 2);
+            let looped = ChaseState::starting_at(&name("back.corp.example"));
+            assert!(held_within(held, &from, looped, |_: &Name<'_>| false).is_none());
+        }
+
+        /// A chain of a stub that goes through a zone of this server to a name with nobody to ask is
+        /// still the chain of a stub: SERVFAIL with code 22. Review found the zone making it read as
+        /// the aliases of the zone.
+        #[tokio::test]
+        async fn a_stub_chain_through_a_zone_with_nobody_to_ask_answers_servfail() {
+            let (server, _) = aliasing("alias.example.test").await;
+            let service = DnsService::new().built_with(Settings {
+                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                ..with_stubs(
+                    server,
+                    vec![stub("corp.example")],
+                    cut_zone("alias IN CNAME www.example.net.\n"),
+                )
+            });
+            let query = query_with_edns(b"\x03www\x04corp\x07example\x00", RecordType::A, 1232);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            assert_eq!(codes(&message), [22]);
+            assert!(!message.flags.authoritative());
+        }
+
+        /// A chain that loops between a stub and a zone of this server is a failure of this server,
+        /// and the row of the query log says local. Review found it named the walk.
+        #[tokio::test]
+        async fn a_loop_through_a_zone_is_a_local_failure() {
+            let (server, _) = aliasing("loop.example.test").await;
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let service = DnsService::new()
+                .built_with(Settings {
+                    rebinding: tadoru_core::Rebinding::new(
+                        false,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    ),
+                    ..with_stubs(
+                        server,
+                        vec![stub("corp.example")],
+                        cut_zone("loop IN CNAME www.corp.example.\n"),
+                    )
+                })
+                .with_query_log(telemetry.log.clone());
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            let rows = wait_for_rows(&telemetry.store, 1);
+            assert_eq!(rows[0].source, state::telemetry::Source::Local);
+        }
+
         /// A learned stub has no servers before its first refresh, so its walk answers SERVFAIL
         /// with code 22, and no other route answers for it.
         #[tokio::test]
