@@ -100,6 +100,12 @@ impl Delegations {
         Self::with_shards(cores.next_power_of_two(), bytes)
     }
 
+    /// A store of one shard with `bytes` to spend, or the smallest shard where `bytes` is less, so
+    /// what it accounts for is the bound its owner says. The walk of a stub keeps one of its own.
+    pub(crate) fn single(bytes: usize) -> Self {
+        Self::with_shards(1, bytes)
+    }
+
     /// The same, with the shard count named. Private, because only a test needs a number it can
     /// reason about.
     ///
