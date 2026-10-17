@@ -396,7 +396,7 @@ fn decide(
         }
     };
 
-    let mut waiting = Waiting::new(manager, &running);
+    let mut waiting = Waiting::new(manager, &running, revision);
     let changes = changes(root, &running, &record, &mut waiting)?;
     let waiting = waiting.zones;
     let mut commands = Vec::new();
@@ -537,10 +537,13 @@ fn changes(
             return Ok(());
         }
         // A file of a frozen zone waits for its thaw, whoever wrote it and whatever it holds, so it
-        // is no edit, no unfinished write of this server and no file that is not text.
+        // is no edit, no unfinished write of this server and no file that is not text. A file of a
+        // zone that the revision does not hold is noted, so a frozen zone moved there waits with
+        // its files once the walk is done.
         if waiting.waits(&path).is_some() {
             return Ok(());
         }
+        waiting.note_new([(path.as_path(), contents.as_slice())]);
         // It differs. Whether it is a person's or this server's unfinished work
         // is the question `03-generations.md` answers, and the answer is the
         // record of what this server last wrote. A record that cannot answer it
@@ -564,6 +567,10 @@ fn changes(
         Ok(())
     })
     .map_err(CommandError::Invalid)?;
+    // A zone that came from a frozen one waits as a whole, whichever of its files said so.
+    found.retain(|path, _| waiting.waits(path).is_none());
+    stale.retain(|path| waiting.waits(path).is_none());
+    not_text.retain(|(path, _)| waiting.waits(path).is_none());
     // Said after the walk, which can still refuse the whole root after it handed a file over.
     for (path, edited) in not_text {
         match edited {
@@ -1474,6 +1481,37 @@ mod tests {
         assert!(done.waiting.is_empty(), "{done:?}");
     }
 
+    /// A frozen zone moved to another directory waits as a whole, though it is no zone that the
+    /// revision holds: a pass makes no zone of it. Its edited records come with the `zone.toml`
+    /// that names the apex.
+    #[test]
+    fn a_frozen_zone_moved_to_another_directory_waits() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        let moved = config(&dir).join("zones/home-moved");
+        std::fs::rename(&home, &moved).unwrap();
+        std::fs::write(moved.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+        let revision = manager.generations().current().unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+    }
+
+    /// A new zone that shares a file with a frozen zone, such as a records file of the same bytes,
+    /// and names another apex, is no frozen zone moved: it is added.
+    #[test]
+    fn a_new_zone_that_shares_a_file_with_a_frozen_zone_is_added() {
+        let (dir, _manager, reconciler, _home) = frozen_beside_thawed();
+        let copy = config(&dir).join("zones/home-copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join("zone.toml"), "name = \"copy.arpa\"\n").unwrap();
+        std::fs::write(copy.join("records.zone"), zone_records("home.arpa", 1)).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.refused.is_empty(), "{done:?}");
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert!(done.waiting.is_empty(), "{done:?}");
+    }
+
     /// The text of the log under `f`, at the info level and above.
     fn logged(f: impl FnOnce()) -> String {
         #[derive(Clone, Default)]
@@ -1772,7 +1810,7 @@ mod tests {
         record.set(Path::new("node.toml"), b"# ours\n");
         record.set(Path::new("gone.toml"), b"# deleted by a person\n");
         let (_state, manager, _reconciler) = setup();
-        let mut waiting = Waiting::new(&manager, &running);
+        let mut waiting = Waiting::new(&manager, &running, 1);
         let found = changes(root, &running, &record, &mut waiting).unwrap();
         let described: Vec<(&str, String, String)> = found
             .changes

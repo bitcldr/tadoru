@@ -230,7 +230,11 @@ zone without a thaw. The answer to an update carries no Extended DNS Error yet: 
 revision, before it sorts the file as an edit, a file that is not text, or an unfinished write of
 this server. A file under `zones/<id>/` of a frozen zone that the revision holds waits, whatever it
 holds and whoever wrote it, so it makes no command and no put-back. A file there that is no file of
-a zone waits too.
+a zone waits too. So does every file of a zone that the revision does not hold where that zone came
+from a frozen one: its `zone.toml` names the apex of the frozen zone, or it holds the same files
+with the same bytes, every one. That is a frozen zone moved to another directory, and its files wait
+together. A file that two zones share, such as a common include, says nothing alone, so a new zone
+that shares one with a frozen zone and names another apex is added.
 
 `ConfigManager::files_held` says whether the files of a zone wait. After a replay, the start's or a
 generation's, the frozen state that the replay published says, and no journal is read. The freeze
