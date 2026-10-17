@@ -116,6 +116,12 @@ impl Resolution {
         self
     }
 
+    /// How many attempts one resolution over `upstreams` upstreams makes at most: one per
+    /// upstream, and the retry count plus one where that is more. Each attempt is one exchange.
+    pub(crate) fn attempts(&self, upstreams: usize) -> usize {
+        (self.policy.max_retries + 1).max(upstreams)
+    }
+
     /// How long one attempt waits before this gives up on it.
     ///
     /// Read by a caller that keeps latency measurements across a configuration
@@ -198,7 +204,7 @@ impl Resolution {
         // the upstream that could have answered. The deadline still bounds the
         // wall time, and the per-address transmission count still bounds what
         // any one server receives.
-        let attempts = (self.policy.max_retries + 1).max(upstreams.len());
+        let attempts = self.attempts(upstreams.len());
 
         for attempt in 0..attempts {
             // A move to an open connection waits for no backoff: the last attempt asked nobody.
