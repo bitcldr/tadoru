@@ -718,7 +718,9 @@ impl Server {
                 return Err(ConfigError::invalid(
                     file,
                     "resolution",
-                    "recurse walks from the root, and forwarders names resolvers to hand every                      question to. Write one of them: remove forwarders to recurse, or set                      resolution to forward"
+                    "recurse walks from the root, and forwarders names resolvers to hand every \
+                     question to. Write one of them: remove forwarders to recurse, or set \
+                     resolution to forward"
                         .to_string(),
                 ));
             }
@@ -1970,7 +1972,8 @@ fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigErro
         return Err(ConfigError::invalid(
             file,
             "root_hints",
-            "is empty, and a recursive server with no way to reach a root answers nothing. Leave              it out to use the list built into the server"
+            "is empty, and a recursive server with no way to reach a root answers nothing. Leave \
+             it out to use the list built into the server"
                 .to_string(),
         ));
     }
@@ -2000,7 +2003,8 @@ fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigErro
                 file,
                 &setting,
                 format!(
-                    "{address} is not a host on a network, such as loopback, link-local or                      multicast. The recursive walk never sends a query there"
+                    "{address} is not a host on a network, such as loopback, link-local or \
+                     multicast. The recursive walk never sends a query there"
                 ),
             ));
         }
