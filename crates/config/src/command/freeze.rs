@@ -445,23 +445,63 @@ pub(crate) fn zone_of_path(path: &std::path::Path) -> Option<zone::ZoneId> {
 
 /// Which files of the config root wait for the thaw of a frozen zone, for one pass of the watcher
 /// or one projection (`09-authoritative-zones/06-freeze-thaw.md`). Every path under `zones/<id>/`
-/// of a frozen zone that the revision holds waits, whatever it holds and whoever wrote it.
+/// of a frozen zone that the revision holds waits, whatever it holds and whoever wrote it. So does
+/// every file of a zone that the revision does not hold where that zone came from a frozen one: its
+/// `zone.toml` names the apex of the frozen zone, or it holds the same files with the same bytes,
+/// every one. That is a frozen zone moved to another directory, and its files wait together. A file
+/// that two zones share, such as a common include, says nothing alone.
 pub(crate) struct Waiting<'m> {
     manager: &'m ConfigManager,
     /// Each file of the revision, with its digest.
     files: &'m crate::generation::Digests,
+    /// The directory of the generation, where the `zone.toml` of a frozen zone is read for its apex.
+    directory: std::path::PathBuf,
     held: std::collections::HashMap<zone::ZoneId, Held>,
+    /// Each frozen zone of the revision, built at the first need.
+    sources: Option<Vec<Directory>>,
+    /// The files of each zone that the revision does not hold, as [`Waiting::note_new`] saw them.
+    new: std::collections::BTreeMap<zone::ZoneId, Directory>,
+    /// Each zone of `new`, and the frozen zone that it came from, decided once.
+    moved: std::collections::BTreeMap<zone::ZoneId, Option<zone::ZoneId>>,
     /// The frozen zones that a file waited for, and how each is held.
     pub(crate) zones: std::collections::BTreeMap<zone::ZoneId, Held>,
 }
 
+/// The files of the directory of one zone, by their path in it with their digests, and the apex
+/// that its `zone.toml` names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Directory {
+    zone: Option<zone::ZoneId>,
+    files: std::collections::BTreeMap<std::path::PathBuf, [u8; 32]>,
+    apex: Option<dns_proto::Name<'static>>,
+}
+
+impl Directory {
+    /// Whether the zone of `self` came from the frozen zone of `frozen`: its `zone.toml` names the
+    /// apex of the frozen zone, or it holds the same files with the same bytes, every one. A file
+    /// that two zones share, such as a common include, says nothing alone.
+    fn came_from(&self, frozen: &Directory) -> bool {
+        let apex = self.apex.is_some() && self.apex == frozen.apex;
+        let whole = !self.files.is_empty() && self.files == frozen.files;
+        apex || whole
+    }
+}
+
 impl<'m> Waiting<'m> {
-    /// The waiting files of a revision, whose files and digests are `files`.
-    pub(crate) fn new(manager: &'m ConfigManager, files: &'m crate::generation::Digests) -> Self {
+    /// The waiting files of revision `revision`, whose files and digests are `files`.
+    pub(crate) fn new(
+        manager: &'m ConfigManager,
+        files: &'m crate::generation::Digests,
+        revision: u64,
+    ) -> Self {
         Self {
             manager,
             files,
+            directory: manager.generations.directory(revision),
             held: std::collections::HashMap::new(),
+            sources: None,
+            new: std::collections::BTreeMap::new(),
+            moved: std::collections::BTreeMap::new(),
             zones: std::collections::BTreeMap::new(),
         }
     }
@@ -484,12 +524,43 @@ impl<'m> Waiting<'m> {
             .clone()
     }
 
+    /// Note the files of a zone that the revision does not hold, each a path and its bytes, so a
+    /// zone that came from a frozen one waits with them. Call it with every file of such zones
+    /// before asking for any of them.
+    pub(crate) fn note_new<'b>(
+        &mut self,
+        new: impl IntoIterator<Item = (&'b std::path::Path, &'b [u8])>,
+    ) {
+        for (path, bytes) in new {
+            let Some(zone) = zone_of_path(path) else {
+                continue;
+            };
+            if self.holds(&zone) {
+                continue;
+            }
+            let directory = std::path::Path::new(crate::zones::DIR).join(zone.as_str());
+            let Ok(inside) = path.strip_prefix(&directory) else {
+                continue;
+            };
+            self.moved.remove(&zone);
+            let noted = self.new.entry(zone).or_default();
+            noted
+                .files
+                .insert(inside.to_path_buf(), crate::generation::digest_of(bytes));
+            if inside == std::path::Path::new(crate::zones::META) {
+                noted.apex = apex_of(bytes);
+            }
+        }
+    }
+
     /// The frozen zone that the file at `path` waits for, noted in [`Waiting::zones`].
     pub(crate) fn waits(&mut self, path: &std::path::Path) -> Option<zone::ZoneId> {
-        let frozen = zone_of_path(path)?;
-        if !self.holds(&frozen) {
-            return None;
-        }
+        let zone = zone_of_path(path)?;
+        let frozen = if self.holds(&zone) {
+            zone
+        } else {
+            self.moved_from(&zone)?
+        };
         let held = self.held(&frozen);
         if !held.waits() {
             return None;
@@ -497,4 +568,65 @@ impl<'m> Waiting<'m> {
         self.zones.insert(frozen.clone(), held);
         Some(frozen)
     }
+
+    /// The frozen zone that zone `zone`, which the revision does not hold, came from.
+    fn moved_from(&mut self, zone: &zone::ZoneId) -> Option<zone::ZoneId> {
+        if let Some(from) = self.moved.get(zone) {
+            return from.clone();
+        }
+        let noted = self.new.get(zone)?.clone();
+        let from = self
+            .sources()
+            .iter()
+            .find(|frozen| noted.came_from(frozen))
+            .and_then(|frozen| frozen.zone.clone());
+        self.moved.insert(zone.clone(), from.clone());
+        from
+    }
+
+    /// The directory of each frozen zone of the revision, built at the first need.
+    fn sources(&mut self) -> &[Directory] {
+        if self.sources.is_none() {
+            let mut zones: Vec<zone::ZoneId> = self
+                .files
+                .keys()
+                .filter_map(|path| zone_of_path(path))
+                .collect();
+            zones.dedup();
+            let mut sources = Vec::new();
+            for zone in zones {
+                if !self.held(&zone).waits() {
+                    continue;
+                }
+                let directory = std::path::Path::new(crate::zones::DIR).join(zone.as_str());
+                let mut frozen = Directory {
+                    zone: Some(zone.clone()),
+                    ..Directory::default()
+                };
+                for (path, digest) in self.files.range(directory.clone()..) {
+                    let Ok(inside) = path.strip_prefix(&directory) else {
+                        break;
+                    };
+                    frozen.files.insert(inside.to_path_buf(), *digest);
+                }
+                let meta = directory.join(crate::zones::META);
+                frozen.apex = std::fs::read(self.directory.join(&meta))
+                    .ok()
+                    .filter(|bytes| {
+                        self.files.get(&meta) == Some(&crate::generation::digest_of(bytes))
+                    })
+                    .and_then(|bytes| apex_of(&bytes));
+                sources.push(frozen);
+            }
+            self.sources = Some(sources);
+        }
+        self.sources.get_or_insert_with(Vec::new)
+    }
+}
+
+/// The apex that the text of a `zone.toml` names, where it reads.
+fn apex_of(bytes: &[u8]) -> Option<dns_proto::Name<'static>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let raw: crate::raw::Zone = toml::from_str(text).ok()?;
+    dns_proto::Name::from_text(raw.name.as_deref()?)
 }

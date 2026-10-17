@@ -302,9 +302,10 @@ commands.
 After a replay, the frozen state that the replay published says whether a zone is frozen, and no
 journal is read. A pass at the start runs before the replay, so the journal says there, and only a
 journal that is not there says that the zone is not frozen. The files of a zone whose journal does
-not read wait for the replay. Only a zone that the running revision holds waits. A file of such a
-zone waits whoever wrote it, so it is no unfinished write of this server either.
-`Reconciled::waiting` names each zone that waits, and the log says each freeze once in the process.
+not read wait for the replay. Only a zone that the running revision holds waits, and so does a
+frozen zone moved to another directory. A file of such a zone waits whoever wrote it, so it is no
+unfinished write of this server either. `Reconciled::waiting` names each zone that waits, and the
+log says each freeze once in the process.
 
 ### An edit racing a program's write loses, and the log says so
 
