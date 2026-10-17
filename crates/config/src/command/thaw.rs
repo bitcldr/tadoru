@@ -176,6 +176,10 @@ impl ConfigManager {
         thaw: &ThawRecord,
         generation: &crate::generation::ConfigGeneration,
     ) -> Result<Waits, String> {
+        #[cfg(test)]
+        if REPLACE_BEFORE_THAW_APPEND.with(|replace| replace.replace(false)) {
+            replace_journal_for_a_test(&self.journal_path(zone));
+        }
         let Some(marks) = generation
             .journals
             .iter()
@@ -256,6 +260,37 @@ fn holds_thaw(
                     transaction.sequence == mark.sequence && *checksum == mark.checksum
                 })
         })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to put another journal of the zone, with the same transactions and another
+    /// id, in place of its journal before the next append of a thaw.
+    pub(super) static REPLACE_BEFORE_THAW_APPEND: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The journal at `path` written again with another id, for a test.
+#[cfg(test)]
+fn replace_journal_for_a_test(path: &std::path::Path) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(reading) = zone::journal::read(&bytes) else {
+        return;
+    };
+    let mut out = Vec::new();
+    zone::journal::Header {
+        id: zone::journal::JournalId::new([0x55; 16]),
+        ..reading.header
+    }
+    .write(&mut out);
+    for (transaction, _) in &reading.transactions {
+        if transaction.write(&mut out).is_err() {
+            return;
+        }
+    }
+    let _ = std::fs::write(path, out);
 }
 
 /// The records of `zone`, written out and in order, the records it serves apart from the records

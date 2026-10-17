@@ -7547,6 +7547,144 @@ mod tests {
         assert!(holds_new(&live));
     }
 
+    /// A record turned off, or turned on, is a change of the records, so a thaw that moves one at
+    /// the serial of the freeze is refused, and one at a serial ahead is taken, through the wrap
+    /// of RFC 1982 too.
+    #[test]
+    fn a_record_turned_off_is_a_change_for_the_serial() {
+        let (_dir, manager, live, frozen) = frozen_serving();
+        // The records of the zone at the freeze: its files, with h0 from the update.
+        assert!(
+            example_served(&live)
+                .holds()
+                .any(|record| record.name.to_string().starts_with("h0."))
+        );
+        let at_freeze = records_at(frozen.serial, "h0 IN A 192.0.2.1\n");
+        let turned = |serial: u32| {
+            at_freeze
+                .replace(&format!("( {} ", frozen.serial), &format!("( {serial} "))
+                .replace("h0 IN A 192.0.2.1\n", ";off h0 IN A 192.0.2.1\n")
+        };
+        let error = manager
+            .submit(
+                thaw_command(
+                    "thaw-equal",
+                    turned(frozen.serial),
+                    thaw_of(frozen, frozen.serial),
+                ),
+                400,
+            )
+            .expect_err("turned off at the serial of the freeze");
+        assert!(
+            error.to_string().contains("the serial did not move"),
+            "{error}"
+        );
+        manager
+            .submit(
+                thaw_command(
+                    "thaw-ahead",
+                    turned(frozen.serial + 1),
+                    thaw_of(frozen, frozen.serial + 1),
+                ),
+                410,
+            )
+            .expect("turned off at a serial ahead");
+        assert!(
+            example_served(&live)
+                .turned_off()
+                .iter()
+                .any(|record| record.name.to_string().starts_with("h0.")),
+            "served off"
+        );
+
+        // A freeze at the highest serial, and a thaw at 0, which RFC 1982 reads as ahead.
+        let (_dir, manager, live) = serving();
+        generation(
+            &manager,
+            "highest",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                content: records_at(u32::MAX, "x IN A 192.0.2.5\n"),
+            },
+            150,
+        );
+        let super::super::Freeze::Made(frozen) = manager
+            .freeze(&example_test(), id("freeze-max"), operator(), 200)
+            .unwrap()
+        else {
+            panic!("a freeze is made");
+        };
+        assert_eq!(frozen.serial, u32::MAX);
+        let turned = |serial: u32| records_at(serial, ";off x IN A 192.0.2.5\n");
+        let error = manager
+            .submit(
+                thaw_command("thaw-max", turned(u32::MAX), thaw_of(frozen, u32::MAX)),
+                300,
+            )
+            .expect_err("turned off at the highest serial again");
+        assert!(
+            error.to_string().contains("the serial did not move"),
+            "{error}"
+        );
+        manager
+            .submit(
+                thaw_command("thaw-wrap", turned(0), thaw_of(frozen, 0)),
+                310,
+            )
+            .expect("0 is ahead of the highest serial");
+        assert_eq!(example_served(&live).frozen(), None);
+    }
+
+    /// The applier refuses a thaw of a zone that is stopped, whoever sends it, as the thaw command
+    /// does before its row.
+    #[test]
+    fn the_applier_refuses_a_thaw_of_a_stopped_zone() {
+        let (_dir, manager, _live, frozen) = frozen_serving();
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"));
+        let error = manager
+            .submit(
+                thaw_command(
+                    "thaw-1",
+                    records_at(frozen.serial + 1, ""),
+                    thaw_of(frozen, frozen.serial + 1),
+                ),
+                400,
+            )
+            .expect_err("a stopped zone");
+        assert!(error.to_string().contains("is stopped"), "{error}");
+    }
+
+    /// Right before the append after the flip, the applier reads the journal again, and holds it to
+    /// the whole rule: a journal put in its place, with the same transactions and another id, takes
+    /// no thaw, and the zone is stopped for the start to finish.
+    #[test]
+    fn a_journal_put_in_place_before_the_append_takes_no_thaw() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        super::super::thaw::REPLACE_BEFORE_THAW_APPEND.with(|replace| replace.set(true));
+        manager
+            .submit(
+                thaw_command(
+                    "thaw-1",
+                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial + 1),
+                ),
+                400,
+            )
+            .unwrap();
+        let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        assert_eq!(reading.header.id.octets(), [0x55; 16]);
+        assert_eq!(
+            reading.transactions.last().unwrap().0.kind,
+            zone::journal::Kind::Freeze,
+            "no thaw in the journal put in place"
+        );
+        assert!(example_served(&live).stopped().is_some());
+    }
+
     /// A thaw nested in a batch is refused: it commits a transaction of the journal, so it is a
     /// command on its own.
     #[test]
