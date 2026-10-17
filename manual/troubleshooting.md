@@ -855,6 +855,7 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `answers only the networks of its query_from`      | Write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone |
 | `hands` ... `to other servers`                     | The owner is at or below a delegation. Hold the record in the zone below, or delete the NS records |
 | `maps every name below` ... `with a DNAME`         | Move the name out from under the DNAME                          |
+| `finds no address for it`                          | Give the name server an A or AAAA record in a zone of yours, add a `[[forward]]` for its name, or set `forwarders` |
 | `holds a CNAME at` ... `as well`                   | Point the CNAME at `_acme-challenge` at the name that takes the record |
 | `does not answer it yet`                           | Set `acme_challenge = "http-01"` or `"tls-alpn-01"`, and take each wildcard out of `acme_names`. This release reads `dns-01` and does not write its record |
 | `acme_challenge` `is "tls-alpn-01"`                | Name an address in `tls_listen` or `https_listen`. The check runs over TCP |

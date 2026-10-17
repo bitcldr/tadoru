@@ -254,7 +254,7 @@ pub fn acme_dns01(
             }
             Err(why) => return Err(refuse(name, why.said(&owner))),
         };
-        let alias = takes(server, zone, &owner).map_err(|why| {
+        let alias = takes(server, zones, zone, &owner).map_err(|why| {
             refuse(
                 name,
                 format!(
@@ -288,7 +288,7 @@ pub fn acme_dns01(
                 ));
             }
         };
-        match takes(server, to, target) {
+        match takes(server, zones, to, target) {
             Ok(None) => {}
             Ok(Some(_)) => {
                 return Err(refuse(
@@ -378,6 +378,7 @@ fn answering<'z>(
 /// the wildcard no longer answers it. The same holds for a wildcard CNAME, so that is no alias.
 fn takes<'z>(
     server: &Server,
+    zones: &Zones,
     zone: &'z zone::Zone,
     owner: &dns_proto::Name<'_>,
 ) -> Result<Option<&'z dns_proto::Name<'static>>, String> {
@@ -460,7 +461,68 @@ fn takes<'z>(
             ));
         }
     }
+    if let Some(why) = unreachable_server(server, zones, zone) {
+        return Err(why);
+    }
     Ok(alias)
+}
+
+/// Why the server cannot reach a name server of `zone`, or `None` where it can. The wait asks each
+/// name server for the record, and finds its address the ordinary way. A server that recurses or
+/// forwards finds any address. One that does neither follows the query path for the A and the AAAA
+/// question of the name of the server: a zone of an operator first, then a `[[forward]]`, then a
+/// built-in zone. An A or AAAA record of that zone, or one that a wildcard makes, is an address. Any
+/// other answer of a zone of an operator is none, apart from a referral, which goes on to a
+/// `[[forward]]` at or below the cut. A built-in zone that answers first, such as the one of
+/// `resolver.arpa`, holds no address of a server. Review found a forward counted where a local zone
+/// answers the name first.
+fn unreachable_server(server: &Server, zones: &Zones, zone: &zone::Zone) -> Option<String> {
+    use dns_proto::RecordType;
+    let routed = match server.resolving() {
+        crate::Resolving::Recurse => true,
+        crate::Resolving::Forward(list) => !list.is_empty(),
+    };
+    if routed {
+        return None;
+    }
+    let zone::Found::Data(servers) = zone.look_up(zone.apex(), RecordType::NS) else {
+        return None;
+    };
+    // A forward that covers `name`, and where `floor` is a cut, one at or below it. A forward above
+    // the cut sends no query past it, because the zone answers the referral first. Found by review.
+    let forwarded = |name: &dns_proto::Name<'_>, floor: Option<&dns_proto::Name<'_>>| {
+        server.forwards().iter().any(|forward| {
+            name.is_subdomain_of(forward.suffix())
+                && floor.is_none_or(|cut| forward.suffix().is_subdomain_of(cut))
+        })
+    };
+    let addressed = |name: &dns_proto::Name<'_>, rtype: RecordType| match zones.covering_query(name)
+    {
+        Some(holder) if holder.origin() == zone::Origin::Operator => {
+            match holder.look_up(name, rtype) {
+                zone::Found::Data(_) | zone::Found::Made(_) => true,
+                zone::Found::Referral(cut) => forwarded(name, Some(cut.name())),
+                _ => false,
+            }
+        }
+        Some(_) if zone::under_resolver_arpa(name) => false,
+        _ => forwarded(name, None),
+    };
+    servers.iter().find_map(|record| {
+        let dns_proto::RData::Ns(name) = &record.rdata else {
+            return None;
+        };
+        let found = [RecordType::A, RecordType::AAAA]
+            .into_iter()
+            .any(|rtype| addressed(name, rtype));
+        (!found).then(|| {
+            format!(
+                "names the name server {name}, and with no forwarders and no recursion the \
+                 server finds no address for it. Give it an address in a zone of yours, add a \
+                 [[forward]] for it, or set forwarders"
+            )
+        })
+    })
 }
 
 /// The zone of an operator with the longest apex at or above `name`, turned off or not. The lookups
@@ -2432,6 +2494,134 @@ mod tests {
                 "{lines}"
             );
         }
+    }
+
+    /// With no forwarders and no recursion, each name server of a zone on the way needs an address
+    /// on the query path of its name: an A or AAAA record in the zone of an operator that answers
+    /// it, or a `[[forward]]` that the query reaches. A local zone that answers first wins over a
+    /// forward, and so does the built-in zone of `resolver.arpa`. Glue below a cut and a zone turned
+    /// off give no address, but a forward at or below the cut does. A zone refuses an NS name that
+    /// is an alias or below a DNAME itself. Recursion or a forwarder finds any address.
+    #[test]
+    fn dns01_on_a_server_with_no_route_needs_an_address_for_each_name_server() {
+        let alone = "resolution = \"forward\"\nforwarders = []\n";
+        let forward_to = |suffix: &str| {
+            format!("{alone}[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.0.2.53\"]\n")
+        };
+        let outside = || listed_zone("example.net", "@ IN NS ns1.example.org.\n", None);
+        let owner = "_acme-challenge.example.net";
+        let net = Some("example-net");
+        let words = "finds no address for it";
+        dns01_refused(
+            "example.net",
+            alone,
+            vec![outside()],
+            owner,
+            net,
+            "ns1.example.org",
+        );
+        dns01_refused("example.net", alone, vec![outside()], owner, net, words);
+        for server in [
+            String::from("resolution = \"recurse\"\n"),
+            String::from("forwarders = [\"192.0.2.53\"]\n"),
+            forward_to("example.org"),
+        ] {
+            assert_eq!(
+                dns01_refusal(r#""example.net""#, &server, vec![outside()]),
+                None,
+                "{server}"
+            );
+        }
+        // A name server with an address in the zone itself.
+        assert_eq!(
+            dns01_refusal(
+                r#""example.net""#,
+                alone,
+                vec![listed_zone("example.net", "", None)]
+            ),
+            None
+        );
+        // A local zone that answers the name of the server first wins over a forward above it.
+        dns01_refused(
+            "example.net",
+            &forward_to("example.org"),
+            vec![outside(), listed_zone("example.org", "", None)],
+            owner,
+            net,
+            words,
+        );
+        // So does the built-in zone of `resolver.arpa`, ahead of a forward for `arpa`.
+        dns01_refused(
+            "example.net",
+            &forward_to("arpa"),
+            vec![listed_zone(
+                "example.net",
+                "@ IN NS ns.resolver.arpa.\n",
+                None,
+            )],
+            owner,
+            net,
+            words,
+        );
+        let glued = "@ IN NS ns.child\nchild IN NS ns.child\nns.child IN A 192.0.2.53\n";
+        for (lines, server) in [
+            ("@ IN NS ns2\n", "ns2.example.net"),
+            (glued, "ns.child.example.net"),
+        ] {
+            dns01_refused(
+                "example.net",
+                alone,
+                vec![listed_zone("example.net", lines, None)],
+                owner,
+                net,
+                server,
+            );
+        }
+        // A forward above the cut is not, because the zone answers the referral first.
+        dns01_refused(
+            "example.net",
+            &forward_to("net"),
+            vec![listed_zone("example.net", glued, None)],
+            owner,
+            net,
+            words,
+        );
+        // A forward at the cut is the route of the name below it.
+        assert_eq!(
+            dns01_refusal(
+                r#""example.net""#,
+                &forward_to("child.example.net"),
+                vec![listed_zone("example.net", glued, None)],
+            ),
+            None
+        );
+        // A name server whose zone is turned off, with the glue of the cut above it and without.
+        let hosts = || {
+            listed_zone(
+                "hosts.test",
+                "off IN NS ns.off\nns.off IN A 192.0.2.53\n",
+                None,
+            )
+        };
+        let off = || listed_zone("off.hosts.test", "", None).with_enabled(false);
+        let pointing = || listed_zone("example.net", "@ IN NS ns.off.hosts.test.\n", None);
+        for zones in [vec![pointing(), hosts(), off()], vec![pointing(), off()]] {
+            dns01_refused("example.net", alone, zones, owner, net, "ns.off.hosts.test");
+        }
+        // The zone of the target of an alias is held to the rule as well.
+        let alias = listed_zone(
+            "example.net",
+            "_acme-challenge IN CNAME www.challenges.example.org.\n",
+            None,
+        );
+        dns01_refused(
+            "example.net",
+            alone,
+            vec![alias, challenges("@ IN NS ns1.example.org.\n", None)],
+            owner,
+            Some("challenges-example-org"),
+            "ns1.example.org",
+        );
     }
 
     /// Another challenge, or no ACME at all, reads no zone.
