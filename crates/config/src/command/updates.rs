@@ -8093,6 +8093,420 @@ mod tests {
         assert!(holds_new(&live), "the records after the edit");
     }
 
+    /// The manager of `dir` opened again as a start opens it: recovered, with what the recovery
+    /// did, then replayed and published.
+    fn started(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>, super::super::Recovered) {
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        let recovered = manager.recover(190).unwrap();
+        replay_start(&manager, &live);
+        (manager, live, recovered)
+    }
+
+    /// A thaw whose generation is active and whose append failed, so its journal ends in its
+    /// freeze, as a crash between the flip and the append leaves it.
+    fn thaw_not_appended() -> (tempfile::TempDir, zone::journal::Frozen) {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+        manager
+            .submit(
+                thaw_command(
+                    "thaw-1",
+                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial + 1),
+                ),
+                400,
+            )
+            .unwrap();
+        assert_eq!(
+            journal_of(&dir).last().unwrap().kind,
+            zone::journal::Kind::Freeze
+        );
+        (dir, frozen)
+    }
+
+    /// The hold of a thaw that waits is read from the running generation and the journal, not from
+    /// the memory of the process that made it. A manager opened again without its recovery, as the
+    /// command line opens one, and a manager whose recovery could not append the thaw, refuse every
+    /// change of the configuration, and a freeze and a thaw of the zone, so the record that holds
+    /// the thaw stays the one that runs. A start that appends it lets them through, and the zone
+    /// serves thawed.
+    #[test]
+    fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
+        let (dir, _frozen) = thaw_not_appended();
+        let held_back = |manager: &ConfigManager, now: i64| {
+            let error = manager
+                .submit(super::super::tests::command("later", note()), now)
+                .expect_err("a thaw waits");
+            assert!(error.to_string().contains("waits for the start"), "{error}");
+        };
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        held_back(&manager, 500);
+        let error = manager
+            .freeze(&example_test(), id("freeze-2"), operator(), 510)
+            .expect_err("a thaw waits");
+        assert!(error.to_string().contains("waits for the start"), "{error}");
+        let error = manager
+            .thaw(&example_test(), id("thaw-2"), operator(), 520)
+            .expect_err("a thaw waits");
+        assert!(error.to_string().contains("waits for the start"), "{error}");
+        drop(manager);
+
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+        assert!(manager.recover(530).unwrap().thawed.is_empty());
+        held_back(&manager, 540);
+        drop(manager);
+
+        let (manager, live, recovered) = started(&dir);
+        assert_eq!(recovered.thawed, [example_test()]);
+        assert!(holds_new(&live));
+        manager
+            .submit(super::super::tests::command("later", note()), 600)
+            .expect("the thaw is in the journal");
+    }
+
+    /// A cut of the zone that keeps the thaw holds it under the id of the cut, which the ledger
+    /// links to the journal of the thaw: the wait ends, and a change of the configuration goes
+    /// through.
+    #[test]
+    fn a_cut_that_keeps_the_thaw_ends_the_wait() {
+        let (dir, frozen) = thaw_not_appended();
+        let (manager, _live, recovered) = started(&dir);
+        assert_eq!(recovered.thawed, [example_test()]);
+        drop(manager);
+        let mut damaged = std::fs::read(journal(&dir)).unwrap();
+        let mut frame = Vec::new();
+        Transaction::freeze(frozen.sequence + 2, 1, 1, [7; 16])
+            .write(&mut frame)
+            .unwrap();
+        let last = frame.len() - 1;
+        frame[last] ^= 0xff;
+        damaged.extend_from_slice(&frame);
+        std::fs::write(journal(&dir), &damaged).unwrap();
+        assert!(matches!(
+            cut_at(&dir, Some(frozen.sequence + 1), "cut-1", 5),
+            CutDecision::Cut(_)
+        ));
+        let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        assert_eq!(
+            reading.transactions.last().unwrap().0,
+            thaw_of(frozen, frozen.serial + 1).transaction(),
+            "the cut keeps the thaw"
+        );
+        let manager = stopped(&dir);
+        assert_eq!(manager.waiting_thaw().unwrap(), None);
+        manager
+            .submit(super::super::tests::command("later", note()), 600)
+            .expect("the wait ends");
+    }
+
+    /// A journal put in place of the journal of a thaw that waits, which the ledger does not link,
+    /// keeps the wait: no start appends the thaw to it. A remake of the zone makes a journal that
+    /// the ledger records, and it takes the frozen journal, because the running generation thaws
+    /// the zone: the wait ends, and a change of the configuration goes through.
+    #[test]
+    fn a_remake_of_a_swapped_journal_ends_the_wait() {
+        let (dir, _frozen) = thaw_not_appended();
+        super::super::thaw::replace_journal_for_a_test(&journal(&dir));
+        let (manager, live, recovered) = started(&dir);
+        assert!(recovered.thawed.is_empty());
+        assert!(example_served(&live).stopped().is_some());
+        let error = manager
+            .submit(super::super::tests::command("later", note()), 500)
+            .expect_err("a swap alone keeps the wait");
+        assert!(error.to_string().contains("waits for the start"), "{error}");
+        drop(manager);
+
+        let manager = stopped(&dir);
+        let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap() else {
+            panic!("a remake is decided");
+        };
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let command = state::JournalCommand {
+            id: &id("remake-1"),
+            origin: &origin,
+            summary: "zone journal remake example-test",
+            now: 550,
+        };
+        manager.make_remake(remake, &command).unwrap();
+        assert_eq!(manager.waiting_thaw().unwrap(), None);
+        manager
+            .submit(super::super::tests::command("later", note()), 600)
+            .expect("the remake ends the wait");
+    }
+
+    /// The journal of `dir` written again with the id `id` and the replacement `replacement` in its
+    /// header, and the same transactions, with `serial` as the serial of its last freeze where
+    /// given.
+    fn rewrite_journal(
+        dir: &tempfile::TempDir,
+        id: [u8; 16],
+        replacement: Option<zone::journal::Replacement>,
+        serial: Option<u32>,
+    ) {
+        let reading = zone::journal::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
+        let mut out = Vec::new();
+        Header {
+            id: zone::journal::JournalId::new(id),
+            replacement,
+            ..reading.header
+        }
+        .write(&mut out);
+        let last = reading.transactions.len() - 1;
+        for (at, (transaction, _)) in reading.transactions.iter().enumerate() {
+            let mut transaction = transaction.clone();
+            if at == last
+                && let Some(serial) = serial
+            {
+                transaction.serial_before = serial;
+                transaction.serial_after = serial;
+            }
+            transaction.write(&mut out).unwrap();
+        }
+        std::fs::write(journal(dir), out).unwrap();
+    }
+
+    /// A journal whose header alone claims to be a cut of the journal of the thaw, which the ledger
+    /// does not record, keeps the wait: only a path that the ledger records ends it.
+    #[test]
+    fn a_link_that_only_the_header_claims_keeps_the_wait() {
+        let (dir, frozen) = thaw_not_appended();
+        let origin = zone::journal::read(&std::fs::read(journal(&dir)).unwrap())
+            .unwrap()
+            .header
+            .id;
+        rewrite_journal(
+            &dir,
+            [0x66; 16],
+            Some(zone::journal::Replacement::Cut {
+                at: frozen.sequence,
+                from: origin,
+            }),
+            None,
+        );
+        let manager = stopped(&dir);
+        assert!(manager.waiting_thaw().unwrap().is_some());
+        let error = manager
+            .submit(super::super::tests::command("later", note()), 600)
+            .expect_err("a header alone keeps the wait");
+        assert!(error.to_string().contains("waits for the start"), "{error}");
+    }
+
+    /// A journal of the zone that the ledger records as a cut since the thaw, and that a later
+    /// recorded journal replaces, is no current journal: put back in place, it keeps the wait.
+    #[test]
+    fn a_replaced_journal_put_back_keeps_the_wait() {
+        let (dir, frozen) = thaw_not_appended();
+        let manager = stopped(&dir);
+        let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        let origin = reading.header.id.octets();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let (cut, later) = ([0x77; 16], [0x78; 16]);
+        manager
+            .control
+            .record_replacement(
+                cut,
+                "example-test",
+                reading.header.base,
+                reading.header.base_checksum,
+                revision,
+                state::Replacement::Cut {
+                    from: origin,
+                    at: frozen.sequence,
+                },
+            )
+            .unwrap();
+        rewrite_journal(
+            &dir,
+            cut,
+            Some(zone::journal::Replacement::Cut {
+                at: frozen.sequence,
+                from: reading.header.id,
+            }),
+            None,
+        );
+        assert!(
+            manager.waiting_thaw().unwrap().is_none(),
+            "the cut ends the wait"
+        );
+        manager
+            .control
+            .record_replacement(
+                later,
+                "example-test",
+                0,
+                [0; 32],
+                revision,
+                state::Replacement::Remake { from: Some(cut) },
+            )
+            .unwrap();
+        assert!(
+            manager.waiting_thaw().unwrap().is_some(),
+            "the cut put back is no current journal"
+        );
+    }
+
+    /// A remake of a journal that ends in another freeze than the one that the waiting thaw
+    /// follows is refused: it would drop a freeze that no thaw follows.
+    #[test]
+    fn a_remake_of_a_journal_that_ends_in_another_freeze_is_refused() {
+        let (dir, frozen) = thaw_not_appended();
+        rewrite_journal(&dir, [0x55; 16], None, Some(frozen.serial + 3));
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let error = stopped(&dir)
+            .decide_remake(&example_test())
+            .map(drop)
+            .expect_err("another freeze takes no remake");
+        assert!(error.to_string().contains("freeze"), "{error}");
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
+    }
+
+    /// The start finishes a thaw whose generation is active and whose transaction is missing: it
+    /// appends the thaw before the replay, and the zone serves thawed. A start after that finds the
+    /// thaw in the journal and leaves it.
+    #[test]
+    fn the_start_appends_a_thaw_that_its_journal_lacks() {
+        let (dir, frozen) = thaw_not_appended();
+        let (manager, live, recovered) = started(&dir);
+        assert_eq!(recovered.thawed, [example_test()]);
+        assert_eq!(
+            *journal_of(&dir).last().unwrap(),
+            thaw_of(frozen, frozen.serial + 1).transaction()
+        );
+        let served = example_served(&live);
+        assert!(served.stopped().is_none() && served.frozen().is_none());
+        assert!(holds_new(&live));
+        manager
+            .submit_update(command("u-after", add("after", 7)), 500)
+            .expect("a thawed zone takes an update");
+        drop(manager);
+        let (_manager, _live, recovered) = started(&dir);
+        assert!(recovered.thawed.is_empty());
+    }
+
+    /// A torn frame after the freeze is the torn append of the thaw: the start cuts it, then
+    /// appends the thaw.
+    #[test]
+    fn the_start_cuts_a_torn_thaw_and_appends_it() {
+        let (dir, frozen) = thaw_not_appended();
+        let mut frame = Vec::new();
+        thaw_of(frozen, frozen.serial + 1)
+            .transaction()
+            .write(&mut frame)
+            .unwrap();
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        bytes.extend_from_slice(&frame[..frame.len() / 2]);
+        std::fs::write(journal(&dir), bytes).unwrap();
+        let (_manager, live, recovered) = started(&dir);
+        assert_eq!(recovered.thawed, [example_test()]);
+        assert!(holds_new(&live));
+        assert!(example_served(&live).stopped().is_none());
+    }
+
+    /// A journal that does not wait for the thaw of the generation is left to the replay, which
+    /// stops the zone: one that ends in another thaw of the freeze, and one past whose freeze the
+    /// ledger knows a transaction.
+    #[test]
+    fn the_start_leaves_a_journal_that_does_not_wait_for_the_thaw() {
+        let (dir, frozen) = thaw_not_appended();
+        let other = crate::generation::ThawRecord {
+            time: 1,
+            ..thaw_of(frozen, frozen.serial + 1)
+        };
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        append_marks(&dir, &manager, &[other.transaction()]);
+        drop(manager);
+        let (_manager, live, recovered) = started(&dir);
+        assert!(recovered.thawed.is_empty());
+        assert!(example_served(&live).stopped().is_some());
+
+        // A journal past whose freeze the ledger knows a transaction lost it, and takes no thaw.
+        let (dir, frozen) = thaw_not_appended();
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        manager
+            .control
+            .record_highest(state::JournalPlace {
+                journal: reading.header.id.octets(),
+                sequence: frozen.sequence + 1,
+            })
+            .unwrap();
+        drop(manager);
+        let (_manager, live, recovered) = started(&dir);
+        assert!(recovered.thawed.is_empty());
+        assert!(example_served(&live).stopped().is_some());
+    }
+
+    /// A crash after the stage of the generation of a thaw and before its flip: the start activates
+    /// the staged generation, then appends the thaw, and the zone serves thawed. A crash before the
+    /// stage leaves the zone frozen.
+    #[test]
+    fn the_start_finishes_a_staged_thaw() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        // Before the stage: nothing but the edit in the config root.
+        std::fs::write(
+            dir.path().join("config/zones/example-test/records.zone"),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        drop(manager);
+        let (manager, live, recovered) = started(&dir);
+        assert!(recovered.thawed.is_empty());
+        assert_eq!(example_served(&live).frozen(), Some(frozen));
+
+        // Staged, recorded as staged, and the pointer not moved.
+        let thaw = thaw_of(frozen, frozen.serial + 1);
+        let current = manager.generations.current().unwrap().unwrap();
+        let mut files = manager.current_files(Some(current)).unwrap();
+        files.insert(
+            std::path::PathBuf::from("zones/example-test/records.zone"),
+            (
+                records_at(frozen.serial + 1, "new IN A 192.0.2.9\n").into_bytes(),
+                crate::generation::Scope::Shared,
+            ),
+        );
+        let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        let mark = thaw.mark(reading.header.id.octets()).unwrap();
+        let mut marks = marks_of(&manager, current);
+        marks.unmarked.retain(|zone| zone != "example-test");
+        marks.zones.retain(|marks| marks.zone != "example-test");
+        marks.zones.push(crate::generation::ZoneMarks {
+            zone: "example-test".into(),
+            base: mark,
+            head: mark,
+        });
+        marks.thaws = vec![thaw.clone()];
+        let state::Outcome::Recorded(revision) = manager
+            .control
+            .record(&id("thaw-staged"), &operator(), "thaw", 450)
+            .unwrap()
+        else {
+            panic!("recorded");
+        };
+        let staged = manager
+            .generations
+            .stage_with_marks(revision, Some(current), &files, Vec::new(), marks)
+            .unwrap();
+        let generation = staged.generation().clone();
+        drop(staged);
+        manager
+            .control
+            .stage(&id("thaw-staged"), &generation.to_bytes().unwrap())
+            .unwrap();
+        drop(manager);
+        let (manager, live, recovered) = started(&dir);
+        assert_eq!(recovered.finished, [id("thaw-staged")]);
+        assert_eq!(recovered.thawed, [example_test()]);
+        assert_eq!(manager.generations.current().unwrap(), Some(revision));
+        assert!(holds_new(&live));
+        assert_eq!(example_served(&live).frozen(), None);
+    }
+
     /// A freeze after updates checkpoints the zone, so its files hold the updates, then appends a
     /// freeze at the serial of the zone and publishes the zone frozen. A start reads it frozen.
     #[test]

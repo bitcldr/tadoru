@@ -327,6 +327,15 @@ process that made the thaw, a command line that opens the roots again, and a sta
 failed all refuse every new generation, with a message that says to restart the server. A freeze and
 a thaw of the zone are refused too: `a thaw of the zone waits for the start to append it`.
 
+The recovery of the start (`ConfigManager::recover`) finishes a thaw whose generation is active and
+whose transaction is missing. After it finishes the commands that the last run left, and before the
+projection, the watcher pass and the replay read the journal, it appends each thaw that the running
+generation commits and the journal of its zone lacks, and records its place. A torn frame after the
+freeze is the torn append of the thaw, and is cut first. A journal that holds the thaw is left
+alone. A journal that is not the one that the marks name, that does not end in the freeze of the
+thaw, or past whose freeze the ledger knows a transaction, is left to the replay, which stops the
+zone for its reason. `Recovered::thawed` names each zone whose thaw the start appended.
+
 `ConfigManager::thaw` (`crates/config/src/command/thaw.rs`) runs under the lock of the applier.
 Before it writes anything, it refuses what the freeze refuses: a zone held stopped or unsettled, an
 unfinished command that a start settles first, an id that the ledger holds already, a live snapshot
@@ -372,7 +381,7 @@ update between the two.
 - [x] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
       manifest, append. The thaw sets the marks of its generation and clears the zone's entry in
       `unmarked`, where `journal::marks` lists the zone because its records changed.
-- [ ] The start finishes a thaw whose generation is active and whose transaction is missing.
+- [x] The start finishes a thaw whose generation is active and whose transaction is missing.
 - [ ] `--serial-bump`, through `Document::apply`.
 - [ ] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
       `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file. A `Batch` that deletes a zone
