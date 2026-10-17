@@ -980,11 +980,29 @@ The three numbers are refused outside their ranges, as any setting is. For examp
 node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seconds
 ```
 
+## A log setting the server will not take
+
+`log_level` and `log_format` are refused when the word is not one of the choices, and the message
+names the setting:
+
+```
+node.toml, setting log_level: "loud" is not a level. Write "error", "warn", "info", "debug" or "trace". A level for each part of the server is a value of TADORU_LOG alone
+node.toml, setting log_format: "yaml" is not a format. Write "text" or "json"
+```
+
+- The words are in lower case. `"INFO"` is refused.
+- `log_level` takes one level for every part of the server. A list such as `info,resolver=debug`
+  is a value of the environment variable `TADORU_LOG`, and the file does not take it.
+
+A revision that sets a value which `TADORU_LOG` or `TADORU_LOG_FORMAT` overrides is not refused.
+The log writes a `WARN` line that says the file changes nothing. [Logs and
+metrics](observability.md) has the line.
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that
 `[[forward]]` is not answering. A log line names the suffix, so you know which entry. It is at debug
-level, which the default `info` does not show, so set `TADORU_LOG=debug` to read it:
+level, which the default `info` does not show, so set `log_level = "debug"` in `node.toml` to read it:
 
 ```
 forwarding failed suffix=home.lan error=...
