@@ -369,7 +369,7 @@ update between the two.
 - [x] The projection and the start check leave every file of a frozen zone alone.
 - [ ] A frozen zone whose directory is renamed, with a new apex and every file edited, is paired
       with its new directory, rather than read as a new zone beside it.
-- [ ] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
+- [x] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
       manifest, append. The thaw sets the marks of its generation and clears the zone's entry in
       `unmarked`, where `journal::marks` lists the zone because its records changed.
 - [ ] The start finishes a thaw whose generation is active and whose transaction is missing.

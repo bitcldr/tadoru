@@ -7968,6 +7968,131 @@ mod tests {
         );
     }
 
+    /// A thaw takes a new apex with the records of the new name, because a frozen zone holds no
+    /// transaction past its base: the zone answers for the new name at the thaw.
+    #[test]
+    fn a_thaw_takes_a_new_apex_with_its_records() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        let zone_dir = dir.path().join("config/zones/example-test");
+        std::fs::write(
+            zone_dir.join("zone.toml"),
+            "name = \"other.test\"\nkind = \"primary\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            zone_dir.join("records.zone"),
+            format!(
+                "$TTL 300\n\
+                 @  IN SOA ns.other.test. admin.other.test. ( {} 3600 600 604800 300 )\n\
+                 @  IN NS  ns.other.test.\n\
+                 ns IN A   192.0.2.1\n",
+                frozen.serial + 1
+            ),
+        )
+        .unwrap();
+        manager
+            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .unwrap();
+        let served = example_served(&live);
+        assert_eq!(served.apex().to_string(), "other.test.");
+        assert_eq!(served.frozen(), None);
+    }
+
+    /// A static zone with an `$INCLUDE` freezes and thaws: an unrelated command during the freeze
+    /// passes, the thaw serves the edited include, and the zone stays static.
+    #[test]
+    fn a_static_zone_with_an_include_freezes_and_thaws() {
+        let (dir, manager, live) = serving();
+        let file = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/inc-test/{name}")),
+            content: content.into(),
+        };
+        let records = |serial: u32| {
+            format!(
+                "$TTL 300\n\
+                 @  IN SOA ns.inc.test. admin.inc.test. ( {serial} 3600 600 604800 300 )\n\
+                 @  IN NS  ns.inc.test.\n\
+                 $INCLUDE extra.zone\n"
+            )
+        };
+        generation(
+            &manager,
+            "add-inc",
+            Payload::Batch(vec![
+                file("zone.toml", "name = \"inc.test\"\nkind = \"primary\"\n"),
+                file("records.zone", &records(1)),
+                file("extra.zone", "ns IN A 192.0.2.1\n"),
+            ]),
+            150,
+        );
+        let inc = zone::ZoneId::new("inc-test").unwrap();
+        manager
+            .freeze(&inc, id("freeze-inc"), operator(), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 210);
+        let root = dir.path().join("config/zones/inc-test");
+        std::fs::write(root.join("records.zone"), records(2)).unwrap();
+        std::fs::write(
+            root.join("extra.zone"),
+            "ns IN A 192.0.2.1\nadded IN A 192.0.2.7\n",
+        )
+        .unwrap();
+        manager.thaw(&inc, id("thaw-inc"), operator(), 300).unwrap();
+        let served = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &inc)
+            .unwrap()
+            .clone();
+        let added = dns_proto::Name::from_text("added.inc.test").unwrap();
+        assert!(served.holds().any(|record| record.name == added));
+        assert!(served.policy().is_none(), "still static");
+        assert_eq!(served.frozen(), None);
+    }
+
+    /// Each mark rebuilds one state. Freeze, edit, thaw, update and checkpoint, then roll back:
+    /// to the generation of the freeze, the zone holds the records before the edit, and to the
+    /// generation of the thaw, the records after it.
+    #[test]
+    fn each_mark_rebuilds_one_state() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        let at_freeze = manager.generations.current().unwrap().unwrap();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        let super::super::Thaw::Made(thawed) = manager
+            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        let thawed = thawed.revision;
+        manager
+            .submit_update(command("u-after", add("after", 7)), 410)
+            .unwrap();
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 420).unwrap(),
+            super::super::Checkpointed::Made(_)
+        ));
+        generation(
+            &manager,
+            "back-to-freeze",
+            Payload::Rollback { to: at_freeze },
+            500,
+        );
+        assert!(!holds_new(&live), "the records before the edit");
+        generation(
+            &manager,
+            "back-to-thaw",
+            Payload::Rollback { to: thawed },
+            510,
+        );
+        assert!(holds_new(&live), "the records after the edit");
+    }
+
     /// A freeze after updates checkpoints the zone, so its files hold the updates, then appends a
     /// freeze at the serial of the zone and publishes the zone frozen. A start reads it frozen.
     #[test]
