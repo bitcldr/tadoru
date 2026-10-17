@@ -42,8 +42,10 @@ because every setting in it is about this machine's own network.
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
 level for every part of the server. A level for each part, such as `info,resolver=debug`, is a value of
-the environment variable `TADORU_LOG` alone. Before the server reads the first revision, the log writes at
-`info` and as text, unless `TADORU_LOG` or `TADORU_LOG_FORMAT` says otherwise.
+the environment variable `TADORU_LOG` alone. The first line of a start already follows `log_format` of this
+file. It follows `log_level` too, where that level is not quieter than the one of the configuration
+that ran last. [Logs and metrics](observability.md) says why. `TADORU_LOG` and `TADORU_LOG_FORMAT`
+still win where they are set.
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file

@@ -2875,3 +2875,46 @@ ADR-083 stands. Both variables are still read once at the start.
     the first.
   - A file that wins over the variable was rejected. A container image sets the variable once,
     and a later edit of a mounted file would then override a decision of the deployment.
+- **Superseded in part by ADR-085:** the log no longer starts from the environment alone. The start
+  reads `node.toml` on disk before the first line.
+
+## ADR-085: The first line of a start follows `node.toml` on disk (supersedes part of ADR-084)
+
+Decided 2026-10-17. The maintainer set `log_format = "json"`, started the server, and saw its first
+lines in text, up to the first revision. This replaces the point of ADR-084 that the log starts
+from the environment alone. The rest of ADR-084 stands.
+
+- **Context:** A collector that parses each line as JSON drops or mangles the lines of the start,
+  and those lines say where the roots are and why a start refused. ADR-084 accepted that and told
+  the operator to set the variable. An operator who set the file expects the file to hold.
+- **Decision:**
+  - The start resolves the roots first, then reads `log_level` and `log_format`, then brings up the
+    log. Resolving the roots logs nothing, and an error there goes to standard error as before.
+  - It reads two files: the `node.toml` of the config root, which the operator edits and the start
+    adopts in the reconcile, and the `node.toml` of the active generation, which runs when the
+    reconcile refuses that edit. A file that is missing or does not read counts as absent.
+  - The format comes from the config root, then from the active generation, then the default. A
+    format cannot hide a line, so an edit decides it at once.
+  - The level is the louder of the two files. An edit that asks for `error` and is refused must not
+    hide its own refusal by itself, which is a `WARN` line. A generation that already runs at
+    `error` hides it, as it hid every refusal before.
+  - A warning about `TADORU_LOG`, `TADORU_LOG_FORMAT` or `RUST_LOG` raises the first lines to `warn`.
+    That warning is the one sign that a variable does nothing.
+  - Both files are read the way the reconcile reads them: a regular file, opened without following a
+    link and without waiting on a pipe, and refused past the size limit before it is read whole
+    (`Node::read_regular`). A pipe named `node.toml` would otherwise hold the start before any line.
+    The pointer to the active generation is read as the start reads it later. It is in the state
+    root, which only the server writes.
+  - The read writes nothing and logs nothing. A file that does not read is refused later, by the
+    reconcile, with its own message.
+  - A variable that is set and reads still wins.
+- **Consequences:**
+  - The config root is read before the state root's lock is taken. A second start that loses the
+    lock reads the file and changes nothing, so the early read needs no lock.
+  - The first revision usually names the values that the log already runs on, so it says nothing.
+    Where the config root is refused and the active generation differs, the first revision moves
+    the log to the values of the generation, and the log says so. An edit to a quieter level takes
+    effect at the first revision rather than at the first line.
+  - Holding the early lines back until the first revision was rejected. It needs a buffer for lines
+    that a failed start never writes, and a start that stops early is when those lines matter most.
+

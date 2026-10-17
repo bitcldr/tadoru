@@ -61,8 +61,12 @@ Our conventions (no RFC):
   also bridges the `log` crate, so the records of rustls, notify and mio reach the
   log. There is no file appender: the journal or the container runtime keeps the
   log, and a collector reads the JSON from there.
-- The log starts from the environment alone, because it must be up before the
-  roots and the first revision. The filter sits behind a
+- The log starts before the first revision, so it reads `log_level` and
+  `log_format` from `node.toml` on disk first (`logging::on_disk`): the format of the
+  config root, then of the active generation, then the default, and the louder level of
+  the two files, so that an edit to `error` cannot hide its own refusal. Both
+  `node.toml` files go through `Node::read_regular`, the reader of the reconcile, so a
+  pipe or a link named `node.toml` cannot hold the start. The roots are resolved before it, and nothing there logs (ADR-085). The filter sits behind a
   `tracing_subscriber::reload` handle (`tadoru/src/logging.rs`), and each commit gives
   it `log_level` and `log_format` of the revision. A value that did not change
   touches nothing. Both forms stay installed in one layer, which gives every span to both
@@ -115,6 +119,9 @@ a query with its full context.
 - [x] `log_level` and `log_format` in `node.toml`, changed by a revision with no restart. A
       variable that is set wins. `manual/configuration.md`, `manual/observability.md` and
       `manual/install.md` say so, and `manual/api.md` is generated again.
+- [x] The first line of a start follows `log_format` of `node.toml` on disk, the config root first
+      and the active generation next, and the louder `log_level` of the two, rather than starting as
+      text at `info`. `tadoru/tests/log_start.rs` holds it through the binary.
 - [x] A query span from both transports, carried across await points into the
       pipeline. The span holds the client and the transport, and one trace event
       in the routing stage names the question.

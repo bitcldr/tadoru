@@ -460,6 +460,32 @@ impl Node {
         Self::validate(raw, path)
     }
 
+    /// Read, parse and validate the file the way the reconcile reads one: a regular file, opened
+    /// without following a link and without waiting on a pipe, and refused past
+    /// [`crate::MAX_FILE_BYTES`] before it is read whole. For a reader that runs before the lock,
+    /// such as the start of the log, so that a pipe or a link in the config root cannot hold the
+    /// start or feed it a file that the reconcile refuses.
+    pub fn read_regular(path: &Path) -> Result<Self, ConfigError> {
+        // The look at the name first, as the reconcile makes it. The open below refuses a link on
+        // Unix, and this refuses one on a platform whose open would follow it.
+        let named = std::fs::symlink_metadata(path)
+            .map_err(|source| ConfigError::unreadable(path, &source))?;
+        if named.file_type().is_symlink() {
+            return Err(ConfigError::invalid(path, "content", "is a symbolic link"));
+        }
+        let bytes = crate::command::read_regular(path, crate::MAX_FILE_BYTES)?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            ConfigError::invalid(
+                path,
+                "content",
+                "is not text, so it cannot be a configuration file",
+            )
+        })?;
+        let raw: raw::Node = toml::from_str(&text)
+            .map_err(|source| ConfigError::unparsable(path, &source, &text))?;
+        Self::validate(raw, path)
+    }
+
     /// Apply the defaults and check every value.
     ///
     /// Defaults are applied here rather than by `serde`, so a missing value and

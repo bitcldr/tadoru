@@ -506,31 +506,45 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
 }
 
 fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    let (level, level_warning) =
-        logging::env_filter(std::env::var(logging::LEVEL_ENV).ok().as_deref());
-    let (format, format_warning) =
-        logging::env_format(std::env::var(logging::FORMAT_ENV).ok().as_deref());
-    let (subscriber, log) = logging::build(level, format, std::io::stdout);
-    // `try_init` and not `set_global_default`: it also installs the bridge for the `log` crate,
-    // whose records rustls, notify and mio write.
-    tracing_subscriber::util::SubscriberInitExt::try_init(subscriber)?;
-    for warning in [level_warning, format_warning].into_iter().flatten() {
-        tracing::warn!("{warning}");
-    }
-    // An operator who set the old name learns why it does nothing.
-    if std::env::var_os(logging::LEVEL_ENV).is_none() && std::env::var_os("RUST_LOG").is_some() {
-        tracing::warn!(
-            "RUST_LOG is set, and this server reads {} instead, so RUST_LOG changes nothing",
-            logging::LEVEL_ENV
-        );
-    }
-
     // Where everything lives, before anything writes anything. `bootstrap.toml`
     // is looked for with the flags and the platform default, and nothing in it
     // can move the directory it is looked for in.
     let root_args = args.roots();
     let bootstrap = Bootstrap::read(&Roots::bootstrap_path(&root_args))?;
     let roots = Roots::resolve(&root_args, &bootstrap);
+
+    // The log comes up next, in the form that `node.toml` asks for, so the first line is already
+    // in it. Reading the file writes nothing, and nothing above logs (ADR-085).
+    let (level, level_warning) =
+        logging::env_filter(std::env::var(logging::LEVEL_ENV).ok().as_deref());
+    let (format, format_warning) =
+        logging::env_format(std::env::var(logging::FORMAT_ENV).ok().as_deref());
+    // An operator who set the old name learns why it does nothing.
+    let old_name =
+        std::env::var_os(logging::LEVEL_ENV).is_none() && std::env::var_os("RUST_LOG").is_some();
+    let warned = level_warning.is_some() || format_warning.is_some() || old_name;
+    let (subscriber, log) = logging::build_from(
+        level,
+        format,
+        logging::at_least_warn_if(
+            warned,
+            logging::on_disk(&roots.config.path, &roots.state.path),
+        ),
+        std::io::stdout,
+    );
+    // `try_init` and not `set_global_default`: it also installs the bridge for the `log` crate,
+    // whose records rustls, notify and mio write.
+    tracing_subscriber::util::SubscriberInitExt::try_init(subscriber)?;
+    for warning in [level_warning, format_warning].into_iter().flatten() {
+        tracing::warn!("{warning}");
+    }
+    if old_name {
+        tracing::warn!(
+            "RUST_LOG is set, and this server reads {} instead, so RUST_LOG changes nothing",
+            logging::LEVEL_ENV
+        );
+    }
+
     tracing::info!(
         config = %roots.config,
         state = %roots.state,
