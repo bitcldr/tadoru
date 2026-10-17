@@ -136,6 +136,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 
 | Spec                                                                          | Title                                               | Phase  | Status  |
 | ----------------------------------------------------------------------------- | --------------------------------------------------- | ------ | ------- |
+| [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339)                     | Date and Time on the Internet: Timestamps           | 09     | partial |
 | [RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648)                     | The Base16, Base32, and Base64 Data Encodings       | 07, 08 | partial |
 | [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | partial |
 | [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |
