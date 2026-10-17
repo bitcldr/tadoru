@@ -234,6 +234,8 @@ pub use checkpoint::{
 };
 pub use cut::{Cut, CutDecision};
 pub use freeze::Freeze;
+#[cfg(test)]
+pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};

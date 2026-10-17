@@ -1474,6 +1474,194 @@ mod tests {
         assert!(done.waiting.is_empty(), "{done:?}");
     }
 
+    /// The text of the log under `f`, at the info level and above.
+    fn logged(f: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Kept {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+        // A second dispatcher for the whole binary, as `zones.rs` says, so a callsite that
+        // another thread meets first still reads as wanted here.
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+        });
+        std::sync::LazyLock::force(&SECOND);
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+    }
+
+    /// One freeze is logged once in the process, at the info level: by the reconciler of the
+    /// start, and not again by the one of the watcher, nor by a later pass. A file of the zone
+    /// that is not text waits with the rest, and is not logged as a file that is not text.
+    #[test]
+    fn a_freeze_is_logged_once_in_the_process() {
+        let (_dir, manager, start, home) = frozen_beside_thawed();
+        std::fs::write(home.join("records.zone"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(home.join("binary.zone"), [0xff, 0x00]).unwrap();
+        let first = logged(|| {
+            let done = start.reconcile(300).unwrap();
+            assert_eq!(done.waiting, [home_arpa()]);
+        });
+        assert!(
+            first.contains("INFO") && first.contains("wait for its thaw"),
+            "{first}"
+        );
+        assert!(!first.contains("not text"), "{first}");
+        let watcher = Reconciler::new(Arc::clone(&manager));
+        let later = logged(|| {
+            assert_eq!(watcher.reconcile(400).unwrap().waiting, [home_arpa()]);
+            assert_eq!(start.reconcile(500).unwrap().waiting, [home_arpa()]);
+        });
+        assert!(!later.contains("wait for its thaw"), "{later}");
+    }
+
+    /// After a replay, the frozen state that it published says which files wait, so a pass and a
+    /// projection read no journal. Before one, a pass reads the journal of each zone whose files
+    /// differ once.
+    #[test]
+    fn a_pass_after_the_replay_reads_no_journal() {
+        let (_dir, manager, reconciler, home) = frozen_beside_thawed();
+        std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+        let reads = || crate::command::JOURNAL_READS.with(std::cell::Cell::get);
+        let before = reads();
+        for now in [300, 400, 500] {
+            assert_eq!(reconciler.reconcile(now).unwrap().waiting, [home_arpa()]);
+        }
+        assert_eq!(reads(), before, "no journal read");
+
+        let roots = manager.roots().clone();
+        drop(manager);
+        let manager = Arc::new(ConfigManager::open(&roots).unwrap());
+        let reconciler = Reconciler::new(Arc::clone(&manager));
+        let before = reads();
+        for now in [700, 800] {
+            assert_eq!(reconciler.reconcile(now).unwrap().waiting, [home_arpa()]);
+        }
+        assert_eq!(reads(), before + 2, "one read for each pass");
+    }
+
+    /// After a replay, a journal that goes does not thaw the zone: its files still wait, as the
+    /// frozen state that the replay published says, and the next start reads the journal as lost.
+    #[test]
+    fn a_journal_that_goes_keeps_the_files_waiting() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        let journal = manager
+            .roots()
+            .state
+            .path
+            .join("zones/home-arpa")
+            .join(crate::journal::FILE);
+        std::fs::rename(&journal, dir.path().join("aside.jnl")).unwrap();
+        std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+        assert_eq!(
+            std::fs::read_to_string(home.join("records.zone")).unwrap(),
+            zone_records("home.arpa", 2)
+        );
+    }
+
+    /// Before the replay, a journal that does not say whether the zone is frozen holds its files:
+    /// one that does not read, one damaged after its freeze, one of another zone, and one whose
+    /// marks are out of order. The replay says what the zone is.
+    #[test]
+    fn before_the_replay_a_journal_that_does_not_say_holds_the_files() {
+        let frame = |transaction: zone::journal::Transaction| {
+            let mut bytes = Vec::new();
+            transaction.write(&mut bytes).unwrap();
+            bytes
+        };
+        /// What a case does to the journal of the frozen zone.
+        type Damage<'a> = &'a dyn Fn(&Path, &ConfigManager);
+        let cases: [(&str, Damage<'_>); 4] = [
+            ("does not read", &|journal, _| {
+                std::fs::remove_file(journal).unwrap();
+                std::fs::create_dir(journal).unwrap();
+            }),
+            ("damaged", &|journal, _| {
+                let mut bytes = std::fs::read(journal).unwrap();
+                let mut damaged = frame(zone::journal::Transaction::freeze(9, 1, 0, [0; 16]));
+                let last = damaged.len() - 1;
+                damaged[last] ^= 1;
+                bytes.extend_from_slice(&damaged);
+                std::fs::write(journal, bytes).unwrap();
+            }),
+            ("another zone", &|journal, manager| {
+                manager
+                    .freeze(
+                        &ZoneId::new("lab-arpa").unwrap(),
+                        CommandId::new("freeze-lab").unwrap(),
+                        ChangeOrigin::Api {
+                            user: "test".into(),
+                        },
+                        260,
+                    )
+                    .unwrap();
+                let lab = journal
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("lab-arpa")
+                    .join(crate::journal::FILE);
+                std::fs::copy(lab, journal).unwrap();
+            }),
+            ("out of order", &|journal, _| {
+                let mut bytes = std::fs::read(journal).unwrap();
+                let reading = zone::journal::read(&bytes).unwrap();
+                let (last, _) = reading.transactions.last().unwrap();
+                bytes.extend_from_slice(&frame(zone::journal::Transaction::freeze(
+                    last.sequence + 1,
+                    last.serial_after,
+                    0,
+                    [0; 16],
+                )));
+                std::fs::write(journal, bytes).unwrap();
+            }),
+        ];
+        for (case, damage) in cases {
+            let (_dir, manager, _reconciler, home) = frozen_beside_thawed();
+            let journal = manager
+                .roots()
+                .state
+                .path
+                .join("zones/home-arpa")
+                .join(crate::journal::FILE);
+            damage(&journal, &manager);
+            let roots = manager.roots().clone();
+            drop(manager);
+            let manager = Arc::new(ConfigManager::open(&roots).unwrap());
+            assert!(
+                matches!(manager.files_held(&home_arpa()), Held::Unread(_)),
+                "{case}"
+            );
+            let reconciler = Reconciler::new(Arc::clone(&manager));
+            std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+            let done = reconciler.reconcile(300).unwrap();
+            assert!(done.is_empty(), "{case}: {done:?}");
+            assert_eq!(done.waiting, [home_arpa()], "{case}");
+        }
+    }
+
     /// A file of a frozen zone deleted by hand waits for the thaw too, and the revision keeps it.
     #[test]
     fn a_deletion_in_a_frozen_zone_waits_for_its_thaw() {
