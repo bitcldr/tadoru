@@ -396,6 +396,14 @@ impl Iteration {
         }
     }
 
+    /// This walk with `delegations` as its store, for a walk of a stub that a reload keeps.
+    pub(crate) fn with_store(self, delegations: Arc<Delegations>) -> Self {
+        Self {
+            delegations,
+            ..self
+        }
+    }
+
     /// This walk as the ordinary route of a stub, which asks about no name at or below one of
     /// `private` and follows no alias (`crate::stub::Outside`).
     pub(crate) fn fenced(&self, private: Arc<[Name<'static>]>) -> Self {
@@ -8275,6 +8283,27 @@ mod tests {
                 )
                 .is_ok()
             );
+        }
+
+        /// A walk made again for a reload keeps the store of the walk before it where both start at
+        /// the same servers, and takes a new one where the servers moved.
+        #[test]
+        fn a_walk_with_the_same_start_keeps_the_store() {
+            let namespace = Namespace::new(&[], Limits::default());
+            let first = StubWalk::new(&namespace.iteration, dc1_start(), None).expect("a walk");
+            let again = StubWalk::new(&namespace.iteration, dc1_start(), None)
+                .expect("a walk")
+                .keeping(&first);
+            assert!(Arc::ptr_eq(first.delegations(), again.delegations()));
+            let moved = StubStart::new(
+                name("corp.example"),
+                vec![(name("dc2.corp.example"), vec![IpAddr::V4(ip(54))])],
+            )
+            .expect("a start");
+            let other = StubWalk::new(&namespace.iteration, moved, None)
+                .expect("a walk")
+                .keeping(&first);
+            assert!(!Arc::ptr_eq(first.delegations(), other.delegations()));
         }
 
         /// The start goes back into the store of the route where it is gone, so a flush of the store

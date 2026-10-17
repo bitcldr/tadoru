@@ -341,6 +341,20 @@ impl StubWalk {
         Ok(walk)
     }
 
+    /// The same walk with the store of `previous`, where both start at the same servers, so a
+    /// reload keeps the cuts that the walk learned below the stub. Where the start moved, the store
+    /// is the new one, because what the old servers said is no answer of the new ones.
+    #[must_use]
+    pub fn keeping(mut self, previous: &StubWalk) -> Self {
+        if self.start == previous.start {
+            self.iteration = self
+                .iteration
+                .with_store(Arc::clone(previous.delegations()));
+            self.warned = Arc::clone(&previous.warned);
+        }
+        self
+    }
+
     /// The start of the walk.
     pub fn start(&self) -> &StubStart {
         &self.start
