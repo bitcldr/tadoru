@@ -234,7 +234,11 @@ a zone waits too. So does every file of a zone that the revision does not hold w
 from a frozen one: its `zone.toml` names the apex of the frozen zone, or it holds the same files
 with the same bytes, every one. That is a frozen zone moved to another directory, and its files wait
 together. A file that two zones share, such as a common include, says nothing alone, so a new zone
-that shares one with a frozen zone and names another apex is added.
+that shares one with a frozen zone and names another apex is added. A frozen zone whose directory
+is renamed, with a new apex in its `zone.toml` and every file edited, is not seen as moved: its new
+directory reads as a new zone, while the deletion of the old directory waits, so the frozen zone
+stays. An exact copy of a frozen zone waits until the thaw. The maintainer kept this limit on
+2026-10-17, and a task below pairs a vanished frozen directory with its new one.
 
 `ConfigManager::files_held` says whether the files of a zone wait. After a replay, the start's or a
 generation's, the frozen state that the replay published says, and no journal is read. The freeze
@@ -251,6 +255,22 @@ Each freeze is logged once in the process, by the zone and the sequence of the f
 reconciler sees it first: `the zone is frozen, and the files of the zone wait for its thaw`, at
 `info`. A journal that does not say before the replay is logged once at `warn`. A later freeze of
 the zone is logged again.
+
+### The projection as built
+
+`ConfigManager::project` asks `Waiting` of each file that differs from the generation, before it
+asks who wrote the file. A file of a frozen zone, or of a frozen zone moved to another directory,
+gets nothing: no write, no removal, no copy in the runtime root, and no change to the record. It is
+listed in `Projected::frozen`. That holds for an edit, a deletion by hand, a file that the
+generation lacks and the unfinished write of this server alike. It holds for a file that a new
+generation changes too, such as a rollback past an edit of the zone, and the refusal of such a
+rollback is the task of the hand edit. So every projection leaves the file: after a generation, at
+the start, and the put-back of a reconcile (`reproject`). `restore_missing` asks again under its own
+lock, because the zone can be frozen after the pass that refused a deletion and before the put-back.
+The record of a file of a frozen zone stays too, where the generation lacks the file and the file is
+gone, as after a rollback past a file that somebody deleted. With no record, no record is built
+while a file of a frozen zone differs. A record built then would name a file deleted by hand as
+never written, and the next pass would put it back as a stale copy.
 
 ### What the operator sees
 
@@ -277,8 +297,10 @@ update between the two.
 - [ ] `tadoru zone freeze` and `tadoru zone thaw` on the command line, with the server stopped. It
       lands after the start finishes a thaw, so no operator can freeze a zone with no way back.
 - [ ] The query path answers an update of a frozen zone with REFUSED and Extended DNS Error 18.
-- [ ] The watcher leaves every file of a frozen zone alone, and logs it once.
-- [ ] The projection and the start check leave every file of a frozen zone alone.
+- [x] The watcher leaves every file of a frozen zone alone, and logs it once.
+- [x] The projection and the start check leave every file of a frozen zone alone.
+- [ ] A frozen zone whose directory is renamed, with a new apex and every file edited, is paired
+      with its new directory, rather than read as a new zone beside it.
 - [ ] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
       manifest, append. The thaw sets the marks of its generation and clears the zone's entry in
       `unmarked`, where `journal::marks` lists the zone because its records changed.

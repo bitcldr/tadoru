@@ -1469,6 +1469,11 @@ mod tests {
             .join("home-arpa")
             .join(crate::journal::FILE);
         assert!(journal.is_file(), "the old journal stays");
+        // The projection removes the files of a zone that the generation does not hold, an edit
+        // of them kept as a copy, frozen or not.
+        assert!(!home.join("records.zone").exists());
+        assert!(!home.join("zone.toml").exists());
+        assert_eq!(rescued(&dir), 1);
         let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
         assert!(
             zone::journal::state(&reading).unwrap().frozen().is_some(),
@@ -1481,9 +1486,271 @@ mod tests {
         assert!(done.waiting.is_empty(), "{done:?}");
     }
 
+    /// A command of the API on another file, in the way of the projection after its generation.
+    fn api_edit(manager: &ConfigManager, id: &str, now: i64) {
+        manager
+            .submit(
+                Command {
+                    id: CommandId::new(id).unwrap(),
+                    origin: ChangeOrigin::Api {
+                        user: "test".into(),
+                    },
+                    revision: None,
+                    payload: Payload::ReplaceFile {
+                        path: PathBuf::from("server.toml"),
+                        content: format!("# {id}\n"),
+                    },
+                },
+                now,
+            )
+            .unwrap();
+    }
+
+    /// The copies of overwritten edits in the runtime root.
+    fn rescued(dir: &tempfile::TempDir) -> usize {
+        std::fs::read_dir(dir.path().join("run").join("overwritten")).map_or(0, Iterator::count)
+    }
+
+    /// The projection after a generation writes nothing over a file of a frozen zone that somebody
+    /// edited or deleted, removes no file added to it, keeps no copy, and leaves the record at what this server wrote. The next
+    /// pass still sees the edit wait. The edit of a zone that is not frozen is overwritten, and
+    /// its copy kept.
+    #[test]
+    fn a_generation_leaves_the_files_of_a_frozen_zone() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        let records = std::fs::read(home.join("records.zone")).unwrap();
+        let edited = zone_records("home.arpa", 2);
+        std::fs::write(home.join("records.zone"), &edited).unwrap();
+        std::fs::remove_file(home.join("zone.toml")).unwrap();
+        std::fs::write(home.join("extra.zone"), "extra IN A 192.168.1.9\n").unwrap();
+        let lab = config(&dir).join("zones/lab-arpa/records.zone");
+        let lab_records = std::fs::read(&lab).unwrap();
+        std::fs::write(&lab, zone_records("lab.arpa", 2)).unwrap();
+
+        api_edit(&manager, "api-1", 300);
+        assert_eq!(
+            std::fs::read_to_string(home.join("records.zone")).unwrap(),
+            edited
+        );
+        assert!(!home.join("zone.toml").exists(), "the deletion stays");
+        assert!(home.join("extra.zone").exists(), "the added file stays");
+        assert_eq!(std::fs::read(&lab).unwrap(), lab_records, "overwritten");
+        assert_eq!(rescued(&dir), 1, "the lab edit alone is kept");
+        let kept = record(&manager);
+        assert!(kept.matches(Path::new("zones/home-arpa/records.zone"), Some(&records)));
+
+        let done = reconciler.reconcile(400).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+    }
+
+    /// Say that this server wrote `bytes` at `path`, as a projection that stopped part way leaves
+    /// the record, or that it never wrote the path, where `bytes` is `None`.
+    fn record_as_ours(manager: &ConfigManager, path: &str, bytes: Option<&[u8]>) {
+        let mut kept = record(manager);
+        match bytes {
+            Some(bytes) => kept.set(Path::new(path), bytes),
+            None => kept.remove(Path::new(path)),
+        }
+        kept.write(&manager.roots().state.path).unwrap();
+    }
+
+    /// The projection of the start, and a put-back of what this server wrote, leave a file of a
+    /// frozen zone that differs from the generation, even where the record says that this server
+    /// wrote it: no projection writes the files of a frozen zone. Without the freeze, both write it.
+    #[test]
+    fn a_start_and_a_put_back_leave_the_files_of_a_frozen_zone() {
+        let (dir, manager, _reconciler, home) = frozen_beside_thawed();
+        let path = PathBuf::from("zones/home-arpa/records.zone");
+        let ours = zone_records("home.arpa", 2);
+        std::fs::write(home.join("records.zone"), &ours).unwrap();
+        record_as_ours(
+            &manager,
+            "zones/home-arpa/records.zone",
+            Some(ours.as_bytes()),
+        );
+        let done = manager.reproject().unwrap();
+        assert_eq!(done.frozen, std::slice::from_ref(&path));
+        assert!(done.written.is_empty(), "{done:?}");
+
+        let roots = manager.roots().clone();
+        drop(manager);
+        let manager = ConfigManager::open(&roots).unwrap();
+        manager.recover(500).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("records.zone")).unwrap(),
+            ours
+        );
+        let revision = manager.generations().current().unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(manager.generations().directory(revision).join(&path)).unwrap(),
+            zone_records("home.arpa", 1),
+            "the zone serves its records of the freeze"
+        );
+        assert_eq!(rescued(&dir), 0);
+
+        // The same file of a zone that is not frozen is put back.
+        let lab = config(&dir).join("zones/lab-arpa/records.zone");
+        let lab_ours = zone_records("lab.arpa", 2);
+        std::fs::write(&lab, &lab_ours).unwrap();
+        record_as_ours(
+            &manager,
+            "zones/lab-arpa/records.zone",
+            Some(lab_ours.as_bytes()),
+        );
+        manager.recover(600).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&lab).unwrap(),
+            zone_records("lab.arpa", 1)
+        );
+    }
+
+    /// A file of a frozen zone waits whoever wrote it: a pass and a projection take none of these
+    /// for this server's own unfinished work. A file that the record says this server wrote, a
+    /// file gone that the record never named, and a file that the generation lacks and the record
+    /// names, which a projection would remove. A file there that is no file of a zone waits too.
+    #[test]
+    fn the_files_of_a_frozen_zone_wait_whoever_wrote_them() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        let ours = zone_records("home.arpa", 2);
+        std::fs::write(home.join("records.zone"), &ours).unwrap();
+        record_as_ours(
+            &manager,
+            "zones/home-arpa/records.zone",
+            Some(ours.as_bytes()),
+        );
+        std::fs::remove_file(home.join("zone.toml")).unwrap();
+        record_as_ours(&manager, "zones/home-arpa/zone.toml", None);
+        let extra = b"extra IN A 192.168.1.9\n";
+        std::fs::write(home.join("extra.zone"), extra).unwrap();
+        record_as_ours(&manager, "zones/home-arpa/extra.zone", Some(extra));
+        std::fs::write(home.join("notes.txt"), "what I am changing\n").unwrap();
+
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+        api_edit(&manager, "api-1", 400);
+        let done = reconciler.reconcile(500).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(
+            std::fs::read_to_string(home.join("records.zone")).unwrap(),
+            ours
+        );
+        assert!(!home.join("zone.toml").exists(), "not put back");
+        assert_eq!(std::fs::read(home.join("extra.zone")).unwrap(), extra);
+        assert!(home.join("notes.txt").exists());
+        assert_eq!(rescued(&dir), 0);
+    }
+
+    /// A projection writes no file of a frozen zone that a generation changes, though nobody edited
+    /// it: a rollback past an edit of the zone leaves the files of the freeze in the config root.
+    /// The refusal of such a rollback is the task of the hand edit.
+    #[test]
+    fn a_rollback_leaves_the_files_of_a_frozen_zone() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let home = write_zone(&dir, "home-arpa", "home.arpa");
+        reconciler.reconcile(200).unwrap();
+        let before = manager.generations().current().unwrap().unwrap();
+        std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
+        assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
+        manager
+            .freeze(
+                &home_arpa(),
+                CommandId::new("freeze-home").unwrap(),
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                250,
+            )
+            .unwrap();
+        manager
+            .submit(
+                Command {
+                    id: CommandId::new("back").unwrap(),
+                    origin: ChangeOrigin::Api {
+                        user: "test".into(),
+                    },
+                    revision: None,
+                    payload: Payload::Rollback { to: before },
+                },
+                300,
+            )
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("records.zone")).unwrap(),
+            zone_records("home.arpa", 2)
+        );
+        assert_eq!(rescued(&dir), 0);
+    }
+
+    /// A rollback to a revision without a file of a frozen zone that somebody deleted keeps the
+    /// record of what this server wrote there, as it keeps every file of the zone, until the thaw.
+    #[test]
+    fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let home = write_zone(&dir, "home-arpa", "home.arpa");
+        reconciler.reconcile(200).unwrap();
+        let before = manager.generations().current().unwrap().unwrap();
+        std::fs::write(
+            home.join("records.zone"),
+            format!("{}$INCLUDE extra.zone\n", zone_records("home.arpa", 2)),
+        )
+        .unwrap();
+        std::fs::write(home.join("extra.zone"), "extra IN A 192.168.1.9\n").unwrap();
+        assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
+        manager
+            .freeze(
+                &home_arpa(),
+                CommandId::new("freeze-home").unwrap(),
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                250,
+            )
+            .unwrap();
+        std::fs::remove_file(home.join("extra.zone")).unwrap();
+        manager
+            .submit(
+                Command {
+                    id: CommandId::new("back").unwrap(),
+                    origin: ChangeOrigin::Api {
+                        user: "test".into(),
+                    },
+                    revision: None,
+                    payload: Payload::Rollback { to: before },
+                },
+                300,
+            )
+            .unwrap();
+        assert!(
+            record(&manager)
+                .paths()
+                .any(|path| path == Path::new("zones/home-arpa/extra.zone")),
+            "the record keeps the file"
+        );
+        assert!(!home.join("extra.zone").exists());
+    }
+
+    /// A refused deletion is put back after the lock of its pass was let go, so the zone can be
+    /// frozen in between. The put-back then leaves the file of the frozen zone gone.
+    #[test]
+    fn a_put_back_leaves_a_file_of_a_zone_frozen_since() {
+        let (_dir, manager, _reconciler, home) = frozen_beside_thawed();
+        std::fs::remove_file(home.join("records.zone")).unwrap();
+        let path = PathBuf::from("zones/home-arpa/records.zone");
+        let done = manager
+            .restore_missing(std::slice::from_ref(&path))
+            .unwrap();
+        assert_eq!(done.frozen, std::slice::from_ref(&path));
+        assert!(done.written.is_empty());
+        assert!(!home.join("records.zone").exists());
+    }
+
     /// A frozen zone moved to another directory waits as a whole, though it is no zone that the
-    /// revision holds: a pass makes no zone of it. Its edited records come with the `zone.toml`
-    /// that names the apex.
+    /// revision holds: a pass makes no zone of it, and a projection keeps its files, whichever
+    /// comes first. Its edited records come with the `zone.toml` that names the apex.
     #[test]
     fn a_frozen_zone_moved_to_another_directory_waits() {
         let (dir, manager, reconciler, home) = frozen_beside_thawed();
@@ -1495,6 +1762,28 @@ mod tests {
         assert!(done.is_empty(), "{done:?}");
         assert_eq!(done.waiting, [home_arpa()]);
         assert_eq!(manager.generations().current().unwrap(), revision);
+
+        api_edit(&manager, "api-1", 400);
+        assert_eq!(
+            std::fs::read_to_string(moved.join("records.zone")).unwrap(),
+            zone_records("home.arpa", 2)
+        );
+        assert!(moved.join("zone.toml").exists());
+        assert_eq!(rescued(&dir), 0);
+        let done = reconciler.reconcile(500).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+    }
+
+    /// A projection that comes before any pass keeps a frozen zone moved to another directory too.
+    #[test]
+    fn a_projection_first_keeps_a_frozen_zone_moved_to_another_directory() {
+        let (dir, manager, _reconciler, home) = frozen_beside_thawed();
+        let moved = config(&dir).join("zones/home-moved");
+        std::fs::rename(&home, &moved).unwrap();
+        api_edit(&manager, "api-1", 300);
+        assert!(moved.join("records.zone").exists());
+        assert!(moved.join("zone.toml").exists());
+        assert_eq!(rescued(&dir), 0);
     }
 
     /// A new zone that shares a file with a frozen zone, such as a records file of the same bytes,
@@ -1583,6 +1872,7 @@ mod tests {
         for now in [300, 400, 500] {
             assert_eq!(reconciler.reconcile(now).unwrap().waiting, [home_arpa()]);
         }
+        api_edit(&manager, "api-1", 600);
         assert_eq!(reads(), before, "no journal read");
 
         let roots = manager.roots().clone();
@@ -1612,6 +1902,8 @@ mod tests {
         let done = reconciler.reconcile(300).unwrap();
         assert!(done.is_empty(), "{done:?}");
         assert_eq!(done.waiting, [home_arpa()]);
+        let done = manager.reproject().unwrap();
+        assert_eq!(done.frozen, [PathBuf::from("zones/home-arpa/records.zone")]);
         assert_eq!(
             std::fs::read_to_string(home.join("records.zone")).unwrap(),
             zone_records("home.arpa", 2)
@@ -1698,6 +1990,22 @@ mod tests {
             assert!(done.is_empty(), "{case}: {done:?}");
             assert_eq!(done.waiting, [home_arpa()], "{case}");
         }
+    }
+
+    /// With no record of what this server wrote, the projection after a generation writes none
+    /// either while a file of a frozen zone differs. A record built then would name the file
+    /// deleted by hand as never written, and the next pass would put it back as this server's own
+    /// unfinished work.
+    #[test]
+    fn no_record_is_built_while_a_frozen_zone_waits() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        std::fs::remove_file(manager.roots().state.path.join(crate::projected::FILE)).unwrap();
+        std::fs::remove_file(home.join("records.zone")).unwrap();
+        api_edit(&manager, "api-1", 300);
+        assert!(Record::read(&manager.roots().state.path).usable().is_none());
+        reconciler.reconcile(400).unwrap();
+        assert!(!home.join("records.zone").exists(), "the deletion stays");
+        drop(dir);
     }
 
     /// A file of a frozen zone deleted by hand waits for the thaw too, and the revision keeps it.

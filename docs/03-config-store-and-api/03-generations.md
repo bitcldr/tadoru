@@ -310,6 +310,12 @@ That one question decides both directions:
 
 A stale copy is written in both cases, because nobody wrote it.
 
+A file of a frozen zone is the exception to both. It waits for the thaw of the zone, which reads it
+(`09-authoritative-zones/06-freeze-thaw.md`), whoever wrote it. So no projection writes over it,
+removes it, keeps a copy of it, or records it, after a command or at startup, and a put-back of a
+refused deletion leaves it too. With no record, no record is built while a file of a frozen zone
+differs, because a deletion would then read as a stale copy.
+
 What this does not do is win a race with an editor. A save that lands between
 the projection reading a file and renaming over it is neither seen nor kept.
 Nothing outside the filesystem can close that window, and the conflict-free path
