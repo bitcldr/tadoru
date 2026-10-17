@@ -102,6 +102,8 @@ pub(super) struct Read {
     pub(super) marks: Option<crate::generation::ZoneMarks>,
     /// Whether the revision lists the zone as unmarked.
     pub(super) listed: bool,
+    /// The thaw of the zone that the revision commits, where it commits one.
+    pub(super) thaw: Option<crate::generation::ThawRecord>,
     /// `STATE_ROOT/zones`.
     pub(super) zones_dir: std::path::PathBuf,
     /// The octets of `updates.jnl`, where it reads.
@@ -208,11 +210,17 @@ impl ConfigManager {
                 }
             }
         }
+        let thaw = record
+            .thaws
+            .iter()
+            .find(|thaw| thaw.zone == id.as_str())
+            .cloned();
         let read = Read {
             revision,
             served,
             marks,
             listed,
+            thaw,
             zones_dir,
             bytes,
             anchored,
@@ -316,13 +324,10 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == Origin::Operator && *zone.id() != id);
         for other in others {
             let name = other.id().as_str();
-            let marks = record.journals.iter().find(|marks| marks.zone == name);
-            let listed = record.unmarked.iter().any(|zone| zone == name);
             let reading = self.replay_one(
                 &read.zones_dir,
                 other,
-                marks,
-                listed,
+                super::updates::ZoneRecord::in_generation(&record, other.id()),
                 read.revision,
                 super::updates::ReadFor::Generation,
             );
@@ -369,8 +374,11 @@ impl ConfigManager {
         self.replay_one(
             &read.zones_dir,
             &read.served,
-            read.marks.as_ref(),
-            read.listed,
+            super::updates::ZoneRecord {
+                marks: read.marks.as_ref(),
+                listed: read.listed,
+                thaw: read.thaw.as_ref(),
+            },
             read.revision,
             super::updates::ReadFor::Start,
         )
