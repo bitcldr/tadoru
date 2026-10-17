@@ -89,6 +89,11 @@ pub struct Iteration {
     flushes: Option<Arc<tadoru_core::Flushes>>,
     /// What the walk validates with, where validation is on (`07-dnssec-validation/01-chain-of-trust.md`).
     pub(crate) validator: Option<Arc<Validator>>,
+    /// The start of the stub zone that this walk serves, where it serves one. Such a walk starts at
+    /// the servers of the stub and never goes above its apex: where its store holds no zone for a
+    /// name inside the stub, it takes the start itself, and it never primes the root. Nothing it
+    /// learns is written at the apex, so the start always wins (`crate::stub`).
+    bound: Option<Arc<crate::stub::StubStart>>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(any(test, feature = "test-routes"))]
@@ -120,6 +125,10 @@ pub enum IterationError {
     /// The socket budget is full, which is this server at capacity.
     #[error("all {limit} query sockets are in use")]
     NoSocketsLeft { limit: usize },
+    /// A name above the apex of the stub that the walk serves, or a server of the stub whose name
+    /// is outside it. The walk of a stub never goes to the root.
+    #[error("the walk of the stub {apex} does not reach a name outside the stub")]
+    OutsideStub { apex: Name<'static> },
 }
 
 impl IterationError {
@@ -148,6 +157,7 @@ impl IterationError {
             Self::Spent(bound) => bound.label(),
             Self::DeadlineSpent => "deadline_spent",
             Self::NoSocketsLeft { .. } => "no_sockets_left",
+            Self::OutsideStub { .. } => "outside_stub",
         }
     }
 }
@@ -343,9 +353,35 @@ impl Iteration {
             cache: None,
             flushes: None,
             validator: None,
+            bound: None,
             #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
         }
+    }
+
+    /// This walk, bound to the stub of `start` with `delegations` as its store: no root, no answer
+    /// cache and no validation, and the rest of its settings as they are (`crate::stub`).
+    pub(crate) fn bound_to(
+        &self,
+        start: Arc<crate::stub::StubStart>,
+        delegations: Arc<Delegations>,
+    ) -> Self {
+        Self {
+            delegations,
+            disbelieved: Arc::default(),
+            cache: None,
+            validator: None,
+            bound: Some(start),
+            ..self.clone()
+        }
+    }
+
+    /// Whether a delegation at `apex` stays out of the store: the apex of the stub this walk is
+    /// bound to, whose start is pinned.
+    fn pins(&self, apex: &Name<'_>) -> bool {
+        self.bound
+            .as_ref()
+            .is_some_and(|start| start.apex() == apex)
     }
 
     /// The same, leaving a lame server alone for `interval` for the zone it failed.
@@ -712,10 +748,30 @@ impl Iteration {
             let mut effective: Name<'static> = request.question.name.clone().into_owned();
             loop {
                 let now = std::time::Instant::now();
+                // A walk of a stub stops at a name outside the stub. The store of the stub has
+                // nothing to say about it.
+                if let Some(start) = &self.bound
+                    && !effective.is_subdomain_of(start.apex())
+                {
+                    return Err(IterationError::OutsideStub {
+                        apex: start.apex().clone(),
+                    });
+                }
                 // The root comes from priming, which answers from the store where it holds a live
                 // one. Every other zone comes from the store alone.
                 let mut zone = match self.delegations.closest(&effective, qtype, now) {
                     Some(zone) if !zone.apex().is_root() => zone,
+                    // The walk of a stub has no root to go to, and the name is inside the stub, so
+                    // the start answers for it where the store lost it.
+                    _ if let Some(start) = &self.bound => {
+                        let Some(pinned) = start.delegation(now) else {
+                            return Err(IterationError::OutsideStub {
+                                apex: start.apex().clone(),
+                            });
+                        };
+                        let _held = self.delegations.insert(pinned.clone(), start.apex(), now);
+                        pinned
+                    }
                     _ => {
                         // A failed root is not primed again while its mark lasts, because priming
                         // asks the root's servers. Found by review.
@@ -1232,7 +1288,7 @@ impl Iteration {
         let now = std::time::Instant::now();
         // Where a flush ran since the walk started, the referral is not stored, and the walk goes
         // on with it as it arrived.
-        if !self.unflushed(walk) {
+        if !self.unflushed(walk) || self.pins(child.apex()) {
             return child;
         }
         self.delegations.insert(child.clone(), told_by, now);
@@ -2081,6 +2137,7 @@ impl Iteration {
             step,
             Step::Answered { .. } | Step::Denied { .. } | Step::Restart { .. }
         ) && self.unflushed(walk)
+            && !self.pins(zone.apex())
             && let Some(own) = own_servers(reply, asked, arrived)
         {
             self.delegations.insert(own, zone.apex(), arrived);
@@ -2405,6 +2462,7 @@ impl Iteration {
             // what the zone says now and it replaces an older copy. Found by review.
             if let (Some(answered_by), Some(set)) = (answered_by, RecordSet::new(found))
                 && self.unflushed(walk)
+                && !self.pins(apex)
             {
                 let now = std::time::Instant::now();
                 let known = Known::arrived(set, now, Source::Answer);
@@ -7418,10 +7476,244 @@ mod tests {
         }
     }
 
-    /// The start of the walk of a stub zone (`crate::stub`).
+    /// The walk of a stub zone (`crate::stub`, `09-authoritative-zones/07-zone-types.md`).
     mod stub_walk {
         use super::*;
-        use crate::stub::{StartError, StubStart};
+        use crate::stub::{StartError, StubStart, StubWalk};
+
+        /// `dc1.corp.example` at `ip(53)`, the server of the stub of these tests.
+        fn dc1_start() -> StubStart {
+            StubStart::new(
+                name("corp.example"),
+                vec![(name("dc1.corp.example"), vec![IpAddr::V4(ip(53))])],
+            )
+            .expect("a start")
+        }
+
+        /// The walk of the stub `corp.example` from `dc1_start`, over the routes of `routes`.
+        fn stub_walk(routes: &[(Ipv4Addr, &FakeServer)]) -> (StubWalk, Namespace) {
+            let namespace = Namespace::new(routes, Limits::default());
+            (StubWalk::new(&namespace.iteration, dc1_start()), namespace)
+        }
+
+        fn request(qname: &str) -> Request<'static> {
+            Request::new(Question {
+                name: name(qname),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            })
+        }
+
+        fn deadline() -> Instant {
+            Instant::now() + Duration::from_secs(5)
+        }
+
+        fn cname(owner: &str, target: &str) -> Record<'static> {
+            Record::new(name(owner), Class::IN, ttl(300), RData::Cname(name(target)))
+        }
+
+        /// A name below the stub is asked of its server, and its answer comes back. The public store
+        /// learns nothing of the stub, and the root is never asked.
+        #[tokio::test]
+        async fn a_walk_starts_at_the_servers_of_the_stub() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("www.corp.example", ip(80))]))
+            }))
+            .await;
+            let (walk, namespace) = stub_walk(&[(ip(1), &root), (ip(53), &dc1)]);
+            let walked = walk
+                .resolve(&request("www.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
+            assert_eq!((dc1.queries(), root.queries()), (1, 0));
+            let now = std::time::Instant::now();
+            let public = namespace.iteration.delegations();
+            let held = public.closest(&name("www.corp.example"), RecordType::A, now);
+            assert!(
+                held.is_some_and(|zone| zone.apex().is_root()),
+                "the public store"
+            );
+        }
+
+        /// A cut below the stub is followed, and kept in the store of the route alone.
+        #[tokio::test]
+        async fn a_cut_below_the_stub_stays_in_its_store() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "lab.corp.example",
+                    &[("ns.lab.corp.example", Some(ip(54)))],
+                ))
+            }))
+            .await;
+            let lab = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("host.lab.corp.example", ip(81))]))
+            }))
+            .await;
+            let (walk, namespace) = stub_walk(&[(ip(53), &dc1), (ip(54), &lab)]);
+            let walked = walk
+                .resolve(&request("host.lab.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(
+                walked.reply.answers,
+                vec![a("host.lab.corp.example", ip(81))]
+            );
+            let now = std::time::Instant::now();
+            let apex_of = |store: &Delegations| {
+                store
+                    .closest(&name("host.lab.corp.example"), RecordType::A, now)
+                    .map(|zone| zone.apex().clone())
+            };
+            assert_eq!(apex_of(walk.delegations()), Some(name("lab.corp.example")));
+            assert_eq!(
+                apex_of(namespace.iteration.delegations()),
+                Some(Name::root())
+            );
+        }
+
+        /// A name outside the stub ends at once with `OutsideStub` for the stub's apex, and no server
+        /// is asked.
+        #[tokio::test]
+        async fn a_name_outside_the_stub_is_not_walked() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("www.corp.example", ip(80))]))
+            }))
+            .await;
+            let (walk, _) = stub_walk(&[(ip(1), &root), (ip(53), &dc1)]);
+            let refused = walk.resolve(&request("www.example.org"), deadline()).await;
+            assert!(
+                matches!(&refused, Err(IterationError::OutsideStub { apex }) if apex.eq_exact(&name("corp.example"))),
+                "{refused:?}"
+            );
+            assert_eq!((dc1.queries(), root.queries()), (0, 0));
+            assert!(
+                !IterationError::OutsideStub {
+                    apex: name("corp.example")
+                }
+                .is_network()
+            );
+        }
+
+        /// The start is pinned: the NS set that a server of the stub gives at the apex, in an answer
+        /// to the question of the NS set, or beside an answer, never replaces it. The next names
+        /// still go to `dc1`. Review found the start an ordinary delegation that such a set replaced.
+        #[tokio::test]
+        async fn the_start_is_pinned() {
+            let dc9 = FakeServer::serve(Box::new(|query| Some(answer(query, Vec::new())))).await;
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                let (qname, qtype) = asked(query);
+                let mut message = match qtype {
+                    RecordType::NS => answer(query, vec![ns("corp.example", "dc9.corp.example")]),
+                    _ => {
+                        let mut message = answer(query, vec![a(&qname, ip(80))]);
+                        message
+                            .authorities
+                            .push(ns("corp.example", "dc9.corp.example"));
+                        message
+                    }
+                };
+                message.additionals.push(a("dc9.corp.example", ip(59)));
+                Some(message)
+            }))
+            .await;
+            let (walk, _) = stub_walk(&[(ip(53), &dc1), (ip(59), &dc9)]);
+            let mut servers = request("corp.example");
+            servers.question.qtype = RecordType::NS;
+            walk.resolve(&servers, deadline()).await.unwrap();
+            for qname in ["www.corp.example", "www2.corp.example", "www3.corp.example"] {
+                let walked = walk.resolve(&request(qname), deadline()).await.unwrap();
+                assert_eq!(walked.reply.answers, vec![a(qname, ip(80))]);
+            }
+            assert_eq!((dc1.queries(), dc9.queries()), (4, 0));
+            let now = std::time::Instant::now();
+            let held = walk
+                .delegations()
+                .closest(&name("corp.example"), RecordType::A, now)
+                .expect("the start");
+            let names: Vec<&Name<'static>> = held.server_names().collect();
+            assert_eq!(names, vec![&name("dc1.corp.example")]);
+        }
+
+        /// A store that loses the start in the middle of a walk does not end it. Here the server of
+        /// a cut inside the stub flushes the store and answers with an alias to another name of the
+        /// stub, above the cut. The restart reads the start itself, and its server answers. Review
+        /// found the restart ending outside the stub.
+        #[tokio::test]
+        async fn a_lost_start_is_read_from_the_start_itself() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.as_str() {
+                    "y.corp.example" => answer(query, vec![a("y.corp.example", ip(82))]),
+                    _ => referral(
+                        query,
+                        "lab.corp.example",
+                        &[("ns.lab.corp.example", Some(ip(54)))],
+                    ),
+                })
+            }))
+            .await;
+            let store: Arc<std::sync::OnceLock<Arc<Delegations>>> = Arc::default();
+            let flushed = Arc::clone(&store);
+            let lab = FakeServer::serve(Box::new(move |query| {
+                if let Some(store) = flushed.get() {
+                    store.flush(&tadoru_core::cached::Flush::All);
+                }
+                Some(answer(
+                    query,
+                    vec![cname("host.lab.corp.example", "y.corp.example")],
+                ))
+            }))
+            .await;
+            let (walk, _) = stub_walk(&[(ip(53), &dc1), (ip(54), &lab)]);
+            store.set(Arc::clone(walk.delegations())).unwrap();
+            let walked = walk
+                .resolve(&request("host.lab.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(
+                walked.reply.answers,
+                vec![
+                    cname("host.lab.corp.example", "y.corp.example"),
+                    a("y.corp.example", ip(82))
+                ]
+            );
+        }
+
+        /// The store of a route accounts for its bound and no more, however many cuts the servers
+        /// of the stub give.
+        #[tokio::test]
+        async fn the_store_of_a_stub_holds_its_bound() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                let cut = qname
+                    .split_once('.')
+                    .map_or(qname.as_str(), |(_, rest)| rest)
+                    .to_owned();
+                let server = format!("ns.{cut}");
+                Some(referral(query, &cut, &[(&server, Some(ip(54)))]))
+            }))
+            .await;
+            let lab = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(answer(query, vec![a(&qname, ip(81))]))
+            }))
+            .await;
+            let (walk, _) = stub_walk(&[(ip(53), &dc1), (ip(54), &lab)]);
+            assert_eq!(walk.delegations().budget(), StubWalk::STORE_BYTES);
+            for at in 0..300 {
+                let qname = format!("host.cut{at}.corp.example");
+                walk.resolve(&request(&qname), deadline()).await.unwrap();
+            }
+            assert!(
+                walk.delegations().accounted_bytes() <= StubWalk::STORE_BYTES,
+                "{} bytes",
+                walk.delegations().accounted_bytes()
+            );
+        }
 
         /// A start of no server, of more servers than a delegation holds, of more addresses of one
         /// server, of one server twice, of an address of a server outside the stub, or with no
@@ -7499,6 +7791,24 @@ mod tests {
                 )
                 .is_ok()
             );
+        }
+
+        /// The start goes back into the store of the route where it is gone, so a flush of the store
+        /// does not leave the stub with no servers.
+        #[tokio::test]
+        async fn the_start_comes_back_after_a_flush() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("www.corp.example", ip(80))]))
+            }))
+            .await;
+            let (walk, _) = stub_walk(&[(ip(53), &dc1)]);
+            let flushed = walk.delegations().flush(&tadoru_core::cached::Flush::All);
+            assert!(flushed > 0, "the start was in the store");
+            let walked = walk
+                .resolve(&request("www.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(walked.reply.answers.len(), 1);
         }
     }
 }
