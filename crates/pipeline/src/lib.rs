@@ -33393,6 +33393,49 @@ mod tests {
             );
         }
 
+        /// The end of a chain that leaves a stub is the name to chase: past every alias of the
+        /// answer, outside the apex, and with no record of the type asked. A chain that stays in the
+        /// stub, one that holds its target, a question for the alias itself or for ANY, and a loop
+        /// are left as they are (RFC 1034 section 4.3.2).
+        #[test]
+        fn the_end_of_a_chain_that_leaves_a_stub_is_chased() {
+            let apex = name("corp.example");
+            let question = |qtype| Question {
+                name: name("www.corp.example"),
+                qtype,
+                qclass: Class::IN,
+            };
+            let alias = |owner: &str, target: &str| record(owner, RData::Cname(name(target)));
+            let address =
+                |owner: &str| record(owner, RData::A(std::net::Ipv4Addr::new(203, 0, 113, 9)));
+            let exit = |records: &[Record<'static>], qtype| {
+                chain_exit_outside(records, &question(qtype), &apex)
+            };
+            let out = vec![
+                alias("www.corp.example", "web.corp.example"),
+                alias("web.corp.example", "cdn.example.net"),
+            ];
+            assert_eq!(exit(&out, RecordType::A), Some(name("cdn.example.net")));
+            let inside = vec![alias("www.corp.example", "web.corp.example")];
+            assert_eq!(exit(&inside, RecordType::A), None);
+            let mut whole = out.clone();
+            whole.push(address("cdn.example.net"));
+            assert_eq!(exit(&whole, RecordType::A), None);
+            assert_eq!(exit(&out, RecordType::CNAME), None);
+            assert_eq!(exit(&out, RecordType::ANY), None);
+            let looping = vec![alias("www.corp.example", "www.corp.example")];
+            assert_eq!(exit(&looping, RecordType::A), None);
+            // A bare DNAME maps out of the stub too.
+            let bare = vec![record(
+                "corp.example",
+                RData::Dname(name("corp.example.net")),
+            )];
+            assert_eq!(
+                exit(&bare, RecordType::A),
+                Some(name("www.corp.example.net"))
+            );
+        }
+
         /// A DNAME and the CNAME made from it are one step of a chase, and a bare DNAME is one too.
         /// A chase stops at a name it passed and at a step past the bound. Review asked for steps
         /// rather than records.
@@ -33467,6 +33510,111 @@ mod tests {
 
         fn types(message: &Message<'_>) -> Vec<RecordType> {
             message.answers.iter().map(Record::record_type).collect()
+        }
+
+        /// An alias that leaves a stub into a forward goes to the forward, whose suffix names it.
+        #[tokio::test]
+        async fn an_alias_that_leaves_a_stub_into_a_forward_goes_to_the_forward() {
+            let (server, _) = aliasing("x.fwd.example").await;
+            let (forwarded, upstream_asked) = dc1().await;
+            let forward = tadoru_core::Forward::new(
+                name("fwd.example"),
+                tadoru_core::Forwarder::Plain(forwarded),
+                Vec::new(),
+                tadoru_core::Dnssec::Insecure { note: None },
+                true,
+            );
+            let service = DnsService::new().built_with(Settings {
+                forwards: tadoru_core::Forwards::of(vec![forward]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(types(&message), [RecordType::CNAME, RecordType::A]);
+            assert!(!message.flags.authoritative());
+            assert_eq!(upstream_asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// An alias that leaves a stub into another stub goes to the walk of that stub.
+        #[tokio::test]
+        async fn an_alias_that_leaves_a_stub_into_another_stub_goes_to_its_walk() {
+            let (server, _) = aliasing("www.other.example").await;
+            let (other, other_asked) = dc1().await;
+            let base = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(Vec::new())
+            .with_route(std::net::IpAddr::V4(DC1), server)
+            .with_route(std::net::IpAddr::from([192, 0, 2, 54]), other);
+            let text = "other.example. 300 IN NS dc2.other.example.\n\
+                        dc2.other.example. 300 IN A 192.0.2.54\n";
+            let second = zone::StubZone::new(
+                zone::ZoneId::new("other-example").expect("an id"),
+                name("other.example"),
+                true,
+                zone::StubSource::Static(
+                    zone::StubServers::read(&name("other.example"), text).expect("a stub"),
+                ),
+            )
+            .expect("a stub zone");
+            let stubs =
+                zone::Stubs::new(vec![stub("corp.example"), second], &zone::Zones::default())
+                    .expect("a set of stubs");
+            let service = DnsService::new().built_with(Settings {
+                walk: Some(WalkBase::Stubs(base)),
+                stubs: Arc::new(stubs),
+                ..settings()
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(types(&message), [RecordType::CNAME, RecordType::A]);
+            assert_eq!(other_asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// An alias that leaves a stub into a zone of the operator is answered from the zone, with
+        /// the AA bit clear, because the name asked is under the stub.
+        #[tokio::test]
+        async fn an_alias_that_leaves_a_stub_into_a_zone_is_answered_from_the_zone() {
+            let (server, _) = aliasing("ns.example.test").await;
+            // The check of rebinding reads an alias from a stub into a zone of this server as an
+            // alias from outside, and refuses it, until the `rebind_protection` of a stub says
+            // otherwise. With the check off, the zone answers.
+            let service = DnsService::new().built_with(Settings {
+                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                ..with_stubs(server, vec![stub("corp.example")], cut_zone(""))
+            });
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let service = service.with_query_log(telemetry.log.clone());
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            assert_eq!(types(&message), [RecordType::CNAME, RecordType::A]);
+            assert_eq!(message.answers[1].name, name("ns.example.test"));
+            assert!(!message.flags.authoritative());
+            // The row names the walk of the stub, which the chase took before the zone. Review
+            // found it naming the zone alone.
+            let rows = wait_for_rows(&telemetry.store, 1);
+            assert_eq!(rows[0].source, state::telemetry::Source::Recursed);
+        }
+
+        /// By default, the check of rebinding reads an alias from a stub into a zone of this server
+        /// as an alias from outside, and the answer is SERVFAIL. The `rebind_protection` of a stub
+        /// is to change this on purpose (`09-authoritative-zones/07-zone-types.md`).
+        #[tokio::test]
+        async fn an_alias_from_a_stub_into_a_zone_is_refused_by_default() {
+            let (server, _) = aliasing("ns.example.test").await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                cut_zone(""),
+            ));
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            assert!(message.answers.is_empty(), "{:?}", message.answers);
         }
 
         /// Where the route of the target has nobody to ask, the chain of the stub is no answer: the
@@ -33687,6 +33835,25 @@ mod tests {
             (forward, asked)
         }
 
+        /// A server that answers each name with an alias to `target` and `target`'s address
+        /// `198.51.100.66`, which is what a route that does not serve `target` would say.
+        fn aliasing_with_data(
+            target: &'static str,
+        ) -> impl Fn(&Message<'_>, &mut Message<'static>) {
+            move |query, reply| {
+                reply.answers.push(Record::new(
+                    query.questions[0].name.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Cname(name(target)),
+                ));
+                reply.answers.push(record(
+                    target,
+                    RData::A(std::net::Ipv4Addr::new(198, 51, 100, 66)),
+                ));
+            }
+        }
+
         /// An answer of the ordinary route that leads into a forward, and an answer of a forward
         /// that leads into another forward, go on at the forward of the name they lead to. Each
         /// route before says nothing for that name, so nothing of it is in the cache: what is tested
@@ -33868,6 +34035,196 @@ mod tests {
             assert_eq!(message.rcode(), Rcode::SERVFAIL);
             let rows = wait_for_rows(&telemetry.store, 1);
             assert_eq!(rows[0].source, state::telemetry::Source::Local);
+        }
+
+        /// QC2-04, for the task of the route in the cache key. A tailored answer of the ordinary route
+        /// whose alias leads under a stub keeps no set of the stub in the scoped store, so the same
+        /// question walks again. Today the scoped store takes the whole chain.
+        #[tokio::test]
+        #[ignore = "the route of a stub in the cache key (07) makes this pass"]
+        async fn a_tailored_answer_keeps_no_set_of_a_stub() {
+            let (stub_server, _) = dc1().await;
+            let root = {
+                let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+                let local = socket.local_addr().unwrap();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0u8; 4096];
+                    while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                        let query = Message::parse(&buffer[..len]).unwrap();
+                        let question = query.questions[0].clone().into_owned();
+                        let mut reply = Message::response_to(&query, 1232).into_owned();
+                        reply.flags = reply.flags.with_authoritative(true);
+                        if question.name.is_root() {
+                            reply
+                                .answers
+                                .push(record(".", RData::Ns(name("a.root-servers.net"))));
+                            reply
+                                .additionals
+                                .push(record("a.root-servers.net", RData::A(ROOT)));
+                        } else {
+                            reply.answers.push(Record::new(
+                                question.name.clone(),
+                                Class::IN,
+                                Ttl::new(300).unwrap(),
+                                RData::Cname(name("back.corp.example")),
+                            ));
+                            reply.answers.push(record(
+                                "back.corp.example",
+                                RData::A(std::net::Ipv4Addr::new(198, 51, 100, 66)),
+                            ));
+                            if let Some(Some(Ok(option))) =
+                                query.edns.as_ref().map(Edns::client_subnet)
+                            {
+                                reply.edns = Some(
+                                    Edns::new(1232)
+                                        .with_client_subnet(Some(&option.with_scope(24))),
+                                );
+                            }
+                        }
+                        let mut out = Vec::new();
+                        reply.write(&mut out).unwrap();
+                        let _ = socket.send_to(&out, from).await;
+                    }
+                });
+                local
+            };
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root)
+            .with_route(std::net::IpAddr::V4(DC1), stub_server);
+            let stubs = zone::Stubs::new(vec![stub("corp.example")], &zone::Zones::default())
+                .expect("a set of stubs");
+            let service = DnsService::new().built_with(Settings {
+                walk: Some(WalkBase::Root(walk)),
+                stubs: Arc::new(stubs),
+                subnets: tadoru_core::SubnetPolicy::new(
+                    Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
+                    false,
+                    Vec::new(),
+                ),
+                ..settings()
+            });
+            let query = query_for(b"\x03www\x06public\x04test\x00", RecordType::A);
+            for _ in 0..2 {
+                let message = answer_from(&service, &query).await;
+                assert!(
+                    !message.answers.iter().any(|record| record.rdata
+                        == RData::A(std::net::Ipv4Addr::new(198, 51, 100, 66))),
+                    "the ordinary route answered for a name of the stub"
+                );
+            }
+        }
+
+        /// QC2-05, for the task of the route in the cache key. A cached CNAME of the ordinary route
+        /// that leads under a stub is not served with the set that the stub put in the cache for its
+        /// target. Today the cache joins the two under the name alone.
+        #[tokio::test]
+        #[ignore = "the route of a stub in the cache key (07) makes this pass"]
+        async fn a_cached_public_alias_is_not_joined_with_a_set_of_a_stub() {
+            let (server, _) = dc1().await;
+            let (public, _) = answering(aliasing_with_data("back.corp.example")).await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([public])]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            // The stub puts its set for the target in the cache.
+            let target = query_for(b"\x04back\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &target).await.answers.len(), 1);
+            // The ordinary route puts its alias in the cache, and then answers from it.
+            let public_name = query_for(b"\x03www\x06public\x04test\x00", RecordType::A);
+            for _ in 0..2 {
+                let message = answer_from(&service, &public_name).await;
+                assert!(
+                    !message
+                        .answers
+                        .iter()
+                        .any(|record| record.rdata
+                            == RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80))),
+                    "the ordinary route served the set of the stub"
+                );
+            }
+        }
+
+        /// A question for ANY is not chased past an alias, on the walk of a stub as in a zone of
+        /// this server: ANY matches the alias itself (RFC 1034 section 4.3.2).
+        #[tokio::test]
+        async fn an_alias_is_not_chased_for_any() {
+            let (server, _) = aliasing("www.example.net").await;
+            let (upstream, forwarded) = dc1().await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([upstream])]),
+                ..with_stubs(
+                    server,
+                    vec![stub("corp.example")],
+                    cut_zone("alias IN CNAME www.example.net.\n"),
+                )
+            });
+            let stub = query_for(b"\x03www\x04corp\x07example\x00", RecordType::ANY);
+            let message = answer_from(&service, &stub).await;
+            assert_eq!(types(&message), [RecordType::CNAME], "the stub");
+            let zoned = query_for(b"\x05alias\x07example\x04test\x00", RecordType::ANY);
+            let message = answer_from(&service, &zoned).await;
+            assert_eq!(types(&message), [RecordType::CNAME], "the zone");
+            assert_eq!(forwarded.load(Ordering::SeqCst), 0);
+        }
+
+        /// A bare DNAME from a server of the stub, with no CNAME made from it, that maps out of the
+        /// stub is chased on the route of the name it makes.
+        #[tokio::test]
+        async fn a_bare_dname_out_of_a_stub_is_chased() {
+            let (server, _) = answering(|_, reply| {
+                reply.answers.push(record(
+                    "corp.example",
+                    RData::Dname(name("corp.example.net")),
+                ));
+            })
+            .await;
+            let (upstream, forwarded) = dc1().await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([upstream])]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            assert!(
+                types(&message).contains(&RecordType::DNAME),
+                "{:?}",
+                types(&message)
+            );
+            assert_eq!(types(&message).last(), Some(&RecordType::A));
+            assert_eq!(forwarded.load(Ordering::SeqCst), 1);
+        }
+
+        /// In forward mode the target of an alias that leaves a stub goes to the forwarders.
+        #[tokio::test]
+        async fn an_alias_that_leaves_a_stub_goes_to_the_forwarders() {
+            let (server, asked) = answering(|query, reply| {
+                let qname = query.questions[0].name.clone().into_owned();
+                reply.answers.push(Record::new(
+                    qname,
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Cname(name("www.example.net")),
+                ));
+            })
+            .await;
+            let (upstream, forwarded) = dc1().await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([upstream])]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            let types: Vec<RecordType> = message.answers.iter().map(Record::record_type).collect();
+            assert_eq!(types, [RecordType::CNAME, RecordType::A]);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(forwarded.load(Ordering::SeqCst), 1);
         }
 
         /// A learned stub has no servers before its first refresh, so its walk answers SERVFAIL
