@@ -56,8 +56,10 @@ impl AnswerIdentity {
     /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004), and so do
     /// `zone_query_from` and `built_in_zones`, which say who may ask them; and nothing stored
     /// depends on the log settings, on `recursion`, which says who may ask, or on
-    /// `proxy_protocol_from`, which says who names the client. The designation is built into each
-    /// answer at `_dns.resolver.arpa` as the query arrives, and the cache never holds it. The negative
+    /// `proxy_protocol_from`, which says who names the client. The stub zones are left out while
+    /// the configuration reader refuses each one, so no revision serves a stub. The designation is
+    /// built into each answer at `_dns.resolver.arpa` as the query arrives, and the cache never
+    /// holds it. The negative
     /// trust anchors are left out because the flushes do the work: each start, end and change of
     /// an entry flushes its tree, and the snapshot load drops that tree. Moving the generation
     /// empties the whole cache for one name (`07-dnssec-validation/04-trust-anchors.md`).
@@ -83,6 +85,7 @@ impl AnswerIdentity {
             clients: _,
             groups: _,
             zones: _,
+            stubs: _,
             zone_query_from: _,
             built_in_zones: _,
             dnssec,
