@@ -67,21 +67,37 @@ impl TrustStore {
         }
     }
 
-    /// Refuse a revision that names an encrypted forwarder where the store gave no root. Every
-    /// handshake would fail, and the refusal at the file says why rather than a log of failures.
+    /// Refuse a revision that names an encrypted forwarder, in `forwarders` or in the `to` of a
+    /// `[[forward]]`, where the store gave no root. Every handshake would fail, and the refusal at
+    /// the file says why rather than a log of failures.
     pub(crate) fn refusal(&self, server: &config::Server) -> Result<(), String> {
         let Self::Empty { unparsed, errors } = self else {
             return Ok(());
         };
-        let encrypted = server
+        let encrypted =
+            |forwarder: &config::Forwarder| matches!(forwarder, config::Forwarder::Encrypted(_));
+        let in_forwarders = server
             .forwarders()
             .iter()
-            .position(|forwarder| matches!(forwarder, config::Forwarder::Encrypted(_)));
-        let Some(at) = encrypted else {
+            .position(encrypted)
+            .map(|at| format!("forwarders[{at}]"));
+        let in_forwards = || {
+            server
+                .forwards()
+                .iter()
+                .enumerate()
+                .find_map(|(at, forward)| {
+                    forward
+                        .to()
+                        .position(encrypted)
+                        .map(|which| format!("forward[{at}].to[{which}]"))
+                })
+        };
+        let Some(setting) = in_forwarders.or_else(in_forwards) else {
             return Ok(());
         };
         let mut message = format!(
-            "server.toml: forwarders[{at}] is encrypted, and the trust store of this machine holds \
+            "server.toml: {setting} is encrypted, and the trust store of this machine holds \
              no certificate this build can use, so no certificate of a forwarder can be checked. \
              Certificates that did not parse: {unparsed}. Install the CA bundle of the system, such as \
              the ca-certificates package, and restart the server"
@@ -125,6 +141,16 @@ mod tests {
 
         let plain = server("forwarders = [\"9.9.9.9\"]\n");
         assert!(empty.refusal(&plain).is_ok());
+
+        // An encrypted destination of a forward needs the store as much.
+        let forward = server(
+            "[[forward]]\nsuffix = \"corp.example\"\nto = [\"tls://dns.corp.example (192.0.2.53)\"]\n",
+        );
+        let refusal = empty.refusal(&forward).unwrap_err();
+        assert!(refusal.contains("forward[0].to[0]"), "{refusal}");
+        let plain_forward =
+            server("[[forward]]\nsuffix = \"corp.example\"\nto = [\"192.0.2.53\"]\n");
+        assert!(empty.refusal(&plain_forward).is_ok());
     }
 
     /// A store with a root this build can parse loads the clients and refuses nothing.

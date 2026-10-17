@@ -456,10 +456,12 @@ pub struct Forward {
     /// `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because
     /// that is what `forwarders` already means, and so are `localhost` and `invalid`.
     pub suffix: Option<String>,
-    /// Where to send a query for a name inside the suffix. An address with a port after it, or
-    /// without one to default to 53. 8 at most, and one is required. A wildcard address and a
-    /// port of zero are refused, and so is one of this machine's own listening addresses, which
-    /// is a query that comes back here and waits for itself.
+    /// Where to send a query for a name inside the suffix. Each destination takes a form of
+    /// `forwarders`. A plain address takes a port after it, or defaults to 53. A `tls://`,
+    /// `https://` or `quic://` entry holds its addresses in parentheses. One destination is
+    /// required, and 8 addresses in all. One forward holds plain destinations or encrypted ones,
+    /// not both. A wildcard address and a port of zero are refused. So is one of this machine's own
+    /// listeners, because a query to it comes back here and waits for itself.
     pub to: Option<Vec<String>>,
     /// Whether this suffix is validated: `validate`, which is the default, or `insecure` for a
     /// local zone with no chain to the root. A validating resolver treats unsigned data from a

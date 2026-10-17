@@ -262,9 +262,9 @@ the latency table.
 `UpstreamProtocol::is_supported` answered true for all five arms once the types landed, and it
 went with the task of the errors, because nothing it answered could be false.
 
-`[[forward]]` keeps plain destinations in this file. `tadoru_core::Forward` holds socket addresses,
-and the common destination is the router of the house. An encrypted entry in `to` is refused with a
-message that says so. The Tasks section carries the later step.
+`[[forward]]` kept plain destinations in this file, and `09-authoritative-zones/07-zone-types.md`
+gave its `to` every form of `forwarders` (ADR-072). `tadoru_core::Forward` holds `Forwarder` values,
+and each becomes its upstreams through `resolver::Upstream::of`.
 
 ### Where the code lives
 
@@ -372,8 +372,9 @@ A DoQ upstream that fails does not fall back to DoT on its own. RFC 9250 section
 operator who wants it writes both entries, and the retry moves between them. Two entries give two
 rows in the latency table, which show which protocol answers.
 
-`[[forward]]` destinations travel in plain text, as before. A suffix there is a name of the local
-network. The manual says this next to `forwarders`.
+A plain `[[forward]]` destination travels in plain text, as before, and an encrypted one follows
+the rule above: one forward holds one kind, and its encrypted destinations never fall back to plain
+text (`09-authoritative-zones/07-zone-types.md`, ADR-072).
 
 Rejected: the Opportunistic profile as an option. It adds a mode in which the configuration says
 `tls://` and the query travels in plain text. That difference is the one an operator cannot see.
@@ -865,9 +866,11 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       encrypted upstream. `dns_upstream_answers_total` counted each answer under the protocol of
       its cell, `tls`, `https` or `quic`, and `dns_upstream_failures_total` counted nothing. The
       `upstream` column of the query log stays empty, as `manual/query-log.md` already says.
-- [ ] Encrypted destinations in `[[forward]]` (needs `tadoru_core::Forward` to hold a
-      `Forwarder`, which this file does not change). `09-authoritative-zones/07-zone-types.md` makes
-      that change (ADR-072).
+- [x] Encrypted destinations in `[[forward]]`. `09-authoritative-zones/07-zone-types.md` made
+      `tadoru_core::Forward` hold `Forwarder` values (ADR-072).
+- [ ] The live check of a `[[forward]]` with a `tls://` destination: a suffix answers through a DoT
+      resolver, and its query log rows read `forwarded` (needs a resolver of a private zone that
+      speaks DoT).
 
 ## Testing
 

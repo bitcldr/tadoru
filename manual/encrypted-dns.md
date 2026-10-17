@@ -555,9 +555,12 @@ answers SERVFAIL. A list that mixed plain and encrypted entries would answer fro
 whenever the encrypted ones fail, and anybody who can block port 853 could then read every name.
 So the server refuses such a list.
 
-A `[[forward]]` stays plain. It sends a suffix, such as `home.lan`, to a resolver on your own
-network, most often the router, which speaks plain DNS on port 53. An encrypted entry in its `to`
-is refused, with a message that says to move it to `forwarders`.
+A `[[forward]]` sends a suffix, such as `home.lan`, to the resolvers in its `to`. Most often that
+is the router, which speaks plain DNS on port 53. A `to` also takes every encrypted form of
+`forwarders`, such as `tls://dns.corp.example (10.0.0.53)`. One forward holds plain destinations or
+encrypted ones, not both, and an encrypted one never falls back to plain text. The DS question for
+the suffix itself goes by `forwarders` or by recursion, as
+[Configuration](configuration.md) says.
 
 ### A resolver with a private certificate
 
