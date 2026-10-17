@@ -1457,11 +1457,7 @@ fn build_suffix_forwarders(
             // attempts by upstream count and measures health per upstream, so a single one would
             // leave every address past the retry budget untried and would average them into one
             // number. Review found that: `to = [a, b, c]` never reached `c`.
-            let upstreams: Vec<Upstream> = forward
-                .to()
-                .into_iter()
-                .map(|socket| Upstream::udp([socket]))
-                .collect();
+            let upstreams: Vec<Upstream> = forward.to().flat_map(Upstream::of).collect();
             let forwarding = Forwarding {
                 upstreams,
                 resolution: settings.forwarding.resolution.clone(),
@@ -1474,7 +1470,7 @@ fn build_suffix_forwarders(
                     .by_suffix
                     .iter()
                     .find(|(same, _)| same.suffix() == forward.suffix())?;
-                if same.to() != forward.to() {
+                if !same.to().eq(forward.to()) {
                     return None;
                 }
                 if running.settings.forwarding.latency_alpha != settings.forwarding.latency_alpha
@@ -10677,7 +10673,7 @@ mod tests {
         let forward = |destination: [u8; 4], protection: bool| {
             tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                 Name::from_text("example.net").expect("a name"),
-                SocketAddr::from((destination, 53)),
+                tadoru_core::Forwarder::Plain(SocketAddr::from((destination, 53))),
                 Vec::new(),
                 tadoru_core::Dnssec::Insecure { note: None },
                 protection,
@@ -10758,14 +10754,14 @@ mod tests {
                     forwards: tadoru_core::Forwards::of(vec![
                         tadoru_core::Forward::new(
                             Name::from_text("example.net").expect("a name"),
-                            SocketAddr::from(([192, 0, 2, 53], 53)),
+                            tadoru_core::Forwarder::Plain(SocketAddr::from(([192, 0, 2, 53], 53))),
                             Vec::new(),
                             tadoru_core::Dnssec::Insecure { note: None },
                             false,
                         ),
                         tadoru_core::Forward::new(
                             Name::from_text("example.org").expect("a name"),
-                            SocketAddr::from(([192, 0, 2, 55], 53)),
+                            tadoru_core::Forwarder::Plain(SocketAddr::from(([192, 0, 2, 55], 53))),
                             Vec::new(),
                             tadoru_core::Dnssec::Insecure { note: None },
                             true,
@@ -19226,7 +19222,7 @@ mod tests {
             zoned(),
             vec![tadoru_core::Forward::new(
                 Name::from_text("corp.example").expect("a name"),
-                router,
+                tadoru_core::Forwarder::Plain(router),
                 Vec::new(),
                 tadoru_core::Dnssec::Validate,
                 true,
@@ -19824,7 +19820,7 @@ mod tests {
                 forward_to("corp.example", router),
                 tadoru_core::Forward::new(
                     Name::from_text("lab.example").unwrap(),
-                    router,
+                    tadoru_core::Forwarder::Plain(router),
                     Vec::new(),
                     tadoru_core::Dnssec::Insecure { note: None },
                     true,
@@ -19876,7 +19872,7 @@ mod tests {
         let nested = tadoru_core::Forwards::of(vec![
             tadoru_core::Forward::new(
                 Name::from_text("lab.example").unwrap(),
-                router,
+                tadoru_core::Forwarder::Plain(router),
                 Vec::new(),
                 tadoru_core::Dnssec::Insecure { note: None },
                 true,
@@ -19898,7 +19894,7 @@ mod tests {
         let deeper = tadoru_core::Forwards::of(vec![
             tadoru_core::Forward::new(
                 Name::from_text("lab.example").unwrap(),
-                router,
+                tadoru_core::Forwarder::Plain(router),
                 Vec::new(),
                 tadoru_core::Dnssec::Insecure { note: None },
                 true,
@@ -19935,7 +19931,7 @@ mod tests {
             forwarding: Forwarding::to(vec![upstream]),
             forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                 Name::from_text("lab.example").unwrap(),
-                router,
+                tadoru_core::Forwarder::Plain(router),
                 Vec::new(),
                 tadoru_core::Dnssec::Insecure { note: None },
                 false,
@@ -19974,7 +19970,7 @@ mod tests {
     fn forward_to(suffix: &str, to: std::net::SocketAddr) -> tadoru_core::Forward {
         tadoru_core::Forward::new(
             Name::from_text(suffix).expect("a suffix this test wrote"),
-            to,
+            tadoru_core::Forwarder::Plain(to),
             Vec::new(),
             tadoru_core::Dnssec::default(),
             true,
@@ -19985,7 +19981,7 @@ mod tests {
     fn forward_to_router(suffix: &str, to: std::net::SocketAddr) -> tadoru_core::Forward {
         tadoru_core::Forward::new(
             Name::from_text(suffix).expect("a suffix this test wrote"),
-            to,
+            tadoru_core::Forwarder::Plain(to),
             Vec::new(),
             tadoru_core::Dnssec::default(),
             false,
@@ -21041,6 +21037,85 @@ mod tests {
         assert_eq!(service.cache_generation(), moved);
     }
 
+    /// A forward to the TLS port of one address, written as a resolver over TLS with this name.
+    fn forward_over_tls(suffix: &str, name: &str) -> tadoru_core::Forward {
+        let encrypted = tadoru_core::EncryptedForwarder::new(
+            tadoru_core::Encryption::Tls,
+            tadoru_core::PeerName::parse(name).expect("a name this test wrote"),
+            None,
+            vec![std::net::IpAddr::from([192, 0, 2, 53])],
+        )
+        .expect("a forwarder this test wrote");
+        tadoru_core::Forward::new(
+            Name::from_text(suffix).expect("a suffix this test wrote"),
+            tadoru_core::Forwarder::Encrypted(encrypted),
+            Vec::new(),
+            tadoru_core::Dnssec::default(),
+            true,
+        )
+    }
+
+    /// A forward that moves from plain to TLS on the same address and port moves the cache
+    /// generation. So no answer that came in plain text is served as one that came encrypted. The
+    /// same encrypted forward, built again, keeps the cache.
+    #[tokio::test]
+    async fn a_forward_that_turns_encrypted_moves_the_cache_generation() {
+        let plain = forward_to("corp.example", SocketAddr::from(([192, 0, 2, 53], 853)));
+        let service = forwarding_suffixes(zoned(), vec![plain], Vec::new());
+        let encrypted = |name: &str| Settings {
+            forwards: tadoru_core::Forwards::of(vec![forward_over_tls("corp.example", name)]),
+            ..settings_of(&service)
+        };
+        assert!(
+            service.moves_cache_generation(&encrypted("dns.corp.example")),
+            "plain to encrypted on the same socket is a different route"
+        );
+        service.reload(2, encrypted("dns.corp.example"));
+        assert!(
+            !service.moves_cache_generation(&encrypted("dns.corp.example")),
+            "the same encrypted forward built again"
+        );
+        assert!(
+            service.moves_cache_generation(&encrypted("other.corp.example")),
+            "a certificate name of its own is a different resolver"
+        );
+    }
+
+    /// A reload keeps the health of an encrypted forward that it builds again the same. Where only
+    /// the certificate name changed, the forward starts with no health.
+    #[tokio::test]
+    async fn a_reload_keeps_the_health_of_an_encrypted_forward_alone_if_its_name_holds() {
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![forward_over_tls("corp.example", "dns.corp.example")],
+            Vec::new(),
+        );
+        let before = Arc::clone(&service.policy.load().by_suffix[0].1.health);
+        assert_eq!(before.len(), 1, "one address, one slot");
+        let reload = |generation: u64, name: &str| {
+            service.reload(
+                generation,
+                Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward_over_tls(
+                        "corp.example",
+                        name,
+                    )]),
+                    ..settings_of(&service)
+                },
+            );
+        };
+        reload(2, "dns.corp.example");
+        assert!(
+            Arc::ptr_eq(&service.policy.load().by_suffix[0].1.health, &before),
+            "the same forward kept its measurements"
+        );
+        reload(3, "other.corp.example");
+        assert!(
+            !Arc::ptr_eq(&service.policy.load().by_suffix[0].1.health, &before),
+            "another certificate name is another resolver, with no history"
+        );
+    }
+
     /// A change to the bits of a client's address that go out moves the cache generation, and a
     /// change to whom this server trusts does not.
     #[tokio::test]
@@ -21137,7 +21212,7 @@ mod tests {
             zoned(),
             vec![tadoru_core::Forward::new(
                 Name::from_text("broken.example").expect("a name"),
-                router,
+                tadoru_core::Forwarder::Plain(router),
                 Vec::new(),
                 insecure,
                 true,
@@ -28545,7 +28620,7 @@ mod tests {
             let with = |dnssec: tadoru_core::Dnssec| Settings {
                 forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                     Name::from_text("home.lan").unwrap(),
-                    router,
+                    tadoru_core::Forwarder::Plain(router),
                     Vec::new(),
                     dnssec,
                     true,
@@ -28606,7 +28681,7 @@ mod tests {
                 let forward = |suffix: &str, dnssec| {
                     tadoru_core::Forward::new(
                         Name::from_text(suffix).unwrap(),
-                        router,
+                        tadoru_core::Forwarder::Plain(router),
                         Vec::new(),
                         dnssec,
                         true,
@@ -31706,7 +31781,7 @@ mod tests {
                 forwarding: Forwarding::to(vec![upstream]),
                 forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                     example(),
-                    socket,
+                    tadoru_core::Forwarder::Plain(socket),
                     Vec::new(),
                     tadoru_core::Dnssec::Insecure { note: None },
                     true,

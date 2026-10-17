@@ -192,6 +192,35 @@ impl Upstream {
         Self::encrypted(UpstreamProtocol::Quic, name, None, addresses)
     }
 
+    /// The upstreams of one checked destination, an entry of `forwarders` or of the `to` of a
+    /// `[[forward]]`: one per address, of the entry's protocol, so the latency choice works on each
+    /// address (`08-encrypted-transports/04-encrypted-forwarders.md`). The upstreams of an
+    /// encrypted entry share its name, its port and, for HTTPS, its path.
+    #[must_use]
+    pub fn of(forwarder: &tadoru_core::Forwarder) -> Vec<Self> {
+        match forwarder {
+            tadoru_core::Forwarder::Plain(address) => vec![Self::udp([*address])],
+            tadoru_core::Forwarder::Encrypted(entry) => {
+                // `PeerName` holds a host name or an IP address, and both parse. Should one ever
+                // not, the entry is said, rather than left out without a word.
+                let Ok(name) = ServerName::try_from(entry.name().to_string()) else {
+                    tracing::error!(%entry, "a forwarder name is not one TLS can check, so it is not asked");
+                    return Vec::new();
+                };
+                entry
+                    .sockets()
+                    .map(|socket| match entry.protocol() {
+                        tadoru_core::Encryption::Tls => Self::tls(name.clone(), [socket]),
+                        tadoru_core::Encryption::Https { path } => {
+                            Self::https(name.clone(), path.clone(), [socket])
+                        }
+                        tadoru_core::Encryption::Quic => Self::quic(name.clone(), [socket]),
+                    })
+                    .collect()
+            }
+        }
+    }
+
     fn encrypted(
         protocol: UpstreamProtocol,
         name: ServerName<'static>,

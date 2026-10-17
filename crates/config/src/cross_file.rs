@@ -182,9 +182,13 @@ pub fn no_forward_points_here(
         ));
     }
     for (at, forward) in server.forwards().iter().enumerate() {
+        // A plain destination meets `listen` alone.
         let Some(mine) = forward
             .to()
-            .into_iter()
+            .filter_map(|destination| match destination {
+                tadoru_core::Forwarder::Plain(address) => Some(*address),
+                tadoru_core::Forwarder::Encrypted(_) => None,
+            })
             .find(|destination| mine.contains(&endpoint(*destination)))
         else {
             continue;
