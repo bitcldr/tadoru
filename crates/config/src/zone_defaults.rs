@@ -120,19 +120,7 @@ impl ZoneDefaults {
         };
         let serial = match raw.serial.as_deref() {
             None => defaults.serial,
-            Some("increment") => zone::SerialScheme::Increment,
-            Some("unixtime") => zone::SerialScheme::UnixTime,
-            Some("date") => zone::SerialScheme::Date,
-            Some(other) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "zones.serial",
-                    format!(
-                        "is {other:?}, and the schemes are {}",
-                        SERIAL_WORDS.join(", ")
-                    ),
-                ));
-            }
+            Some(word) => serial_of(file, "zones.serial", word)?,
         };
         let name_server = match raw.name_server.as_deref() {
             None => None,
@@ -334,6 +322,28 @@ pub enum NewZoneError {
         responsible: String,
         apex: dns_proto::Name<'static>,
     },
+}
+
+/// The scheme that `word` names, for the setting `setting` of `file`: `zones.serial` of
+/// `server.toml`, or `serial` of a zone's `zone.toml`, which read the same words.
+pub(crate) fn serial_of(
+    file: &Path,
+    setting: &str,
+    word: &str,
+) -> Result<zone::SerialScheme, ConfigError> {
+    match word {
+        "increment" => Ok(zone::SerialScheme::Increment),
+        "unixtime" => Ok(zone::SerialScheme::UnixTime),
+        "date" => Ok(zone::SerialScheme::Date),
+        other => Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "is {other:?}, and the schemes are {}",
+                SERIAL_WORDS.join(", ")
+            ),
+        )),
+    }
 }
 
 /// The mailbox of the person responsible for a zone, which a SOA writes as its RNAME (RFC 1035
