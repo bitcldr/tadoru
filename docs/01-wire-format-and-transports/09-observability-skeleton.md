@@ -21,9 +21,11 @@ there are many `.await` points.
 Our conventions (no RFC):
 
 - **System log** is for humans: startup, config changes, errors, warnings.
-  Default level `info`, per-module override via `TADORU_LOG`, in the syntax of
-  `RUST_LOG`. The server reads `TADORU_LOG` alone, because `RUST_LOG` is read
-  by many Rust programs of a host (changed 2026-10-17).
+  Default level `info`. `log_level` in `node.toml` names one level for every
+  part. `TADORU_LOG` wins where it is set, and it also takes a level for each
+  module, in the syntax of `RUST_LOG`. The server reads `TADORU_LOG` alone,
+  because `RUST_LOG` is read by many Rust programs of a host (changed
+  2026-10-17, ADR-083, and `log_level` added in ADR-084).
 - **Never log query contents at info** - at 100k qps that is a self-inflicted
   DoS. Query-level detail lives at `trace` and, properly, in the phase 03 query
   log.
@@ -48,15 +50,28 @@ Our conventions (no RFC):
 ## Design
 
 - `tracing` + `tracing-subscriber` (env-filter). The log goes to standard output in
-  one of two forms, chosen at the start by `TADORU_LOG_FORMAT`: `text`, the
-  default, for a person, or `json`, one object per line. The JSON form uses
+  one of two forms, chosen by `log_format` in `node.toml` or, where it is set,
+  by `TADORU_LOG_FORMAT`: `text`, the default, for a person, or `json`, one
+  object per line. The JSON form uses
   `flatten_event(true)`, so the message and the fields of an event are keys of the
   object beside `timestamp`, `level` and `target`, rather than nested under a
-  `fields` key. A value that is neither gives `text` and one warning that names the
-  value and the two choices. The subscriber is installed with `try_init`, which
+  `fields` key. A value of the variable that is neither is ignored, with one warning that
+  names the value and the two choices, and then the file chooses; a word of
+  the file that is neither is a refusal. The subscriber is installed with `try_init`, which
   also bridges the `log` crate, so the records of rustls, notify and mio reach the
   log. There is no file appender: the journal or the container runtime keeps the
   log, and a collector reads the JSON from there.
+- The log starts from the environment alone, because it must be up before the
+  roots and the first revision. The filter sits behind a
+  `tracing_subscriber::reload` handle (`tadoru/src/logging.rs`), and each commit gives
+  it `log_level` and `log_format` of the revision. A value that did not change
+  touches nothing. Both forms stay installed in one layer, which gives every span to both
+  and writes each event in the form that a flag names, read once for the event: the
+  JSON form panics at an event inside a span that the text form opened, so the layers
+  are never swapped, and two layers with a filter each could write an event twice or
+  not at all while the flag flips. A variable that is set wins, and the log says once
+  that the file changed nothing. The file takes one level for every target, and a
+  level for each target stays with `TADORU_LOG` (ADR-084).
 - Each query gets a span: `span!(Level::TRACE, "query", %client, transport)`
   created by the transport, entered across the pipeline - the async-context
   learning piece.
@@ -97,6 +112,9 @@ a query with its full context.
 
 - [x] tracing-subscriber in main, with `TADORU_LOG` support (`RUST_LOG` until 2026-10-17).
 - [x] JSON log output, chosen by `TADORU_LOG_FORMAT` (`text` or `json`).
+- [x] `log_level` and `log_format` in `node.toml`, changed by a revision with no restart. A
+      variable that is set wins. `manual/configuration.md`, `manual/observability.md` and
+      `manual/install.md` say so, and `manual/api.md` is generated again.
 - [x] A query span from both transports, carried across await points into the
       pipeline. The span holds the client and the transport, and one trace event
       in the routing stage names the question.

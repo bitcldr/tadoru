@@ -2818,3 +2818,60 @@ which says that the log level still follows `RUST_LOG`. The rest of ADR-062 stan
   - Reading both names was rejected. It needs a rule for which name wins. Every host that sets
     `RUST_LOG` for another program also still changes this server. The one warning is the whole cost
     of the rename.
+
+- **Superseded in part by ADR-084:** `node.toml` also chooses the level and the form, and a revision
+  changes them with no restart. The variables still win where they are set.
+
+## ADR-084: `node.toml` chooses the log level and the log form, and a revision changes them (supersedes part of ADR-083)
+
+Decided 2026-10-17. The maintainer asked for the level and the form of the log to be settings of
+the configuration, as well as variables of the environment. This replaces two lines of ADR-083.
+Its fallback for a variable that does not read was `info` and text, and it is now the file. Its
+rule that a new value needs a restart holds for the variables and not for the file. The rest of
+ADR-083 stands. Both variables are still read once at the start.
+
+- **Context:** An operator who runs the server from a service file or a container can set a
+  variable, and the other operators of the manual edit `node.toml`. The log is a property of one
+  machine, as `metrics_listen` is. A change of the level to find a fault should not cost a
+  restart, because a restart can end the fault under study.
+- **Decision:**
+  - `log_level` and `log_format` are settings of `node.toml`. `log_level` is one of `error`,
+    `warn`, `info`, `debug` and `trace`, and the default is `info`. `log_format` is `text` or
+    `json`, and the default is `text`. A word that is not one is a refusal, as any bad value of the
+    file is. The words are in lower case.
+  - The file names one level for every target. A level for each target stays with `TADORU_LOG`,
+    because a list of targets names crates, and the file is for the operator rather than for the
+    reader of the code.
+  - A variable that is set and reads wins over the file. The operator who sets one has decided for
+    this run, as with a flag. When a revision names a value that the variable overrides, the log
+    says so once for each change. A variable that is set and does not read is ignored, with the
+    warning of ADR-083, and then the file chooses.
+  - The log starts from the environment alone, because it must be up before the roots, the lock
+    and the first revision. Its first lines are at `info` and in text unless a variable says
+    otherwise. The first revision then gives it the file's values.
+  - A revision changes the level and the form with no restart. Each commit compares the two
+    values with the last pair applied, and it touches the filter or the form only where a value
+    changed. The log says when it changed one, and it says that the file changed nothing in a
+    `WARN` line where a variable fixed the value.
+- **Consequences:**
+  - The binary holds the filter behind a `tracing_subscriber::reload` handle. Both forms are
+    installed for the life of the process inside one layer, which passes every span to both and
+    writes each event in the form that a flag names. Swapping the writing layer was rejected. Each
+    form keeps the fields of an open span in its own type, and the JSON form panics at an event
+    inside a span that opened under the text form. A revision that changed the form during a query
+    would then lose the query. A filter for each layer was rejected as well. Each filter reads the
+    flag on its own, so a flip between the two reads writes an event in both forms or in neither.
+    One layer reads the flag once for each event. The filter is the inner layer, so that the level
+    hint of the subscriber is the level of the filter.
+  - A `TADORU_LOG_FORMAT=json` in the environment keeps the first lines of a start in JSON. A
+    file alone writes them as text, so a collector that needs JSON from the first line sets the
+    variable.
+  - `log_level` and `log_format` are in the API schema of `node.toml`, and `manual/api.md` is
+    generated again.
+  - A shared `node.toml` is not a concept: the file stays on the machine. A cluster node sets its
+    own level.
+  - A level for each target in the file was rejected. It needs the syntax of `RUST_LOG` checked in
+    `config`, which has no dependency on `tracing-subscriber`, or a second parser that drifts from
+    the first.
+  - A file that wins over the variable was rejected. A container image sets the variable once,
+    and a later edit of a mounted file would then override a decision of the deployment.

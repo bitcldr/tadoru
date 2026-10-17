@@ -195,6 +195,14 @@ pub struct Node {
     /// absolute path, or an empty string where there is none. The default is the file
     /// systemd-timesyncd writes on Linux, and an empty string elsewhere.
     pub clock_synchronized_file: Option<String>,
+    /// How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every
+    /// part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins
+    /// where it is set, and it also takes a level for each part. A new value takes effect at once.
+    pub log_level: Option<String>,
+    /// How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object
+    /// to a line, for a log collector. The default is `"text"`. The environment variable
+    /// `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.
+    pub log_format: Option<String>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
