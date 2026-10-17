@@ -72,8 +72,11 @@ RFC words it as a recommendation rather than as a must.
   answer's `Location` header field is the account URL, which later requests send as `kid`.
 - `onlyReturnExisting` asks for the account of a key without making one (section 7.3.1).
 - A new order names its identifiers. Each is `{"type": "dns", "value": <name>}` (section 7.4).
-- The order holds one authorization per identifier. Each authorization offers challenges, and one
-  valid challenge makes it valid (section 7.5).
+- The order lists its identifiers and the authorizations that the authority wants, which are not
+  one per identifier (section 7.1.3). The machine needs the identifiers, and holds them to the
+  names of the plan in any case. It reads every authorization, also of an order that is ready at
+  once. Two can be for one name, and the finalize waits until each name has one. Each authorization
+  offers challenges, and one valid challenge makes it valid (section 7.5).
 - The client starts a challenge with a POST of the empty object `{}` to the challenge URL
   (section 7.5.1). It then reads the authorization until its status settles.
 - When every authorization is valid, the order is `ready`. The client then posts a CSR
