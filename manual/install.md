@@ -357,8 +357,8 @@ a port, and a network address is refused until the encrypted transports arrive.
 
 The log goes to standard output, so `journalctl -u tadoru` reads it under the systemd unit, and
 `docker logs` reads it in a container. Set `TADORU_LOG` to change what is logged. The default is
-`info`. [Logs and metrics](observability.md) says how to read a line and how to choose what is
-logged.
+`info`. Set `TADORU_LOG_FORMAT=json` to write one JSON object to a line, for a log collector.
+[Logs and metrics](observability.md) says how to read a line and how to choose what is logged.
 
 `SIGTERM` and `SIGINT` both stop the server through the same path, which writes the cache
 snapshot once more and flushes the query log. The snapshot write has three seconds of its own,

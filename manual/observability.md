@@ -46,6 +46,56 @@ The levels are, from the most to the least serious:
 A terminal shows the levels in color. The journal and `docker logs` keep those color codes. Set
 `NO_COLOR=1` in the environment of the server to leave them out.
 
+## Write the log as JSON
+
+The server writes text lines by default. The environment variable `TADORU_LOG_FORMAT` chooses the
+form: `text` or `json`. The server reads it once at the start, like `TADORU_LOG`, so a new value
+needs a restart. A value that is neither gives text, and the server logs one `WARN` line at the
+start that names the value and the two choices. The names are in lower case.
+
+With `json` each line is one JSON object. The message and each field of the event are keys of the
+object, beside `timestamp` (UTC), `level` and `target`:
+
+```json
+{"timestamp":"2026-10-17T03:04:05.123456Z","level":"INFO","message":"storage roots","config":"/etc/tadoru","state":"/var/lib/tadoru","runtime":"/run/tadoru","target":"tadoru"}
+```
+
+Where `TADORU_LOG` turns on `trace` for `server`, a line that is written inside a query carries
+two more keys, `span` and `spans`, that hold the client and the transport of the query. The span of
+a query exists at `trace` level only, so at other levels these keys are absent.
+The JSON form has no color codes, so `NO_COLOR` changes nothing there.
+Set `TADORU_LOG_FORMAT` the way the server is run:
+
+```bash
+# The systemd unit. This opens an override file for the unit in an editor.
+sudo systemctl edit tadoru
+```
+
+```ini
+[Service]
+Environment=TADORU_LOG_FORMAT=json
+```
+
+```bash
+sudo systemctl restart tadoru
+```
+
+```yaml
+# The compose file: add this under the tadoru service, then run `docker compose up -d`.
+environment:
+  TADORU_LOG_FORMAT: json
+```
+
+```bash
+# A checkout.
+TADORU_LOG_FORMAT=json cargo run --release -- --data-dir ./data
+```
+
+The journal stores a JSON line as text, as it stores any other line. `journalctl -u tadoru` shows
+the object whole, and it does not split the keys into fields of its own. A collector that reads the
+journal or `docker logs` and parses each line as JSON, such as Vector, Promtail or Fluent Bit, is
+what makes the keys searchable. `journalctl -u tadoru -o cat | jq .` reads them by hand.
+
 ## Choose what is logged
 
 The environment variable `TADORU_LOG` chooses what is logged. The default is `info`, which shows
@@ -132,6 +182,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | `could not serve /metrics`                                                              | Another program holds the port of `metrics_listen`. Free it, or name another address |
 | `RUST_LOG is set, and this server reads TADORU_LOG instead, so RUST_LOG changes nothing` | Set `TADORU_LOG` with the same value, and restart the server |
 | `TADORU_LOG is "...", which does not read (...), so the log is at info` | The value after `TADORU_LOG` is not a level or a list of targets. Correct it, and restart the server |
+| `TADORU_LOG_FORMAT is "...", which is not a format, so the log is written as text. The formats are "text" and "json"` | Set `TADORU_LOG_FORMAT` to `text` or `json`, and restart the server |
 | `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root        |
 | `the blocklist refresh task stopped, and no source will be fetched again`               | Restart the server. The lists it holds keep serving until then |
 | `a blocklist source could not be reached, so it keeps the content it had`               | Look at the source URL from this machine. [Blocking](blocking.md) says what to alert on |
