@@ -36,9 +36,11 @@
 //!
 //! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
 
+mod civil;
 mod document;
 mod export;
 pub mod journal;
+mod learned_stub;
 mod master;
 mod policy;
 mod replay;
@@ -48,6 +50,10 @@ mod stub;
 mod update;
 
 pub use document::{Document, Rewrite};
+pub use learned_stub::{
+    LearnedStub, MAX_STUB_EXPIRE, MAX_STUB_REFRESH, MAX_STUB_RETRY, MIN_STUB_REFRESH,
+    MIN_STUB_RETRY, StubState, StubTimers,
+};
 pub use master::{Files, Problem, made_by_a_signer};
 pub use policy::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use replay::ReplayError;
