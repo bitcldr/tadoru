@@ -163,6 +163,9 @@ The server refuses these values:
   off, one whose `query_from` does not hold every address, and an owner at or below a delegation or
   below a DNAME. A zone that `$INCLUDE` splits is refused too, because the server cannot write a
   record back into it.
+- With `acme_challenge = "dns-01"`, a CNAME at `_acme-challenge.` and the name whose target is in no
+  zone of yours, or is a CNAME as well. The zone of the target holds the record, so the rules above
+  hold for it too.
 - `acme_challenge = "dns-01"` on this release. The server reads it and checks the names, and it
   does not write the record into a zone yet. So a revision that names it is refused as it is put
   in force.

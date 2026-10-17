@@ -205,10 +205,12 @@ pub fn no_forward_points_here(
 /// `dns-01` (`09-authoritative-zones/09-acme-dns01.md`).
 ///
 /// The record of a name stands at `_acme-challenge.` and the name, a wildcard without its `*.`. The
-/// zone of an operator that answers that owner on the query path takes it. The zone is refused
-/// where the authority could not read the record, or where the server could not write it: turned
-/// off, answered by a built-in zone ahead of it, split by `$INCLUDE`, narrowed by `query_from`, and
-/// an owner at or below a cut or below a DNAME.
+/// zone of an operator that answers that owner on the query path takes it. Where the owner is a
+/// CNAME, the record goes to the target, which such a zone must answer too, because the authority
+/// follows the alias. Each zone on that way is refused where the authority could not read the
+/// record, or where the server could not write it: turned off, answered by a built-in zone ahead
+/// of it, split by `$INCLUDE`, narrowed by `query_from`, and an owner at or below a cut or below a
+/// DNAME.
 ///
 /// Not from [`check`], for the reason of [`no_forward_points_here`]: `node.toml` is the file of one
 /// node, and every node runs the same generation. So the preflight runs this, on the zones of the
@@ -252,7 +254,7 @@ pub fn acme_dns01(
             }
             Err(why) => return Err(refuse(name, why.said(&owner))),
         };
-        takes(server, zone, &owner).map_err(|why| {
+        let alias = takes(server, zone, &owner).map_err(|why| {
             refuse(
                 name,
                 format!(
@@ -261,6 +263,54 @@ pub fn acme_dns01(
                 ),
             )
         })?;
+        let Some(target) = alias else {
+            continue;
+        };
+        let to = match answering(zones, target) {
+            Ok(to) => to,
+            Err(Unanswered::Nowhere) => {
+                return Err(refuse(
+                    name,
+                    format!(
+                        "has its record at {owner}, a CNAME to {target}, and no zone of this \
+                         server holds the target. The server writes the record at the target, so \
+                         a zone of yours must hold it"
+                    ),
+                ));
+            }
+            Err(why) => {
+                return Err(refuse(
+                    name,
+                    format!(
+                        "has its record at {owner}, a CNAME to {target}. The target {}",
+                        why.said(target)
+                    ),
+                ));
+            }
+        };
+        match takes(server, to, target) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Err(refuse(
+                    name,
+                    format!(
+                        "has its record at {owner}, a CNAME to {target}, and the zone {} holds a \
+                         CNAME at {target} as well. Point the alias at the name that takes the \
+                         record",
+                        to.id()
+                    ),
+                ));
+            }
+            Err(why) => {
+                return Err(refuse(
+                    name,
+                    format!(
+                        "has its record at {owner}, a CNAME to {target}, and the zone {} {why}",
+                        to.id()
+                    ),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -320,8 +370,13 @@ fn answering<'z>(
     }
 }
 
-/// Whether `zone` can take the record of dns-01 at `owner`, or why it cannot.
-fn takes(server: &Server, zone: &zone::Zone, owner: &dns_proto::Name<'_>) -> Result<(), String> {
+/// Whether `zone` can take the record of dns-01 at `owner`: the target where the owner is a CNAME,
+/// `None` where the record goes at the owner, or why the zone cannot take it.
+fn takes<'z>(
+    server: &Server,
+    zone: &'z zone::Zone,
+    owner: &dns_proto::Name<'_>,
+) -> Result<Option<&'z dns_proto::Name<'static>>, String> {
     use dns_proto::RecordType;
     if zone.split() {
         return Err(String::from(
@@ -339,7 +394,7 @@ fn takes(server: &Server, zone: &zone::Zone, owner: &dns_proto::Name<'_>) -> Res
              internet. Write query_from = [\"0.0.0.0/0\", \"::/0\"] in its zone.toml",
         ));
     }
-    match zone.look_up(owner, RecordType::TXT) {
+    let alias = match zone.look_up(owner, RecordType::TXT) {
         zone::Found::Referral(cut) => {
             return Err(format!(
                 "hands {} to other servers, so it holds nothing at {owner}",
@@ -352,9 +407,13 @@ fn takes(server: &Server, zone: &zone::Zone, owner: &dns_proto::Name<'_>) -> Res
                 dname.name
             ));
         }
-        _ => {}
-    }
-    Ok(())
+        zone::Found::Alias(record) => match &record.rdata {
+            dns_proto::RData::Cname(target) => Some(target),
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok(alias)
 }
 
 /// The zone of an operator with the longest apex at or above `name`, turned off or not. The lookups
@@ -2142,6 +2201,88 @@ mod tests {
         ] {
             dns01_refused(name, "", zones, owner, zone_id, words);
         }
+    }
+
+    /// The zone that the aliases of [`example`] point into, holding `lines`.
+    fn challenges(lines: &str, list: Option<&[&str]>) -> zone::Zone {
+        listed_zone("challenges.example.org", lines, list)
+    }
+
+    /// An alias at the owner sends the record to its target, which a zone of an operator that
+    /// answers must hold, under the same rules. A narrowed zone that holds the alias alone is
+    /// refused too, because the authority reads the alias first. A target that is a CNAME as well is
+    /// refused.
+    #[test]
+    fn dns01_follows_the_alias_at_the_owner() {
+        let narrow: &[&str] = &["192.168.0.0/16", "::/0"];
+        assert_eq!(
+            dns01_refusal(
+                r#""www.example.net""#,
+                "",
+                vec![example(None), challenges("", None)]
+            ),
+            None
+        );
+        let alias = "_acme-challenge.www.example.net";
+        dns01_refused(
+            "www.example.net",
+            "",
+            vec![example(Some(narrow)), challenges("", None)],
+            alias,
+            Some("example-net"),
+            "query_from",
+        );
+        dns01_refused(
+            "www.example.net",
+            "",
+            vec![example(None)],
+            alias,
+            None,
+            "no zone of this server holds the target",
+        );
+        let target = Some("challenges-example-org");
+        for (zone, words) in [
+            (
+                challenges("", None).with_enabled(false),
+                "which is turned off",
+            ),
+            (
+                split_zone("challenges.example.org", ""),
+                "split by $INCLUDE",
+            ),
+            (challenges("", Some(narrow)), "query_from"),
+            (
+                challenges("www IN NS ns.example.net.\n", None),
+                "hands www.challenges.example.org",
+            ),
+            (
+                challenges(
+                    "www IN CNAME other.challenges.example.org.\nother IN TXT \"x\"\n",
+                    None,
+                ),
+                "holds a CNAME at www.challenges.example.org. as well",
+            ),
+        ] {
+            dns01_refused(
+                "www.example.net",
+                "",
+                vec![example(None), zone],
+                alias,
+                target,
+                words,
+            );
+        }
+        dns01_refused(
+            "deep.example.net",
+            "",
+            vec![
+                example(None),
+                challenges("old IN DNAME new.example.org.\n", None),
+            ],
+            "_acme-challenge.deep.example.net",
+            target,
+            "DNAME",
+        );
     }
 
     /// Another challenge, or no ACME at all, reads no zone.
