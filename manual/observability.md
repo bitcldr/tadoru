@@ -1,0 +1,378 @@
+# Logs and metrics
+
+The server writes its log to standard output, and it serves Prometheus metrics at
+`http://127.0.0.1:9153/metrics`. The log says what happened and why, one event to a line. The
+metrics say how much happened, as numbers that a dashboard or an alert reads. The query log is a
+third record, of each question a client asked, and [The query log](query-log.md) covers it.
+
+## Where the log goes
+
+The log goes to standard output, so whatever started the server keeps it:
+
+| How the server runs                                 | Where to read the log                               |
+| --------------------------------------------------- | --------------------------------------------------- |
+| The systemd unit of [Install and run](install.md)   | `journalctl -u tadoru`, and `journalctl -fu tadoru` to follow it |
+| The compose file in `packaging/`                    | `docker compose logs tadoru`, run in `packaging/`   |
+| A container started by hand                         | `docker logs` and the name of the container         |
+| A checkout, with `cargo run`                        | The terminal                                        |
+
+The server keeps no log file of its own, and it rotates nothing. Rotation and retention belong to
+the journal or to the container runtime. No line holds a password or a private key. The setup token
+of the first start goes to a terminal alone, and never to the journal or to `docker logs`.
+
+## What a line looks like
+
+Each line holds five parts: the time in UTC, the level, the part of the server that wrote it, the
+message, and the fields of the event:
+
+```
+2026-10-17T03:04:05.123456Z  INFO tadoru: storage roots config=/etc/tadoru state=/var/lib/tadoru runtime=/run/tadoru
+```
+
+The part before the colon is the target, which is the crate that wrote the line. Examples are
+`tadoru`, `pipeline` and `resolver`. A module can follow the crate, as in `resolver::iterate`. The fields are `name=value` pairs after the message. A field holds the
+details, so a message stays the same text from one event to the next, and you can search for it.
+
+The levels are, from the most to the least serious:
+
+| Level   | What it means                                                                           |
+| ------- | --------------------------------------------------------------------------------------- |
+| `ERROR` | Something failed and the server carries on without it, such as a metrics port that is taken |
+| `WARN`  | Something went wrong that a person can act on, such as a blocklist source that does not answer |
+| `INFO`  | A thing the server did once, such as a start, a new revision or a stop                  |
+| `DEBUG` | The detail of one event, such as a forwarded suffix that answered nothing               |
+| `TRACE` | Every step, for one investigation at a time                                             |
+
+A terminal shows the levels in color. The journal and `docker logs` keep those color codes. Set
+`NO_COLOR=1` in the environment of the server to leave them out.
+
+## Choose what is logged
+
+The environment variable `RUST_LOG` chooses what is logged. The default is `info`, which shows
+`INFO`, `WARN` and `ERROR` lines from every part of the server. At the start, the server reads `RUST_LOG`
+once. So a new value needs a restart.
+
+`RUST_LOG` takes one level for everything, a level per target, or both. A comma separates the
+parts, and the most specific part wins:
+
+| `RUST_LOG`                          | What it logs                                                      |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| `info`                              | The default                                                       |
+| `warn`                              | Only what went wrong                                              |
+| `info,pipeline=debug`               | The default, and every detail of the query path                   |
+| `info,resolver=debug`               | The default, and the detail of each upstream question and walk    |
+| `info,server=trace,pipeline=trace`  | Each query, from its transport through to its answer              |
+
+`pipeline=trace` alone leaves out the client and the transport of a query, because the
+listener writes those. Name `server` with it to see both halves.
+
+The targets are the crates of the server:
+
+| Target              | What it writes about                                                   |
+| ------------------- | ---------------------------------------------------------------------- |
+| `tadoru`            | The start, the stop, the tasks that run beside the query path, and the metrics endpoint |
+| `server`            | The listeners: UDP, TCP, DNS over TLS, HTTPS and QUIC                  |
+| `pipeline`          | The query path: the cache, blocking, local zones, forwarding and recursion |
+| `resolver`          | Questions to upstreams, the walk from the root, and DNSSEC validation  |
+| `cache`             | The answer cache and its snapshot                                      |
+| `config`            | Revisions, the watcher of the config root, and the journals of the zones |
+| `zone`              | Reading and changing zone files                                        |
+| `blocklist_sources` | Fetching and reading blocklist sources                                 |
+| `blocklist`         | Compiling blocklists                                                   |
+| `acme`              | Certificates from an ACME authority                                    |
+| `api`               | The HTTP API, accounts and the setup token                             |
+| `state`             | The query log and the files under the state root                       |
+
+Set `RUST_LOG` the way the server is run:
+
+```bash
+# The systemd unit. This opens an override file for the unit in an editor.
+sudo systemctl edit tadoru
+```
+
+```ini
+[Service]
+Environment=RUST_LOG=info,resolver=debug
+```
+
+```bash
+sudo systemctl restart tadoru
+```
+
+```yaml
+# The compose file: add this under the tadoru service, then run `docker compose up -d`.
+environment:
+  RUST_LOG: info,resolver=debug
+```
+
+```bash
+# A checkout.
+RUST_LOG=info,resolver=debug cargo run --release -- --data-dir ./data
+```
+
+A level of `debug` or `trace` for `pipeline`, `server` or `resolver` writes lines for each query.
+On a busy server that is a lot of disk in the journal. Turn it on for one investigation, and set it
+back after.
+
+## Lines to look for
+
+Most of the time the log holds a few `INFO` lines at the start and one for each new revision. A
+`WARN` or an `ERROR` line names something to look at. [When something is refused](troubleshooting.md)
+explains a refusal, and the message of a refusal is the same text there as here.
+
+These lines say that a part of the server is not working, while the rest goes on answering:
+
+| Line                                                                                   | What to do                                                    |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `could not serve /metrics`                                                              | Another program holds the port of `metrics_listen`. Free it, or name another address |
+| `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root        |
+| `the blocklist refresh task stopped, and no source will be fetched again`               | Restart the server. The lists it holds keep serving until then |
+| `a blocklist source could not be reached, so it keeps the content it had`               | Look at the source URL from this machine. [Blocking](blocking.md) says what to alert on |
+| `no root server answered the priming query`                                              | Look at the outbound network of the machine on port 53        |
+| `the cache snapshot could not be written`                                               | Look at the free space of the state root. The next stop tries again |
+| `the TLS certificate did not reload, and the old one keeps serving`                     | Look at the certificate files that `node.toml` names          |
+| `an ACME order failed`                                                                  | [Encrypted DNS](encrypted-dns.md) has the steps of an order   |
+| `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [DNSSEC](dnssec.md) explains the grace names |
+| `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
+
+## The metrics endpoint
+
+The endpoint serves every metric in the Prometheus text format. It listens on the loopback address
+by default, because the numbers describe the inside of the server:
+
+```bash
+curl -s http://127.0.0.1:9153/metrics | grep '^dns_'
+```
+
+`metrics_listen` in `node.toml` names the address, and an empty string turns the endpoint off.
+[Configuration](configuration.md) has the setting. The server installs the endpoint once in the life
+of the process:
+
+- An address that a running server did not serve yet takes effect at once.
+- A move to another address, and turning the endpoint off, take effect at the next start. The log
+  says so with a `WARN` line.
+- An address that the server cannot bind does not stop the server. The server logs
+  `could not serve /metrics`, and goes on answering DNS without the endpoint.
+
+The endpoint asks for no password, and it carries no client address and no name that a client
+asked. Some labels name things of your configuration: the address of an upstream, the name of a
+blocklist source, and the name of a client group. A group name is hidden as `(hidden)` while
+`store_clients` is off. If you name an address that other machines reach, make sure that only the
+machine of your Prometheus reaches it. Use a firewall or a private network.
+
+## Read the metrics with Prometheus
+
+A scrape job for one server:
+
+```yaml
+scrape_configs:
+  - job_name: tadoru
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["127.0.0.1:9153"]
+```
+
+A Prometheus on another machine needs `metrics_listen` set to an address that machine reaches, such
+as `192.168.1.10:9153`.
+
+Every counter starts at zero, and a restart sets it back to zero. Read a
+counter with `rate()` or `increase()`, which handle the reset. A counter that has not counted yet is
+not on the page: a metric appears the first time the server records it. A gauge says a value now,
+and you read it as it is.
+
+These queries answer the usual questions:
+
+| Question                                       | Query                                                                         |
+| ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| How many queries a second, by transport        | `sum by (transport) (rate(dns_queries_total[5m]))`                            |
+| What share of answers is SERVFAIL              | `sum(rate(dns_responses_total{rcode="SERVFAIL"}[5m])) / sum(rate(dns_responses_total[5m]))` |
+| How long the slowest 5 in 100 answers take     | `histogram_quantile(0.95, sum by (le) (rate(dns_query_duration_seconds_bucket[5m])))` |
+| What share of lookups the cache answers        | `rate(dns_cache_hits_total[5m]) / (rate(dns_cache_hits_total[5m]) + rate(dns_cache_misses_total[5m]))` |
+| How many answers blocking stops, by group      | `sum by (group) (rate(dns_blocked_total[5m]))`                                |
+| Which upstream is slow                         | `max by (upstream) (dns_upstream_duration_seconds{quantile="0.95"})` |
+| Whether an edit took effect                    | `dns_config_running_revision`                                                 |
+
+The histogram of `dns_query_duration_seconds` has bucket edges from 50 microseconds to 5 seconds,
+so a cached answer and a slow walk fall in different buckets.
+
+These alerts catch what goes wrong most often:
+
+| Alert when                                                         | Because                                                        |
+| ------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `dns_blocklist_check_age_seconds > 172800`                         | A source has not been read for two days, with the default refresh of 24 hours, and its list grows old |
+| `dns_tls_certificate_expiry_seconds - time() < 7 * 86400`          | The certificate of DNS over TLS expires within a week          |
+| `time() - dns_cache_snapshot_last_write_timestamp_seconds > 7200`  | The cache snapshot, written every 15 minutes by default, has not been written for two hours. That is most often a full disk |
+| `rate(dns_querylog_dropped_total[15m]) > 0`                        | The query log loses rows                                       |
+| `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
+| `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned blocking off and did not turn it back on       |
+| `rate(dns_listener_errors_total[5m]) > 0`                          | A listener fails to read or accept, which is most often a machine out of file descriptors |
+
+[Blocking](blocking.md) says more about the blocklist numbers, and [Encrypted DNS](encrypted-dns.md)
+about the numbers of the encrypted transports.
+
+## Every metric
+
+A counter only goes up, and its name ends in `_total`. A gauge says a value now. A histogram counts
+how long something took, in buckets, and Prometheus reads it as `_bucket`, `_sum` and `_count`.
+`dns_query_duration_seconds` is the one histogram. A summary also measures how long something took,
+but the server works out its quantiles itself. It comes as series with a `quantile` label, from 0
+to 1, beside `_sum` and `_count`, and it has no `_bucket` series. A summary of one server cannot be
+added to the summary of another. A time is in seconds, and a point in time is a Unix time in
+seconds.
+
+### Queries and answers
+
+| Metric                           | Type      | Labels                | What it counts                                                  |
+| -------------------------------- | --------- | --------------------- | --------------------------------------------------------------- |
+| `dns_queries_total`              | counter   | `transport`, `opcode` | Queries that parsed. `transport` is `udp`, `tcp`, `tls`, `https` or `quic` |
+| `dns_responses_total`            | counter   | `transport`, `rcode`  | Answers written, by response code                               |
+| `dns_query_duration_seconds`     | histogram | `transport`           | The time from a query arriving to its answer being written      |
+| `dns_malformed_packets_total`    | counter   | `transport`           | Packets that do not read. A query gets no answer, and an update gets the header alone |
+| `dns_truncated_responses_total`  | counter   |                       | Answers too large for UDP, sent with the TC bit                 |
+| `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, and `rebinding` for an answer that points at a private address |
+| `dns_rate_limited_total`         | counter   | `limit`, `scope`      | Queries a rate limit dropped. Over UDP they get no answer, so this is the only record |
+| `dns_capacity_refused_total`     | counter   |                       | Queries answered SERVFAIL because the server already ran as many resolutions as it allows |
+| `dns_resolutions_in_flight`      | gauge     |                       | Resolutions that run now                                        |
+| `dns_forward_failures_total`     | counter   | `reason`              | Questions the forwarders did not answer, which the client got as a failure |
+| `dns_recursion_failures_total`   | counter   | `reason`              | Questions the walk from the root did not answer                 |
+| `dns_extended_errors_total`      | counter   | `code`                | Extended DNS Errors sent, by the number of the code             |
+| `dns_ecs_received_total`         | counter   |                       | Queries that carried an EDNS Client Subnet option               |
+| `dns_ecs_ignored_total`          | counter   |                       | EDNS Client Subnet options that the server read and did not use |
+| `dns_designation_answers_total`  | counter   | `transport`           | Answers at `_dns.resolver.arpa` that name the encrypted endpoints of this server |
+| `dns_listener_errors_total`      | counter   | `transport`           | Reads and accepts of a listener that failed                     |
+
+### Connections and encrypted transports
+
+| Metric                                | Type    | Labels              | What it counts                                                |
+| ------------------------------------- | ------- | ------------------- | ------------------------------------------------------------- |
+| `dns_tcp_connections_open`            | gauge   | `transport`         | TCP connections open now: `tcp`, or `tls` for DNS over TLS    |
+| `dns_tcp_connections_refused_total`   | counter |                     | TCP connections refused because the server was at its limit   |
+| `dns_tls_handshake_failures_total`    | counter | `reason`            | DNS over TLS handshakes that did not finish: `timeout`, `protocol`, `eof` or `no_certificate` |
+| `dns_tls_certificate_expiry_seconds`  | gauge   |                     | When the certificate of DNS over TLS expires                  |
+| `dns_https_responses_total`           | counter | `status`, `version` | Answers of the DNS over HTTPS listeners, by HTTP status and by HTTP version |
+| `dns_quic_connections_open`           | gauge   | `protocol`          | QUIC connections served now: `doq` or `h3`                    |
+| `dns_quic_connections_refused_total`  | counter | `reason`            | QUIC connections refused: `budget` for a full listener, `client` for a client at its cap |
+| `dns_quic_retries_total`              | counter |                     | QUIC connections asked to prove their address first           |
+| `dns_quic_handshake_failures_total`   | counter | `reason`            | QUIC handshakes that did not finish: `timeout` or `protocol`  |
+| `dns_quic_protocol_errors_total`      | counter | `reason`            | Broken rules of DNS over QUIC, each of which closes its connection |
+| `dns_padded_responses_total`          | counter | `transport`         | Encrypted answers sent with padding                           |
+| `dns_proxy_headers_total`             | counter | `version`           | PROXY protocol headers read: `1`, `2`, or `local` for one that named no client |
+| `dns_proxy_header_failures_total`     | counter | `reason`            | PROXY protocol headers refused                                |
+
+### Upstreams and forwarding
+
+| Metric                                   | Type      | Labels                 | What it counts                                           |
+| ---------------------------------------- | --------- | ---------------------- | -------------------------------------------------------- |
+| `dns_upstream_queries_total`             | counter   | `protocol`             | Questions asked of an upstream, one for each attempt     |
+| `dns_upstream_answers_total`             | counter   | `protocol`             | Answers taken from an upstream                           |
+| `dns_upstream_failures_total`            | counter   | `protocol`, `reason`   | Attempts that failed, such as a timeout or a certificate that did not check |
+| `dns_upstream_rejections_total`          | counter   | `rcode`                | Replies whose code says the upstream failed, so the next upstream was asked |
+| `dns_upstream_retries_total`             | counter   |                        | Retries after a first attempt failed                     |
+| `dns_upstream_mismatched_replies_total`  | counter   |                        | Replies that did not match the query sent, which can be a spoofing attempt |
+| `dns_upstream_tcp_fallbacks_total`       | counter   |                        | Answers truncated over UDP and asked again over TCP      |
+| `dns_upstream_edns_fallbacks_total`      | counter   | `protocol`             | Questions asked again without EDNS, because the upstream did not take it |
+| `dns_upstream_duration_seconds`          | summary   | `upstream`, `protocol`, `quantile` | How long each upstream took to answer                    |
+| `dns_upstream_chosen_total`              | counter   | `upstream`, `protocol` | Questions sent to each upstream                          |
+| `dns_upstream_handshakes_total`          | counter   | `protocol`, `resumed`  | Handshakes with an encrypted upstream, and whether each resumed an earlier session |
+| `dns_upstream_connections_open`          | gauge     | `protocol`             | Connections to encrypted upstreams open now              |
+| `dns_coalesced_queries_total`            | counter   |                        | Queries that joined the same question already in flight  |
+| `dns_coalesced_answers_total`            | counter   |                        | Waiting clients that one answer went to                  |
+| `dns_coalesced_abandoned_total`          | counter   |                        | Answers that arrived after every client stopped waiting  |
+| `dns_inflight_questions`                 | gauge     |                        | Different questions in flight now                        |
+| `dns_inflight_refused_total`             | counter   |                        | Questions refused because too many were in flight        |
+
+### The walk from the root
+
+These count the work of the recursive mode, which asks the authoritative servers itself.
+
+| Metric                               | Type    | Labels | What it counts                                                       |
+| ------------------------------------ | ------- | ------ | -------------------------------------------------------------------- |
+| `dns_priming_attempts_total`         | counter |        | Times the server read the list of root servers                       |
+| `dns_priming_failures_total`         | counter |        | Times no root server answered that read                              |
+| `dns_minimised_queries_total`        | counter |        | Questions sent with a shortened name, which tells a server less      |
+| `dns_minimisation_fallbacks_total`   | counter |        | Times a shortened name failed and the whole name was sent once       |
+| `dns_hedged_queries_total`           | counter |        | Questions also sent to a second server because the first was slow    |
+| `dns_lame_answers_total`             | counter |        | Answers from a server that does not hold the zone it was asked about |
+| `dns_all_lame_total`                 | counter |        | Times every server of a zone answered that way                       |
+| `dns_throttled_addresses_total`      | counter |        | Server addresses put to rest for a minute after three silent replies |
+| `dns_case_mismatches_total`          | counter |        | Replies whose question came back in another letter case than sent    |
+| `dns_unrandomised_retries_total`     | counter |        | Questions sent again in their first letter case after a server changed it |
+| `dns_ecs_sent_total`                 | counter |        | Questions sent with an EDNS Client Subnet option                     |
+| `dns_ecs_mismatches_total`           | counter |        | Replies whose EDNS Client Subnet option did not match the question, dropped |
+| `dns_ecs_unsupported_total`          | counter |        | Server addresses marked for a day as not taking the option          |
+
+### The cache
+
+| Metric                                            | Type    | Labels               | What it counts                                         |
+| ------------------------------------------------- | ------- | -------------------- | ------------------------------------------------------ |
+| `dns_cache_hits_total`                            | counter |                      | Lookups answered from the cache                        |
+| `dns_cache_misses_total`                          | counter |                      | Lookups that found nothing usable, an expired entry included |
+| `dns_cache_negative_hits_total`                   | counter | `kind`               | Lookups answered by a negative entry: `nxdomain`, `nodata` or `failed` |
+| `dns_cache_failures_total`                        | counter |                      | Failed resolutions held for a short time, so the server does not ask again at once |
+| `dns_cache_entries`                               | gauge   |                      | Names held now                                         |
+| `dns_cache_accounted_bytes`                       | gauge   |                      | The memory the entries take, without the overhead of the allocator |
+| `dns_cache_evictions_total`                       | counter |                      | Names dropped to stay inside the memory bound. A steady climb says the cache is too small |
+| `dns_cache_refused_total`                         | counter | `reason`             | Answers served and not stored: `too_large` or `not_wanted` |
+| `dns_cache_stale_served_total`                    | counter | `reason`             | Answers served after their lifetime ended, while a refresh ran or failed |
+| `dns_cache_refreshes_total`                       | counter | `trigger`, `outcome` | Refreshes of an entry: `refreshed`, `failed` or `refused` |
+| `dns_cache_prefetch_skipped_total`                | counter | `trigger`, `reason`  | Refreshes ahead of time that did not start, because a budget or the table of questions was full, or a refresh of that question was running already |
+| `dns_cache_prefetch_late_total`                   | counter |                      | Misses that a refresh ahead of time saves, while that refresh is on |
+| `dns_cache_synthesized_total`                     | counter | `kind`               | Negative answers made from signed proofs held before: `nxdomain`, `nodata` or `wildcard` |
+| `dns_cache_span_bytes`                            | gauge   |                      | The memory those proofs take                           |
+| `dns_cache_flushes_total`                         | counter | `reach`              | Flushes of the cache: `name`, `below` or `all`         |
+| `dns_cache_flushed_total`                         | counter | `store`              | What each flush removed, by the store it removed from  |
+| `dns_cache_snapshot_writes_total`                 | counter | `outcome`            | Writes of the cache snapshot: `written` or `failed`    |
+| `dns_cache_snapshot_bytes`                        | gauge   |                      | The size of the last snapshot written                  |
+| `dns_cache_snapshot_last_write_timestamp_seconds` | gauge   |                      | When the last snapshot write that worked happened      |
+| `dns_cache_snapshot_refused_total`                | counter | `reason`             | Snapshots that a start refuses to load, such as one written under another configuration |
+| `dns_cache_restored_total`                        | counter | `result`             | What a start did with each entry of the snapshot       |
+
+### Blocking
+
+| Metric                            | Type    | Labels              | What it counts                                         |
+| --------------------------------- | ------- | ------------------- | ------------------------------------------------------ |
+| `dns_blocked_total`               | counter | `group`, `source`   | Answers blocked, by client group and by the source that held the rule. `source` is `(entries)` for a name you wrote and `(regex)` for a pattern |
+| `dns_blocklist_rules`             | gauge   | `source`            | Rules that a source serves now                         |
+| `dns_blocklist_bytes`             | gauge   | `source`            | The memory the compiled list of a source takes         |
+| `dns_blocklist_check_age_seconds` | gauge   | `source`            | How long since a read of the source last worked        |
+| `dns_blocklist_passes_total`      | counter | `source`, `outcome` | Reads of a source, by how each one ended               |
+| `dns_blocking_disabled`           | gauge   |                     | 1 while blocking is turned off, and 0 while it is on   |
+
+### DNSSEC and the clock
+
+| Metric                               | Type    | Labels                | What it counts                                                    |
+| ------------------------------------ | ------- | --------------------- | ----------------------------------------------------------------- |
+| `dns_dnssec_validations_total`       | counter | `state`               | Answers judged: `secure`, `insecure`, `bogus`, `indeterminate` or `unchecked` |
+| `dns_dnssec_bogus_total`             | counter | `fault`               | Answers that failed validation, by what failed                    |
+| `dns_dnssec_chain_questions_total`   | counter | `type`, `route`       | Questions the validation asked for itself: `ds`, `dnskey` or `soa` |
+| `dns_dnssec_proofs_total`            | counter | `record`, `outcome`   | Proofs that a signed name does not exist, by their kind and result |
+| `dns_dnssec_crypto_calls_total`      | counter | `algorithm`, `result` | Signatures checked, by algorithm and by `valid` or `invalid`      |
+| `dns_dnssec_crypto_limits_total`     | counter | `limit`               | Times a bound on the work of validation was reached               |
+| `dns_dnssec_nsec3_calls_total`       | counter |                       | Hashes computed for NSEC3 proofs                                  |
+| `dns_dnssec_clock_graced_total`      | counter |                       | Answers given without validation while the clock is not trusted   |
+| `dns_dnssec_clock_refused_total`     | counter |                       | SERVFAIL answers that the clock caused                            |
+| `dns_clock_state`                    | gauge   | `state`               | 1 on the current verdict about the clock, and 0 on the others     |
+| `dns_nta_active`                     | gauge   |                       | Negative trust anchors that act now                               |
+| `dns_nta_probes_total`               | counter | `outcome`             | Checks of whether a negative trust anchor is still needed         |
+| `dns_nta_answers_total`              | counter |                       | Answers under a negative trust anchor                             |
+| `dns_trust_anchor_keys`              | gauge   | `state`               | The root keys the server holds, by their state                    |
+| `dns_trust_anchor_refreshes_total`   | counter | `outcome`             | Refreshes of the root keys                                        |
+
+### Zones, updates and certificates
+
+| Metric                            | Type    | Labels   | What it counts                                                    |
+| --------------------------------- | ------- | -------- | ----------------------------------------------------------------- |
+| `dns_updates_total`               | counter | `result` | Dynamic updates: `applied`, `unchanged`, `refused` or `failed`    |
+| `dns_aname_refreshes_total`       | counter | `result` | Lookups that keep the addresses of an ANAME record fresh: `ok`, `failed` or `skipped` |
+| `dns_aname_sets`                  | gauge   | `state`  | ANAME owners by the state of their addresses: `fresh`, `stale` or `missing` |
+| `dns_acme_orders_total`           | counter | `result` | Certificate orders that ended: `issued`, `failed` or `rate_limited` |
+| `dns_acme_next_attempt_seconds`   | gauge   |          | When the next certificate order or renewal check is planned       |
+
+### The query log and the configuration
+
+| Metric                         | Type    | Labels | What it counts                                                  |
+| ------------------------------ | ------- | ------ | --------------------------------------------------------------- |
+| `dns_querylog_rows_total`      | counter |        | Rows written to the query log                                   |
+| `dns_querylog_dropped_total`   | counter |        | Rows lost, because the queue was full or the write failed       |
+| `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
+| `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |

@@ -355,7 +355,10 @@ a port, and a network address is refused until the encrypted transports arrive.
 
 ## Logging and stopping
 
-Set `RUST_LOG` to change what is logged. The default is `info`.
+The log goes to standard output, so `journalctl -u tadoru` reads it under the systemd unit, and
+`docker logs` reads it in a container. Set `RUST_LOG` to change what is logged. The default is
+`info`. [Logs and metrics](observability.md) says how to read a line and how to choose what is
+logged.
 
 `SIGTERM` and `SIGINT` both stop the server through the same path, which writes the cache
 snapshot once more and flushes the query log. The snapshot write has three seconds of its own,
@@ -390,8 +393,10 @@ curl -s http://127.0.0.1:9153/metrics | grep dns_
 ```
 
 Set `metrics_listen` to move the endpoint, or set it to an empty string to turn it off.
-Both take effect at the next start, because the exporter takes one address for the life of
-the process. The log records the change.
+An address that a running server did not serve yet takes effect at once. A move and turning it
+off take effect at the next start, because the exporter takes one address for the life of the
+process. The log records the change. [Logs and metrics](observability.md) lists every metric,
+with a scrape job and the alerts to set.
 
 `dns_blocklist_` and `dns_blocked_total` are the blocking half, and [Blocking](blocking.md) says
 which of those to alert on.
