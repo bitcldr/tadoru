@@ -260,6 +260,7 @@ pub(crate) fn answers(authority: &Authority, kind: &str) -> Vec<Canned> {
     let order = |status: &str| {
         json!({
             "status": status,
+            "identifiers": [{ "type": "dns", "value": "dns.example.net" }],
             "authorizations": [url("/authz/1")],
             "finalize": url("/order/1/finalize"),
             "certificate": url("/cert/1"),

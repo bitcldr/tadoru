@@ -278,6 +278,9 @@ struct Meta {
 #[derive(Debug, Clone, Deserialize)]
 struct OrderObject {
     status: OrderStatus,
+    /// The identifiers of the order, a wildcard with its `*.` (RFC 8555 section 7.1.3).
+    #[serde(default)]
+    identifiers: Vec<Identifier>,
     #[serde(default)]
     authorizations: Vec<String>,
     #[serde(default)]
@@ -399,6 +402,8 @@ pub struct Order<'a> {
     order_status: Option<OrderStatus>,
     authorizations: Vec<String>,
     authorization_status: Vec<Option<AuthorizationStatus>>,
+    /// The name of the plan that each authorization is for, once it was read.
+    authorization_names: Vec<Option<String>>,
     finalize: Option<String>,
 }
 
@@ -424,6 +429,7 @@ impl<'a> Order<'a> {
             order_status: None,
             authorizations: Vec::new(),
             authorization_status: Vec::new(),
+            authorization_names: Vec::new(),
             finalize: None,
         }
     }
@@ -591,23 +597,43 @@ impl<'a> Order<'a> {
             .clone()
             .ok_or_else(|| Problem::client("order", "the order answer has no Location"))?;
         let object: OrderObject = read(&answer.body, "order")?;
-        if object.authorizations.len() != self.plan.names.len() {
+        // The order names the identifiers that it is for, and they are the names of the plan, in
+        // any case (RFC 8555 section 7.1.3). Its authorizations are not one per identifier, so
+        // their count says nothing, and every one is read. Review found the first version refusing
+        // an order with more, and one that left out its identifiers passing unchecked.
+        let mut named: Vec<String> = object
+            .identifiers
+            .iter()
+            .map(|identifier| identifier.value.to_ascii_lowercase())
+            .collect();
+        let mut planned = self.plan.names.clone();
+        named.sort();
+        named.dedup();
+        planned.sort();
+        planned.dedup();
+        if named != planned {
             return Err(Problem::client(
                 "order",
-                format!(
-                    "the order holds {} authorizations for {} names",
-                    object.authorizations.len(),
-                    self.plan.names.len()
-                ),
+                match named.is_empty() {
+                    true => String::from("the order names no identifiers"),
+                    false => format!(
+                        "the order is for {}, and this server asked for {}",
+                        named.join(", "),
+                        planned.join(", ")
+                    ),
+                },
             ));
         }
         self.order = Some(order);
         self.authorization_status = vec![None; object.authorizations.len()];
+        self.authorization_names = vec![None; object.authorizations.len()];
         self.authorizations = object.authorizations.clone();
         self.finalize = object.finalize.clone();
         self.observe_order(&object)?;
+        // An order that is ready at once still has its authorizations read, so the check that each
+        // name has one holds for it too. Review found a ready order finalized unread.
         match object.status {
-            OrderStatus::Pending => self.read_authorization(0, None),
+            OrderStatus::Pending | OrderStatus::Ready => self.read_authorization(0, None),
             _ => self.after_authorizations(&object, answer),
         }
     }
@@ -643,6 +669,7 @@ impl<'a> Order<'a> {
                 format!("an authorization for {name}, which the order did not ask for"),
             ));
         }
+        self.match_authorization(index, &name)?;
         let seen = self
             .authorization_status
             .get_mut(index)
@@ -691,6 +718,43 @@ impl<'a> Order<'a> {
                 })
             }
         }
+    }
+
+    /// Hold authorization `index` to `name`, the name it was for when it was read before. Two
+    /// authorizations can be for one name (RFC 8555 section 7.1.3), and the finalize asks that every
+    /// name has one.
+    fn match_authorization(&mut self, index: usize, name: &str) -> Result<(), Problem> {
+        let named = self
+            .authorization_names
+            .get_mut(index)
+            .ok_or_else(|| Problem::client("authorization", "an authorization out of range"))?;
+        match named {
+            Some(before) if before == name => Ok(()),
+            Some(before) => Err(Problem::client(
+                "authorization",
+                format!("an authorization for {before} is now for {name}"),
+            )),
+            None => {
+                *named = Some(name.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// The names of the plan that no authorization of the order is for.
+    fn uncovered(&self) -> Vec<&str> {
+        self.plan
+            .names
+            .iter()
+            .filter(|planned| {
+                !self
+                    .authorization_names
+                    .iter()
+                    .flatten()
+                    .any(|seen| seen == *planned)
+            })
+            .map(String::as_str)
+            .collect()
     }
 
     /// Serve the challenge of a pending authorization, and ask the authority to check it.
@@ -760,6 +824,17 @@ impl<'a> Order<'a> {
     ) -> Result<Step, Problem> {
         match object.status {
             OrderStatus::Ready if self.stage != Stage::Finalize => {
+                // Every name of the plan has an authorization before the CSR names it.
+                let uncovered = self.uncovered();
+                if !uncovered.is_empty() {
+                    return Err(Problem::client(
+                        "finalize",
+                        format!(
+                            "the order is ready, and no authorization of it is for {}",
+                            uncovered.join(", ")
+                        ),
+                    ));
+                }
                 let csr = der::csr(self.certificate_key, &self.plan.names)
                     .map_err(|error| Problem::client("finalize", error.to_string()))?;
                 let payload = json!({ "csr": jws::base64url(&csr) }).to_string();
@@ -966,6 +1041,7 @@ mod tests {
     fn order_object(status: &str) -> Value {
         serde_json::json!({
             "status": status,
+            "identifiers": [{ "type": "dns", "value": "dns.example.net" }],
             "authorizations": ["https://ca.test/authz/1"],
             "finalize": "https://ca.test/order/1/finalize",
             "certificate": "https://ca.test/cert/1",
@@ -1026,6 +1102,156 @@ mod tests {
             answer(201, order_object("pending")),
             "https://ca.test/order/1",
         )))
+    }
+
+    /// An order whose answer to the new order is `object`, at the point where it reads its first
+    /// authorization, or at what the machine does instead.
+    fn at_order(order: &mut Order<'_>, object: Value) -> Step {
+        assert_eq!(sent(order.start()).method, Method::Get);
+        assert_eq!(sent(order.step(&directory())).method, Method::Head);
+        sent(order.step(&answer(200, Value::Null)));
+        sent(order.step(&located(answer(200, Value::Null), "https://ca.test/acct/1")));
+        order.step(&located(answer(201, object), "https://ca.test/order/1"))
+    }
+
+    /// An order of two names and `authorizations`, for `dns.example.net` and `doh.example.net`.
+    fn two_names(status: &str, authorizations: &[&str]) -> Value {
+        let mut object = order_object(status);
+        object["identifiers"] = serde_json::json!([
+            { "type": "dns", "value": "doh.example.net" },
+            { "type": "dns", "value": "DNS.example.net" },
+        ]);
+        object["authorizations"] = serde_json::json!(authorizations);
+        object
+    }
+
+    /// The plan of `dns.example.net` and `doh.example.net`.
+    fn two_planned() -> Plan {
+        Plan {
+            names: vec!["dns.example.net".to_owned(), "doh.example.net".to_owned()],
+            ..plan()
+        }
+    }
+
+    /// The authorization of `name` at `status`, with an HTTP-01 challenge at `chall/<name>`.
+    fn authorization_of(name: &str, status: &str) -> Value {
+        serde_json::json!({
+            "status": status,
+            "identifier": { "type": "dns", "value": name },
+            "challenges": [
+                { "type": "http-01", "url": format!("https://ca.test/chall/{name}"), "token": "t" },
+            ],
+        })
+    }
+
+    /// An order may hold more authorizations than names, two of them for one name (RFC 8555
+    /// section 7.1.3). The machine reads every one, and finalizes once each name has one.
+    #[test]
+    fn an_order_with_more_authorizations_than_names_reads_every_one() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(two_planned(), &account_key, &certificate_key);
+        let three = [
+            "https://ca.test/authz/1",
+            "https://ca.test/authz/2",
+            "https://ca.test/authz/3",
+        ];
+        let read = sent(at_order(&mut order, two_names("pending", &three)));
+        assert_eq!(read.url, three[0]);
+        for (at, name) in ["dns.example.net", "dns.example.net"].iter().enumerate() {
+            let next = sent(order.step(&answer(200, authorization_of(name, "valid"))));
+            assert_eq!(next.url, three[at + 1]);
+        }
+        let poll = sent(order.step(&answer(200, authorization_of("doh.example.net", "valid"))));
+        assert_eq!(poll.url, "https://ca.test/order/1");
+        let finalize = sent(order.step(&answer(200, two_names("ready", &three))));
+        let (url, _, payload) = opened(&finalize);
+        assert_eq!(url, "https://ca.test/order/1/finalize");
+        let csr = decode(
+            serde_json::from_slice::<Value>(&payload).unwrap()["csr"]
+                .as_str()
+                .unwrap(),
+        );
+        assert!(csr.windows(15).any(|window| window == b"doh.example.net"));
+    }
+
+    /// The order names the identifiers of the plan, in any case, and an order without them is
+    /// refused. Every name needs an authorization before the finalize, and the problem names the
+    /// one without. A new order that is ready at once has its authorizations read first.
+    #[test]
+    fn an_order_holds_the_names_of_the_plan() {
+        let (account_key, certificate_key) = keys();
+        let one = ["https://ca.test/authz/1"];
+        for (identifiers, says) in [
+            (
+                serde_json::json!([{ "type": "dns", "value": "other.example.net" }]),
+                "is for other.example.net",
+            ),
+            (serde_json::json!([]), "names no identifiers"),
+        ] {
+            let mut order = Order::new(two_planned(), &account_key, &certificate_key);
+            let mut object = two_names("pending", &one);
+            object["identifiers"] = identifiers;
+            let Step::Failed(problem) = at_order(&mut order, object) else {
+                panic!("{says}: the order is refused");
+            };
+            assert!(problem.detail.contains(says), "{}", problem.detail);
+        }
+        let mut order = Order::new(two_planned(), &account_key, &certificate_key);
+        let mut object = two_names("pending", &one);
+        object.as_object_mut().unwrap().remove("identifiers");
+        assert!(matches!(at_order(&mut order, object), Step::Failed(_)));
+
+        // Two authorizations for one name leave the other without one.
+        let mut order = Order::new(two_planned(), &account_key, &certificate_key);
+        let two = ["https://ca.test/authz/1", "https://ca.test/authz/2"];
+        sent(at_order(&mut order, two_names("pending", &two)));
+        sent(order.step(&answer(200, authorization_of("dns.example.net", "valid"))));
+        let poll = sent(order.step(&answer(200, authorization_of("DNS.example.net", "valid"))));
+        assert_eq!(poll.url, "https://ca.test/order/1");
+        let Step::Failed(problem) = order.step(&answer(200, two_names("ready", &two))) else {
+            panic!("a name without an authorization is not finalized");
+        };
+        assert_eq!(problem.step, "finalize");
+        assert!(
+            problem
+                .detail
+                .contains("no authorization of it is for doh.example.net"),
+            "{}",
+            problem.detail
+        );
+
+        // A new order that is ready at once reads its authorization before the finalize.
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        let read = sent(at_order(&mut order, order_object("ready")));
+        assert_eq!(read.url, "https://ca.test/authz/1");
+        let poll = sent(order.step(&answer(200, authorization("valid"))));
+        assert_eq!(poll.url, "https://ca.test/order/1");
+        let finalize = sent(order.step(&answer(200, order_object("ready"))));
+        assert_eq!(finalize.url, "https://ca.test/order/1/finalize");
+
+        // An authorization that names another name when it is read again ends the order.
+        let mut order = Order::new(two_planned(), &account_key, &certificate_key);
+        sent(at_order(&mut order, two_names("pending", &one)));
+        let Step::Respond { .. } =
+            order.step(&answer(200, authorization_of("dns.example.net", "pending")))
+        else {
+            panic!("the pending authorization is answered");
+        };
+        let Step::Wait { .. } =
+            order.step(&answer(200, serde_json::json!({ "status": "processing" })))
+        else {
+            panic!("the authorization is polled");
+        };
+        let Step::Failed(problem) =
+            order.step(&answer(200, authorization_of("doh.example.net", "valid")))
+        else {
+            panic!("an authorization does not change its name");
+        };
+        assert!(
+            problem.detail.contains("is now for doh.example.net"),
+            "{}",
+            problem.detail
+        );
     }
 
     /// A whole order of HTTP-01 against canned answers: directory, nonce, account lookup, a new
