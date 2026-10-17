@@ -6,12 +6,206 @@
 //! the steps. Activating the generation is the commit of the thaw. A start that finds the journal
 //! without the thaw appends it from the record of the generation (`ConfigGeneration::thaws`).
 
-use super::updates::Head;
-use super::{CommandError, CommandId, ConfigManager};
+use std::path::{Path, PathBuf};
+
+use tadoru_core::ChangeOrigin;
+
+use super::updates::{Head, ZoneRecord};
+use super::{Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed};
 use crate::error::ConfigError;
 use crate::generation::ThawRecord;
 
+/// What a thaw did ([`ConfigManager::thaw`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Thaw {
+    /// The zone is thawed by the generation of this revision, and its journal holds the thaw.
+    Made(Applied),
+    /// The generation of this revision commits the thaw, and the thaw could not be appended to the
+    /// journal, for this reason. The zone is stopped, no change of the configuration comes before
+    /// the next start, and the start appends the thaw.
+    Unfinished { applied: Applied, why: String },
+}
+
 impl ConfigManager {
+    /// Thaw zone `zone` with the command `id` from `origin` at the time `now`.
+    ///
+    /// Under the lock of the applier, it refuses what the freeze refuses: a zone that this
+    /// process holds stopped or whose last update did not settle, an unfinished command that a
+    /// start settles first, an id that the ledger holds already, and a live snapshot of another
+    /// revision. It refuses a zone that the running revision does not hold, and a zone that the
+    /// journal, read as the next start reads it, does not hold frozen. It then reads every file of
+    /// the directory of the zone in the config root, and checks the zone that they make. A zone
+    /// that does not read, that has no `zone.toml` or `records.zone`, or that the edit turns off
+    /// is refused, and the zone stays frozen. Where the records differ from the zone at its
+    /// freeze, the serial of the file must be ahead of the serial of the freeze by RFC 1982, and a
+    /// refusal names both. The generation then commits the thaw, and the applier appends it.
+    pub fn thaw(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<Thaw, CommandError> {
+        let _applying = self.hold_applying()?;
+        if let Some(reason) = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(zone)
+        {
+            return Err(refused(
+                self,
+                zone,
+                &format!("the zone is stopped: {reason}"),
+            ));
+        }
+        if let Some(Head::Unsettled { .. }) = self.head(zone) {
+            return Err(refused(
+                self,
+                zone,
+                "the last update of the zone did not settle, and the next update or start \
+                 settles it",
+            ));
+        }
+        if let Some((waiting, _)) = self.waiting_thaw()?
+            && waiting == *zone
+        {
+            return Err(refused(
+                self,
+                zone,
+                "a thaw of the zone waits for the start to append it. Start the server first",
+            ));
+        }
+        if let Some(problem) = self.waiting_command(zone, None)? {
+            return Err(refused(self, zone, &problem));
+        }
+        if self.control.get(&id)?.is_some() {
+            return Err(refused(
+                self,
+                zone,
+                &format!("command {id} was recorded before, so this thaw writes nothing"),
+            ));
+        }
+        let Some(revision) = self.verified_current()? else {
+            return Err(refused(self, zone, "no revision runs"));
+        };
+        if let Some(live) = &self.live {
+            let live = live.revision();
+            if live != crate::live::Live::NOTHING_PUBLISHED && live != revision {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!(
+                        "revision {revision} runs and revision {live} serves, so a start or a \
+                         generation settles them first"
+                    ),
+                ));
+            }
+        }
+        let files = self.current_files(Some(revision))?;
+        let root = &self.roots.config.path;
+        let parts = crate::zones::parts_in_set(root, &files, zone)?;
+        if parts.meta.is_none() {
+            return Err(refused(
+                self,
+                zone,
+                &format!("revision {revision} holds no such zone"),
+            ));
+        }
+        let at_freeze = crate::zones::one(root, zone, &parts)?;
+        self.finish_journal(zone, revision)
+            .map_err(|failure| match failure {
+                UpdateFailed::Command(error) => error,
+                other => refused(self, zone, &other.to_string()),
+            })?;
+        let record = self
+            .recorded_generation(revision)?
+            .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let reading = self
+            .replay_one(
+                &zones_dir,
+                &at_freeze,
+                ZoneRecord::in_generation(&record, zone),
+                revision,
+                super::updates::ReadFor::Generation,
+            )
+            .map_err(|stop| {
+                refused(
+                    self,
+                    zone,
+                    &format!("the next start stops it for its journal: {stop}"),
+                )
+            })?;
+        let Some(frozen) = reading.frozen() else {
+            return Err(refused(self, zone, "the zone is not frozen"));
+        };
+
+        // The files of the zone in the config root, as the watcher reads them, against the files
+        // that the revision holds.
+        let changes = self.zone_changes(zone, &files)?;
+        let mut edited = files;
+        for change in &changes {
+            match change {
+                Payload::ReplaceFile { path, content } | Payload::CreateFile { path, content } => {
+                    let scope = super::scope_of(path);
+                    edited.insert(path.clone(), (content.clone().into_bytes(), scope));
+                }
+                Payload::DeleteFile { path } => {
+                    edited.remove(path);
+                }
+                _ => {}
+            }
+        }
+        let serial = self
+            .thawed_zone(zone, &edited, &at_freeze, frozen.serial)?
+            .soa()
+            .serial;
+        let thaw = ThawRecord {
+            zone: zone.as_str().to_string(),
+            sequence: frozen.sequence.checked_add(1).ok_or_else(|| {
+                refused(
+                    self,
+                    zone,
+                    "the journal is at the highest sequence there is",
+                )
+            })?,
+            serial_before: frozen.serial,
+            serial_after: serial,
+            time: u64::try_from(now).unwrap_or(0),
+            command: super::updates::command_digest(&id),
+        };
+        let applied = self.apply_locked(
+            Command {
+                id,
+                origin,
+                revision: None,
+                payload: Payload::Thaw {
+                    zone: zone.clone(),
+                    files: changes,
+                    thaw,
+                },
+            },
+            now,
+        )?;
+        // The generation commits the thaw. Where its append failed, the start finishes it, and
+        // the answer says why the append failed.
+        let problem = self
+            .thaw_problem
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .filter(|(failed, _)| failed == zone)
+            .map(|(_, problem)| problem);
+        Ok(match self.waiting_thaw()? {
+            Some((waiting, why)) if waiting == *zone => Thaw::Unfinished {
+                applied,
+                why: problem.unwrap_or(why),
+            },
+            _ => Thaw::Made(applied),
+        })
+    }
+
     /// The zone `zone` that the file set `edited` makes, where a thaw takes it: it reads, it has a
     /// `zone.toml` and a `records.zone`, the edit does not turn it off, and where its records
     /// differ from `at_freeze`, the zone at the freeze at serial `frozen`, its serial is ahead of
@@ -124,6 +318,57 @@ impl ConfigManager {
         Ok(())
     }
 
+    /// The changes that make the files of `zone` in `files` the files of its directory in the
+    /// config root: a whole file for each that differs or is new, and a deletion for each that is
+    /// gone. Each is text, and a file that is not text is refused.
+    fn zone_changes(
+        &self,
+        zone: &zone::ZoneId,
+        files: &crate::generation::FileSet,
+    ) -> Result<Vec<Payload>, CommandError> {
+        let root = &self.roots.config.path;
+        let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+        let mut on_disk: std::collections::BTreeMap<PathBuf, Vec<u8>> =
+            std::collections::BTreeMap::new();
+        super::walk_set(root, |path, contents, _| {
+            if path.starts_with(&directory) && !crate::watcher::ignored(&path) {
+                on_disk.insert(path, contents);
+            }
+            Ok(())
+        })
+        .map_err(CommandError::Invalid)?;
+        let mut changes = Vec::new();
+        for (path, contents) in &on_disk {
+            if files.get(path).is_some_and(|(held, _)| held == contents) {
+                continue;
+            }
+            let content = String::from_utf8(contents.clone()).map_err(|_| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &root.join(path),
+                    "content",
+                    "is not text, so the zone takes it at no thaw",
+                ))
+            })?;
+            changes.push(if files.contains_key(path) {
+                Payload::ReplaceFile {
+                    path: path.clone(),
+                    content,
+                }
+            } else {
+                Payload::CreateFile {
+                    path: path.clone(),
+                    content,
+                }
+            });
+        }
+        for path in files.keys() {
+            if path.starts_with(&directory) && !on_disk.contains_key(path) {
+                changes.push(Payload::DeleteFile { path: path.clone() });
+            }
+        }
+        Ok(changes)
+    }
+
     /// Append the thaw `thaw` of zone `zone` to its journal, synced, after the flip of its
     /// generation `generation`. Where it cannot, the zone is stopped in this process, which the
     /// publish that follows keeps. The journal then does not hold the thaw that the running
@@ -150,6 +395,11 @@ impl ConfigManager {
                 },
             ),
             Err(problem) => {
+                *self
+                    .thaw_problem
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((zone.clone(), problem.clone()));
                 let reason: std::sync::Arc<str> = std::sync::Arc::from(
                     format!(
                         "the thaw could not be appended, and the next start appends it: {problem}"
@@ -177,7 +427,7 @@ impl ConfigManager {
         thaw: &ThawRecord,
         generation: &crate::generation::ConfigGeneration,
     ) -> Result<Waits, String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if FAIL_THAW_APPEND.with(|fail| fail.replace(false)) {
             return Err("a write that fails, for a test".to_string());
         }
@@ -434,10 +684,17 @@ fn replace_journal_for_a_test(path: &std::path::Path) {
     let _ = std::fs::write(path, out);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Set by a test to fail the next append of a thaw.
     pub(super) static FAIL_THAW_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fail the next append of a thaw on this thread, for a test of the binary, which cannot fill a
+/// disk.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_thaw_append_for_tests() {
+    FAIL_THAW_APPEND.with(|fail| fail.set(true));
 }
 
 /// The records of `zone`, written out and in order, the records it serves apart from the records
