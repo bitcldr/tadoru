@@ -33834,6 +33834,88 @@ mod tests {
                 assert_eq!(stub_asked.load(Ordering::SeqCst), 0);
             }
         }
+
+        /// BRC1-002, for the task of each stub in `AnswerIdentity`. A private answer of a stub with
+        /// its protection off is not served from the cache once the stub turns its protection on,
+        /// or once it is off. Today the generation does not move, and the cache serves it.
+        #[tokio::test]
+        #[ignore = "each stub in AnswerIdentity (07) makes this pass"]
+        async fn a_stub_that_turns_protected_or_off_keeps_no_private_answer() {
+            let private = std::net::Ipv4Addr::new(10, 0, 0, 5);
+            let off = || {
+                zone::StubZone::new(
+                    zone::ZoneId::new("corp-example").expect("an id"),
+                    name("corp.example"),
+                    false,
+                    zone::StubSource::Static(
+                        zone::StubServers::read(
+                            &name("corp.example"),
+                            &format!("corp.example. 300 IN NS dc1.corp.example.\ndc1.corp.example. 300 IN A {DC1}\n"),
+                        )
+                        .expect("a stub"),
+                    ),
+                )
+                .expect("a stub zone")
+            };
+            for turned in ["protected", "off"] {
+                let (server, _) = answering_with(private).await;
+                let service = DnsService::new().built_with(Settings {
+                    stub_rules: vec![unprotected("corp.example")],
+                    ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+                });
+                let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+                assert!(
+                    private_in(&answer_from(&service, &query).await, private),
+                    "{turned}"
+                );
+                let next = match turned {
+                    "protected" => with_stubs(server, vec![stub("corp.example")], Arc::default()),
+                    _ => with_stubs(server, vec![off()], Arc::default()),
+                };
+                service.reload(2, next);
+                let message = answer_from(&service, &query).await;
+                assert!(
+                    !private_in(&message, private),
+                    "{turned}: {:?}",
+                    message.answers
+                );
+            }
+        }
+
+        /// BRC1-003, for the task of each stub in `AnswerIdentity` and `dropped_after`. The set of an
+        /// ANAME owner whose target is under a stub with its protection off is dropped once the stub
+        /// turns its protection on. Today the set stays.
+        #[tokio::test]
+        #[ignore = "each stub in AnswerIdentity and dropped_after (07) makes this pass"]
+        async fn turning_on_the_protection_of_a_stub_drops_the_flattened_sets() {
+            let (server, _) = dc1().await;
+            let zones = zones_from(&[(
+                "example-test",
+                "example.test.",
+                "$TTL 300\n\
+                 @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+                 @   IN NS  ns.example.test.\n\
+                 app IN ANAME dc1.corp.example.\n",
+            )]);
+            let service = DnsService::new().built_with(Settings {
+                stub_rules: vec![unprotected("corp.example")],
+                ..with_stubs(server, vec![stub("corp.example")], zones.clone())
+            });
+            flatten(
+                &service,
+                "app.example.test",
+                &["10.0.0.5"],
+                &[],
+                Duration::from_secs(300),
+            );
+            let owner = flattened::OwnerKey::new(
+                zone::ZoneId::new("example-test").expect("an id"),
+                name("app.example.test"),
+            );
+            assert!(service.flattened().get(&owner).is_some());
+            service.reload(2, with_stubs(server, vec![stub("corp.example")], zones));
+            assert!(service.flattened().get(&owner).is_none(), "the set stayed");
+        }
         /// By default, the check of rebinding reads an alias from a stub into a zone of this server
         /// as an alias from outside, and the answer is SERVFAIL. The `rebind_protection` of a stub
         /// is to change this on purpose (`09-authoritative-zones/07-zone-types.md`).

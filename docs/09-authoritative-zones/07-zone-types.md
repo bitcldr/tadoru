@@ -177,9 +177,9 @@ not match it, so a question for ANY or CNAME gets the alias itself (RFC 1034 sec
 bit stays clear for a name under a stub, whoever answers the target. The chain at which a stub walk
 stopped is no answer to the question, so the cache does not take it as one. Until the route is in
 the cache key, the route of a stub caches only the names under its apex, and every other route
-caches no name of a stub. A forward caches as `12-reverse-forwarding.md` records. Until the
-`rebind_protection` of a stub lands, the check of rebinding reads an alias from a stub into a zone
-of this server as an alias from outside.
+caches no name of a stub. A forward caches as `12-reverse-forwarding.md` records. A stub with its
+protection on reads an alias from the stub into a zone of this server as an alias from outside, and
+one with its protection off lets it pass (below).
 
 **The walk from a stub.** `resolver::StubWalk::new(base, start, outside)` builds the walk of one stub route
 from the settings of the walk of the server, and `StubWalk::resolve` walks a name of the stub. The
@@ -259,6 +259,23 @@ forwarded suffix: `rebind_protection = false` makes it inside
 this network, and `true` makes it outside. Without that rule, `evil.com CNAME dc1.corp.example`
 passes the check for a stub of an Active Directory domain. A client that follows the alias then gets
 the private address of the domain controller.
+
+As built, `tadoru_core::StubRule` holds the apex, the `rebind_protection` and the `dnssec` of each
+stub, and `Settings::stub_rules` carries them to the pipeline. A stub with no rule takes the
+defaults of a `[[forward]]`: protection on. Nothing reads the `dnssec` word yet. A stub with its
+protection off exempts the names under its apex from the check of rebinding, as a forward to a
+router on this network does. `Policy::exempts` reads the route of each record's own name: the stub
+or the forward of the longest apex. So a stub or a forward nested in an unprotected route keeps its
+own names, and a private record of the nested route's name in the parent's answer is refused. An
+alias from an unprotected stub into a zone of this server passes, and the zone answers it.
+
+`Policy::local_answer` reads a name under a stub by the stub's `rebind_protection`, as it reads a
+forwarded suffix, through one function over `Policy::elsewhere`, `Policy::route_leads`. That holds
+for a name that no zone holds, and for a name below a cut of a primary zone. So an alias from
+outside into an unprotected stub leads into this network, and the check of rebinding refuses it with
+SERVFAIL. This covers a CNAME, the target of an SVCB or HTTPS record, and an alias to the owner of
+an ANAME whose target is under the stub. A protected stub reads as the outside, and the check of
+addresses reads the answer it gives.
 
 **DNSSEC.** `dnssec = "validate"` checks the answers under the stub against the chain of trust. A
 stub at or below a cut of a primary zone reads as Insecure instead. The unsigned zone above it
@@ -412,7 +429,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
       questions go to the walk of the stub, and the DS question at its apex goes to the route above
       it (`01-zone-lookup.md`).
-- [ ] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
+- [x] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
 - [ ] The route of the stub in the cache key of its answers and of its chased aliases, and the cache
       snapshot leaving the entries of a stub route out. Two tests in `tests::stub_route` of
@@ -423,7 +440,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] Each stub in `AnswerIdentity`, so a change of its `rebind_protection` or `dnssec` moves the
       cache generation, and the snapshot form moves. Its `rebind_protection` also joins the rule of
       `dropped_after` in the pipeline, so a change drops the flattened sets of ANAME owners
-      (`03-aname.md`).
+      (`03-aname.md`). Two tests in `tests::stub_route` of `crates/pipeline/src/lib.rs` wait for
+      it, ignored until it lands: `a_stub_that_turns_protected_or_off_keeps_no_private_answer` and
+      `turning_on_the_protection_of_a_stub_drops_the_flattened_sets`.
 - [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
 - [x] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [ ] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
