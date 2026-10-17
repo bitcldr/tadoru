@@ -1040,8 +1040,11 @@ mailbox outside ASCII are refused, because a domain name has no plain form for t
 public zone. `query_from` takes addresses and subnets, as `allow_recursion` does. An entry named
 twice is refused.
 
-`query_from` covers every zone of yours under `zones/`, and every answer of it: data, a name with
-nothing of the type, a name that does not exist, and a referral below a cut. A client outside the
+`query_from` here is the fallback: it covers every zone of yours under `zones/` whose `zone.toml`
+names no `query_from` of its own, and a zone that names one follows its own list
+([the keys of `zone.toml`](#zoneszone-idzonetoml-a-name-this-server-holds-records-for)). The list
+covers every answer of the zone: data, a name with nothing of the type, a name that does not exist,
+and a referral below a cut. A client outside the
 list gets REFUSED for all of them, with no records, also where it is on `allow_recursion`. Over TCP,
 TLS, HTTPS and QUIC, a query with an OPT record also gets Extended DNS Error 18 (Prohibited). Over
 UDP the refusal carries no code, so it looks the same as the refusal of a client outside
@@ -1630,8 +1633,13 @@ kind = "primary"
 `default_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]` table of
 `server.toml`, for this zone alone, and the value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
-are keys of a primary alone. `serial` acts on the next dynamic update. This release reads and checks
-`default_ttl` and `query_from` here, and the table still decides who gets answers.
+are keys of a primary alone. `serial` acts on the next dynamic update, and `query_from` on the next
+query. This release reads and checks `default_ttl` here, and a later release acts on it.
+
+A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
+because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone
+that the target reaches through a CNAME or a DNAME of your zones. [When something is
+refused](troubleshooting.md) has the message.
 
 A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on other servers,
 and this server knows their names. A stub takes its name servers from `primaries`, or, without
