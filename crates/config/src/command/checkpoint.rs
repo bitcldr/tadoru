@@ -27,11 +27,14 @@ pub enum Checkpointed {
     Already { revision: u64 },
 }
 
-/// Who asks for a checkpoint: a person or a command by hand, or a trigger.
+/// Who asks for a checkpoint: a person or a command by hand, a trigger, or a freeze.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asked {
-    ByHand,
-    ByTrigger,
+    Hand,
+    Trigger,
+    /// The checkpoint of a freeze, which never binds a listed zone to its files: the freeze
+    /// refuses such a zone first (`06-freeze-thaw.md`).
+    Freeze,
 }
 
 /// What a checkpoint stages: the file set with the new `records.zone`, and the mark that becomes
@@ -61,7 +64,7 @@ impl ConfigManager {
     pub fn checkpoint(&self, zone: &zone::ZoneId, now: i64) -> Result<Checkpointed, CommandError> {
         let _applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        self.checkpoint_locked(zone, now, current, Asked::ByHand)
+        self.checkpoint_locked(zone, now, current, Asked::Hand)
     }
 
     /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
@@ -76,7 +79,7 @@ impl ConfigManager {
         self.settled(zone)?;
         // A trigger never checkpoints a frozen zone, whatever path brought it here: the scans
         // pass over it, and a reading that does not read reaches this (`06-freeze-thaw.md`).
-        if asked == Asked::ByTrigger
+        if asked == Asked::Trigger
             && self
                 .frozen
                 .lock()
@@ -229,7 +232,10 @@ impl ConfigManager {
     }
 
     /// The journal of `zone` as [`ConfigManager::journal_head`] reads it.
-    fn journal_reading(&self, zone: &zone::ZoneId) -> Result<zone::journal::Reading, CommandError> {
+    pub(super) fn journal_reading(
+        &self,
+        zone: &zone::ZoneId,
+    ) -> Result<zone::journal::Reading, CommandError> {
         let path = self
             .roots
             .state
@@ -297,7 +303,7 @@ impl ConfigManager {
         {
             return Ok(prepared.files);
         }
-        self.checkpoint_files(zone, head, current, Asked::ByHand)
+        self.checkpoint_files(zone, head, current, Asked::Hand)
     }
 
     /// [`ConfigManager::checkpointed`] for a checkpoint that `asked` for. A trigger never binds a
@@ -465,7 +471,7 @@ impl ConfigManager {
         match one.replayed_zone() {
             Some(at_head) => Ok(at_head),
             // A listed zone serves its files, and the checkpoint binds its journal to them.
-            None if listed && asked == Asked::ByHand => Ok(served),
+            None if listed && asked == Asked::Hand => Ok(served),
             None => Err(refused(
                 self,
                 zone,
@@ -905,7 +911,7 @@ impl ConfigManager {
     }
 
     /// The journal file of `zone` in the state root.
-    fn journal_path(&self, zone: &zone::ZoneId) -> std::path::PathBuf {
+    pub(super) fn journal_path(&self, zone: &zone::ZoneId) -> std::path::PathBuf {
         self.roots
             .state
             .path
@@ -1253,7 +1259,7 @@ impl ConfigManager {
             manager: self,
             zone: Some((zone.clone(), due)),
         };
-        let outcome = self.checkpoint_locked(&zone, now, running, Asked::ByTrigger);
+        let outcome = self.checkpoint_locked(&zone, now, running, Asked::Trigger);
         guard.zone = None;
         let head = outcome
             .is_err()

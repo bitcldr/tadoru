@@ -189,6 +189,33 @@ entry that names it, and a triggered checkpoint is refused, from the freeze that
 keeps. So a triggered checkpoint never writes `records.zone` over an edit in progress. The refusals
 of a frozen zone come with the task of the refusals.
 
+### The freeze as built
+
+`ConfigManager::freeze` (`crates/config/src/command/freeze.rs`) runs under the lock of the applier,
+so no update, generation or checkpoint comes between its steps. Before it writes anything, it
+refuses a zone that this process holds stopped, or whose last update did not settle. It refuses a
+ledger that holds an unfinished command of a revision, of this zone, or of no named zone, because a
+start settles that command first (ADR-079). A command id that the ledger holds already is refused
+before the checkpoint, so it makes no revision. It refuses a live snapshot that serves a revision other than the one that runs. It
+also refuses a zone that the running revision does not hold, or that its configuration turns off.
+
+It then finishes what a writer of the journal left (ADR-079), and reads the journal as the next
+start reads it. A zone that this reading stops is refused, with the reason of the stop. A zone that
+the reading leaves at its files is refused too, because nothing places its files against its
+journal. A freeze there would bind the journal to files that can lack its updates, so a checkpoint
+by hand comes first. A zone whose journal ends in a freeze answers that freeze and writes nothing,
+so a second run is safe.
+
+Otherwise the freeze checkpoints the zone where change transactions sit after its base, and reads
+the serial of the zone at its files after that. It records the command in the ledger as an update is
+recorded, with no revision, and makes the first journal of a zone that has none. It then appends
+`Transaction::freeze`, synced. The zone is unsettled from the append until it is published frozen.
+So where a zones hook panics, the freeze stays on the disk, and the next update meets an unsettled
+zone rather than a thawed one. The ledger records the place of the freeze, so a journal of a frozen
+zone that goes missing reads as lost. A ledger that does not finish the row records the place
+alone, as after an update. A write that fails on the disk leaves the zone unsettled and the row at
+`received`, which the recovery of the next start decides by the digest of the command.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or

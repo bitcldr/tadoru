@@ -225,6 +225,7 @@ impl From<Closed> for CommandError {
 
 mod checkpoint;
 mod cut;
+mod freeze;
 mod remake;
 mod updates;
 pub use checkpoint::{
@@ -232,6 +233,7 @@ pub use checkpoint::{
     CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed,
 };
 pub use cut::{Cut, CutDecision};
+pub use freeze::Freeze;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 
