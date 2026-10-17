@@ -22,6 +22,7 @@ neither one pretends to be the other.
 | [DNSSEC](dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
 | [Encrypted DNS](encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
 | [The query log](query-log.md)                   | Reading the query log, privacy and retention                    |
+| [Logs and metrics](observability.md)            | Read the log, choose what it holds, and every metric            |
 | [Backup and restore](backup.md)                 | Backup, restore, and what a restore replaces                    |
 | [Measure how fast it answers](benchmarks.md)    | Measure how fast your own hardware answers                      |
 | [When something is refused](troubleshooting.md) | What a refusal means, and what to do                            |

@@ -74,6 +74,7 @@ the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says w
 | [DNSSEC](manual/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
 | [Encrypted DNS](manual/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
 | [The query log](manual/query-log.md)                   | Reading the query log, privacy and retention                    |
+| [Logs and metrics](manual/observability.md)            | Read the log, choose what it holds, and every metric            |
 | [Backup and restore](manual/backup.md)                 | Backup, restore, and what a restore replaces                    |
 | [Measure how fast it answers](manual/benchmarks.md)    | Measure how fast your own hardware answers                      |
 | [When something is refused](manual/troubleshooting.md) | What a refusal means, and what to do                            |

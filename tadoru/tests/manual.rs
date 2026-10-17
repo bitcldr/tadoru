@@ -8,7 +8,8 @@
 //! The pages held to a list the code owns have their own tests beside that code:
 //! `manual/configuration.md` in `crates/config/src/raw.rs`, `manual/cli.md` in
 //! `tadoru/src/main.rs`, and the generated `manual/api.md` in
-//! `crates/api/src/reference.rs`.
+//! `crates/api/src/reference.rs`. `manual/observability.md` names every metric, and the
+//! names live in five crates, so its test is here and reads their `telemetry.rs` files.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the
 // message says which step of the setup failed.
@@ -141,6 +142,84 @@ fn no_page_cites_a_decision() {
             !page.contains("ADR-"),
             "manual/{name} cites a decision: {}",
             line_of(&page, "ADR-")
+        );
+    }
+}
+
+/// Every metric name that a `telemetry.rs` of the workspace declares, sorted.
+///
+/// A metric is a `pub const` whose value starts with `dns_`, which is how each crate names the
+/// metrics it records. The file is read as text, because five crates hold the names and none of
+/// them depends on the others.
+fn metric_names() -> Vec<String> {
+    let crates = manual()
+        .parent()
+        .expect("the workspace root is one directory up")
+        .join("crates");
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&crates).expect("crates/ is there") {
+        let telemetry = entry
+            .expect("a directory entry")
+            .path()
+            .join("src/telemetry.rs");
+        let Ok(text) = std::fs::read_to_string(&telemetry) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Some(rest) = line.trim().strip_prefix("pub const ") else {
+                continue;
+            };
+            let Some((_, value)) = rest.split_once(": &str = \"") else {
+                continue;
+            };
+            if let Some(name) = value.strip_suffix("\";")
+                && name.starts_with("dns_")
+            {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    assert!(
+        names.len() > 50,
+        "the telemetry files name almost no metric"
+    );
+    names
+}
+
+/// `manual/observability.md` lists every metric, and no metric that is not there.
+///
+/// The page has one table row per metric, with the name alone in the first cell. A row of
+/// another table, such as an alert, holds an expression there and is not read. A metric that
+/// arrives without its row fails here, and so does a row for a metric that went away.
+#[test]
+fn the_page_of_metrics_names_every_metric() {
+    let page = std::fs::read_to_string(manual().join("observability.md"))
+        .expect("manual/observability.md reads");
+    let rows: Vec<String> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|rest| rest.split_once('`'))
+        .map(|(name, _)| name.to_string())
+        .filter(|name| {
+            name.starts_with("dns_")
+                && name.chars().all(|character| {
+                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+                })
+        })
+        .collect();
+    let names = metric_names();
+    for name in &names {
+        assert!(
+            rows.contains(name),
+            "manual/observability.md has no row for the metric {name}"
+        );
+    }
+    for row in &rows {
+        assert!(
+            names.contains(row),
+            "manual/observability.md has a row for {row}, which no telemetry.rs declares"
         );
     }
 }
