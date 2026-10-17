@@ -2,15 +2,19 @@
 //! `stub.zone` that keeps what the last refresh learned (`09-authoritative-zones/07-zone-types.md`,
 //! ADR-072).
 //!
-//! Pure: [`StubTimers::of_soa`] holds the timers of the SOA of a primary to their bounds, and
-//! [`LearnedStub::state`] says whether a refresh is due or the servers have expired. The file
-//! `stub.zone` that keeps them follows in its own commit, and a later task runs the refresh.
+//! Pure: [`LearnedStub::read`] takes the text of the file and gives the servers, the time of the
+//! refresh and its timers, and [`LearnedStub::to_text`] writes them back. The refresh task writes
+//! the file and a start reads it, as `docs/00-project/05-storage-layout.md` says, and neither runs
+//! here. The servers follow the rules of a static stub ([`StubServers`]), so the body of the file
+//! reads as the `records.zone` of one would.
 
+use core::fmt;
 use std::time::{Duration, SystemTime};
 
 use dns_proto::Soa;
 
-use crate::stub::StubServers;
+use crate::civil::{civil_from_days, days_from_civil};
+use crate::stub::{StubError, StubServers};
 
 /// The shortest refresh, five minutes. A primary that asks for less would make every stub ask it
 /// all the time.
@@ -99,10 +103,83 @@ pub struct LearnedStub {
     timers: StubTimers,
 }
 
+/// A field of the first line of a `stub.zone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshField {
+    Refreshed,
+    Refresh,
+    Retry,
+    Expire,
+}
+
+impl RefreshField {
+    /// The word of the field in the line.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Refreshed => "refreshed",
+            Self::Refresh => "refresh",
+            Self::Retry => "retry",
+            Self::Expire => "expire",
+        }
+    }
+}
+
+/// Why the text of a `stub.zone` is not loaded.
+///
+/// A detail enum beside the crate error, [`crate::ZoneError`], as [`crate::ReplayError`] is
+/// (`06-rust-style.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LearnedStubError {
+    /// The first line is not the line of a refresh. A file without it is not loaded.
+    NoRefreshLine,
+    /// The line of a refresh, with a field that does not read.
+    RefreshField { field: RefreshField },
+    /// More on the line of a refresh after its last field.
+    RefreshTail,
+    /// A timer of the line outside its bounds, which no refresh writes.
+    Bounds { field: RefreshField },
+    /// The servers of the file, which follow the rules of a static stub.
+    Servers(StubError),
+}
+
+impl fmt::Display for LearnedStubError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRefreshLine => write!(
+                out,
+                "the first line of stub.zone is not ;refreshed=<time> refresh=<s> retry=<s> \
+                 expire=<s>, so the file is not loaded"
+            ),
+            Self::RefreshField { field } => write!(
+                out,
+                "the field {} of the first line of stub.zone does not read, so the file is not \
+                 loaded",
+                field.word()
+            ),
+            Self::RefreshTail => write!(
+                out,
+                "the first line of stub.zone holds more after expire, so the file is not loaded"
+            ),
+            Self::Bounds { field } => write!(
+                out,
+                "the {} of the first line of stub.zone is outside its bounds, so the file is not \
+                 loaded",
+                field.word()
+            ),
+            Self::Servers(error) => write!(out, "stub.zone, {error}"),
+        }
+    }
+}
+
+impl std::error::Error for LearnedStubError {}
+
 /// The last moment that the line writes, 9999-12-31T23:59:59Z, in seconds since 1970. A refresh
 /// later than it is kept as it, as `config` keeps its moments, so a wrong clock writes a file that
 /// reads again.
 const LAST_MOMENT: u64 = 253_402_300_799;
+
+/// The mark at the start of the first line of a `stub.zone`.
+const REFRESHED: &str = ";refreshed=";
 
 impl LearnedStub {
     /// What a refresh at `refreshed` learned, with the timers of the SOA of its primary. The time
@@ -119,6 +196,85 @@ impl LearnedStub {
             refreshed: SystemTime::UNIX_EPOCH + whole,
             timers,
         }
+    }
+
+    /// The stub at `apex` from the text of its `stub.zone`. The first line is
+    /// `;refreshed=<time> refresh=<s> retry=<s> expire=<s>`, the time as `YYYY-MM-DDTHH:MM:SSZ` of
+    /// RFC 3339 in UTC, which [`Self::to_text`] writes. Each number of seconds is digits with no
+    /// leading zero. The rest reads as the `records.zone` of a static stub, at the lines of the
+    /// file. The master reader gets the body with its first line blank, so the line of the refresh
+    /// is never a comment to it: ADR-069 plans a `;refreshed=` mark of another grammar there. A
+    /// timer outside its bounds is refused rather than held, because no refresh writes one.
+    pub fn read(apex: &dns_proto::Name<'_>, text: &str) -> Result<Self, LearnedStubError> {
+        let (first, body) = text.split_once('\n').unwrap_or((text, ""));
+        let first = first.strip_suffix('\r').unwrap_or(first);
+        let rest = first
+            .strip_prefix(REFRESHED)
+            .ok_or(LearnedStubError::NoRefreshLine)?;
+        let mut words = rest.split(' ');
+        let time = words.next().unwrap_or_default();
+        let refreshed = time_of(time).ok_or(LearnedStubError::RefreshField {
+            field: RefreshField::Refreshed,
+        })?;
+        let mut timer = |field: RefreshField| {
+            words
+                .next()
+                .and_then(|word| word.strip_prefix(field.word()))
+                .and_then(|word| word.strip_prefix('='))
+                .and_then(seconds_of)
+                .ok_or(LearnedStubError::RefreshField { field })
+        };
+        let refresh = timer(RefreshField::Refresh)?;
+        let retry = timer(RefreshField::Retry)?;
+        let expire = timer(RefreshField::Expire)?;
+        if words.next().is_some() {
+            return Err(LearnedStubError::RefreshTail);
+        }
+        let timers = StubTimers::bounded(refresh, retry, expire);
+        for (field, read, held) in [
+            (RefreshField::Refresh, refresh, timers.refresh),
+            (RefreshField::Retry, retry, timers.retry),
+            (RefreshField::Expire, expire, timers.expire),
+        ] {
+            if read != held {
+                return Err(LearnedStubError::Bounds { field });
+            }
+        }
+        let servers =
+            StubServers::read(apex, &format!("\n{body}")).map_err(LearnedStubError::Servers)?;
+        Ok(Self {
+            servers,
+            refreshed,
+            timers,
+        })
+    }
+
+    /// The text of the `stub.zone` of the stub: the line of the refresh, and then the NS records of
+    /// the apex and the addresses of each server, every name whole, which [`Self::read`] reads back
+    /// equal. The lifetimes are 0, because a stub keeps none.
+    pub fn to_text(&self) -> String {
+        let since = self
+            .refreshed
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let mut text = format!(
+            "{REFRESHED}{} refresh={} retry={} expire={}\n$TTL 0\n",
+            text_of(since),
+            self.timers.refresh.as_secs(),
+            self.timers.retry.as_secs(),
+            self.timers.expire.as_secs(),
+        );
+        let apex = self.servers.apex();
+        for server in self.servers.servers() {
+            text.push_str(&format!("{apex} IN NS {}\n", server.name()));
+        }
+        for server in self.servers.servers() {
+            for address in server.addresses() {
+                let rtype = if address.is_ipv4() { "A" } else { "AAAA" };
+                text.push_str(&format!("{} IN {rtype} {address}\n", server.name()));
+            }
+        }
+        text
     }
 
     /// The servers that the refresh learned.
@@ -150,6 +306,71 @@ impl LearnedStub {
         } else {
             StubState::Fresh
         }
+    }
+}
+
+/// Seconds as the line writes them: digits alone, with no sign and no unit.
+fn seconds_of(text: &str) -> Option<Duration> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // One way to write each number, as the line writes it, so a hand edit with `0300` is no file
+    // of a refresh.
+    if text.len() > 1 && text.starts_with('0') {
+        return None;
+    }
+    text.parse().ok().map(Duration::from_secs)
+}
+
+/// The time of `YYYY-MM-DDTHH:MM:SSZ` in UTC, from 1970 to 9999, and nothing else: the one form
+/// that [`text_of`] writes.
+fn time_of(text: &str) -> Option<SystemTime> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 20 {
+        return None;
+    }
+    let shape = b"0000-00-00T00:00:00Z";
+    let fits = bytes.iter().zip(shape).all(|(byte, form)| match form {
+        b'0' => byte.is_ascii_digit(),
+        other => byte == other,
+    });
+    if !fits {
+        return None;
+    }
+    let number = |range: core::ops::Range<usize>| -> Option<i64> { text.get(range)?.parse().ok() };
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=days_in(year, month)).contains(&day) {
+        return None;
+    }
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+        return None;
+    }
+    let since = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+    let since = u64::try_from(since).ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(since))
+}
+
+/// `seconds` since 1970 as `YYYY-MM-DDTHH:MM:SSZ`.
+fn text_of(seconds: u64) -> String {
+    let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let rest = seconds.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// How many days `month` of `year` has.
+fn days_in(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -231,6 +452,127 @@ mod tests {
         );
     }
 
+    /// The text reads back into the same stub: the servers in order with their addresses, the time
+    /// in whole seconds, and the timers.
+    #[test]
+    fn a_learned_stub_reads_back_from_its_text() {
+        let stub = learned();
+        let text = stub.to_text();
+        assert!(
+            text.starts_with(
+                ";refreshed=2026-10-16T12:00:00Z refresh=3600 retry=600 expire=604800\n"
+            ),
+            "{text}"
+        );
+        let again = LearnedStub::read(&name("corp.example"), &text).expect("its own text");
+        assert_eq!(again, stub, "{text}");
+        assert_eq!(again.to_text(), text);
+
+        let late = LearnedStub::new(
+            servers(),
+            noon() + Duration::from_millis(999),
+            stub.timers(),
+        );
+        assert_eq!(late, stub, "the time keeps whole seconds");
+        let crlf = text.replace('\n', "\r\n");
+        assert_eq!(LearnedStub::read(&name("corp.example"), &crlf), Ok(stub));
+    }
+
+    /// A file whose first line is not the line of a refresh is not loaded, and so is one with a
+    /// field that does not read, a field out of its order, a word too many, or a timer outside its
+    /// bounds. A body that breaks the rules of a stub is refused at its line.
+    #[test]
+    fn a_file_without_its_refresh_line_is_not_loaded() {
+        use crate::learned_stub::RefreshField::{Expire, Refresh, Refreshed, Retry};
+        let body = "$TTL 0\ncorp.example. IN NS ns.elsewhere.example.\n";
+        let read =
+            |line: &str| LearnedStub::read(&name("corp.example"), &format!("{line}\n{body}"));
+        let good = "refresh=3600 retry=600 expire=604800";
+        let at = |rest: &str| format!(";refreshed=2026-10-16T12:00:00Z {rest}");
+        assert!(read(&at(good)).is_ok());
+        for line in [
+            "",
+            "; refreshed=2026-10-16T12:00:00Z",
+            "$TTL 0",
+            ";REFRESHED=x",
+        ] {
+            assert_eq!(read(line), Err(LearnedStubError::NoRefreshLine), "{line:?}");
+        }
+        for (line, field) in [
+            (format!(";refreshed=2026-10-16 12:00:00Z {good}"), Refreshed),
+            (format!(";refreshed=2026-02-30T12:00:00Z {good}"), Refreshed),
+            (format!(";refreshed=1969-12-31T23:59:59Z {good}"), Refreshed),
+            (format!(";refreshed=2026-10-16T24:00:00Z {good}"), Refreshed),
+            (format!(";refreshed=2026-10-16T12:60:00Z {good}"), Refreshed),
+            (format!(";refreshed=2026-10-16T12:00:60Z {good}"), Refreshed),
+            (
+                format!(";refreshed=2026-10-16T12:00:00+00:00 {good}"),
+                Refreshed,
+            ),
+            (
+                format!(";refreshed=10000-01-01T00:00:00Z {good}"),
+                Refreshed,
+            ),
+            (at("retry=600 refresh=3600 expire=604800"), Refresh),
+            (at("refresh=1h retry=600 expire=604800"), Refresh),
+            (at("refresh=03600 retry=600 expire=604800"), Refresh),
+            (at("refresh=3600 retry=-1 expire=604800"), Retry),
+            (at("refresh=3600 retry=600"), Expire),
+        ] {
+            assert_eq!(
+                read(&line),
+                Err(LearnedStubError::RefreshField { field }),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            read(&at(&format!("{good} serial=1"))),
+            Err(LearnedStubError::RefreshTail)
+        );
+        for (timers, field) in [
+            ("refresh=299 retry=60 expire=604800", Refresh),
+            ("refresh=3600 retry=3601 expire=604800", Retry),
+            ("refresh=3600 retry=600 expire=2419201", Expire),
+            ("refresh=3600 retry=600 expire=3599", Expire),
+        ] {
+            let line = at(timers);
+            assert_eq!(
+                read(&line),
+                Err(LearnedStubError::Bounds { field }),
+                "{line}"
+            );
+        }
+
+        // A body that breaks a rule of a stub is refused at its line of the file, CRLF or not, and
+        // the message names `stub.zone` and no other file.
+        for end in ["\n", "\r\n"] {
+            let text = format!("{}{end}{body}www.corp.example. IN TXT x{end}", at(good));
+            let refused = LearnedStub::read(&name("corp.example"), &text).expect_err("a TXT");
+            assert!(
+                matches!(&refused, LearnedStubError::Servers(error) if error.line() == Some(4)),
+                "{refused}"
+            );
+        }
+        let text = format!(
+            "{}\n$TTL 0\ncorp.example. IN NS dc1.corp.example.\n",
+            at(good)
+        );
+        let refused = LearnedStub::read(&name("corp.example"), &text).expect_err("nobody to ask");
+        assert!(
+            matches!(
+                &refused,
+                LearnedStubError::Servers(StubError::Unreachable { .. })
+            ),
+            "{refused}"
+        );
+        let said = refused.to_string();
+        assert!(
+            said.starts_with("stub.zone, every server of the stub"),
+            "{said}"
+        );
+        assert!(!said.contains("records.zone"), "{said}");
+    }
+
     /// A refresh before 1970 is kept as 1970, and one past the end of 9999 as the end of 9999, the
     /// last moment that the line writes, so the file of a wrong clock reads again.
     #[test]
@@ -249,7 +591,11 @@ mod tests {
         ] {
             let stub = LearnedStub::new(servers(), refreshed, timers);
             assert_eq!(stub.refreshed(), kept, "{refreshed:?}");
+            let again = LearnedStub::read(&name("corp.example"), &stub.to_text());
+            assert_eq!(again, Ok(stub), "{refreshed:?}");
         }
+        assert!(time_of("9999-12-31T23:59:59Z").is_some());
+        assert_eq!(time_of("9999-12-31T23:59:59Z"), Some(last));
     }
 
     /// Fresh within the refresh, due past it, and expired past the expire, at each edge. A refresh
@@ -265,5 +611,28 @@ mod tests {
         assert_eq!(stub.state(noon() + secs(10 * 604_800)), StubState::Expired);
         assert_eq!(stub.state(noon() - secs(1)), StubState::Due);
         assert_eq!(stub.state(SystemTime::UNIX_EPOCH), StubState::Due);
+    }
+
+    /// The time of the line reads and writes as the one form of RFC 3339 that the file holds, for
+    /// every day of a span that crosses leap years and the turn of a century.
+    #[test]
+    fn the_time_of_the_line_reads_back_for_every_day() {
+        assert_eq!(text_of(0), "1970-01-01T00:00:00Z");
+        assert_eq!(text_of(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(text_of(4_107_542_399), "2100-02-28T23:59:59Z");
+        for day in 0..60_000u64 {
+            let seconds = day * 86_400 + day % 86_400;
+            let text = text_of(seconds);
+            assert_eq!(
+                time_of(&text),
+                Some(SystemTime::UNIX_EPOCH + secs(seconds)),
+                "{text}"
+            );
+        }
+        assert_eq!(time_of("2100-02-29T00:00:00Z"), None, "no leap day in 2100");
+        assert!(
+            time_of("2000-02-29T00:00:00Z").is_some(),
+            "a leap day in 2000"
+        );
     }
 }
