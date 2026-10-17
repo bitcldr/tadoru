@@ -1647,6 +1647,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // No stub zone yet: the configuration reader refuses each one until the route of a stub
         // serves it (`09-authoritative-zones/07-zone-types.md`).
         stubs: std::sync::Arc::default(),
+        stub_rules: Vec::new(),
         // Derived, not configured. The resolution is the long part and this is
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
