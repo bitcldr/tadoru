@@ -116,6 +116,11 @@ pub struct Walk {
     /// (`06-advanced-cache/04-cache-api.md`). A write the walk makes after the count moved is
     /// dropped.
     seen: Option<tadoru_core::Seen>,
+    /// The names that a reply of this resolution said are aliases, in a chain that the reader
+    /// refused. The lookup of the address of a server reads it, because a server named by an alias
+    /// is not used (RFC 2181 section 10.3). Each is a name that went out, so the bound on queries
+    /// bounds the list.
+    aliased: Vec<Name<'static>>,
 }
 
 impl Walk {
@@ -129,6 +134,7 @@ impl Walk {
             subnet_scope: None,
             arrived: None,
             seen: None,
+            aliased: Vec::new(),
         }
     }
 
@@ -275,6 +281,24 @@ impl Walk {
         self.spent.lookups += 1;
         self.resolving.push(server.clone().into_owned());
         Ok(true)
+    }
+
+    /// Record that a reply said `name` is an alias, in a chain that the reader refused.
+    pub(crate) fn note_alias(&mut self, name: &Name<'_>) {
+        if !self.aliased(name) {
+            self.aliased.push(name.clone().into_owned());
+        }
+    }
+
+    /// Whether a reply of this resolution said `name` is an alias, in a chain that the reader
+    /// refused.
+    pub(crate) fn aliased(&self, name: &Name<'_>) -> bool {
+        self.aliased.iter().any(|known| known == name)
+    }
+
+    /// Whether this resolution is looking up the address of `server` now.
+    pub(crate) fn looks_up(&self, server: &Name<'_>) -> bool {
+        self.resolving.iter().any(|name| name == server)
     }
 
     pub fn end_lookup(&mut self, server: &Name<'_>) {
