@@ -48,7 +48,8 @@ the design of each stays in `05-dynamic-updates.md`.
       ledger write and the file.)
 - [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
       sweep goes through `submit_update`, or moves the head of the applier, because a head of the
-      live revision reads any other append as a lost journal.
+      live revision reads any other append as a lost journal. The sweep passes over a frozen zone
+      until its thaw (`06-freeze-thaw.md`).
 - [ ] The ledger keeps a row of origin `DynamicUpdate` or `Acme` while the journal holds its
       transaction, and the highest sequence of each journal id, which the start reads. Older rows
       go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,

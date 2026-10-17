@@ -189,7 +189,8 @@ does is a broken delegation, and the authority's failure says so.
 - [ ] The CNAME of `_acme-challenge` into another zone of this server.
 - [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for
       that file in `docs/00-project/05-storage-layout.md`. The add and the removal of the record
-      each move the serial by the scheme of the zone (`08-zone-defaults.md`).
+      each move the serial by the scheme of the zone (`08-zone-defaults.md`). An order whose record
+      falls in a frozen zone fails and names the freeze (`06-freeze-thaw.md`).
 - [ ] The removal at the start of every record that an unfinished order still names.
 - [ ] The wait for the name servers, with its interval and its limit.
 - [x] `manual/configuration.md`: the third value of `acme_challenge`, the wildcard names, and the
