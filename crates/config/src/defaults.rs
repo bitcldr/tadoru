@@ -161,6 +161,14 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # acme_http_listen = []
 
+#: The addresses that the wait of dns-01 does not ask, up to 16, such as the
+#: public address of a router with no NAT loopback. Before it tells the
+#: authority, the server asks each name server of the zone for the record, and
+#: such a router drops a query from inside to its own public address. IP
+#: addresses with no port, and only with acme_challenge = "dns-01".
+
+# acme_dns01_skip = []
+
 #: Where to answer DNS over HTTPS, on TCP for every entry, with the certificate
 #: above. An address with a port after it, or without one to use 443. Browsers
 #: and the Apple platforms ask for a URL, https://<host><http_path>, rather than
@@ -1565,9 +1573,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file` and `tls_server_name` are not among the
-        // 34, for the reason `root_hints` gives below: they have no default, so the file names them
+        // 35, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 34);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 35);
         // `root_hints` is not among the 42. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

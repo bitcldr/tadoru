@@ -4,7 +4,7 @@
 //! One certificate serves every name and every encrypted listener, so it comes from one source.
 //! The checked type makes that one value: no code holds both at once.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
 use crate::check;
@@ -48,6 +48,7 @@ pub struct AcmeSettings {
     pub(crate) contact: Vec<String>,
     pub(crate) challenge: ChallengeKind,
     pub(crate) http_listen: Vec<SocketAddr>,
+    pub(crate) dns01_skip: Vec<IpAddr>,
 }
 
 impl Default for AcmeSettings {
@@ -59,6 +60,7 @@ impl Default for AcmeSettings {
             contact: Vec::new(),
             challenge: ChallengeKind::Http01,
             http_listen: Vec::new(),
+            dns01_skip: Vec::new(),
         }
     }
 }
@@ -121,8 +123,9 @@ pub enum AcmeChallenge {
     /// TLS-ALPN-01, answered on the TLS listeners.
     TlsAlpn01,
     /// DNS-01, answered by a TXT record in a zone of this server
-    /// (`09-authoritative-zones/09-acme-dns01.md`).
-    Dns01,
+    /// (`09-authoritative-zones/09-acme-dns01.md`). The wait for the name servers asks no address
+    /// of `skip`.
+    Dns01 { skip: Vec<IpAddr> },
 }
 
 /// The raw ACME entries of `node.toml`.
@@ -134,6 +137,7 @@ pub(crate) struct RawAcme {
     pub contact: Option<Vec<String>>,
     pub challenge: Option<String>,
     pub http_listen: Option<Vec<String>>,
+    pub dns01_skip: Option<Vec<String>>,
 }
 
 /// The listeners that the ACME entries are checked against.
@@ -179,7 +183,54 @@ pub(crate) fn settings(
             None => Vec::new(),
             Some(entries) => http_addresses(file, &entries, tcp)?,
         },
+        dns01_skip: dns01_skip(file, &raw.dns01_skip.unwrap_or_default(), challenge)?,
     })
+}
+
+/// The most addresses `acme_dns01_skip` names. A home network has one public address or two.
+pub const MAX_DNS01_SKIP: usize = 16;
+
+/// `acme_dns01_skip`, checked: IP addresses with no port, none twice, no wildcard, 16 at most, and
+/// only with dns-01, because no other challenge waits for a name server
+/// (`09-authoritative-zones/09-acme-dns01.md`).
+fn dns01_skip(
+    file: &Path,
+    entries: &[String],
+    challenge: ChallengeKind,
+) -> Result<Vec<IpAddr>, ConfigError> {
+    let refuse = |why: String| ConfigError::invalid(file, "acme_dns01_skip", why);
+    if !entries.is_empty() && challenge != ChallengeKind::Dns01 {
+        return Err(refuse(format!(
+            "names addresses for the wait of dns-01, and acme_challenge is {:?}. Set \
+             acme_challenge = \"dns-01\", or empty the list",
+            challenge.word()
+        )));
+    }
+    if entries.len() > MAX_DNS01_SKIP {
+        return Err(refuse(format!(
+            "names {} addresses, and it takes {MAX_DNS01_SKIP} at most",
+            entries.len()
+        )));
+    }
+    let mut skip: Vec<IpAddr> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Ok(address) = entry.parse::<IpAddr>() else {
+            return Err(refuse(format!(
+                "{entry:?} is not an IP address. Write the address alone, with no port"
+            )));
+        };
+        let address = address.to_canonical();
+        if address.is_unspecified() {
+            return Err(refuse(format!(
+                "{entry:?} is every address rather than one. Name the address the wait skips"
+            )));
+        }
+        if skip.contains(&address) {
+            return Err(refuse(format!("{entry:?} is named twice")));
+        }
+        skip.push(address);
+    }
+    Ok(skip)
 }
 
 /// The checked ACME source where `acme_names` names a name, after the rules that read more than one
@@ -241,7 +292,9 @@ pub(crate) fn active(
         ChallengeKind::TlsAlpn01 => AcmeChallenge::TlsAlpn01,
         // The record goes into a zone, so no listener of its own is needed. The check against the
         // zones needs them, and they are not in this file.
-        ChallengeKind::Dns01 => AcmeChallenge::Dns01,
+        ChallengeKind::Dns01 => AcmeChallenge::Dns01 {
+            skip: settings.dns01_skip.clone(),
+        },
     };
     Ok(Some(Acme {
         names: settings.names.clone(),

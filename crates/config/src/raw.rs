@@ -74,6 +74,11 @@ pub struct Node {
     /// it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port
     /// of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one.
     pub acme_http_listen: Option<Vec<String>>,
+    /// The addresses that the wait of dns-01 does not ask, such as the public address of a router
+    /// with no NAT loopback, which drops a query from inside to its own public address. IP
+    /// addresses with no port, up to 16. Empty by default, and a non-empty list needs
+    /// `acme_challenge` to be `"dns-01"`.
+    pub acme_dns01_skip: Option<Vec<String>>,
     /// Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
     /// TLS. An address with a port after it, or without one to default to 443. The rules of
     /// `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
