@@ -170,6 +170,11 @@ The server refuses these values:
 - With `acme_challenge = "dns-01"`, a CNAME at `_acme-challenge.` and the name whose target is in no
   zone of yours, or is a CNAME as well. The zone of the target holds the record, so the rules above
   hold for it too.
+- With `acme_challenge = "dns-01"` on a server with no forwarders and no recursion, a zone of the
+  record with a name server whose address the server cannot find. The server asks each name server
+  for the record before it tells the authority. It finds an address as an A or AAAA record in the
+  zone of yours that answers the name, or through a `[[forward]]` for the name where no zone of
+  yours answers it first. Glue below a delegation does not count.
 - `acme_challenge = "dns-01"` on this release. The server reads it and checks the names, and it
   does not write the record into a zone yet. So a revision that names it is refused as it is put
   in force.
