@@ -159,6 +159,28 @@ first refresh, answers SERVFAIL with extended error 22 (No Reachable Authority),
 alias that leads into it. A reload keeps the delegation store of a stub whose servers stay the
 same. `Policy::offers_recursion` counts the stubs, so a server whose only route is a stub sets RA.
 
+The walk of a stub stops at an alias that leaves the stub, with the chain so far. The pipeline
+chases the target of that alias on the route of the target's own name. A zone of this server answers
+a target that it holds. A forward, another stub or the ordinary route answers any other target. The
+chase reads the chain of each answer it gets, a denial included, and cuts it at the first name of
+another route: a name outside the stub that answered, or a name of a stub or a forward that the
+route does not serve. It goes on from that name on its own route. A name of a zone of this server in
+an answer from outside is left to the checks that read such an answer, the stopped zones and the
+check of rebinding. The answer that a client with CD set reads stops at the same name. The steps of
+a chase are counted across every route, the steps in a zone of this server included: a CNAME is one
+step, and a DNAME with the CNAME made from it is one step. A chase that meets a name it passed, or
+that takes more steps than the bound of a chain, answers SERVFAIL before it takes the data at its
+end. Where the route of the target has nobody to ask, the chain of a stub answers SERVFAIL with
+extended error 22 (No Reachable Authority), even after a zone of this server on the way. The aliases
+of a zone of this server stand as its answer. An alias is followed only where the type asked does
+not match it, so a question for ANY or CNAME gets the alias itself (RFC 1034 section 4.3.2). The AA
+bit stays clear for a name under a stub, whoever answers the target. The chain at which a stub walk
+stopped is no answer to the question, so the cache does not take it as one. Until the route is in
+the cache key, the route of a stub caches only the names under its apex, and every other route
+caches no name of a stub. A forward caches as `12-reverse-forwarding.md` records. Until the
+`rebind_protection` of a stub lands, the check of rebinding reads an alias from a stub into a zone
+of this server as an alias from outside.
+
 **The walk from a stub.** `resolver::StubWalk::new(base, start, outside)` builds the walk of one stub route
 from the settings of the walk of the server, and `StubWalk::resolve` walks a name of the stub. The
 start, a `StubStart`, holds the NS set of the apex and the addresses that the stub knows. A start
@@ -377,7 +399,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [x] The stub zones of a revision and their rules beside the zones of the operator
       (`zone::Stubs`).
 - [x] The route of a stub (`Route::Stub`).
-- [ ] An alias that leaves a stub is chased on the route of its target.
+- [x] An alias that leaves a stub is chased on the route of its target.
 - [ ] The refusal of a stub and a `[[forward]]` at one apex, in the cross-file check of `config`.
 - [x] The walk from a stub, with its start pinned, and the delegation store per route
       (`resolver::StubWalk`).
@@ -393,7 +415,10 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
 - [ ] The route of the stub in the cache key of its answers and of its chased aliases, and the cache
-      snapshot leaving the entries of a stub route out.
+      snapshot leaving the entries of a stub route out. Two tests in `tests::stub_route` of
+      `crates/pipeline/src/lib.rs` wait for it, ignored until it lands:
+      `a_tailored_answer_keeps_no_set_of_a_stub` and
+      `a_cached_public_alias_is_not_joined_with_a_set_of_a_stub`. The task takes off their `#[ignore]`.
 - [ ] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
 - [ ] Each stub in `AnswerIdentity`, so a change of its `rebind_protection` or `dnssec` moves the
       cache generation, and the snapshot form moves. Its `rebind_protection` also joins the rule of
