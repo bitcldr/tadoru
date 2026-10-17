@@ -557,14 +557,15 @@ fn dns_names(names: &[String]) -> Result<Vec<u8>, DerError> {
 }
 
 /// Whether `name` is a host name: labels of letters, digits and hyphens, 1 to 63 octets each, no
-/// hyphen at either end of a label, and 253 octets in all (RFC 1123 section 2.1). The checked
-/// configuration refuses an address before a name gets here. It takes a wildcard with dns-01
-/// alone, and `Run::order` ends a dns-01 plan before a CSR is made, until the order machine reads
-/// wildcards (`09-authoritative-zones/09-acme-dns01.md`).
+/// hyphen at either end of a label, and 253 octets in all (RFC 1123 section 2.1). One leading `*.`
+/// label makes the name a wildcard, which the certificate names as it is (RFC 8555 section 7.1.4).
+/// The checked configuration refuses an address before a name gets here, and takes a wildcard with
+/// dns-01 alone (`09-authoritative-zones/09-acme-dns01.md`).
 fn is_host_name(name: &str) -> bool {
-    !name.is_empty()
+    let host = name.strip_prefix("*.").unwrap_or(name);
+    !host.is_empty()
         && name.len() <= MAX_NAME
-        && name.split('.').all(|label| {
+        && host.split('.').all(|label| {
             (1..=63).contains(&label.len())
                 && !label.starts_with('-')
                 && !label.ends_with('-')
@@ -769,7 +770,11 @@ mod tests {
             "a-.example",
             "a b.example",
             "a_b.example",
-            "*.example",
+            "*",
+            "*.",
+            "*.*.example",
+            "a.*.example",
+            "*a.example",
         ];
         for bad in bad.iter().copied().chain([long.as_str()]) {
             assert_eq!(
@@ -778,6 +783,14 @@ mod tests {
                 "{bad}"
             );
         }
+        // One leading `*.` label is a wildcard, which the certificate names as it is, beside the
+        // name below it (RFC 8555 section 7.1.4).
+        let wildcard = ["example.net".to_owned(), "*.example.net".to_owned()];
+        let request = csr(&key, &wildcard).unwrap();
+        assert!(
+            request.windows(13).any(|window| window == b"*.example.net"),
+            "the CSR names the wildcard"
+        );
     }
 
     /// A challenge certificate is self-signed, valid for a week from `now`, and reads back.

@@ -123,6 +123,19 @@ fuzz_target!(|data: &[u8]| {
                     );
                 }
             }
+            Step::Publish { challenges, .. } => {
+                assert_eq!(
+                    plan.challenge,
+                    ChallengeKind::Dns01,
+                    "only DNS-01 publishes"
+                );
+                assert!(!challenges.is_empty(), "a publish holds a challenge");
+                for challenge in &challenges {
+                    assert!(plan.names.contains(&challenge.name), "{}", challenge.name);
+                    let record = dns01_record(&challenge.name, &challenge.key_authorization);
+                    assert_eq!(record.value.len(), 43, "{}", record.value);
+                }
+            }
             Step::Issued(_) | Step::Failed(_) => ended = true,
             Step::Send(_) => {}
         }
