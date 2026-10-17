@@ -324,6 +324,7 @@ impl Zone {
         zone.policy = self.policy.clone();
         zone.stopped = self.stopped.clone();
         zone.enabled = self.enabled;
+        zone.overrides = self.overrides.clone();
         Ok(zone)
     }
 

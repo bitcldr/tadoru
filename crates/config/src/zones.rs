@@ -579,6 +579,7 @@ fn one_read(
         toml::from_str(meta).map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
     let checked = validate_meta(&raw, &meta_path)?;
     let policy = policy_of(&raw, &meta_path, checked.apex())?;
+    let overrides = overrides_of(&raw, &checked, &meta_path)?;
     // The kind decides the pair. A stub that learns its servers holds no records, because the
     // server reads only one of the two (`09-authoritative-zones/07-zone-types.md`).
     let records = match (checked.has_records(), parts.records.as_deref()) {
@@ -667,12 +668,66 @@ fn one_read(
     .map_err(|error| refused(&records_path, &error))?;
     // A zone turned off is read and checked as any zone, so a line of it that does not read is
     // refused, and it stays in the set, out of the answers (`09-authoritative-zones/07-zone-types.md`).
-    let zone = zone.with_policy(policy).with_enabled(checked.enabled());
+    let zone = zone
+        .with_policy(policy)
+        .with_enabled(checked.enabled())
+        .with_overrides(overrides);
     // The zone is served, and the operator learns what it does not do.
     for warning in zone.warnings() {
         tracing::warn!(path = %records_path.display(), "{warning}");
     }
     Ok((zone, document))
+}
+
+/// The values of `zone.toml` that win over `[zones]` of `server.toml`, each checked as the table
+/// checks it (`09-authoritative-zones/08-zone-defaults.md`). A key that the file does not write
+/// leaves the table to decide. A stub takes none of them: it holds no records to add, moves no
+/// serial, and the recursion list already decides who resolves through it.
+pub fn overrides_of(
+    raw: &raw::Zone,
+    checked: &ZoneMeta,
+    meta: &Path,
+) -> Result<zone::Overrides, ConfigError> {
+    let stub = matches!(checked.kind(), ZoneKind::Stub(_));
+    for (key, set) in [
+        ("default_ttl", raw.default_ttl.is_some()),
+        ("serial", raw.serial.is_some()),
+        ("query_from", raw.query_from.is_some()),
+    ] {
+        if stub && set {
+            return Err(ConfigError::invalid(
+                meta,
+                key,
+                format!(
+                    "is a key of a primary zone, and this zone is {STUB:?}. Delete it, or set \
+                     kind = {KIND:?}"
+                ),
+            ));
+        }
+    }
+    let default_ttl = raw
+        .default_ttl
+        .map(|ttl| {
+            crate::check::in_range(
+                meta,
+                "default_ttl",
+                ttl,
+                crate::zone_defaults::LIFETIME,
+                " seconds",
+            )
+        })
+        .transpose()?;
+    let serial = raw
+        .serial
+        .as_deref()
+        .map(|word| crate::zone_defaults::serial_of(meta, "serial", word))
+        .transpose()?;
+    let query_from = raw
+        .query_from
+        .as_deref()
+        .map(|entries| crate::node::client_ranges(meta, "query_from", entries))
+        .transpose()?;
+    Ok(zone::Overrides::new(default_ttl, serial, query_from))
 }
 
 /// Check `zone.toml` on its own, and answer with what it says the zone is.
@@ -2963,6 +3018,91 @@ mod tests {
         let empty = format!("{META_TEXT}[update]\nallow = []\n");
         let refused = crate::check_file(&directory.join(META), &empty).unwrap_err();
         assert_eq!(refused.setting.as_deref(), Some("update.allow"));
+    }
+
+    /// The three keys of `[zones]` that a zone can set are read into its overrides, each `None`
+    /// where the file writes none, and an empty `query_from` reads as a list of no network. A zone
+    /// read through the configuration carries them.
+    #[test]
+    fn the_keys_of_the_zone_defaults_are_read() {
+        let read_meta = |lines: &str| {
+            let raw = meta_of(lines);
+            let checked = validate_meta(&raw, Path::new(META)).unwrap();
+            overrides_of(&raw, &checked, Path::new(META)).unwrap()
+        };
+        assert_eq!(read_meta(""), zone::Overrides::default());
+        let all = read_meta(
+            "default_ttl = 600\nserial = \"date\"\nquery_from = [\"192.168.1.0/24\", \"fd00::/8\"]\n",
+        );
+        assert_eq!(all.default_ttl(), Some(600));
+        assert_eq!(all.serial(), Some(zone::SerialScheme::Date));
+        assert_eq!(all.query_from().map(<[_]>::len), Some(2));
+        assert_eq!(read_meta("query_from = []\n").query_from(), Some(&[][..]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIR).join("home");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(META),
+            format!("{META_TEXT}serial = \"unixtime\"\n"),
+        )
+        .unwrap();
+        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).unwrap();
+        let zones = read(dir.path(), Served::Upstream).unwrap();
+        let held = zones
+            .covering(&Name::from_text("home.arpa").unwrap())
+            .expect("the zone");
+        assert_eq!(
+            held.overrides().serial(),
+            Some(zone::SerialScheme::UnixTime)
+        );
+        assert_eq!(held.overrides().query_from(), None, "the table decides");
+    }
+
+    /// Each key is held to the bound of the table, and a stub takes none of them. A check of
+    /// `zone.toml` alone refuses what the read refuses.
+    #[test]
+    fn a_wrong_key_of_the_zone_defaults_is_refused() {
+        for (lines, key, said) in [
+            ("default_ttl = 2147483648\n", "default_ttl", "2147483647"),
+            (
+                "serial = \"weekly\"\n",
+                "serial",
+                "increment, unixtime, date",
+            ),
+            (
+                "query_from = [\"10.0.0.0/33\"]\n",
+                "query_from",
+                "10.0.0.0/33",
+            ),
+            (
+                "kind = \"stub\"\nserial = \"date\"\n",
+                "serial",
+                "set kind = \"primary\"",
+            ),
+            (
+                "kind = \"stub\"\nquery_from = []\n",
+                "query_from",
+                "a key of a primary zone",
+            ),
+            (
+                "kind = \"stub\"\ndefault_ttl = 60\n",
+                "default_ttl",
+                "a key of a primary zone",
+            ),
+        ] {
+            let raw = meta_of(lines);
+            let checked = validate_meta(&raw, Path::new(META)).unwrap();
+            let refused = overrides_of(&raw, &checked, Path::new(META)).expect_err(lines);
+            assert_eq!(refused.setting.as_deref(), Some(key), "{lines}");
+            assert!(refused.to_string().contains(said), "{lines}: {refused}");
+        }
+        let checked = crate::check_file(
+            Path::new(META),
+            &format!("{META_TEXT}serial = \"weekly\"\n"),
+        )
+        .unwrap_err();
+        assert_eq!(checked.setting.as_deref(), Some("serial"));
     }
 
     const CHECKPOINT_META: &str = "name = \"example.test\"\nkind = \"primary\"\n";

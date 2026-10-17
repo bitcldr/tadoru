@@ -601,9 +601,9 @@ to do about it.
 
 A sender that no rule names gets REFUSED, never NOTAUTH or code 18. So a stranger cannot learn
 which zones this server holds. A serial that the update did not set moves forward by itself, once
-for each update that changes the zone. It moves by the scheme that `serial` names in the `[zones]`
-table of `server.toml`: `increment` by default, or `unixtime` or `date`
-([Configuration](configuration.md)). A zone with more than a hundred updates a day keeps
+for each update that changes the zone. It moves by the scheme that `serial` names in the zone's
+`zone.toml`, and else in the `[zones]` table of `server.toml`: `increment` by default, or `unixtime`
+or `date` ([Configuration](configuration.md)). A zone with more than a hundred updates a day keeps
 `increment`, because `date` then runs ahead of the calendar.
 
 The query log holds a row for each update, with `kind` set to `update`
@@ -730,8 +730,8 @@ messages.
 - No aging of records. A record that an update added stays until another update removes it.
 - No command turns a record off or on. Edit the `;off` line in the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
-- Nothing acts on the serial. This server reads it and sends it in a negative answer, and no
-  other behavior depends on the number.
+- Nothing compares the serial. This server moves it on each dynamic update, and sends it in a
+  negative answer, and no other behavior depends on the number.
 
 ## Checking a zone
 
