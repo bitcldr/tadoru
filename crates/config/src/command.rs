@@ -248,6 +248,9 @@ pub use freeze::Freeze;
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
+pub use thaw::Thaw;
+#[cfg(any(test, feature = "test-support"))]
+pub use thaw::fail_next_thaw_append_for_tests;
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 
 /// The one writer of every config file.
@@ -326,6 +329,9 @@ pub struct ConfigManager {
     /// sequence of the freeze, or no sequence where its journal did not say. Shared by every
     /// reconciler of the process, so one freeze is logged once (`watcher.rs`).
     logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, Option<u64>)>>,
+    /// Why the last append of a thaw failed, by its zone, for the answer of the thaw that made it
+    /// (`command/thaw.rs`). The hold of the thaw comes from the journal, not from this.
+    thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,
     /// The zones due for a checkpoint, the checkpoints that failed, and the limits of the triggers
     /// (`command/checkpoint.rs`).
     checkpoints: Mutex<checkpoint::Checkpoints>,
@@ -417,6 +423,7 @@ impl ConfigManager {
             frozen: Mutex::default(),
             frozen_read: std::sync::atomic::AtomicBool::new(false),
             logged_waiting: Mutex::default(),
+            thaw_problem: Mutex::default(),
             checkpoints: Mutex::default(),
             clock: None,
         };

@@ -7406,6 +7406,11 @@ mod tests {
         (dir, manager, live, frozen)
     }
 
+    /// The `records.zone` of `example-test` in the config root.
+    fn root_records(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        dir.path().join("config/zones/example-test/records.zone")
+    }
+
     /// The records of `example-test` at serial `serial`, with `extra` lines after them.
     fn records_at(serial: u32, extra: &str) -> String {
         format!(
@@ -7708,6 +7713,215 @@ mod tests {
             error.to_string().contains("a command on its own"),
             "{error}"
         );
+    }
+
+    /// A thaw with a new record and a larger serial makes a generation that serves the record,
+    /// commits the thaw and marks it as both base and head, and appends it after the flip. The
+    /// zone is thawed, its files take changes, and an update is accepted again.
+    #[test]
+    fn a_thaw_with_a_new_record_and_a_larger_serial_serves_it() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        let super::super::Thaw::Made(applied) = manager
+            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        assert!(holds_new(&live), "the edit serves");
+        assert_eq!(example_served(&live).frozen(), None);
+        let transactions = journal_of(&dir);
+        let thaw = transactions.last().unwrap();
+        assert_eq!(thaw.kind, zone::journal::Kind::Thaw);
+        assert_eq!(thaw.sequence, frozen.sequence + 1);
+        assert_eq!(
+            (thaw.serial_before, thaw.serial_after),
+            (frozen.serial, frozen.serial + 1)
+        );
+        let record = manager
+            .recorded_generation(applied.revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.thaws.len(), 1);
+        assert_eq!(record.thaws[0].transaction(), *thaw);
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == "example-test")
+            .unwrap();
+        assert_eq!(marks.base, marks.head);
+        assert_eq!(marks.base.sequence, thaw.sequence);
+        assert!(!record.unmarked.iter().any(|zone| zone == "example-test"));
+        assert_eq!(
+            manager.files_held(&example_test()),
+            super::super::Held::Free
+        );
+        manager
+            .submit_update(command("u-after", add("after", 7)), 500)
+            .expect("a thawed zone takes an update");
+        // A start reads the zone thawed.
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.frozen.is_empty());
+        assert!(holds_new(&live));
+    }
+
+    /// A thaw whose records changed and whose serial did not move is refused, names both serials,
+    /// and writes nothing: the zone stays frozen. A thaw that changes no record needs no new
+    /// serial.
+    #[test]
+    fn a_thaw_holds_a_changed_zone_to_a_larger_serial() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        let journal_bytes = std::fs::read(journal(&dir)).unwrap();
+        let revision = manager.generations.current().unwrap();
+        let error = manager
+            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .expect_err("the serial did not move");
+        let text = error.to_string();
+        assert!(text.contains("takes no thaw"), "{text}");
+        assert!(
+            text.contains(&format!("serial {}", frozen.serial))
+                && text.contains("the freeze at serial"),
+            "{text}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), revision);
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), journal_bytes);
+        assert!(manager.control.get(&id("thaw-1")).unwrap().is_none());
+        assert_eq!(example_served(&live).frozen(), Some(frozen));
+
+        // The same records, laid out anew, are no change, and the thaw takes them at the serial
+        // of the freeze.
+        let (dir, manager, live, _frozen) = frozen_serving();
+        let text = std::fs::read_to_string(root_records(&dir)).unwrap();
+        std::fs::write(root_records(&dir), format!("; laid out by hand\n{text}")).unwrap();
+        manager
+            .thaw(&example_test(), id("thaw-2"), operator(), 410)
+            .expect("no change needs no new serial");
+        assert_eq!(example_served(&live).frozen(), None);
+    }
+
+    /// A thaw whose generation is made and whose append fails says so: the revision commits the
+    /// thaw, and the start appends it.
+    #[test]
+    fn a_thaw_whose_append_fails_says_that_the_start_finishes_it() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+        let super::super::Thaw::Unfinished { applied, why } = manager
+            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .unwrap()
+        else {
+            panic!("the thaw waits for the start");
+        };
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
+        assert!(why.contains("a write that fails, for a test"), "{why}");
+        assert!(example_served(&live).stopped().is_some());
+    }
+
+    /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
+    /// not frozen, an edit that does not read, which names its line, an edit that turns the zone
+    /// off, a directory with no `records.zone`, and an id that the ledger holds already.
+    #[test]
+    fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
+        let (_dir, manager, _live) = serving();
+        let error = manager
+            .thaw(&example_test(), id("thaw-1"), operator(), 300)
+            .expect_err("not frozen");
+        assert!(error.to_string().contains("is not frozen"), "{error}");
+
+        let cases: [(&str, &str, &str); 3] = [
+            (
+                "records.zone",
+                "@ IN SOA not a record at all\n",
+                "records.zone",
+            ),
+            (
+                "zone.toml",
+                "enabled = false\nname = \"example.test\"\n",
+                "turns the zone off",
+            ),
+            ("records.zone", "", "no records.zone"),
+        ];
+        for (file, text, says) in cases {
+            let (dir, manager, live, frozen) = frozen_serving();
+            let path = dir.path().join("config/zones/example-test").join(file);
+            match text {
+                "" => std::fs::remove_file(&path).unwrap(),
+                text => std::fs::write(&path, text).unwrap(),
+            }
+            let revision = manager.generations.current().unwrap();
+            let error = manager
+                .thaw(&example_test(), id("thaw-1"), operator(), 400)
+                .expect_err(says);
+            assert!(error.to_string().contains(says), "{says}: {error}");
+            assert_eq!(manager.generations.current().unwrap(), revision, "{says}");
+            assert_eq!(example_served(&live).frozen(), Some(frozen), "{says}");
+        }
+        let (dir, manager, _live, frozen) = frozen_serving();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        let error = manager
+            .thaw(&example_test(), id("freeze-1"), operator(), 400)
+            .expect_err("a repeated id");
+        assert!(error.to_string().contains("recorded before"), "{error}");
+
+        // What the freeze refuses, the thaw refuses: a zone held stopped, a zone whose last update
+        // did not settle, and an unfinished command that a start settles first.
+        let refuses = |manager: &ConfigManager, says: &str| {
+            let error = manager
+                .thaw(&example_test(), id("thaw-9"), operator(), 400)
+                .expect_err(says);
+            assert!(error.to_string().contains(says), "{says}: {error}");
+        };
+        let (_dir, manager, _live, _frozen) = frozen_serving();
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"));
+        refuses(&manager, "is stopped");
+        let (_dir, manager, _live, _frozen) = frozen_serving();
+        manager.set_head(
+            &example_test(),
+            Head::Unsettled {
+                known: JournalPlace {
+                    journal: [1; 16],
+                    sequence: 0,
+                },
+            },
+        );
+        refuses(&manager, "did not settle");
+        let (_dir, manager, _live, _frozen) = frozen_serving();
+        manager
+            .control
+            .record_without_revision(
+                &id("waiting"),
+                &operator(),
+                "an update",
+                &["example-test"],
+                390,
+            )
+            .unwrap();
+        refuses(&manager, "a start settles it first");
     }
 
     /// A thaw whose transaction cannot be appended after the flip is committed all the same: the

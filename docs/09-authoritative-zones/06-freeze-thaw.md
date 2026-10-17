@@ -327,6 +327,19 @@ process that made the thaw, a command line that opens the roots again, and a sta
 failed all refuse every new generation, with a message that says to restart the server. A freeze and
 a thaw of the zone are refused too: `a thaw of the zone waits for the start to append it`.
 
+`ConfigManager::thaw` (`crates/config/src/command/thaw.rs`) runs under the lock of the applier.
+Before it writes anything, it refuses what the freeze refuses: a zone held stopped or unsettled, an
+unfinished command that a start settles first, an id that the ledger holds already, a live snapshot
+of another revision, and a zone that the revision does not hold. It refuses a zone that its journal,
+read as the next start reads it, does not hold frozen. It then reads every file of the directory of
+the zone in the config root, as the watcher reads them. Each file that differs from the revision
+becomes a whole file of the payload, each file that is gone a deletion, and a file that is not text
+is refused. The zone is checked as the applier checks it, so a refusal of the serial rule names both
+serials, a file that does not read names its line, and the zone stays frozen. The thaw answers
+`Thaw::Made` where the journal holds the thaw, and `Thaw::Unfinished` with the error of the append
+where the revision commits it and the append failed, so a caller does not report a thaw that the
+start still has to finish.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
