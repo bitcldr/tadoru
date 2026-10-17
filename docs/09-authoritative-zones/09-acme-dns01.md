@@ -48,8 +48,8 @@ lifetime of 60 seconds keeps a resolver from holding a stale value of an earlier
 
 ### Configuration
 
-`acme_challenge` takes a third value, `dns-01`. `config` checks the pair of `node.toml` and the zones
-while it checks a generation:
+`acme_challenge` takes a third value, `dns-01`. The binary checks the pair of `node.toml` and the
+zones in the preflight of each revision, against the zones of the snapshot it is about to serve:
 
 - Each name of `acme_names`, or the name below a wildcard, must sit in a primary zone of this server.
   A name elsewhere is refused, and the message names it.
@@ -70,6 +70,28 @@ while it checks a generation:
 - `dns-01` on a server with no forwarders and no recursion is refused where a name server of the
   zone lies outside every zone of this server. The wait resolves the address of each name server
   through the ordinary path, and such a server has none.
+
+The plan put this check in the validation of a generation. It runs in the preflight instead,
+because `node.toml` is the file of one node and a generation is shared by every node. A generation
+cannot be refused for what the `node.toml` of one node says. The preflight runs after the generation
+is validated and before it becomes current on this node. `node_refusals` runs there, for
+`api_listen` and for a forward that points at this node. The `tadoru` command line runs it too,
+before it activates a revision while the server is stopped. No ADR places the check, so this needs
+no new one. The wildcard rule needs `node.toml` alone, so `config` holds it where it reads the file.
+
+The preflight sees the zones of one revision. A dynamic update can add a cut, a DNAME or a CNAME at
+an owner later, with no new revision. So the five steps meet such a change where the record is
+written. The add of step 2 refuses an owner that the zone cannot hold, and the order fails with a
+problem that names the owner. A test adds a cut at the owner after the revision, and the order
+fails at step 2.
+
+As built, the first step reads `dns-01` and the wildcard names, and `acme::order::dns01_record`
+gives the owner and the value of the record. The base name of a name for dns-01, without `*.`, holds
+237 characters at most, because its owner `_acme-challenge.<base>` is a name of 253 at most. Until the task of the five steps lands,
+the preflight refuses `dns-01` with "this build checks dns-01 and does not answer it yet". It reads
+the setting whether or not `acme_names` names a name. So no order spends a limit of the authority on
+a challenge that nothing answers. If a plan carries dns-01 anyway, `Run::order` ends it before the
+account key and before any request.
 
 ### The responder
 
@@ -154,7 +176,7 @@ does is a broken delegation, and the authority's failure says so.
 ## Tasks
 
 - [ ] `dns-01` in `acme_challenge`, and the checks of the pair of `node.toml` and the zones.
-- [ ] Wildcard names in `acme_names`, refused without `dns-01`.
+- [x] Wildcard names in `acme_names`, refused without `dns-01`.
 - [ ] `acme_dns01_skip` in `node.toml`, with `manual/configuration.md`, and the warning that names NAT
       loopback.
 - [x] `ChallengeKind::Dns01` and the record value of section 8.4.
@@ -170,8 +192,9 @@ does is a broken delegation, and the authority's failure says so.
       each move the serial by the scheme of the zone (`08-zone-defaults.md`).
 - [ ] The removal at the start of every record that an unfinished order still names.
 - [ ] The wait for the name servers, with its interval and its limit.
+- [x] `manual/configuration.md`: the third value of `acme_challenge`, the wildcard names, and the
+      refusal of this build.
 - [ ] `manual/encrypted-dns.md`: DNS-01, wildcard names, and the zone that must answer the internet.
-      `manual/configuration.md`: the third value.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 8555 stays `partial`, and `06-acme.md` moves DNS-01 and
       wildcard names from "not built" to "built".
       `manual/rfcs.md` gets the same change for the operator.

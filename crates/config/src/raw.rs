@@ -52,9 +52,10 @@ pub struct Node {
     /// server does not carry it.
     pub tls_private_key_file: Option<String>,
     /// The names on the certificate that the server gets and renews from an ACME authority, such
-    /// as Let's Encrypt. A host name per entry, up to 100. An IP address, a wildcard and a name
-    /// written twice are refused. Empty by default, which turns ACME off. A non-empty list cannot go
-    /// with `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.
+    /// as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice
+    /// are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be
+    /// `"dns-01"`. Empty by default, which turns ACME off. A non-empty list cannot go with
+    /// `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.
     pub acme_names: Option<Vec<String>>,
     /// The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a
     /// directory. The default is `"letsencrypt"`.
@@ -64,8 +65,10 @@ pub struct Node {
     pub acme_terms_agreed: Option<bool>,
     /// The `mailto:` addresses of the account at the authority. Empty by default.
     pub acme_contact: Option<Vec<String>>,
-    /// How the authority checks that the names are yours: `"http-01"`, on port 80 of
-    /// `acme_http_listen`, or `"tls-alpn-01"`, on the TLS listeners. The default is `"http-01"`.
+    /// How the authority checks that the names are yours. `"http-01"` asks on port 80 of
+    /// `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT
+    /// record in a zone of this server. The default is `"http-01"`. This release refuses
+    /// `"dns-01"` as a revision is put in force, because it does not write the record yet.
     pub acme_challenge: Option<String>,
     /// Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
     /// it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port

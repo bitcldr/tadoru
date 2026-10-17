@@ -122,8 +122,9 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 #: The names on a certificate that the server gets and renews by itself from
 #: an ACME authority, such as Let's Encrypt, in place of the two files above.
-#: A host name per entry, up to 100. An IP address, a wildcard and a name
-#: written twice are refused. Empty by default, which turns ACME off.
+#: A host name per entry, up to 100. An IP address and a name written twice
+#: are refused, and so is a wildcard such as *.example.net, unless
+#: acme_challenge = "dns-01". Empty by default, which turns ACME off.
 #:
 #: A name here cannot go with tls_certificate_file, because one certificate
 #: serves every name. It needs an encrypted listener above or below, and
@@ -148,7 +149,9 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 #: How the authority checks that the names are yours. "http-01" asks on port 80
 #: of acme_http_listen. "tls-alpn-01" asks on port 443 over TLS, which
-#: tls_listen or https_listen answers.
+#: tls_listen or https_listen answers. "dns-01" asks for a TXT record in a zone
+#: of this server. This release reads "dns-01" and refuses it as the revision
+#: is put in force, because it does not write the record yet.
 
 # acme_challenge = "http-01"
 

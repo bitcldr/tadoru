@@ -1697,6 +1697,18 @@ pub(crate) fn node_refusals(
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
     }
+    // `config` reads dns-01 and its wildcard names, and the task cannot write the record into a
+    // zone yet. So a node that asks for it is refused here, before an order spends a limit of the
+    // authority on a challenge nothing answers (`09-authoritative-zones/09-acme-dns01.md`). The
+    // setting is read whether or not `acme_names` names a name, as the manual says. Found by
+    // review.
+    if node.acme_challenge() == config::ChallengeKind::Dns01 {
+        return Err(String::from(
+            "node.toml: acme_challenge is \"dns-01\", and this build checks dns-01 and does not \
+             answer it yet. Set acme_challenge = \"http-01\" or \"tls-alpn-01\", and take any \
+             wildcard out of acme_names",
+        ));
+    }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
@@ -2373,6 +2385,24 @@ mod tests {
             "# nothing\n",
         );
         assert!(node_refusals(root, &server, &node).is_ok());
+
+        // dns-01 is read, and this build answers no record yet, so it is refused, wildcard or not,
+        // and with no name at all, where ACME is off. Review found that last case passing.
+        let on = |names: &str| {
+            format!(
+                "tls_listen = [\"192.168.1.2\"]\nacme_names = [{names}]\n\
+                 acme_terms_agreed = true\nacme_challenge = \"dns-01\"\n"
+            )
+        };
+        for text in [
+            on("\"dns.example.net\""),
+            on("\"example.net\", \"*.example.net\""),
+            String::from("acme_challenge = \"dns-01\"\n"),
+        ] {
+            let (node, server) = checked(&text, "# nothing\n");
+            let refused = node_refusals(root, &server, &node).expect_err(&text);
+            assert!(refused.contains("does not answer it yet"), "{refused}");
+        }
 
         // An encrypted forwarder passes, because the transports exist. The trust store decides
         // whether its certificate can be checked.

@@ -121,6 +121,7 @@ fn plan(acme: &config::Acme) -> acme::order::Plan {
         challenge: match acme.challenge() {
             config::AcmeChallenge::Http01 { .. } => acme::order::ChallengeKind::Http01,
             config::AcmeChallenge::TlsAlpn01 => acme::order::ChallengeKind::TlsAlpn01,
+            config::AcmeChallenge::Dns01 => acme::order::ChallengeKind::Dns01,
         },
         replaces: None,
     }

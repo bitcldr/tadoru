@@ -137,19 +137,27 @@ reads 0 while the server plans nothing, because the source is files or the clock
 
 | Setting             | Default         | Range                                          | What it does                                          |
 | ------------------- | --------------- | ---------------------------------------------- | ----------------------------------------------------- |
-| `acme_names`        | `[]`            | Up to 100 host names                           | The names on the certificate. Empty turns ACME off    |
+| `acme_names`        | `[]`            | Up to 100 host names, or wildcards with `dns-01` | The names on the certificate. Empty turns ACME off  |
 | `acme_directory`    | `"letsencrypt"` | `"letsencrypt"`, `"letsencrypt-staging"`, a URL | The authority                                         |
 | `acme_terms_agreed` | `false`         | `true`, `false`                                | Whether you read the terms of the authority and agree |
 | `acme_contact`      | `[]`            | `mailto:` addresses                            | The addresses of the account at the authority         |
-| `acme_challenge`    | `"http-01"`     | `"http-01"`, `"tls-alpn-01"`                   | How the authority checks that the names are yours     |
+| `acme_challenge`    | `"http-01"`     | `"http-01"`, `"tls-alpn-01"`, `"dns-01"`       | How the authority checks that the names are yours     |
 | `acme_http_listen`  | `[]`            | Addresses                                      | Where to answer the `http-01` challenge               |
 
 The server refuses these values:
 
-- A name that is not a host name, an IP address, a wildcard, or a name written twice. The server
-  compares names in lower case and without a final dot, so `DNS.Example.net.` and
-  `dns.example.net` are the same name. A wildcard needs the DNS-01 challenge, which the server does
-  not answer.
+- A name that is not a host name, an IP address, or a name written twice. The server compares
+  names in lower case and without a final dot, so `DNS.Example.net.` and `dns.example.net` are the
+  same name.
+- A wildcard, such as `*.example.net`, unless `acme_challenge = "dns-01"`. An authority proves a
+  wildcard through DNS-01 alone. A wildcard is one `*.` label before a host name, so
+  `www.*.example.net` and `*.net` are refused. The wildcard and its base name, `example.net`, can
+  both be in the list.
+- With `acme_challenge = "dns-01"`, a name of more than 237 characters, without the `*.` of a
+  wildcard. Its record `_acme-challenge.` and the name is a name as well, and a name holds 253.
+- `acme_challenge = "dns-01"` on this release. The server reads it and checks the names, and it
+  does not write the record into a zone yet. So a revision that names it is refused as it is put
+  in force.
 - More than 100 names. One certificate holds 100 at most.
 - `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One certificate
   serves every name, so it comes from the files or from ACME, not both.

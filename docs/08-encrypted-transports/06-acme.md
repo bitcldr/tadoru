@@ -204,13 +204,15 @@ and the account and the keys belong to this machine (`pki/acme/` is node scope).
 | `acme_directory`      | `letsencrypt`  | `letsencrypt`, `letsencrypt-staging`, or an `https://` URL      |
 | `acme_terms_agreed`   | `false`        | The operator read the terms of the authority and agrees to them |
 | `acme_contact`        | `[]`           | Optional `mailto:` addresses for the account                     |
-| `acme_challenge`      | `http-01`      | `http-01` or `tls-alpn-01`                                       |
+| `acme_challenge`      | `http-01`      | `http-01`, `tls-alpn-01` or `dns-01`                             |
 | `acme_http_listen`    | `[]`           | Addresses that answer HTTP-01. The port defaults to 80           |
 
 The refusals:
 
-- A name in `acme_names` that is not a valid host name of two labels or more, an IP address, a
-  wildcard, or a duplicate.
+- A name in `acme_names` that is not a valid host name of two labels or more, an IP address, or a
+  duplicate. A wildcard is refused unless `acme_challenge = "dns-01"`
+  (`09-authoritative-zones/09-acme-dns01.md`). This build reads `dns-01` and its wildcard names,
+  and the preflight refuses `dns-01` until the server writes its record.
   More than 100 names is refused too. The check stores each name in lower case, without a final
   dot, and compares duplicates in that form.
 - A non-empty `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One
@@ -236,8 +238,10 @@ pub enum CertificateSource {
 ```
 
 `Acme` holds the names, the directory URL, the contact list and the challenge. The challenge is an
-enum, `Http01 { listen: Vec<SocketAddr> }` or `TlsAlpn01`, so an HTTP-01 challenge with no address
-cannot exist.
+enum, `Http01 { listen: Vec<SocketAddr> }`, `TlsAlpn01` or `Dns01`, so an HTTP-01 challenge with no
+address cannot exist. `Dns01` needs no listener, because the record goes into a zone of this server
+(`09-authoritative-zones/09-acme-dns01.md`). The preflight refuses it until the server writes that
+record.
 
 The code differs from the sketch above in two ways. `Node` keeps the files and `Acme` as two
 fields, and `Node::certificate_source` returns a `CertificateSource` that borrows one of them, so
