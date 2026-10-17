@@ -1280,7 +1280,8 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
             file,
             "url",
             format!(
-                "{id} names a url holding a byte that is not printable ASCII. A name in another                  script goes in percent-encoded"
+                "{id} names a url holding a byte that is not printable ASCII. A name in another \
+                 script goes in percent-encoded"
             ),
         ));
     }
