@@ -6,7 +6,7 @@
 //! a load compares it byte for byte with the running one. `Policy::cache_generation_after` compares
 //! the same value, so the snapshot and the live rule read one list of settings.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 
 use dns_proto::IpNet;
 use tadoru_core::SendBits;
@@ -30,7 +30,7 @@ pub(crate) struct AnswerIdentity {
     /// The `[[forward]]` map: suffix, destinations, `rebind_protection` and the `dnssec` word,
     /// sorted by suffix. The word decides whether an answer of that suffix was validated, so an
     /// answer stored under `insecure` carries no state that `validate` can serve. Found by review.
-    forwards: Vec<(String, Vec<SocketAddr>, bool, &'static str)>,
+    forwards: Vec<(String, Vec<String>, bool, &'static str)>,
     /// The rebinding switch, and the two lists that decide what it refuses.
     rebinding: bool,
     /// Whether answers are validated, and where they are, the `dnssec_sha1` word. An answer stored
@@ -112,12 +112,14 @@ impl AnswerIdentity {
         // The map rather than the list, so writing the same entries in another order keeps the
         // cache. A route is decided by the longest matching suffix, which no order changes.
         // The note is left out. It says why a suffix is insecure, and it changes no stored answer.
-        let mut forwards: Vec<(String, Vec<SocketAddr>, bool, &'static str)> = forwards
+        // Each destination as the file writes it, its protocol, name and path included, so a
+        // forward that moves from plain to encrypted keeps no answer that came in plain text.
+        let mut forwards: Vec<(String, Vec<String>, bool, &'static str)> = forwards
             .iter()
             .map(|forward| {
                 (
                     forward.suffix().to_string().to_ascii_lowercase(),
-                    forward.to(),
+                    forward.to().map(ToString::to_string).collect(),
                     forward.rebind_protection(),
                     forward.dnssec().as_str(),
                 )

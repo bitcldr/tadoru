@@ -1464,7 +1464,9 @@ fn forwards(
                     ),
                 ));
             }
-            to.push(check::destination(file, &one, text, DNS_PORT)?);
+            to.push(tadoru_core::Forwarder::Plain(check::destination(
+                file, &one, text, DNS_PORT,
+            )?));
         }
         // The first destination on its own, because `Forward::new` takes it that way and an entry
         // with none cannot be built. The refusal above is what makes this `Some`.
@@ -1476,7 +1478,7 @@ fn forwards(
                 "holds no address, which the check above refuses",
             ));
         };
-        let rest: Vec<std::net::SocketAddr> = to.collect();
+        let rest: Vec<tadoru_core::Forwarder> = to.collect();
 
         let dnssec = match entry.dnssec.as_deref() {
             None => tadoru_core::Dnssec::default(),
@@ -2278,7 +2280,7 @@ impl From<&tadoru_core::Forward> for raw::Forward {
     fn from(forward: &tadoru_core::Forward) -> Self {
         Self {
             suffix: Some(forward.suffix().to_string()),
-            to: Some(forward.to().iter().map(ToString::to_string).collect()),
+            to: Some(forward.to().map(ToString::to_string).collect()),
             dnssec: Some(String::from(forward.dnssec().as_str())),
             note: forward.note().map(String::from),
             rebind_protection: Some(forward.rebind_protection()),
@@ -2906,9 +2908,10 @@ mod tests {
             "the default where the entry names no word"
         );
         assert_eq!(forwards[1].suffix(), &name("home.lan"));
-        assert_eq!(forwards[1].to().len(), 2);
-        assert_eq!(forwards[1].to()[0].port(), 53, "the default port");
-        assert_eq!(forwards[1].to()[1].port(), 5353);
+        let to: Vec<String> = forwards[1].to().map(ToString::to_string).collect();
+        assert_eq!(to.len(), 2);
+        assert!(to[0].ends_with(":53"), "the default port: {to:?}");
+        assert!(to[1].ends_with(":5353"), "{to:?}");
         assert_eq!(forwards[1].dnssec().as_str(), "insecure");
         assert_eq!(forwards[1].note(), Some("the router holds these names"));
         // The deeper suffix answers for a name inside both, whichever order the file used, and it
@@ -3431,7 +3434,7 @@ mod tests {
                 .next()
                 .unwrap()
                 .to()
-                .len(),
+                .count(),
             Server::MAX_DESTINATIONS
         );
     }
