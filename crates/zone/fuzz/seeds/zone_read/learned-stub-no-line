@@ -1,0 +1,5 @@
+0$TTL 0
+home.arpa. IN NS dc1.home.arpa.
+home.arpa. IN NS ns.elsewhere.example.
+dc1.home.arpa. IN A 10.0.0.53
+dc1.home.arpa. IN AAAA 2001:db8::53

@@ -26,6 +26,9 @@
 //! - The zone covers its own apex, which is what makes `Zones::covering` able to find it.
 //! - A name at or below a cut answers the referral, for every type it is asked for here. The
 //!   names below a cut belong to the zone below (`09-authoritative-zones/01-zone-lookup.md`).
+//! - The text of `records.zone` read as a `stub.zone` gives a learned stub or a refusal, never a
+//!   panic. A learned stub holds the rules of a stub, its timers within their bounds, a text that
+//!   reads back equal, and a state that follows its age (`07-zone-types.md`).
 //! - The text of `records.zone` read as a static stub gives the servers or a refusal, never a
 //!   panic. Servers that read are one to eight, each with eight addresses at most, none twice, and
 //!   one at least reachable: outside the zone, or with an address. A refusal of a line names a
@@ -197,6 +200,11 @@ fuzz_target!(|data: &[u8]| {
     let id = ZoneId::new("fuzzed").expect("an id this target writes");
     let (files, names) = files_of(&text);
     stub_rules::stub_holds(
+        &apex,
+        text.split('\0').next().unwrap_or_default(),
+        "the input",
+    );
+    stub_rules::learned_holds(
         &apex,
         text.split('\0').next().unwrap_or_default(),
         "the input",

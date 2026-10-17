@@ -1,0 +1,6 @@
+0;refreshed=1970-01-01T00:00:00Z refresh=300 retry=60 expire=300
+$TTL 0
+home.arpa. IN NS dc1.home.arpa.
+home.arpa. IN NS ns.elsewhere.example.
+dc1.home.arpa. IN A 10.0.0.53
+dc1.home.arpa. IN AAAA 2001:db8::53

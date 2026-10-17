@@ -77,12 +77,30 @@ set. Then it asks for the addresses of each server inside the zone. It asks the 
 addresses of a server outside the zone come from the ordinary path. The result goes to
 `STATE_ROOT/zones/<zone-id>/stub.zone`, written by temporary file, `fsync`, rename, and a sync of the directory. Its first line
 is a comment with the time of the refresh and the timers of that SOA:
-`;refreshed=<RFC 3339 time> refresh=<s> retry=<s> expire=<s>`. A start loads the file, so a restart
-does not wait for a primary. A file past its expire at the start is loaded as expired, and a file
-without the line is not loaded.
+`;refreshed=<time> refresh=<s> retry=<s> expire=<s>`. A start loads the file, so a restart does not
+wait for a primary. A file past its expire at the start is loaded as expired, and a file without the
+line is not loaded.
 
-The timers come from the SOA of the primary, held between bounds: refresh between 5 minutes and one
-day, retry between 1 minute and one hour, and expire at least the refresh. A stub past its expire
+The time is in the one form `YYYY-MM-DDTHH:MM:SSZ` of RFC 3339, in UTC and in whole seconds, with no
+leap second. The fields come in that order, each number of seconds without a leading zero, and
+nothing follows them. The time of a refresh is kept between 1970 and 9999-12-31T23:59:59Z, the last
+moment that the line can write. The rest of the file follows the rules of the `records.zone` of a
+static stub, with every name whole and the lifetimes 0. The reader gives the body to the reader of a
+static stub with the first line blank, so a refusal names its line of `stub.zone`. A file is not
+loaded if its first line is missing, does not read, or holds a timer outside its bounds. A refresh
+never writes such a timer. `zone::LearnedStub::read` and `to_text` read and write the file, and a
+text reads back to an equal stub.
+
+The timers come from the SOA of the primary, held between bounds. Refresh is between 5 minutes and
+one day. Retry is between 1 minute and one hour, and at most the refresh. Expire is between the
+refresh and four weeks. RFC 1034 sets no upper bound on expire. Past four weeks, servers that no
+refresh confirmed are likely gone or moved, and a walk that asks them only waits on timeouts. Four
+weeks is the top of the common range of the SOA expire. `zone::StubTimers` holds the timers.
+
+A stub is fresh within the refresh of its last refresh, due past it, and expired past the expire. A
+refresh time later than the clock, after the clock moved back, is due at once and not expired. The
+servers are as good as before, and only the time is wrong. `zone::LearnedStub::state` gives the
+state. A stub past its expire
 answers SERVFAIL to the walk until a refresh succeeds, because its servers can be gone. The expire
 touches only the clients that take the walk. A client without recursion gets the answer of the route
 below, expired or not.
@@ -280,8 +298,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] The flag of a removed record in the journal transaction, and the `;off` line in the checkpoint.
 - [x] The static stub: the reader and the checks of its `records.zone` (`zone::StubServers`), read
       by `config` before the stub refusal.
-- [ ] The learned stub: the refresh, the timers and their bounds, `stub.zone`, and SERVFAIL past the
-      expire.
+- [x] The learned stub: the timers and their bounds, its states, and the text of `stub.zone`
+      (`zone::StubTimers`, `zone::LearnedStub`).
+- [ ] The exchange of a learned stub with one primary (`zone::Learning`).
 - [ ] The route of a stub, and the refusals beside a primary and a forward, and serving a static
       stub, which takes out the stub refusal.
 - [ ] `Iteration::resolve_from`, the delegation store per route, and the walk of a forward-mode
@@ -306,7 +325,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       serial by the scheme of the zone (`08-zone-defaults.md`). This closes the three open tasks of
       `03-config-store-and-api/09-http-api.md`.
 - [ ] The commands, with `manual/cli.md`.
-- [ ] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
+- [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
 - [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
       `manual/configuration.md`: the encrypted destinations of `[[forward]]`. `manual/api.md` is
       generated.

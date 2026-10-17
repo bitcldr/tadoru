@@ -363,6 +363,62 @@ fn an_address_outside_the_stub_is_refused() {
     assert_eq!(refused.line(), Some(3), "{refused}");
 }
 
+/// The text of a `stub.zone` after the apex byte, read as the target reads it.
+fn learned(name: &str) -> Result<zone::LearnedStub, zone::LearnedStubError> {
+    let bytes = fixture(name);
+    let (apex, _) = as_the_target_reads(&bytes);
+    zone::LearnedStub::read(
+        &apex,
+        &String::from_utf8_lossy(bytes.get(1..).unwrap_or_default()),
+    )
+}
+
+/// A `stub.zone` that the server writes reads, with its timers and its servers: two inside the
+/// zone and outside, one with an A and an AAAA record.
+#[test]
+fn a_learned_stub_reads_with_its_timers() {
+    let stub = learned("learned-stub").expect("a learned stub");
+    let timers = stub.timers();
+    assert_eq!(
+        (
+            timers.refresh().as_secs(),
+            timers.retry().as_secs(),
+            timers.expire().as_secs()
+        ),
+        (3_600, 600, 604_800)
+    );
+    let servers = stub.servers().servers();
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[0].addresses().len(), 2);
+}
+
+/// A `stub.zone` of 1970 with the shortest timers reads, and is expired at any later time.
+#[test]
+fn a_learned_stub_of_1970_is_expired() {
+    let stub = learned("learned-stub-expired").expect("a learned stub");
+    assert_eq!(stub.state(SystemTime::now()), zone::StubState::Expired);
+}
+
+/// A `stub.zone` without its first line is not loaded.
+#[test]
+fn a_learned_stub_without_its_line_is_not_loaded() {
+    assert_eq!(
+        learned("learned-stub-no-line"),
+        Err(zone::LearnedStubError::NoRefreshLine)
+    );
+}
+
+/// A `stub.zone` with a refresh of 60 seconds is not loaded, because no refresh writes one.
+#[test]
+fn a_learned_stub_outside_its_bounds_is_not_loaded() {
+    assert_eq!(
+        learned("learned-stub-bounds"),
+        Err(zone::LearnedStubError::Bounds {
+            field: zone::RefreshField::Refresh
+        })
+    );
+}
+
 /// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex. The
 /// text of `records.zone` read as a static stub gives its servers or a refusal, as the target reads
 /// it.
@@ -373,6 +429,7 @@ fn every_input_reads_without_a_panic() {
         let start = text.split('\0').next().unwrap_or_default();
         let (apex, read) = as_the_target_reads(&bytes);
         stub_rules::stub_holds(&apex, start, &name);
+        stub_rules::learned_holds(&apex, start, &name);
         if let Ok(zone) = read {
             assert!(
                 matches!(zone.look_up(&apex, RecordType::SOA), Found::Data(_)),
