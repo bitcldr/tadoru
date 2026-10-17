@@ -513,6 +513,7 @@ pub enum Step {
     Send(Request),
     Wait { until: Duration, then: Request },
     Respond { challenge: Challenge, then: Request },
+    Publish { challenges: Vec<Challenge>, then: Request },
     Issued(Issued),
     Failed(Problem),
 }
@@ -523,6 +524,15 @@ checks it, so the machine names the challenge to serve and the request that star
 task puts the challenge in the table of `responder.rs` or of TLS-ALPN-01, then sends the request.
 The machine also refuses a token that is not base64url, and an authorization for a name that the
 order did not ask for.
+
+`Publish` came with DNS-01 (`09-authoritative-zones/09-acme-dns01.md`). For DNS-01 the machine
+reads every authorization of the order before it answers any. It keeps the challenge of each
+pending one and skips one that is valid already. It then names every challenge at once with the
+request that asks for the check of the first. After that answer it asks for each other check in
+turn, and after the last it polls the authorizations from the first that was pending. A pending
+authorization after the publish is polled, not answered again. An authorization with `wildcard`
+set is matched to the `*.` name of the plan, and the challenge keeps that name. The CSR names the
+wildcard as it is.
 
 The states follow the flow of RFC 8555 section 7: directory, nonce, account, order, authorizations,
 challenges, finalize, poll, download. The machine reads JSON with `serde_json` into raw types, and

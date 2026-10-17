@@ -142,6 +142,13 @@ then fails with "incorrect TXT record". So for DNS-01 the machine first reads ev
 the order and adds every record. It waits for the name servers once, and then posts each challenge.
 It removes every record at the end of the order, whatever the result.
 
+As built, the machine gives `Step::Publish { challenges, then }` once every authorization is read.
+Each challenge keeps the name of the plan, `*.` included, and `dns01_record` gives its owner and its
+value. An authorization that is valid already adds no record. After the answer to the first check,
+the machine asks for each other check in turn, and then polls the authorizations from the first
+that was pending. Until the five steps land, `Run::order` ends a dns-01 plan before its first
+request, so no run publishes.
+
 The task of `acme` cannot write a zone, because the command applier of `config` owns the journal. It
 sends a request over a channel to the binary, which submits a `ZoneUpdate` command with the new
 origin `ChangeOrigin::Acme`. The request adds one TXT record and names it. The removal deletes that
@@ -222,11 +229,11 @@ does is a broken delegation, and the authority's failure says so.
 - [x] Wildcard names in `acme_names`, refused without `dns-01`.
 - [x] `acme_dns01_skip` in `node.toml`, with `manual/configuration.md`.
 - [x] `ChallengeKind::Dns01` and the record value of section 8.4.
-- [ ] The order machine answers DNS-01 per order rather than per authorization: every record added,
+- [x] The order machine answers DNS-01 per order rather than per authorization: every record added,
       one wait, then each challenge posted. `06-acme.md` says the machine changes.
-- [ ] Wildcard names in the order machine: `on_authorization` in `crates/acme/src/order.rs` reads the
+- [x] Wildcard names in the order machine: `on_authorization` in `crates/acme/src/order.rs` reads the
       `wildcard` field and matches `*.example.com` in the plan against the base name, and
-      `der::is_host_name` accepts a leading `*.` label in the CSR. Today both refuse a wildcard.
+      `der::is_host_name` accepts a leading `*.` label in the CSR.
 - [ ] `ChangeOrigin::Acme`, and the channel from the task of `acme` to the command applier.
 - [ ] The CNAME of `_acme-challenge` into another zone of this server.
 - [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for

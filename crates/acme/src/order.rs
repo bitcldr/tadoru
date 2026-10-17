@@ -196,6 +196,15 @@ pub enum Step {
     Wait { until: Duration, then: Request },
     /// Serve this challenge, then send the request that asks the authority to check it.
     Respond { challenge: Challenge, then: Request },
+    /// Publish the record of each of these DNS-01 challenges and wait until the name servers hold
+    /// them, then send the request that asks the authority to check the first. A name and its
+    /// wildcard share one record name, so every record of the order stands before any check starts
+    /// (`09-authoritative-zones/09-acme-dns01.md`). The machine then asks for each other check in
+    /// turn, and polls the authorizations after the last.
+    Publish {
+        challenges: Vec<Challenge>,
+        then: Request,
+    },
     /// The order issued a certificate.
     Issued(Issued),
     /// The order ended without one.
@@ -296,6 +305,10 @@ struct OrderObject {
 struct AuthorizationObject {
     status: AuthorizationStatus,
     identifier: Identifier,
+    /// Whether the authorization is for the wildcard of the name the identifier holds
+    /// (RFC 8555 section 7.1.4).
+    #[serde(default)]
+    wildcard: bool,
     #[serde(default)]
     challenges: Vec<ChallengeObject>,
 }
@@ -384,6 +397,16 @@ struct Post {
     by_key: bool,
 }
 
+/// The name of the plan that an authorization is for: the identifier in lower case, with `*.` in
+/// front where the authorization is for the wildcard (RFC 8555 section 7.1.4).
+fn planned_name(object: &AuthorizationObject) -> String {
+    let name = object.identifier.value.to_ascii_lowercase();
+    match object.wildcard {
+        true => format!("*.{name}"),
+        false => name,
+    }
+}
+
 /// One order, from the directory to the certificate.
 #[derive(Debug)]
 pub struct Order<'a> {
@@ -405,6 +428,11 @@ pub struct Order<'a> {
     /// The name of the plan that each authorization is for, once it was read.
     authorization_names: Vec<Option<String>>,
     finalize: Option<String>,
+    /// The DNS-01 challenges of the pending authorizations, read before any is answered: the index
+    /// of the authorization, the challenge, and the URL that asks for its check.
+    pending: Vec<(usize, Challenge, String)>,
+    /// Whether [`Step::Publish`] went out, after which a pending authorization is polled.
+    published: bool,
 }
 
 impl<'a> Order<'a> {
@@ -431,6 +459,8 @@ impl<'a> Order<'a> {
             authorization_status: Vec::new(),
             authorization_names: Vec::new(),
             finalize: None,
+            pending: Vec::new(),
+            published: false,
         }
     }
 
@@ -645,6 +675,9 @@ impl<'a> Order<'a> {
         wait: Option<Duration>,
     ) -> Result<Step, Problem> {
         let Some(url) = self.authorizations.get(index).cloned() else {
+            if !self.published && !self.pending.is_empty() {
+                return self.publish();
+            }
             let order = self.order_url()?;
             self.polls = 0;
             return self.post(Stage::PollOrder, order, Vec::new(), false);
@@ -662,7 +695,7 @@ impl<'a> Order<'a> {
 
     fn on_authorization(&mut self, index: usize, answer: &Answer) -> Result<Step, Problem> {
         let object: AuthorizationObject = read(&answer.body, "authorization")?;
-        let name = object.identifier.value.to_ascii_lowercase();
+        let name = planned_name(&object);
         if !self.plan.names.contains(&name) {
             return Err(Problem::client(
                 "authorization",
@@ -691,9 +724,19 @@ impl<'a> Order<'a> {
                 self.polls = 0;
                 self.read_authorization(index + 1, None)
             }
-            AuthorizationStatus::Pending if matches!(self.stage, Stage::PollAuthorization(_)) => {
+            AuthorizationStatus::Pending
+                if matches!(self.stage, Stage::PollAuthorization(_)) || self.published =>
+            {
                 let wait = self.poll_wait(answer);
                 self.read_authorization(index, Some(wait))
+            }
+            // DNS-01 reads every authorization before it answers any, because a name and its
+            // wildcard share one record name. Answered in turn, the second value would appear while
+            // a resolver of the authority can still hold the first set.
+            AuthorizationStatus::Pending if self.plan.challenge == ChallengeKind::Dns01 => {
+                let (challenge, url) = self.challenge_of(&object)?;
+                self.pending.push((index, challenge, url));
+                self.read_authorization(index + 1, None)
             }
             AuthorizationStatus::Pending => self.respond(index, &object),
             status => {
@@ -759,7 +802,40 @@ impl<'a> Order<'a> {
 
     /// Serve the challenge of a pending authorization, and ask the authority to check it.
     fn respond(&mut self, index: usize, object: &AuthorizationObject) -> Result<Step, Problem> {
-        let name = object.identifier.value.to_ascii_lowercase();
+        let (challenge, url) = self.challenge_of(object)?;
+        let then = match self.post(Stage::Challenge(index), url, b"{}".to_vec(), false)? {
+            Step::Send(request) => request,
+            other => return Ok(other),
+        };
+        Ok(Step::Respond { challenge, then })
+    }
+
+    /// Every DNS-01 challenge that the order read, and the request that asks for the check of the
+    /// first.
+    fn publish(&mut self) -> Result<Step, Problem> {
+        self.published = true;
+        let (index, url) = match self.pending.first() {
+            Some((index, _, url)) => (*index, url.clone()),
+            None => return Err(Problem::client("challenge", "no challenge to publish")),
+        };
+        let then = match self.post(Stage::Challenge(index), url, b"{}".to_vec(), false)? {
+            Step::Send(request) => request,
+            other => return Ok(other),
+        };
+        Ok(Step::Publish {
+            challenges: self
+                .pending
+                .iter()
+                .map(|(_, challenge, _)| challenge.clone())
+                .collect(),
+            then,
+        })
+    }
+
+    /// The challenge of the kind of the plan in a pending authorization, and the URL that asks
+    /// for its check. The name is the one of the plan, so a wildcard keeps its `*.`.
+    fn challenge_of(&self, object: &AuthorizationObject) -> Result<(Challenge, String), Problem> {
+        let name = planned_name(object);
         let wanted = self.plan.challenge.wire();
         let challenge = object
             .challenges
@@ -782,27 +858,33 @@ impl<'a> Order<'a> {
                 format!("the challenge of {name} has a token that is not base64url"),
             ));
         }
-        let then = match self.post(
-            Stage::Challenge(index),
-            challenge.url.clone(),
-            b"{}".to_vec(),
-            false,
-        )? {
-            Step::Send(request) => request,
-            other => return Ok(other),
-        };
-        Ok(Step::Respond {
-            challenge: Challenge {
+        Ok((
+            Challenge {
                 kind: self.plan.challenge,
                 name,
                 key_authorization: self.account_key.key_authorization(&token),
                 token,
             },
-            then,
-        })
+            challenge.url.clone(),
+        ))
     }
 
     fn on_challenge(&mut self, index: usize, answer: &Answer) -> Result<Step, Problem> {
+        // After the records of DNS-01 stand, each check is asked for in turn, and the
+        // authorizations are polled after the last, from the first that was pending.
+        if self.published {
+            let at = self
+                .pending
+                .iter()
+                .position(|(pending, ..)| *pending == index);
+            if let Some((next, _, url)) = at.and_then(|at| self.pending.get(at + 1)).cloned() {
+                return self.post(Stage::Challenge(next), url, b"{}".to_vec(), false);
+            }
+            let first = self.pending.first().map_or(index, |(first, ..)| *first);
+            self.polls = 0;
+            let wait = self.poll_wait(answer);
+            return self.read_authorization(first, Some(wait));
+        }
         // The challenge answer says the check started. The authorization says how it ended.
         self.polls = 0;
         let wait = self.poll_wait(answer);
@@ -1622,6 +1704,187 @@ mod tests {
         let mut broken = directory();
         broken.body = b"not json".to_vec();
         assert!(matches!(order.step(&broken), Step::Failed(_)));
+    }
+
+    /// The plan of a DNS-01 order for `names`.
+    fn dns01_plan(names: &[&str]) -> Plan {
+        Plan {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            challenge: ChallengeKind::Dns01,
+            ..plan()
+        }
+    }
+
+    /// An authorization of `example.net`, or of its wildcard, with an HTTP-01 challenge and a
+    /// DNS-01 one at `chall/<at>`.
+    fn dns01_authorization(status: &str, wildcard: bool, at: u8) -> Value {
+        serde_json::json!({
+            "status": status,
+            "identifier": { "type": "dns", "value": "example.net" },
+            "wildcard": wildcard,
+            "challenges": [
+                { "type": "http-01", "url": format!("https://ca.test/chall/h{at}"), "token": "h" },
+                {
+                    "type": "dns-01",
+                    "url": format!("https://ca.test/chall/{at}"),
+                    "token": format!("token_{at}"),
+                },
+            ],
+        })
+    }
+
+    /// An order of two authorizations, `authz/1` and `authz/2`.
+    fn two_authorizations(status: &str) -> Value {
+        let mut object = order_for(&["example.net", "*.example.net"]);
+        object["status"] = serde_json::json!(status);
+        object["authorizations"] =
+            serde_json::json!(["https://ca.test/authz/1", "https://ca.test/authz/2"]);
+        object
+    }
+
+    /// A pending order of one authorization, `authz/1`, for the identifiers `names`.
+    fn order_for(names: &[&str]) -> Value {
+        let mut object = order_object("pending");
+        object["identifiers"] = names
+            .iter()
+            .map(|name| serde_json::json!({ "type": "dns", "value": name }))
+            .collect();
+        object
+    }
+
+    /// An order of two authorizations at the point where it reads the first.
+    fn at_two_authorizations(order: &mut Order<'_>) -> Request {
+        assert_eq!(sent(order.start()).method, Method::Get);
+        assert_eq!(sent(order.step(&directory())).method, Method::Head);
+        sent(order.step(&answer(200, Value::Null)));
+        sent(order.step(&located(answer(200, Value::Null), "https://ca.test/acct/1")));
+        sent(order.step(&located(
+            answer(201, two_authorizations("pending")),
+            "https://ca.test/order/1",
+        )))
+    }
+
+    /// DNS-01 reads every authorization first, publishes every record at once, and then asks for
+    /// each check in turn. A name and its wildcard share one record name with a value each, and the
+    /// wildcard keeps its `*.` in the challenge and in the CSR. A pending authorization after the
+    /// publish is polled rather than answered again.
+    #[test]
+    fn a_dns01_order_publishes_every_record_before_any_check() {
+        let (account_key, certificate_key) = keys();
+        let plan = dns01_plan(&["example.net", "*.example.net"]);
+        let mut order = Order::new(plan, &account_key, &certificate_key);
+        assert_eq!(
+            at_two_authorizations(&mut order).url,
+            "https://ca.test/authz/1"
+        );
+        let next = sent(order.step(&answer(200, dns01_authorization("pending", false, 1))));
+        assert_eq!(next.url, "https://ca.test/authz/2", "read before any check");
+        let Step::Publish { challenges, then } =
+            order.step(&answer(200, dns01_authorization("pending", true, 2)))
+        else {
+            panic!("every pending authorization is read, so the records go out");
+        };
+        let names: Vec<&str> = challenges.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["example.net", "*.example.net"]);
+        assert!(
+            challenges
+                .iter()
+                .all(|one| one.kind == ChallengeKind::Dns01)
+        );
+        let records: Vec<Dns01Record> = challenges
+            .iter()
+            .map(|one| dns01_record(&one.name, &one.key_authorization))
+            .collect();
+        assert_eq!(records[0].owner, "_acme-challenge.example.net");
+        assert_eq!(records[1].owner, records[0].owner, "one record name");
+        assert_ne!(records[1].value, records[0].value, "a value each");
+        let (url, _, payload) = opened(&then);
+        assert_eq!(
+            (url.as_str(), payload.as_slice()),
+            ("https://ca.test/chall/1", &b"{}"[..])
+        );
+
+        let second = sent(order.step(&answer(200, serde_json::json!({ "status": "pending" }))));
+        let (url, _, payload) = opened(&second);
+        assert_eq!(
+            (url.as_str(), payload.as_slice()),
+            ("https://ca.test/chall/2", &b"{}"[..])
+        );
+        let Step::Wait { then, .. } =
+            order.step(&answer(200, serde_json::json!({ "status": "processing" })))
+        else {
+            panic!("after the last check, the authorizations are polled");
+        };
+        assert_eq!(then.url, "https://ca.test/authz/1");
+        let next = sent(order.step(&answer(200, dns01_authorization("valid", false, 1))));
+        assert_eq!(next.url, "https://ca.test/authz/2");
+        let Step::Wait { then, .. } =
+            order.step(&answer(200, dns01_authorization("pending", true, 2)))
+        else {
+            panic!("a pending authorization after the publish is polled");
+        };
+        assert_eq!(then.url, "https://ca.test/authz/2");
+        let poll = sent(order.step(&answer(200, dns01_authorization("valid", true, 2))));
+        assert_eq!(poll.url, "https://ca.test/order/1");
+
+        let finalize = sent(order.step(&answer(200, two_authorizations("ready"))));
+        let (url, _, payload) = opened(&finalize);
+        assert_eq!(url, "https://ca.test/order/1/finalize");
+        let csr = decode(
+            serde_json::from_slice::<Value>(&payload).unwrap()["csr"]
+                .as_str()
+                .unwrap(),
+        );
+        assert!(csr.windows(13).any(|window| window == b"*.example.net"));
+    }
+
+    /// An authorization that is valid already publishes nothing, and an order whose authorizations
+    /// are all valid goes to the order without a publish.
+    #[test]
+    fn a_dns01_order_publishes_the_pending_authorizations_alone() {
+        let (account_key, certificate_key) = keys();
+        let plan = dns01_plan(&["example.net", "*.example.net"]);
+        let mut order = Order::new(plan.clone(), &account_key, &certificate_key);
+        at_two_authorizations(&mut order);
+        sent(order.step(&answer(200, dns01_authorization("valid", false, 1))));
+        let Step::Publish { challenges, then } =
+            order.step(&answer(200, dns01_authorization("pending", true, 2)))
+        else {
+            panic!("the pending one is published");
+        };
+        assert_eq!(challenges.len(), 1);
+        assert_eq!(challenges[0].name, "*.example.net");
+        assert_eq!(then.url, "https://ca.test/chall/2");
+
+        let mut order = Order::new(plan, &account_key, &certificate_key);
+        at_two_authorizations(&mut order);
+        sent(order.step(&answer(200, dns01_authorization("valid", false, 1))));
+        let poll = sent(order.step(&answer(200, dns01_authorization("valid", true, 2))));
+        assert_eq!(poll.url, "https://ca.test/order/1");
+    }
+
+    /// An authorization of a wildcard is matched to the `*.` name of the plan, so a plan without
+    /// the wildcard refuses it, and one with the wildcard alone refuses the name below it.
+    #[test]
+    fn a_wildcard_authorization_matches_the_wildcard_of_the_plan() {
+        let (account_key, certificate_key) = keys();
+        for (names, wildcard, refused) in [
+            (&["example.net"][..], true, "*.example.net"),
+            (&["*.example.net"][..], false, "example.net,"),
+        ] {
+            let mut order = Order::new(dns01_plan(names), &account_key, &certificate_key);
+            sent(at_order(&mut order, order_for(names)));
+            let Step::Failed(problem) =
+                order.step(&answer(200, dns01_authorization("pending", wildcard, 1)))
+            else {
+                panic!("{names:?}: the authorization is not one the order asked for");
+            };
+            assert!(
+                problem.detail.contains(&format!("for {refused}")),
+                "{names:?}: {}",
+                problem.detail
+            );
+        }
     }
 
     /// The value of section 8.4 for the key authorization of the fixed key of `jws`. The digest

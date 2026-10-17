@@ -257,6 +257,13 @@ impl Run<'_> {
                     }
                     then
                 }
+                // `Run::order` ends a dns-01 plan before its first request, so no machine of this
+                // run publishes. If one did, the order ends before the first check is asked for.
+                Step::Publish { .. } => {
+                    return Err(RunError::Challenge(String::from(
+                        "this build does not answer the dns-01 challenge yet",
+                    )));
+                }
                 Step::Issued(issued) => return Ok(issued),
                 Step::Failed(problem) => return Err(RunError::Problem(problem)),
             };
