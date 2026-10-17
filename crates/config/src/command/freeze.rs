@@ -303,26 +303,38 @@ impl ConfigManager {
     /// a start settles it first, and a freeze before it can append against a revision that the
     /// recovery replaces.
     fn no_unfinished_command(&self, zone: &zone::ZoneId) -> Result<(), CommandError> {
+        match self.waiting_command(zone, None)? {
+            Some(problem) => Err(refused(self, zone, &problem)),
+            None => Ok(()),
+        }
+    }
+
+    /// Why an unfinished command of the ledger comes before a freeze or a thaw of `zone`: a
+    /// command of a revision, or one without a revision that names `zone` or no zone, which waits
+    /// for every zone (ADR-079). The command `except`, which asks, is none of them. `None` where
+    /// none does.
+    pub(super) fn waiting_command(
+        &self,
+        zone: &zone::ZoneId,
+        except: Option<&CommandId>,
+    ) -> Result<Option<String>, CommandError> {
         for command in self.control.unfinished()? {
-            // A command that names no zone, from before the ledger named them, waits for every
-            // zone (ADR-079).
+            if except == Some(&command.id) {
+                continue;
+            }
             let of_zone = command.revision.is_none() && {
                 let zones = self.control.zones_of(&command.id)?;
                 zones.is_empty() || zones.iter().any(|held| held == zone.as_str())
             };
             if command.revision.is_some() || of_zone {
-                return Err(refused(
-                    self,
-                    zone,
-                    &format!(
-                        "command {} is {}, and a start settles it first",
-                        command.id,
-                        command.state.label()
-                    ),
-                ));
+                return Ok(Some(format!(
+                    "command {} is {}, and a start settles it first",
+                    command.id,
+                    command.state.label()
+                )));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The zone `zone` at the files of revision `revision`. A zone that the revision does not hold,

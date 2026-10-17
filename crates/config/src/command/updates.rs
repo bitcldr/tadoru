@@ -182,7 +182,7 @@ fn history_at(reading: &zone::journal::Reading, sequence: u64) -> Option<[u8; 32
     None
 }
 
-fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u8; 32] {
+pub(super) fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&history);
     hasher.update(&sequence.to_le_bytes());
@@ -3653,7 +3653,7 @@ pub(super) fn freeze_in(
 /// transaction is its freeze, at the sequence before it and the serial it starts from, and the
 /// thaw made again from its record has the checksum of the marks (`06-freeze-thaw.md`). A journal
 /// that holds the thaw already, or that differs in any of these, is read by the rules of its marks.
-fn thaw_pending(
+pub(super) fn thaw_pending(
     reading: &zone::journal::Reading,
     marks: &crate::generation::ZoneMarks,
     thaw: &crate::generation::ThawRecord,
@@ -7386,6 +7386,156 @@ mod tests {
             .into_iter()
             .map(|(transaction, _)| transaction)
             .collect()
+    }
+
+    /// The zone of [`serving`] after an update, frozen, with the freeze.
+    fn frozen_serving() -> (
+        tempfile::TempDir,
+        ConfigManager,
+        Arc<Live>,
+        zone::journal::Frozen,
+    ) {
+        let (dir, manager, live) = serving();
+        update_n(&manager, 0, 200);
+        let super::super::Freeze::Made(frozen) = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap()
+        else {
+            panic!("a freeze is made");
+        };
+        (dir, manager, live, frozen)
+    }
+
+    /// The records of `example-test` at serial `serial`, with `extra` lines after them.
+    fn records_at(serial: u32, extra: &str) -> String {
+        format!(
+            "$TTL 300\n\
+             @  IN SOA ns.example.test. admin.example.test. ( {serial} 3600 600 604800 300 )\n\
+             @  IN NS  ns.example.test.\n\
+             ns IN A   192.0.2.1\n{extra}"
+        )
+    }
+
+    /// A thaw of the frozen zone of [`frozen_serving`] by hand, as the command applier takes it
+    /// from any caller: its `records.zone` replaced by `records`, with `thaw` as the transaction.
+    fn thaw_command(name: &str, records: String, thaw: crate::generation::ThawRecord) -> Command {
+        Command {
+            id: id(name),
+            origin: operator(),
+            revision: None,
+            payload: Payload::Thaw {
+                zone: example_test(),
+                files: vec![Payload::ReplaceFile {
+                    path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                    content: records,
+                }],
+                thaw,
+            },
+        }
+    }
+
+    /// The thaw that follows `frozen`, to serial `serial`.
+    fn thaw_of(frozen: zone::journal::Frozen, serial: u32) -> crate::generation::ThawRecord {
+        crate::generation::ThawRecord {
+            zone: "example-test".into(),
+            sequence: frozen.sequence + 1,
+            serial_before: frozen.serial,
+            serial_after: serial,
+            time: 1_791_400_000,
+            command: [9; 16],
+        }
+    }
+
+    /// The applier holds a thaw to its journal and its files whoever sends it, before it stages
+    /// anything: a thaw of another sequence or from another serial than the freeze, a file at
+    /// another serial than the thaw, and a changed record at the serial of the freeze are refused.
+    /// The right thaw makes a generation that commits it, marks it as base and head, and serves the
+    /// zone thawed.
+    #[test]
+    fn the_applier_holds_a_thaw_to_its_journal_and_its_files() {
+        let (_dir, manager, live, frozen) = frozen_serving();
+        let next = frozen.serial + 1;
+        let edit = || records_at(next, "new IN A 192.0.2.9\n");
+        let wrong = [
+            (
+                crate::generation::ThawRecord {
+                    sequence: frozen.sequence + 2,
+                    ..thaw_of(frozen, next)
+                },
+                edit(),
+                "does not end in the freeze",
+            ),
+            (
+                crate::generation::ThawRecord {
+                    serial_before: frozen.serial + 7,
+                    ..thaw_of(frozen, next)
+                },
+                edit(),
+                "does not end in the freeze",
+            ),
+            (thaw_of(frozen, next + 1), edit(), "another serial"),
+            (
+                thaw_of(frozen, frozen.serial),
+                records_at(frozen.serial, "new IN A 192.0.2.9\n"),
+                "the serial did not move",
+            ),
+        ];
+        let revision = manager.generations.current().unwrap();
+        for (number, (thaw, records, says)) in wrong.into_iter().enumerate() {
+            let error = manager
+                .submit(thaw_command(&format!("thaw-{number}"), records, thaw), 400)
+                .expect_err(says);
+            assert!(error.to_string().contains(says), "{says}: {error}");
+            assert_eq!(manager.generations.current().unwrap(), revision, "{says}");
+            assert_eq!(example_served(&live).frozen(), Some(frozen), "{says}");
+        }
+
+        let applied = manager
+            .submit(
+                thaw_command("thaw-right", edit(), thaw_of(frozen, next)),
+                410,
+            )
+            .unwrap();
+        assert!(holds_new(&live), "the edit serves");
+        assert_eq!(example_served(&live).frozen(), None);
+        let record = manager
+            .recorded_generation(applied.revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.thaws, [thaw_of(frozen, next)]);
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == "example-test")
+            .unwrap();
+        assert_eq!(marks.head, marks.base);
+        assert_eq!(marks.base.sequence, frozen.sequence + 1);
+        assert!(!record.unmarked.iter().any(|zone| zone == "example-test"));
+    }
+
+    /// A thaw nested in a batch is refused: it commits a transaction of the journal, so it is a
+    /// command on its own.
+    #[test]
+    fn a_thaw_in_a_batch_is_refused() {
+        let (_dir, manager, _live, frozen) = frozen_serving();
+        let thaw = thaw_command(
+            "thaw-1",
+            records_at(frozen.serial + 1, ""),
+            thaw_of(frozen, frozen.serial + 1),
+        );
+        let error = manager
+            .submit(
+                Command {
+                    payload: Payload::Batch(vec![thaw.payload]),
+                    ..thaw_command("batch", String::new(), thaw_of(frozen, 0))
+                },
+                400,
+            )
+            .expect_err("no thaw in a batch");
+        assert!(
+            error.to_string().contains("a command on its own"),
+            "{error}"
+        );
     }
 
     /// A freeze after updates checkpoints the zone, so its files hold the updates, then appends a

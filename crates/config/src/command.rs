@@ -90,6 +90,15 @@ pub enum Payload {
         zone: zone::ZoneId,
         head: crate::generation::JournalMark,
     },
+    /// Thaw frozen zone `zone` with the files of its directory in the config root
+    /// (`09-authoritative-zones/06-freeze-thaw.md`): `files` changes them, each a `CreateFile`, a
+    /// `ReplaceFile` or a `DeleteFile` under `zones/<zone>/`, and the generation commits `thaw`, which
+    /// the applier appends to the journal after the flip. [`ConfigManager::thaw`] makes it.
+    Thaw {
+        zone: zone::ZoneId,
+        files: Vec<Payload>,
+        thaw: crate::generation::ThawRecord,
+    },
     /// Take the config root as it stands, unchanged.
     ///
     /// How the first generation comes to exist. Nothing else can make one: a
@@ -227,6 +236,7 @@ mod checkpoint;
 mod cut;
 mod freeze;
 mod remake;
+mod thaw;
 mod updates;
 pub use checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
@@ -1461,6 +1471,27 @@ impl ConfigManager {
                 None => marks.zones.push(checkpointed),
             }
         }
+        // The thaw makes its own mark the base and the head of its zone, the zone is no longer
+        // listed, and the generation commits the thaw (`06-freeze-thaw.md`).
+        if let Payload::Thaw { zone, thaw, .. } = &command.payload {
+            self.check_thaw(zone, thaw, &files, (current, &command.id))?;
+            let journal = self.journal_reading(zone)?.header.id.octets();
+            let mark = thaw.mark(journal).map_err(|error| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &self.roots.config.path,
+                    "payload",
+                    format!("the thaw of zone {zone} does not write: {error}"),
+                ))
+            })?;
+            marks.unmarked.retain(|listed| listed != zone.as_str());
+            marks.zones.retain(|marks| marks.zone != zone.as_str());
+            marks.zones.push(crate::generation::ZoneMarks {
+                zone: zone.as_str().to_string(),
+                base: mark,
+                head: mark,
+            });
+            marks.thaws = vec![thaw.clone()];
+        }
         // Each zone as its file with its journal replayed to the head that this generation
         // records, checked as a set, before anything is staged. A check of the files alone lets
         // through a `[[forward]]` at a cut that an update already removed (ADR-070).
@@ -2324,7 +2355,7 @@ fn touched_paths(payload: &Payload, paths: &mut BTreeSet<PathBuf>) {
         | Payload::DeleteFile { path } => {
             paths.insert(path.clone());
         }
-        Payload::Batch(members) => {
+        Payload::Batch(members) | Payload::Thaw { files: members, .. } => {
             for member in members {
                 touched_paths(member, paths);
             }
@@ -2432,6 +2463,49 @@ fn apply_payload(
                         &roots.config.path,
                         "payload",
                         "a batch inside a batch describes nothing a flat one cannot",
+                    )));
+                }
+                if let Payload::Thaw { zone, .. } = member {
+                    return Err(CommandError::Invalid(ConfigError::invalid(
+                        &roots.config.path,
+                        "payload",
+                        format!(
+                            "the thaw of zone {zone} commits a transaction of its journal, so it \
+                             is a command on its own rather than a member of a batch"
+                        ),
+                    )));
+                }
+                apply_payload(member, files, roots)?;
+            }
+        }
+        // The files of the zone alone, each a whole file, as a hand edit makes them.
+        Payload::Thaw {
+            zone,
+            files: members,
+            ..
+        } => {
+            let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+            for member in members {
+                let path = match member {
+                    Payload::ReplaceFile { path, .. }
+                    | Payload::CreateFile { path, .. }
+                    | Payload::DeleteFile { path } => path,
+                    _ => {
+                        return Err(CommandError::Invalid(ConfigError::invalid(
+                            &roots.config.path,
+                            "payload",
+                            format!(
+                                "the thaw of zone {zone} changes whole files of the zone, and \
+                                 nothing else"
+                            ),
+                        )));
+                    }
+                };
+                if !path.starts_with(&directory) {
+                    return Err(CommandError::Invalid(ConfigError::invalid(
+                        &roots.config.path.join(path),
+                        "payload",
+                        format!("is no file of zone {zone}, so its thaw changes it not"),
                     )));
                 }
                 apply_payload(member, files, roots)?;
@@ -2638,7 +2712,9 @@ fn missing(roots: &Roots, path: &std::path::Path, verb: &str) -> CommandError {
 fn deletions_in(payload: &Payload) -> Vec<PathBuf> {
     match payload {
         Payload::DeleteFile { path } => vec![path.clone()],
-        Payload::Batch(members) => members.iter().flat_map(deletions_in).collect(),
+        Payload::Batch(members) | Payload::Thaw { files: members, .. } => {
+            members.iter().flat_map(deletions_in).collect()
+        }
         // A rollback's deletions are whatever the older revision does not have,
         // which the caller computes from the two file sets: this function sees the
         // payload alone.
@@ -3003,6 +3079,21 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             hasher.update(head.sequence.to_le_bytes());
             hasher.update(head.checksum);
         }
+        // The files and every field of the thaw, so a thaw of other files or at another serial
+        // is another command.
+        Payload::Thaw { zone, files, thaw } => {
+            hasher.update(b"thaw");
+            field(zone.as_str().as_bytes(), hasher);
+            hasher.update((files.len() as u64).to_le_bytes());
+            for member in files {
+                hash_payload(member, hasher);
+            }
+            hasher.update(thaw.sequence.to_le_bytes());
+            hasher.update(thaw.serial_before.to_le_bytes());
+            hasher.update(thaw.serial_after.to_le_bytes());
+            hasher.update(thaw.time.to_le_bytes());
+            hasher.update(thaw.command);
+        }
         // Every part of the update, so two different updates of one zone never share an
         // identifier. Review found the zone alone hashed, and a second update answered as the
         // first. An update makes no revision, so the salt of a revision does not tell them apart.
@@ -3160,6 +3251,12 @@ fn summarize(payload: &Payload) -> String {
         Payload::Checkpoint { zone, head } => {
             format!("checkpoint zone {zone} at update {}", head.sequence)
         }
+        Payload::Thaw { zone, files, thaw } => format!(
+            "thaw zone {zone} at serial {}, from the freeze at serial {}, with {} files changed",
+            thaw.serial_after,
+            thaw.serial_before,
+            files.len()
+        ),
         // With one digest of the update and the transport, so the row of a command says which
         // change it was, and a repeated identifier with other content or another transport is
         // told apart (`command/updates.rs`). The sender stays out, even of the digest: the row is
