@@ -7194,6 +7194,330 @@ mod tests {
         );
     }
 
+    /// A freeze is refused, before it writes anything, where this process holds the zone stopped,
+    /// where its last update did not settle, where the revision holds no such zone, and where its
+    /// configuration turns it off. Each refusal says why, and leaves no row and no journal.
+    #[test]
+    fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
+        let refused =
+            |manager: &ConfigManager, dir: &tempfile::TempDir, zone: &zone::ZoneId, why: &str| {
+                let error = manager
+                    .freeze(zone, id("freeze"), operator(), 300)
+                    .expect_err("the freeze is refused");
+                assert!(error.to_string().contains("takes no freeze"), "{error}");
+                assert!(error.to_string().contains(why), "{error}");
+                assert!(
+                    manager.control.get(&id("freeze")).unwrap().is_none(),
+                    "no row"
+                );
+                let journal = dir
+                    .path()
+                    .join("state")
+                    .join(crate::zones::DIR)
+                    .join(zone.as_str())
+                    .join(FILE);
+                assert!(!journal.exists(), "no journal written");
+            };
+        let (dir, manager, _live) = serving();
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"));
+        refused(&manager, &dir, &example_test(), "stopped");
+
+        let (dir, manager, _live) = serving();
+        manager.set_head(
+            &example_test(),
+            Head::Unsettled {
+                known: JournalPlace {
+                    journal: [1; 16],
+                    sequence: 0,
+                },
+            },
+        );
+        refused(&manager, &dir, &example_test(), "did not settle");
+
+        let (dir, manager, _live) = serving();
+        refused(
+            &manager,
+            &dir,
+            &zone::ZoneId::new("other-test").unwrap(),
+            "holds no such zone",
+        );
+
+        let (dir, manager, _live) = serving();
+        generation(
+            &manager,
+            "off",
+            super::super::tests::replace(
+                "zones/example-test/zone.toml",
+                &format!("enabled = false\n{ZONE_META}"),
+            ),
+            150,
+        );
+        refused(&manager, &dir, &example_test(), "turns it off");
+
+        // An unfinished command of a revision, and an unfinished update of the zone, which a start
+        // settles first.
+        let (dir, manager, _live) = serving();
+        manager
+            .control
+            .record(&id("staged"), &ChangeOrigin::Filesystem, "an edit", 290)
+            .unwrap();
+        refused(&manager, &dir, &example_test(), "a start settles it first");
+        let (dir, manager, _live) = serving();
+        manager
+            .control
+            .record_without_revision(
+                &id("waiting"),
+                &operator(),
+                "an update",
+                &["example-test"],
+                290,
+            )
+            .unwrap();
+        refused(&manager, &dir, &example_test(), "a start settles it first");
+        // A row from before the ledger named the zones of a command names none, and waits for
+        // every zone (ADR-079).
+        let (dir, manager, _live) = serving();
+        manager
+            .control
+            .record_without_revision(&id("old"), &operator(), "an update", &["other-test"], 290)
+            .unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute("DELETE FROM command_zones", [])
+            .unwrap();
+        refused(&manager, &dir, &example_test(), "a start settles it first");
+    }
+
+    /// A freeze where the live snapshot serves another revision than the one running is refused:
+    /// a start or a generation settles the two first.
+    #[test]
+    fn a_freeze_under_a_live_snapshot_of_another_revision_is_refused() {
+        let (dir, manager, live) = serving();
+        let mut other = (*live.snapshot()).clone();
+        other.revision += 100;
+        live.publish(other);
+        let error = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("two revisions");
+        assert!(error.to_string().contains("settles them first"), "{error}");
+        assert!(!journal(&dir).exists());
+    }
+
+    /// A zone at its files, which the revision lists because nothing says which updates they hold,
+    /// takes no freeze: the checkpoint of a freeze would bind the journal to files that lack its
+    /// update. The files and the journal stay as they were.
+    #[test]
+    fn a_freeze_of_a_zone_at_its_files_is_refused() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        assert_eq!(running_record(&manager).1, ["example-test"], "listed");
+        let revision = manager.generations.current().unwrap();
+        let journal_bytes = std::fs::read(journal(&dir)).unwrap();
+        let error = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("a zone at its files takes no freeze");
+        assert!(error.to_string().contains("serves its files"), "{error}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            revision,
+            "no checkpoint"
+        );
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), journal_bytes);
+        assert!(manager.control.get(&id("freeze-1")).unwrap().is_none());
+    }
+
+    /// A journal that ends in a freeze answers that freeze only where the next start would serve
+    /// it so: a zone that the revision no longer holds, a zone turned off, and a freeze at a serial
+    /// that is not the serial of the zone are refused.
+    #[test]
+    fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        let serial = last_serial(&dir);
+        append_marks(
+            &dir,
+            &manager,
+            &[Transaction::freeze(2, serial + 5, 1_791_374_400, [6; 16])],
+        );
+        let error = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("the freeze is at another serial");
+        assert!(error.to_string().contains("stops it"), "{error}");
+
+        let (dir, manager, _live) = serving();
+        manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap();
+        generation(
+            &manager,
+            "off",
+            super::super::tests::replace(
+                "zones/example-test/zone.toml",
+                &format!("enabled = false\n{ZONE_META}"),
+            ),
+            310,
+        );
+        let error = manager
+            .freeze(&example_test(), id("freeze-2"), operator(), 320)
+            .expect_err("a zone turned off");
+        assert!(error.to_string().contains("turns it off"), "{error}");
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                },
+            ]),
+            330,
+        );
+        assert!(journal(&dir).exists(), "the journal is kept");
+        let error = manager
+            .freeze(&example_test(), id("freeze-3"), operator(), 340)
+            .expect_err("a zone that is gone");
+        assert!(error.to_string().contains("holds no such zone"), "{error}");
+    }
+
+    /// A freeze run again after a crash that left its checkpoint finds nothing past the base, and
+    /// appends. The same command run twice is refused the second time, and writes nothing.
+    #[test]
+    fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 250).unwrap(),
+            super::super::Checkpointed::Made(_)
+        ));
+        let revision = manager.generations.current().unwrap();
+        let super::super::Freeze::Made(frozen) = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap()
+        else {
+            panic!("a freeze is made");
+        };
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            revision,
+            "no second checkpoint"
+        );
+        assert_eq!(frozen.sequence, 2);
+
+        let (dir2, manager, _live) = serving();
+        manager
+            .control
+            .record_without_revision(&id("freeze-1"), &operator(), "done", &["example-test"], 290)
+            .unwrap();
+        manager
+            .control
+            .set_state(&id("freeze-1"), CommandState::Activated, None, 290)
+            .unwrap();
+        let error = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("a repeated id");
+        assert!(error.to_string().contains("recorded before"), "{error}");
+        assert!(!journal(&dir2).exists(), "nothing written");
+        drop(dir);
+
+        // Where the zone needs a checkpoint, a repeated id is refused before it, so it makes no
+        // revision either.
+        let (dir3, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        manager
+            .control
+            .record_without_revision(&id("freeze-1"), &operator(), "done", &["example-test"], 290)
+            .unwrap();
+        manager
+            .control
+            .set_state(&id("freeze-1"), CommandState::Activated, None, 290)
+            .unwrap();
+        let revision = manager.generations.current().unwrap();
+        let bytes = std::fs::read(journal(&dir3)).unwrap();
+        let error = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .expect_err("a repeated id");
+        assert!(error.to_string().contains("recorded before"), "{error}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            revision,
+            "no checkpoint"
+        );
+        assert_eq!(std::fs::read(journal(&dir3)).unwrap(), bytes);
+    }
+
+    /// A zones hook that panics after the freeze is on the disk leaves the zone unsettled, so the
+    /// next update meets the unsettled zone and not a thawed one.
+    #[test]
+    fn a_freeze_whose_publish_panics_leaves_the_zone_unsettled() {
+        let (_dir, manager, _live) = serving();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let panicking = Arc::clone(&armed);
+        let manager = manager.with_zones_commit(Box::new(move |_| {
+            if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                panic!("a zones hook that panics once");
+            }
+        }));
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let froze = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.freeze(&example_test(), id("freeze-1"), operator(), 300)
+        }));
+        assert!(froze.is_err());
+        assert!(matches!(
+            manager.head(&example_test()),
+            Some(Head::Unsettled { .. })
+        ));
+        assert!(
+            manager
+                .submit_update(command("u1", add("a", 1)), 310)
+                .is_err()
+        );
+    }
+
+    /// A freeze whose row the ledger does not finish is made and served all the same, as an update
+    /// is: the ledger takes its place alone, and the next start finishes the row.
+    #[test]
+    fn a_freeze_whose_row_the_ledger_does_not_finish_is_witnessed_by_its_place() {
+        let (dir, manager, live) = serving();
+        refuse_inserts(&manager, "journal_places");
+        let super::super::Freeze::Made(frozen) = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap()
+        else {
+            panic!("a freeze is made");
+        };
+        assert_eq!(example_served(&live).frozen(), Some(frozen));
+        let row = manager.control.get(&id("freeze-1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Received);
+        let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
+            panic!("the freeze set a head");
+        };
+        assert_eq!(
+            manager.control.highest_sequence(place.journal).unwrap(),
+            Some(place.sequence)
+        );
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("DROP TRIGGER no_journal_places")
+            .unwrap();
+        drop(manager);
+        let (manager, live, _replayed) = restarted(&dir);
+        let row = manager.control.get(&id("freeze-1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Activated);
+        assert_eq!(example_served(&live).frozen(), Some(frozen));
+        // And a generation after the restart keeps the first freeze of a static zone.
+        generation(&manager, "note", note(), 400);
+        assert_eq!(example_served(&live).frozen(), Some(frozen));
+    }
+
     /// A remake and a cut of a frozen journal are refused, because each would drop the freeze and
     /// thaw the zone without a thaw: a listed zone at its files, which a remake takes, and a damaged
     /// journal, which a cut takes. The journal stays byte for byte. A frozen zone whose journal goes
@@ -7266,6 +7590,27 @@ mod tests {
                 .is_err()
         );
         assert!(!journal(&dir).exists(), "no journal made again");
+    }
+
+    /// The ledger records the place of the freeze, as it records the place of an update, so a
+    /// journal of a frozen zone that goes missing reads as lost, and the start stops the zone.
+    #[test]
+    fn a_lost_journal_of_a_frozen_zone_stops_it() {
+        let (dir, manager, _live) = serving();
+        manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap();
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert!(
+            replayed
+                .stopped
+                .iter()
+                .any(|(zone, reason)| *zone == example_test() && reason.contains("lost")),
+            "{:?}",
+            replayed.stopped
+        );
     }
 
     /// A frozen zone refuses an update with REFUSED, and its journal takes nothing, and it refuses
