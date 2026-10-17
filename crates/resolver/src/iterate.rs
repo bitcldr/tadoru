@@ -8381,35 +8381,46 @@ mod tests {
         }
 
         /// A server named under a private name of this server, an apex of another stub, a suffix of a
-        /// `[[forward]]` or an apex of a zone of the operator, is passed over. The public root never
-        /// hears it, and its health is left alone. Review found the private name asked on the
-        /// public route.
+        /// `[[forward]]` or an apex of a zone of the operator, is passed over in both modes. The
+        /// public root and the forwarders never hear it, and its health is left alone. Review found
+        /// the private name asked on the public route.
         #[tokio::test]
         async fn a_server_under_a_private_name_is_passed_over() {
             let private = ["lab.example", "router.example", "home.example"];
             for server_name in ["ns.lab.example", "ns.router.example", "ns.home.example"] {
-                let (root, heard) = hearing(|query| {
-                    let (qname, _) = asked(query);
-                    Some(answer(query, vec![a(&qname, ip(55))]))
-                })
-                .await;
-                let server = stub_server().await;
-                let (walk, namespace) = walk_private(
-                    &[(ip(1), &root), (ip(55), &server)],
-                    start(vec![(server_name, Vec::new())]),
-                    Limits::default(),
-                    &private,
-                    |public| Ordinary::Walk(public.clone()),
-                );
-                let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
-                assert!(
-                    matches!(&failed, Err(IterationError::Unresolvable { .. })),
-                    "{server_name}: {failed:?}"
-                );
-                assert!(heard.lock().unwrap().is_empty(), "{server_name}");
-                assert_eq!(server.queries(), 0, "{server_name}");
-                let health = &namespace.iteration.health;
-                assert!(!health.unfound(&name(server_name), std::time::Instant::now()));
+                for forward in [false, true] {
+                    let (root, heard) = hearing(|query| {
+                        let (qname, _) = asked(query);
+                        Some(answer(query, vec![a(&qname, ip(55))]))
+                    })
+                    .await;
+                    let forwarder = FakeServer::serve(Box::new(|query| {
+                        let (qname, _) = asked(query);
+                        Some(answer(query, vec![a(&qname, ip(55))]))
+                    }))
+                    .await;
+                    let server = stub_server().await;
+                    let (walk, namespace) = walk_private(
+                        &[(ip(1), &root), (ip(55), &server)],
+                        start(vec![(server_name, Vec::new())]),
+                        Limits::default(),
+                        &private,
+                        |public| match forward {
+                            true => forwarding(&forwarder),
+                            false => Ordinary::Walk(public.clone()),
+                        },
+                    );
+                    let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+                    assert!(
+                        matches!(&failed, Err(IterationError::Unresolvable { .. })),
+                        "{server_name} {forward}: {failed:?}"
+                    );
+                    assert!(heard.lock().unwrap().is_empty(), "{server_name} {forward}");
+                    assert_eq!(forwarder.queries(), 0, "{server_name} {forward}");
+                    assert_eq!(server.queries(), 0, "{server_name} {forward}");
+                    let health = &namespace.iteration.health;
+                    assert!(!health.unfound(&name(server_name), std::time::Instant::now()));
+                }
             }
         }
 
@@ -8491,12 +8502,129 @@ mod tests {
             );
         }
 
+        /// A reply with a failure code is what the last forwarder said when none answered, and its
+        /// address records do not count. Review found them read.
+        #[tokio::test]
+        async fn a_failure_reply_of_the_forwarders_gives_no_address() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let forwarder = FakeServer::serve(Box::new(|query| {
+                let mut failed = answer(query, vec![a("ns.elsewhere.example", ip(55))]);
+                failed.set_rcode(Rcode::SERVFAIL);
+                Some(failed)
+            }))
+            .await;
+            let server = stub_server().await;
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                Limits::default(),
+                |_| forwarding(&forwarder),
+            );
+            let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&failed, Err(IterationError::Unresolvable { .. })),
+                "{failed:?}"
+            );
+            assert_eq!(server.queries(), 0);
+        }
+
+        /// A full socket budget is this server at capacity: the walk ends with that error, and the
+        /// server is not marked as one whose lookup found nothing. Review found it read as no
+        /// address.
+        #[tokio::test]
+        async fn a_full_socket_budget_ends_the_walk() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let forwarder = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("ns.elsewhere.example", ip(55))]))
+            }))
+            .await;
+            let server = stub_server().await;
+            let (walk, namespace) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                Limits::default(),
+                |_| forwarding_with(&[&forwarder], SocketBudget::new(0)),
+            );
+            let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&failed, Err(IterationError::NoSocketsLeft { limit: 0 })),
+                "{failed:?}"
+            );
+            let health = &namespace.iteration.health;
+            assert!(!health.unfound(&name("ns.elsewhere.example"), std::time::Instant::now()));
+        }
+
+        /// Where IPv6 comes first, an AAAA set that the A question then denies, by NXDOMAIN or by an
+        /// alias, is not used. Review found it kept.
+        #[tokio::test]
+        async fn a_later_family_that_denies_the_server_takes_its_addresses_away() {
+            let v6: IpAddr = "2001:db8::55".parse().unwrap();
+            for alias in [false, true] {
+                let root = FakeServer::serve(Box::new(|_| None)).await;
+                let forwarder = FakeServer::serve(Box::new(move |query| {
+                    let (qname, qtype) = asked(query);
+                    Some(match (qtype, alias) {
+                        (RecordType::AAAA, _) => answer(
+                            query,
+                            vec![Record::new(
+                                name(&qname),
+                                Class::IN,
+                                ttl(300),
+                                RData::Aaaa("2001:db8::55".parse().unwrap()),
+                            )],
+                        ),
+                        (_, true) => answer(query, vec![cname(&qname, "host.example.net")]),
+                        (_, false) => nxdomain(query, "example"),
+                    })
+                }))
+                .await;
+                let server = stub_server().await;
+                let mut namespace = Namespace::new(&[(ip(1), &root)], Limits::default());
+                namespace.iteration.routes.push((v6, server.socket));
+                let base = namespace.iteration.clone().with_family(Family::Preferred);
+                let outside = Outside::new(forwarding(&forwarder), Vec::new());
+                let walk = StubWalk::new(&base, elsewhere(), Some(outside)).expect("a walk");
+                let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+                assert!(
+                    matches!(&failed, Err(IterationError::Unresolvable { .. })),
+                    "{alias}: {failed:?}"
+                );
+                assert_eq!(forwarder.queries(), 2, "{alias}");
+                assert_eq!(server.queries(), 0, "{alias}");
+            }
+        }
+
+        /// Forwarders with no upstream are no route, so a start of servers outside the stub alone
+        /// is refused. Review found it taken.
+        #[tokio::test]
+        async fn forwarders_with_no_upstream_are_no_route() {
+            let namespace = Namespace::new(&[], Limits::default());
+            let nobody = Ordinary::Forward(Forwarders::new(
+                Resolution::new(UpstreamClient::new(), RetryPolicy::default()),
+                Vec::new(),
+                Arc::new(UpstreamHealth::new(&[])),
+            ));
+            assert!(matches!(
+                StubWalk::new(
+                    &namespace.iteration,
+                    elsewhere(),
+                    Some(Outside::new(nobody, Vec::new()))
+                ),
+                Err(StartError::NobodyToAsk)
+            ));
+        }
+
         /// A server named inside the stub, with no address, is looked up through the stub itself and
         /// never on the ordinary route, whatever that route is. Here a cut inside the stub names
         /// `ns2.corp.example` with no glue, and `dc1` gives its address.
         #[tokio::test]
         async fn a_server_inside_the_stub_is_looked_up_through_the_stub() {
             let root = FakeServer::serve(Box::new(|_| None)).await;
+            let forwarder = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(answer(query, vec![a(&qname, ip(56))]))
+            }))
+            .await;
             let (dc1, heard) = hearing(|query| {
                 let (qname, _) = asked(query);
                 Some(match qname.as_str() {
@@ -8510,7 +8638,7 @@ mod tests {
                 &[(ip(1), &root), (ip(53), &dc1), (ip(54), &lab)],
                 start(vec![("dc1.corp.example", vec![IpAddr::V4(ip(53))])]),
                 Limits::default(),
-                |public| Ordinary::Walk(public.clone()),
+                |_| forwarding(&forwarder),
             );
             let walked = walk
                 .resolve(&request("host.lab.corp.example"), deadline())
@@ -8520,7 +8648,7 @@ mod tests {
                 walked.reply.answers,
                 vec![a("host.lab.corp.example", ip(80))]
             );
-            assert_eq!(root.queries(), 0);
+            assert_eq!(forwarder.queries(), 0);
             assert!(
                 heard
                     .lock()
