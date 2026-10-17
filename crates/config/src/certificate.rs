@@ -25,6 +25,9 @@ pub const HTTP_01_PORT: u16 = 80;
 /// The longest DNS name, in its text form (RFC 1035 section 2.3.4).
 const MAX_NAME: usize = 253;
 
+/// The labels before a name in the owner of its dns-01 record (RFC 8555 section 8.4).
+const DNS01_OWNER: &str = "_acme-challenge.";
+
 /// Where the certificate of the encrypted listeners comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateSource<'a> {
@@ -65,6 +68,7 @@ impl Default for AcmeSettings {
 pub enum ChallengeKind {
     Http01,
     TlsAlpn01,
+    Dns01,
 }
 
 impl ChallengeKind {
@@ -73,6 +77,7 @@ impl ChallengeKind {
         match self {
             Self::Http01 => "http-01",
             Self::TlsAlpn01 => "tls-alpn-01",
+            Self::Dns01 => "dns-01",
         }
     }
 }
@@ -115,6 +120,9 @@ pub enum AcmeChallenge {
     Http01 { listen: Vec<SocketAddr> },
     /// TLS-ALPN-01, answered on the TLS listeners.
     TlsAlpn01,
+    /// DNS-01, answered by a TXT record in a zone of this server
+    /// (`09-authoritative-zones/09-acme-dns01.md`).
+    Dns01,
 }
 
 /// The raw ACME entries of `node.toml`.
@@ -146,22 +154,27 @@ pub(crate) fn settings(
     let defaults = AcmeSettings::default();
     let directory = raw.directory.unwrap_or(defaults.directory);
     directory_url(file, &directory)?;
+    // Before the names, because a wildcard name needs dns-01.
+    let challenge = match raw.challenge.as_deref() {
+        None | Some("http-01") => ChallengeKind::Http01,
+        Some("tls-alpn-01") => ChallengeKind::TlsAlpn01,
+        Some("dns-01") => ChallengeKind::Dns01,
+        Some(other) => {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_challenge",
+                format!(
+                    "{other:?} is not a challenge. Write \"http-01\", \"tls-alpn-01\" or \"dns-01\""
+                ),
+            ));
+        }
+    };
     Ok(AcmeSettings {
-        names: acme_names(file, &raw.names.unwrap_or_default())?,
+        names: acme_names(file, &raw.names.unwrap_or_default(), challenge)?,
         directory,
         terms_agreed: raw.terms_agreed.unwrap_or(defaults.terms_agreed),
         contact: contact(file, raw.contact.unwrap_or_default())?,
-        challenge: match raw.challenge.as_deref() {
-            None | Some("http-01") => ChallengeKind::Http01,
-            Some("tls-alpn-01") => ChallengeKind::TlsAlpn01,
-            Some(other) => {
-                return Err(ConfigError::invalid(
-                    file,
-                    "acme_challenge",
-                    format!("{other:?} is not a challenge. Write \"http-01\" or \"tls-alpn-01\""),
-                ));
-            }
-        },
+        challenge,
         http_listen: match raw.http_listen {
             None => Vec::new(),
             Some(entries) => http_addresses(file, &entries, tcp)?,
@@ -226,6 +239,9 @@ pub(crate) fn active(
             ));
         }
         ChallengeKind::TlsAlpn01 => AcmeChallenge::TlsAlpn01,
+        // The record goes into a zone, so no listener of its own is needed. The check against the
+        // zones needs them, and they are not in this file.
+        ChallengeKind::Dns01 => AcmeChallenge::Dns01,
     };
     Ok(Some(Acme {
         names: settings.names.clone(),
@@ -236,7 +252,13 @@ pub(crate) fn active(
 }
 
 /// `acme_names`, checked: host names in lower case without a final dot, none twice, 100 at most.
-fn acme_names(file: &Path, entries: &[String]) -> Result<Vec<String>, ConfigError> {
+/// A wildcard is one leading `*.` label before a host name, and only `challenge` dns-01 takes one,
+/// because an authority proves a wildcard through DNS-01 alone.
+fn acme_names(
+    file: &Path,
+    entries: &[String],
+    challenge: ChallengeKind,
+) -> Result<Vec<String>, ConfigError> {
     if entries.len() > MAX_NAMES {
         return Err(ConfigError::invalid(
             file,
@@ -253,31 +275,51 @@ fn acme_names(file: &Path, entries: &[String]) -> Result<Vec<String>, ConfigErro
             .strip_suffix('.')
             .unwrap_or(entry)
             .to_ascii_lowercase();
-        if name.parse::<std::net::IpAddr>().is_ok() {
+        // The name below a wildcard, or the name itself. The rules of a name hold for it first, so
+        // `*.*.example.net` reads as no host name under any challenge. Review asked for that order.
+        let wildcard = name.strip_prefix("*.");
+        let host = wildcard.unwrap_or(&name);
+        if host.parse::<std::net::IpAddr>().is_ok() {
             return Err(ConfigError::invalid(
                 file,
                 "acme_names",
                 format!(
-                    "{entry:?} is an IP address, and this server orders a certificate for names alone"
+                    "{entry:?} is an IP address, or a wildcard over one, and this server orders a \
+                     certificate for names alone"
                 ),
             ));
         }
-        if name.starts_with("*.") {
-            return Err(ConfigError::invalid(
-                file,
-                "acme_names",
-                format!(
-                    "{entry:?} is a wildcard, and a wildcard needs the DNS-01 challenge, which this server does not answer yet"
-                ),
-            ));
-        }
-        if !is_host_name(&name) {
+        if name.len() > MAX_NAME || !is_host_name(host) {
             return Err(ConfigError::invalid(
                 file,
                 "acme_names",
                 format!(
                     "{entry:?} is not a host name: labels of letters, digits and hyphens, 1 to 63 \
                      characters each, no hyphen at either end, and {MAX_NAME} characters in all"
+                ),
+            ));
+        }
+        // The record of dns-01 stands at `_acme-challenge.` and the name, which is a name too and
+        // holds 253 characters at most. Found by review.
+        if challenge == ChallengeKind::Dns01 && DNS01_OWNER.len() + host.len() > MAX_NAME {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_names",
+                format!(
+                    "{entry:?} is too long for dns-01. Its record {DNS01_OWNER}{host} exceeds \
+                     the {MAX_NAME} characters of a name, so the base name without *. holds {} \
+                     at most",
+                    MAX_NAME - DNS01_OWNER.len()
+                ),
+            ));
+        }
+        if wildcard.is_some() && challenge != ChallengeKind::Dns01 {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_names",
+                format!(
+                    "{entry:?} is a wildcard, and an authority proves a wildcard through the \
+                     dns-01 challenge alone. Set acme_challenge = \"dns-01\""
                 ),
             ));
         }

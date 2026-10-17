@@ -843,10 +843,12 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `acme_terms_agreed` `is not true`                  | Read the terms of the authority, and set it to `true`           |
 | `acme_names` `no encrypted listener would serve it` | Name an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen` |
 | `acme_http_listen` `is empty`                      | Name the address for port 80, or set `acme_challenge = "tls-alpn-01"` |
-| `acme_challenge` `is not a challenge`              | Write `"http-01"` or `"tls-alpn-01"`                             |
+| `acme_challenge` `is not a challenge`              | Write `"http-01"`, `"tls-alpn-01"` or `"dns-01"`                 |
+| `too long for dns-01`                              | Shorten the base name, without `*.`, to 237 characters. Its record name adds `_acme-challenge.` in front |
+| `does not answer it yet`                           | Set `acme_challenge = "http-01"` or `"tls-alpn-01"`, and take each wildcard out of `acme_names`. This release reads `dns-01` and does not write its record |
 | `acme_challenge` `is "tls-alpn-01"`                | Name an address in `tls_listen` or `https_listen`. The check runs over TCP |
 | `is an IP address`                                 | Name a host name. The server orders certificates for names alone |
-| `is a wildcard`                                    | Name each host. A wildcard needs a challenge over DNS, which is not built |
+| `is a wildcard`                                    | Set `acme_challenge = "dns-01"`, or name each host. An authority proves a wildcard through DNS-01 alone |
 | `is not a host name`                               | The name. Labels of letters, digits and hyphens                 |
 | `is named twice`                                   | Remove the second entry, in `acme_names`, `acme_contact` or `acme_http_listen` |
 | `one certificate holds 100 at most`                | Split the names across two servers, or remove some              |

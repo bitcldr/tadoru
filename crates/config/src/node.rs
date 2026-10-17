@@ -215,6 +215,11 @@ impl Node {
         self.acme.as_ref()
     }
 
+    /// The challenge that `acme_challenge` names, read while `acme_names` is empty as well.
+    pub fn acme_challenge(&self) -> crate::certificate::ChallengeKind {
+        self.acme_settings.challenge
+    }
+
     /// Where the certificate of the encrypted listeners comes from: the files, ACME, or neither.
     /// Never both, and never neither while an encrypted listener holds an address
     /// (`08-encrypted-transports/06-acme.md`).
@@ -1770,6 +1775,84 @@ mod tests {
         assert!(text.contains("letsencrypt-staging"), "{text}");
     }
 
+    /// dns-01 takes a wildcard: one leading `*.` label before a host name, in lower case and without
+    /// a final dot, beside its base name. No listener of its own is needed, and the word reads back.
+    /// Every other place of a `*` is refused, and so is a wildcard over a name of one label.
+    #[test]
+    fn dns01_takes_a_wildcard_name() {
+        let node = |names: &str| {
+            parse(&format!(
+                "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\n\
+                 acme_challenge = \"dns-01\"\nacme_names = [{names}]\n"
+            ))
+        };
+        let read = node(r#""example.net", "*.Example.NET.""#).unwrap();
+        let acme = read.acme().unwrap();
+        assert_eq!(acme.names(), ["example.net", "*.example.net"]);
+        assert_eq!(acme.challenge(), &crate::AcmeChallenge::Dns01);
+        let text = toml::to_string(&raw::Node::from(&read)).unwrap();
+        assert!(text.contains("acme_challenge = \"dns-01\""), "{text}");
+        assert_eq!(parse(&text).unwrap(), read, "{text}");
+
+        // The record of dns-01 stands at `_acme-challenge.` and the base name, and that owner holds
+        // 253 characters at most, so the base holds 237. The wildcard adds `*.` to the name and
+        // nothing to the owner. Review found the first version measuring the name alone.
+        let name_of = |length: usize| {
+            let first = length - 3 * 64;
+            format!(
+                "{}.{}",
+                "b".repeat(first),
+                vec!["a".repeat(63); 3].join(".")
+            )
+        };
+        assert_eq!(name_of(237).len(), 237);
+        for (text, passes) in [
+            (name_of(237), true),
+            (name_of(238), false),
+            (format!("*.{}", name_of(237)), true),
+            (format!("*.{}", name_of(238)), false),
+        ] {
+            match node(&format!("{text:?}")) {
+                Ok(_) => assert!(passes, "{} characters passed", text.len()),
+                Err(error) => {
+                    assert!(!passes, "{} characters: {error}", text.len());
+                    assert!(error.to_string().contains("too long for dns-01"), "{error}");
+                    assert!(error.to_string().contains("_acme-challenge."), "{error}");
+                }
+            }
+        }
+        // http-01 has no such record, so the rule of a name alone holds there.
+        let http = |names: &str| {
+            parse(&format!(
+                "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\n\
+                 acme_http_listen = [\"192.168.1.2\"]\nacme_names = [{names}]\n"
+            ))
+        };
+        assert!(http(&format!("{:?}", name_of(253))).is_ok());
+        for (names, says) in [
+            (r#""*.*.example.net""#, "not a host name"),
+            (r#""www.*.example.net""#, "not a host name"),
+            (r#""*example.net""#, "not a host name"),
+            (r#""*.net""#, "not a host name"),
+            (r#""*.""#, "not a host name"),
+            (r#""*.192.168.1.2""#, "IP address"),
+            (r#""*.example.net", "*.EXAMPLE.net""#, "named twice"),
+        ] {
+            let error = node(names).expect_err(names);
+            assert_eq!(error.setting.as_deref(), Some("acme_names"), "{names}");
+            assert!(error.to_string().contains(says), "{names}: {error}");
+        }
+        // A name that breaks the rules of a name says so under every challenge, before the rule of
+        // the wildcard. Review asked for that order.
+        for (names, says) in [
+            (r#""*.*.example.net""#, "not a host name"),
+            (r#""*.192.168.1.2""#, "IP address"),
+        ] {
+            let error = http(names).expect_err(names);
+            assert!(error.to_string().contains(says), "{names}: {error}");
+        }
+    }
+
     /// Each refusal of the ACME entries of `08-encrypted-transports/06-acme.md`, by the words its
     /// message carries.
     #[test]
@@ -1787,7 +1870,14 @@ mod tests {
         );
         refused(&names(r#""192.168.1.2""#), "IP address");
         refused(&names(r#""2001:db8::1""#), "IP address");
-        refused(&names(r#""*.example.net""#), "wildcard");
+        refused(
+            &names(r#""*.example.net""#),
+            "wildcard, and an authority proves a wildcard through the dns-01 challenge alone",
+        );
+        refused(
+            &format!("{base}acme_challenge = \"tls-alpn-01\"\nacme_names = [\"*.example.net\"]\n"),
+            "Set acme_challenge = \"dns-01\"",
+        );
         refused(&names(r#""dns_1.example.net""#), "not a host name");
         refused(&names(r#""localhost""#), "not a host name");
         refused(&names(r#""-a.example.net""#), "not a host name");
@@ -1818,8 +1908,8 @@ mod tests {
             "UDP",
         );
         refused(
-            &format!("{base}acme_challenge = \"dns-01\"\n"),
-            "not a challenge",
+            &format!("{base}acme_challenge = \"dns-02\"\n"),
+            "\"http-01\", \"tls-alpn-01\" or \"dns-01\"",
         );
         refused(
             &format!("{base}acme_directory = \"http://ca.test/dir\"\n"),

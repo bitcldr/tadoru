@@ -558,7 +558,9 @@ fn dns_names(names: &[String]) -> Result<Vec<u8>, DerError> {
 
 /// Whether `name` is a host name: labels of letters, digits and hyphens, 1 to 63 octets each, no
 /// hyphen at either end of a label, and 253 octets in all (RFC 1123 section 2.1). The checked
-/// configuration refuses a wildcard and an address before a name gets here.
+/// configuration refuses an address before a name gets here. It takes a wildcard with dns-01
+/// alone, and `Run::order` ends a dns-01 plan before a CSR is made, until the order machine reads
+/// wildcards (`09-authoritative-zones/09-acme-dns01.md`).
 fn is_host_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME
