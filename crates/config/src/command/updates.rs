@@ -1752,6 +1752,8 @@ impl ConfigManager {
             }
         }
         drop(frozen);
+        self.frozen_read
+            .store(true, std::sync::atomic::Ordering::Release);
         drop(stopped);
         for (id, _) in &replay.stopped {
             if let Some(Head::At { place, .. }) = self.head(id) {
@@ -1989,6 +1991,8 @@ impl ConfigManager {
             }
         }
         drop(frozen);
+        self.frozen_read
+            .store(true, std::sync::atomic::Ordering::Release);
         drop(stopped);
         // A zone at its files can hold a head `At` as a stopped zone can: an update before the
         // replay onto a journal that held no transaction passes `bound`, and the replay then finds
@@ -3600,6 +3604,28 @@ fn frozen_of(reading: &zone::journal::Reading) -> Result<Option<zone::journal::F
     zone::journal::state(reading)
         .map(zone::journal::Freezing::frozen)
         .map_err(|error| format!("the marks of the journal are out of order: {error}"))
+}
+
+/// The freeze that the journal of zone `id` in `bytes` ends in, read as the replay reads it. A
+/// journal that does not read, that holds another zone, that is damaged, or whose marks are out of
+/// order gives the reason, as the replay stops such a zone. A torn last frame is no reason: the
+/// replay cuts it and reads the frames before it.
+pub(super) fn freeze_in(
+    id: &zone::ZoneId,
+    bytes: &[u8],
+) -> Result<Option<zone::journal::Frozen>, String> {
+    let reading = zone::journal::read(bytes)
+        .map_err(|error| format!("the journal does not read: {error}"))?;
+    if reading.header.zone != *id {
+        return Err(format!(
+            "the journal holds zone {}, not zone {id}",
+            reading.header.zone
+        ));
+    }
+    if let zone::journal::End::Damaged { offset, why } = reading.end {
+        return Err(format!("the journal is damaged at octet {offset}: {why:?}"));
+    }
+    frozen_of(&reading)
 }
 
 /// The journal of one zone replayed onto it.
@@ -7473,6 +7499,16 @@ mod tests {
         assert!(matches!(
             manager.head(&example_test()),
             Some(Head::Unsettled { .. })
+        ));
+        // The files of the zone wait, by the map that this process reads after its replay.
+        assert!(
+            manager
+                .frozen_read
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(matches!(
+            manager.files_held(&example_test()),
+            super::super::Held::Frozen(_)
         ));
         assert!(
             manager
