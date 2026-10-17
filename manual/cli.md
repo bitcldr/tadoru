@@ -439,10 +439,11 @@ and the command says how many the server knew of. It names each update that wait
 leaves it to the next start. It moves the old file to `updates.jnl.replaced`, and records the remake
 in the audit. It needs the server stopped. Any other zone is refused, for example one whose missing
 journal the next update makes again on its own. A journal that ends in a freeze is refused too,
-because the new journal would drop the freeze. Where a run stops partway, the next run finishes it
-and makes no other. A new remake is also refused where the zones that the next start serves after it
-break a rule of a set of zones or a check across the files. The refusal names the rule, and "A
-target that is an alias" in `troubleshooting.md` says what to change.
+because the new journal would drop the freeze, unless the running revision thaws the zone, the
+journal lacks the thaw, and the freeze is the one that the thaw follows. Where a run stops partway,
+the next run finishes it and makes no other. A new remake is also refused where the zones that the
+next start serves after it break a rule of a set of zones or a check across the files. The refusal
+names the rule, and "A target that is an alias" in `troubleshooting.md` says what to change.
 
 ```bash
 tadoru zone journal remake home-arpa
@@ -460,10 +461,10 @@ It names each update that waits for the zone, and leaves it to the next start.
 
 It moves the old file to `updates.jnl.replaced`, and records the cut in the audit. It needs the
 server stopped. It refuses a zone whose journal the server can use. It refuses a journal that ends
-in a freeze, as a remake does. For a journal that has no good frame, `zone journal remake` makes a
-new, empty journal. Where a run stops partway, the next run finishes it and makes no other. A new
-cut is also refused where the zones that the next start serves after it break a rule of a set of
-zones or a check across the files, as a remake is.
+in a freeze, as a remake does, with the same exception. For a journal that has no good frame, `zone
+journal remake` makes a new, empty journal. Where a run stops partway, the next run finishes it and
+makes no other. A new cut is also refused where the zones that the next start serves after it break
+a rule of a set of zones or a check across the files, as a remake is.
 
 ```bash
 # Keep up to the last good frame

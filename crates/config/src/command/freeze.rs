@@ -50,6 +50,16 @@ impl ConfigManager {
         now: i64,
     ) -> Result<Freeze, CommandError> {
         let _applying = self.hold_applying()?;
+        // A freeze after a thaw that waits for the start would follow the freeze before it.
+        if let Some((waiting, _)) = self.waiting_thaw()?
+            && waiting == *zone
+        {
+            return Err(refused(
+                self,
+                zone,
+                "a thaw of the zone waits for the start to append it. Start the server first",
+            ));
+        }
         if let Some(reason) = self
             .stopped
             .lock()
