@@ -3330,6 +3330,10 @@ pub struct Recovered {
     /// `received`, because a discard would deny a change that can be on disk, and a later start
     /// whose scan is complete decides them.
     pub waiting: Vec<CommandId>,
+    /// Zones whose thaw the running generation commits and whose journal did not hold it, now
+    /// appended: the last run activated the generation of the thaw and stopped before its append
+    /// (`09-authoritative-zones/06-freeze-thaw.md`).
+    pub thawed: Vec<zone::ZoneId>,
 }
 
 impl Recovered {
@@ -3340,6 +3344,7 @@ impl Recovered {
             && self.superseded.is_empty()
             && self.journaled.is_empty()
             && self.waiting.is_empty()
+            && self.thawed.is_empty()
     }
 }
 
@@ -3579,6 +3584,10 @@ impl ConfigManager {
             // before this, so a run of crashes past the pointer flip left every
             // generation each of them wrote. Found by review.
             self.prune(revision);
+
+            // A thaw that the generation commits goes into the journal before anything reads the
+            // journal, the watcher pass and the replay included (`06-freeze-thaw.md`).
+            recovered.thawed = self.finish_thaws(&generation);
 
             // No usable record with a generation running means the record was
             // lost. Every file that is there then looks like somebody's and
