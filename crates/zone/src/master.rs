@@ -479,6 +479,8 @@ pub struct File {
     pub off: Vec<Record<'static>>,
     /// The files of the map that no `$INCLUDE` reached, by name.
     pub unread: Vec<String>,
+    /// Whether an `$INCLUDE` line read another file, so the records come from more than one file.
+    pub split: bool,
 }
 
 /// The master files of one zone, by file name. The reader starts from [`Files::START`], and an
@@ -615,6 +617,8 @@ fn read_into(
         &mut chain,
     )?;
     let mut file = reader.file;
+    // `read` counts the start and each `$INCLUDE`, so more than one is a zone that includes.
+    file.split = reader.read > 1;
     file.unread = files
         .files
         .keys()
