@@ -2578,11 +2578,81 @@ impl Iteration {
                 private: private.clone(),
             });
         }
-        // The public walk, fenced by the private names, with the walk state of this resolution, so
-        // its queries count against the same bounds. It writes what it learns on the way in the
-        // public store, because those are public names.
-        let crate::stub::Ordinary::Walk(public) = outside.ordinary();
-        public.look_up(walk, None, server, until).await
+        let forwarders = match outside.ordinary() {
+            // The public walk, fenced by the private names, with the walk state of this resolution,
+            // so its queries count against the same bounds. It writes what it learns on the way in
+            // the public store, because those are public names.
+            crate::stub::Ordinary::Walk(public) => {
+                return public.look_up(walk, None, server, until).await;
+            }
+            crate::stub::Ordinary::Forward(forwarders) => forwarders,
+        };
+        let (families, both) = self.families();
+        let mut all = Vec::new();
+        // One resolution makes an exchange per attempt, so the whole of them is reserved before it
+        // starts and charged after it. Review found one query charged for a resolution that can
+        // ask every forwarder.
+        let attempts = forwarders.resolution.attempts(forwarders.upstreams.len());
+        let attempts = u32::try_from(attempts).unwrap_or(u32::MAX);
+        for rtype in families.iter().copied() {
+            walk.permits(attempts).map_err(IterationError::Spent)?;
+            let request = Request::new(Question {
+                name: server.clone(),
+                qtype: rtype,
+                qclass: Class::IN,
+            });
+            let asked =
+                forwarders
+                    .resolution
+                    .resolve(&request, &forwarders.upstreams, &forwarders.health);
+            let replied = tokio::time::timeout_at(until, asked).await;
+            walk.spend(attempts.saturating_mul(Exchange::MOST_QUERIES));
+            let reply = match replied {
+                Err(_) => return Err(IterationError::DeadlineSpent),
+                // A full socket budget is this server at capacity, which says nothing about the
+                // server. Review found it read as no address.
+                Ok(Err(UpstreamError::NoSocketsLeft { limit })) => {
+                    return Err(IterationError::NoSocketsLeft { limit });
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, %server, "the forwarders gave no address of a server of a stub");
+                    return Ok(all);
+                }
+                Ok(Ok(reply)) => reply,
+            };
+            // A name that does not exist has no address of either family, and a server named by an
+            // alias is not used (RFC 2181 section 10.3), whatever an earlier family found. Review
+            // found an AAAA set kept where the A question then said otherwise.
+            if reply.rcode() == Rcode::NXDOMAIN
+                || reply
+                    .answers
+                    .iter()
+                    .any(|record| record.record_type() == RecordType::CNAME)
+            {
+                return Ok(Vec::new());
+            }
+            // A failure code is what the last forwarder said when none answered, and it carries
+            // no address that counts. Found by review.
+            if reply.rcode() != Rcode::NOERROR {
+                return Ok(all);
+            }
+            all.extend(
+                reply
+                    .answers
+                    .iter()
+                    .filter(|record| {
+                        record.name == *server
+                            && record.class == Class::IN
+                            && record.record_type() == rtype
+                    })
+                    .filter_map(|record| address_of(&record.rdata))
+                    .filter(|address| sendable(*address)),
+            );
+            if !all.is_empty() && !both {
+                return Ok(all);
+            }
+        }
+        Ok(all)
     }
 
     /// Where a query to `address` goes.
@@ -7989,7 +8059,11 @@ mod tests {
     /// The names of a stub that lead outside it (`crate::stub`).
     mod stub_walk_outside {
         use super::*;
-        use crate::stub::{Ordinary, Outside, StartError, StubStart, StubWalk};
+        use crate::budget::SocketBudget;
+        use crate::health::UpstreamHealth;
+        use crate::resolution::{Resolution, RetryPolicy};
+        use crate::stub::{Forwarders, Ordinary, Outside, StartError, StubStart, StubWalk};
+        use crate::upstream::Upstream;
 
         fn request(qname: &str) -> Request<'static> {
             Request::new(Question {
@@ -8045,6 +8119,28 @@ mod tests {
             );
             let walk = StubWalk::new(&namespace.iteration, start, Some(outside)).expect("a walk");
             (walk, namespace)
+        }
+
+        /// The forwarders of forward mode: each server of `forwarders`, with `budget` sockets.
+        fn forwarding_with(forwarders: &[&FakeServer], budget: SocketBudget) -> Ordinary {
+            let upstreams: Vec<Upstream> = forwarders
+                .iter()
+                .map(|forwarder| Upstream::udp([forwarder.socket]))
+                .collect();
+            let health = Arc::new(UpstreamHealth::new(&upstreams));
+            let client = UpstreamClient::new()
+                .with_timeout(Duration::from_millis(300))
+                .with_budget(budget);
+            Ordinary::Forward(Forwarders::new(
+                Resolution::new(client, RetryPolicy::default()),
+                upstreams,
+                health,
+            ))
+        }
+
+        /// The forwarders of forward mode: the one server `forwarder`.
+        fn forwarding(forwarder: &FakeServer) -> Ordinary {
+            forwarding_with(&[forwarder], SocketBudget::new(64))
         }
 
         /// A server that answers with `answer`, and keeps the name of each question it hears.
@@ -8122,6 +8218,166 @@ mod tests {
                 .expect("the root");
             assert!(root_zone.apex().is_root());
             assert!(!holds(&root_zone), "the public store");
+        }
+
+        /// In forward mode, the forwarders find the address. The root is never asked.
+        #[tokio::test]
+        async fn the_forwarders_find_a_server_outside_the_stub() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let forwarder = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("ns.elsewhere.example", ip(55))]))
+            }))
+            .await;
+            let server = stub_server().await;
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                Limits::default(),
+                |_| forwarding(&forwarder),
+            );
+            let walked = walk
+                .resolve(&request("www.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
+            assert_eq!(forwarder.queries(), 1);
+            assert_eq!(root.queries(), 0);
+        }
+
+        /// A server named by an alias is not used (RFC 2181 section 10.3), so the address behind the
+        /// alias is not asked, and neither is the other family.
+        #[tokio::test]
+        async fn a_server_outside_named_by_an_alias_gets_no_address() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let forwarder = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![
+                        cname("ns.elsewhere.example", "host.example.net"),
+                        a("host.example.net", ip(55)),
+                    ],
+                ))
+            }))
+            .await;
+            let server = stub_server().await;
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                Limits::default(),
+                |_| forwarding(&forwarder),
+            );
+            let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&failed, Err(IterationError::Unresolvable { zone }) if *zone == name("corp.example")),
+                "{failed:?}"
+            );
+            assert_eq!(server.queries(), 0);
+            // The alias ends the lookup, so the second family is not asked either.
+            assert_eq!(forwarder.queries(), 1);
+        }
+
+        /// The lookup on the ordinary route spends the bound of the walk of the stub. Here the bound
+        /// holds the three attempts of one resolution of the forwarders, which the lookup of the
+        /// server takes, so the server is not asked. A bound with no room for them asks nobody.
+        #[tokio::test]
+        async fn a_lookup_outside_spends_the_bound_of_the_walk() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let forwarder = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("ns.elsewhere.example", ip(55))]))
+            }))
+            .await;
+            let server = stub_server().await;
+            let limits = Limits {
+                queries: 3 * Exchange::MOST_QUERIES,
+                ..Limits::default()
+            };
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                limits,
+                |_| forwarding(&forwarder),
+            );
+            let spent = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&spent, Err(IterationError::Spent(Bound::Queries))),
+                "{spent:?}"
+            );
+            assert_eq!(forwarder.queries(), 1);
+            assert_eq!(server.queries(), 0);
+            // A bound with no room for the attempts stops the lookup before it asks.
+            let limits = Limits {
+                queries: 3 * Exchange::MOST_QUERIES - 1,
+                ..Limits::default()
+            };
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                limits,
+                |_| forwarding(&forwarder),
+            );
+            let spent = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&spent, Err(IterationError::Spent(Bound::Queries))),
+                "{spent:?}"
+            );
+            assert_eq!(forwarder.queries(), 1, "asked past the bound");
+        }
+
+        /// A resolution over the forwarders can make an exchange with each of them, so the walk
+        /// reserves every attempt before it starts, and charges every attempt after it. Review found
+        /// one query charged.
+        #[tokio::test]
+        async fn a_lookup_outside_reserves_every_attempt_of_the_forwarders() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let server = stub_server().await;
+            let failing = || {
+                FakeServer::serve(Box::new(|query| {
+                    let mut failed = reply(query, true);
+                    failed.set_rcode(Rcode::SERVFAIL);
+                    Some(failed)
+                }))
+            };
+            let forwarders = [failing().await, failing().await, failing().await];
+            let all: Vec<&FakeServer> = forwarders.iter().collect();
+            // Three attempts reserve twelve queries, which a bound of eleven does not hold.
+            let limits = Limits {
+                queries: 3 * Exchange::MOST_QUERIES - 1,
+                ..Limits::default()
+            };
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                limits,
+                |_| forwarding_with(&all, SocketBudget::new(64)),
+            );
+            let spent = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&spent, Err(IterationError::Spent(Bound::Queries))),
+                "{spent:?}"
+            );
+            let asked: usize = forwarders.iter().map(FakeServer::queries).sum();
+            assert_eq!(asked, 0);
+            // A forwarder that answers with no address: the first family is charged all three
+            // attempts, so the second family finds no room.
+            let empty = FakeServer::serve(Box::new(|query| Some(answer(query, Vec::new())))).await;
+            // Room for the reserve of the second family where the first is charged one query, and
+            // none where it is charged its three attempts.
+            let limits = Limits {
+                queries: 2 * 3 * Exchange::MOST_QUERIES - 1,
+                ..Limits::default()
+            };
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                elsewhere(),
+                limits,
+                |_| forwarding(&empty),
+            );
+            let spent = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&spent, Err(IterationError::Spent(Bound::Queries))),
+                "{spent:?}"
+            );
+            assert_eq!(empty.queries(), 1);
         }
 
         /// A server named under a private name of this server, an apex of another stub, a suffix of a
