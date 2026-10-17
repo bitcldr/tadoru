@@ -41,7 +41,7 @@ pub use client::{
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{ChangeOrigin, CommandId, CommandState};
 pub use discovery::{CertificateFit, DiscoveryReport, Upgrade};
-pub use forward::{Dnssec, Forward, Forwards, Via};
+pub use forward::{Dnssec, Forward, Forwards, StubRule, Via};
 pub use forwarder::{
     EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName, UrlPath,
 };

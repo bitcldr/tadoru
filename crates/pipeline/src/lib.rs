@@ -484,6 +484,11 @@ pub struct Settings {
     /// A name under a stub that is on goes to the walk from its servers, for a client that has
     /// recursion and sets RD. Checked against `zones` where the revision was. Empty by default.
     pub stubs: Arc<zone::Stubs>,
+    /// What each stub says about the answers of its route, its `rebind_protection` and its
+    /// `dnssec`, matched to the stub by apex. A stub with no rule takes the defaults of a
+    /// `[[forward]]`: protection on, and validated. Nothing reads the `dnssec` of a rule yet: the
+    /// validation of a stub is a task of its own (`09-authoritative-zones/07-zone-types.md`).
+    pub stub_rules: Vec<tadoru_core::StubRule>,
     /// The networks whose clients get answers from a zone an operator wrote, from `query_from` of
     /// `[zones]` in `server.toml` (`09-authoritative-zones/08-zone-defaults.md`). Every other
     /// client gets REFUSED for the names of such a zone. The zones that this build serves itself
@@ -795,6 +800,7 @@ impl Default for Settings {
             groups: Arc::default(),
             zones: Arc::default(),
             stubs: Arc::default(),
+            stub_rules: Vec::new(),
             zone_query_from: ["0.0.0.0/0", "::/0"]
                 .iter()
                 .filter_map(|range| dns_proto::IpNet::parse(range))
@@ -935,15 +941,18 @@ impl Policy {
 
     /// Whether this record's own name is allowed to point at a private address.
     ///
-    /// One question: is the forward that covers this name the one that answered? `answering` is the
-    /// suffix of the destination the answer came from, and it is `Some` only where that forward turned
-    /// its protection off. So a match means the answer came from the destination this very name would
-    /// have been asked of, and that destination is one an operator declared answers private addresses.
+    /// One question: is the route that covers this name the one that answered? `answering` is the
+    /// suffix of the forward, or the apex of the stub, that the answer came from, and it is `Some`
+    /// only where that route turned its protection off. So a match means the answer came from the
+    /// route this very name would have been asked of, and that route is one an operator declared
+    /// answers private addresses.
     ///
-    /// Everything else follows. A name outside the suffix cannot match, so an answer from anywhere
-    /// else carries no exemption. And `Forwards::for_name` takes the longest match, so a nested
-    /// forward keeps its own names: an unprotected parent for `home.lan` above a child for
-    /// `secure.home.lan` does not cover a name under the child, whatever the child's own setting is.
+    /// Everything else follows. A name outside the suffix or the apex cannot match, so an answer
+    /// from anywhere else carries no exemption. And [`Policy::elsewhere`] takes the longest apex
+    /// between the forwards and the stubs, so a nested route keeps its own names: an unprotected
+    /// parent for `home.lan` above a child for `secure.home.lan` does not cover a name under the
+    /// child, whatever the child's own setting is, and a stub and a forward nest the same way
+    /// (`09-authoritative-zones/07-zone-types.md`).
     ///
     /// Two versions of this were wrong, and review found both. Reading the suffix alone exempted a
     /// name a protected child covered, and the cache kept a private address the child refuses. Adding
@@ -954,8 +963,16 @@ impl Policy {
         let Some(suffix) = answering else {
             return false;
         };
-        self.forward_for(name)
-            .is_some_and(|(forward, _)| forward.suffix() == suffix)
+        // The route of the record's own name: the stub or the forward of the longest apex that
+        // covers it. So a stub exempts the names under its apex, and a stub or a forward nested in
+        // it keeps its own setting (`09-authoritative-zones/07-zone-types.md`).
+        match self.elsewhere(name) {
+            Route::Stub(stub) => stub.apex == *suffix,
+            Route::Forwarded(forwarder) => {
+                forwarder.suffix.as_ref().is_some_and(|own| own == suffix)
+            }
+            Route::Zone(_) | Route::Upstream => false,
+        }
     }
 
     /// Whether this server leads `name` into this network with no rebinding check on the way.
@@ -1110,14 +1127,14 @@ impl Policy {
                 return LeadsTo::Inside;
             }
             return match zone.look_up(name, qtype) {
-                zone::Found::Referral(_) => self.forwarded(name).unwrap_or(LeadsTo::Outside),
+                zone::Found::Referral(_) => self.route_leads(name).unwrap_or(LeadsTo::Outside),
                 found => read(zone, found),
             };
         }
         // A forward beats a zone this build serves, which is what `route` does. An operator who sends
         // `home.arpa` to their router has a router answering it, and the empty zone behind that
         // forward answers nobody.
-        if let Some(leads) = self.forwarded(name) {
+        if let Some(leads) = self.route_leads(name) {
             return leads;
         }
         if let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
@@ -1126,11 +1143,17 @@ impl Policy {
         LeadsTo::Outside
     }
 
-    /// What the `[[forward]]` that covers `name` means for the rule above, or `None` where none
-    /// covers it.
-    fn forwarded(&self, name: &Name<'_>) -> Option<LeadsTo> {
-        let (forward, _) = self.forward_for(name)?;
-        Some(match forward.rebind_protection() {
+    /// What the route that covers `name` means for the rule above: the stub or the `[[forward]]` of
+    /// the longest apex, read by its protection, or `None` where neither covers it. A stub reads as
+    /// a forwarded suffix does, so an alias from outside into an unprotected stub leads into this
+    /// network (`09-authoritative-zones/07-zone-types.md`). Review found the stubs left out.
+    fn route_leads(&self, name: &Name<'_>) -> Option<LeadsTo> {
+        let protected = match self.elsewhere(name) {
+            Route::Stub(stub) => stub.protected,
+            Route::Forwarded(forwarder) => forwarder.exempt.is_none(),
+            Route::Zone(_) | Route::Upstream => return None,
+        };
+        Some(match protected {
             // The answer from there is read like any other, so a client asking for this name gets
             // a private address refused at that point. Nothing to do here.
             true => LeadsTo::Outside,
@@ -1552,6 +1575,8 @@ enum Route<'p> {
 #[derive(Debug, Clone)]
 struct StubRoute {
     apex: Name<'static>,
+    /// Whether the answers of the stub are held to the check of rebinding, its `rebind_protection`.
+    protected: bool,
     /// The client whose walk starts at the servers of the stub. `None` for a stub with no servers
     /// to start at, such as a learned stub before its first refresh, which answers SERVFAIL to the
     /// walk.
@@ -1734,6 +1759,13 @@ fn build_stub_routes(
         .filter(|stub| stub.enabled())
         .map(|stub| {
             let apex = stub.apex().clone();
+            // A stub with its protection off answers private addresses for the names under its
+            // apex, as a forward to a router on this network does.
+            let protected = settings
+                .stub_rules
+                .iter()
+                .find(|rule| rule.apex() == &apex)
+                .is_none_or(tadoru_core::StubRule::rebind_protection);
             let walk = settings
                 .stub_base()
                 .zip(start_of(stub))
@@ -1761,7 +1793,7 @@ fn build_stub_routes(
             let forwarder = walk.map(|walk| {
                 Arc::new(Forwarder {
                     suffix: Some(apex.clone()),
-                    exempt: None,
+                    exempt: (!protected).then(|| apex.clone()),
                     walk: Some(RouteWalk::Stub(walk)),
                     validator: None,
                     resolution: settings.forwarding.resolution.clone(),
@@ -1769,7 +1801,11 @@ fn build_stub_routes(
                     health: Arc::new(UpstreamHealth::new(&[])),
                 })
             });
-            StubRoute { apex, forwarder }
+            StubRoute {
+                apex,
+                protected,
+                forwarder,
+            }
         })
         .collect()
 }
@@ -33578,11 +33614,11 @@ mod tests {
         #[tokio::test]
         async fn an_alias_that_leaves_a_stub_into_a_zone_is_answered_from_the_zone() {
             let (server, _) = aliasing("ns.example.test").await;
-            // The check of rebinding reads an alias from a stub into a zone of this server as an
-            // alias from outside, and refuses it, until the `rebind_protection` of a stub says
-            // otherwise. With the check off, the zone answers.
+            // With the protection of the stub off, an alias from the stub into a zone of this
+            // server passes the check of rebinding, and the zone answers. With it on, the check
+            // refuses it (`an_alias_from_a_stub_into_a_zone_is_refused_by_default`).
             let service = DnsService::new().built_with(Settings {
-                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                stub_rules: vec![unprotected("corp.example")],
                 ..with_stubs(server, vec![stub("corp.example")], cut_zone(""))
             });
             let dir = tempfile::tempdir().expect("a directory");
@@ -33600,6 +33636,204 @@ mod tests {
             assert_eq!(rows[0].source, state::telemetry::Source::Recursed);
         }
 
+        /// The rule of the stub at `apex` with its protection off.
+        fn unprotected(apex: &str) -> tadoru_core::StubRule {
+            tadoru_core::StubRule::new(name(apex), tadoru_core::Dnssec::Validate, false)
+        }
+
+        fn private_in(message: &Message<'_>, at: std::net::Ipv4Addr) -> bool {
+            message
+                .answers
+                .iter()
+                .any(|record| record.rdata == RData::A(at))
+        }
+
+        /// A stub with its protection on is held to the check of rebinding, so its private address
+        /// is refused. With its protection off, the address passes, as for a forward to a router
+        /// on this network. A stub with no rule is protected.
+        #[tokio::test]
+        async fn the_protection_of_a_stub_decides_its_private_addresses() {
+            let private = std::net::Ipv4Addr::new(10, 0, 0, 5);
+            for (rules, passes) in [
+                (Vec::new(), false),
+                (
+                    vec![tadoru_core::StubRule::new(
+                        name("corp.example"),
+                        tadoru_core::Dnssec::Validate,
+                        true,
+                    )],
+                    false,
+                ),
+                (vec![unprotected("corp.example")], true),
+            ] {
+                let (server, _) = answering_with(private).await;
+                let service = DnsService::new().built_with(Settings {
+                    stub_rules: rules,
+                    ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+                });
+                let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(
+                    private_in(&message, private),
+                    passes,
+                    "{:?}",
+                    message.answers
+                );
+            }
+        }
+
+        /// A server that answers each name with an alias to `target` and `target`'s private address
+        /// `10.0.0.5`, and a count of its queries.
+        async fn aliasing_privately(target: &'static str) -> (SocketAddr, Arc<AtomicUsize>) {
+            answering(move |query, reply| {
+                reply.answers.push(Record::new(
+                    query.questions[0].name.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Cname(name(target)),
+                ));
+                reply.answers.push(record(
+                    target,
+                    RData::A(std::net::Ipv4Addr::new(10, 0, 0, 5)),
+                ));
+            })
+            .await
+        }
+
+        /// An unprotected forward whose answer carries a private record of a name of a stub nested
+        /// in it gets SERVFAIL, whatever the protection of the stub: that name is the stub's to
+        /// answer. The stub is never asked.
+        #[tokio::test]
+        async fn an_unprotected_forward_does_not_answer_for_a_nested_stub() {
+            for child in [true, false] {
+                let (forwarded, forward_asked) = aliasing_privately("host.lab.corp.example").await;
+                let (server, stub_asked) = dc1().await;
+                let forward = tadoru_core::Forward::new(
+                    name("corp.example"),
+                    tadoru_core::Forwarder::Plain(forwarded),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    false,
+                );
+                let rules = match child {
+                    true => Vec::new(),
+                    false => vec![unprotected("lab.corp.example")],
+                };
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward]),
+                    stub_rules: rules,
+                    ..with_stubs(server, vec![stub("lab.corp.example")], Arc::default())
+                });
+                let query = query_for(b"\x01x\x04corp\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::SERVFAIL, "child protected {child}");
+                assert_eq!(
+                    forward_asked.load(Ordering::SeqCst),
+                    1,
+                    "child protected {child}"
+                );
+                assert_eq!(
+                    stub_asked.load(Ordering::SeqCst),
+                    0,
+                    "child protected {child}"
+                );
+            }
+        }
+
+        /// An unprotected stub whose reply carries a private record of a name of a forward nested in
+        /// it gets SERVFAIL, whatever the protection of the forward: that name is the forward's to
+        /// answer. The forward is never asked.
+        #[tokio::test]
+        async fn an_unprotected_stub_does_not_answer_for_a_nested_forward() {
+            for child in [true, false] {
+                let (server, stub_asked) = aliasing_privately("host.lab.corp.example").await;
+                let (forwarded, forward_asked) = dc1().await;
+                let forward = tadoru_core::Forward::new(
+                    name("lab.corp.example"),
+                    tadoru_core::Forwarder::Plain(forwarded),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    child,
+                );
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward]),
+                    stub_rules: vec![unprotected("corp.example")],
+                    ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+                });
+                let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::SERVFAIL, "child protected {child}");
+                assert_eq!(
+                    stub_asked.load(Ordering::SeqCst),
+                    1,
+                    "child protected {child}"
+                );
+                assert_eq!(
+                    forward_asked.load(Ordering::SeqCst),
+                    0,
+                    "child protected {child}"
+                );
+            }
+        }
+
+        /// An alias from outside into an unprotected stub leads into this network, so the check of
+        /// rebinding refuses it: a CNAME, an HTTPS record and an alias to the owner of an ANAME
+        /// whose target is under the stub. A protected stub is read as the outside, and the alias
+        /// passes. The testing item of 07 (`09-authoritative-zones/07-zone-types.md`).
+        #[tokio::test]
+        async fn an_outside_alias_into_an_unprotected_stub_is_refused() {
+            let https = |query: &Message<'_>, reply: &mut Message<'static>| {
+                reply.answers.push(Record::new(
+                    query.questions[0].name.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Https(
+                        dns_proto::ServiceBinding::new(1, name("dc1.corp.example"), Vec::new())
+                            .expect("a binding"),
+                    ),
+                ));
+            };
+            let zones = cut_zone("app IN ANAME dc1.corp.example.\n");
+            for (protected, rcode) in [(false, Rcode::SERVFAIL), (true, Rcode::NOERROR)] {
+                let rules = match protected {
+                    true => Vec::new(),
+                    false => vec![unprotected("corp.example")],
+                };
+                let (server, stub_asked) = dc1().await;
+                let cases: [(&[u8], RecordType, &'static str); 2] = [
+                    (
+                        b"\x03www\x04evil\x07example\x00",
+                        RecordType::A,
+                        "dc1.corp.example",
+                    ),
+                    (
+                        b"\x03web\x04evil\x07example\x00",
+                        RecordType::A,
+                        "app.example.test",
+                    ),
+                ];
+                for (wire, qtype, target) in cases {
+                    let (public, _) = aliasing(target).await;
+                    let service = DnsService::new().built_with(Settings {
+                        forwarding: Forwarding::to(vec![Upstream::udp([public])]),
+                        stub_rules: rules.clone(),
+                        ..with_stubs(server, vec![stub("corp.example")], zones.clone())
+                    });
+                    let message = answer_from(&service, &query_for(wire, qtype)).await;
+                    assert_eq!(message.rcode(), rcode, "{target} protected {protected}");
+                }
+                let (public, _) = answering(https).await;
+                let service = DnsService::new().built_with(Settings {
+                    forwarding: Forwarding::to(vec![Upstream::udp([public])]),
+                    stub_rules: rules,
+                    ..with_stubs(server, vec![stub("corp.example")], zones.clone())
+                });
+                let query = query_for(b"\x03svc\x04evil\x07example\x00", RecordType::HTTPS);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), rcode, "HTTPS protected {protected}");
+                assert_eq!(stub_asked.load(Ordering::SeqCst), 0);
+            }
+        }
         /// By default, the check of rebinding reads an alias from a stub into a zone of this server
         /// as an alias from outside, and the answer is SERVFAIL. The `rebind_protection` of a stub
         /// is to change this on purpose (`09-authoritative-zones/07-zone-types.md`).

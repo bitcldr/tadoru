@@ -170,6 +170,51 @@ impl Forward {
     }
 }
 
+/// What a stub zone says about the answers of its route (`09-authoritative-zones/07-zone-types.md`):
+/// whether they are held to the rebinding check, and whether they are validated.
+///
+/// In `core` beside [`Forward`], whose two settings these are, because `config` reads them from the
+/// `zone.toml` of the stub and `pipeline` acts on them, and neither crate can depend on the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StubRule {
+    apex: Name<'static>,
+    dnssec: Dnssec,
+    rebind_protection: bool,
+}
+
+impl StubRule {
+    /// The rule of the stub at `apex`.
+    #[must_use]
+    pub fn new(apex: Name<'static>, dnssec: Dnssec, rebind_protection: bool) -> Self {
+        Self {
+            apex,
+            dnssec,
+            rebind_protection,
+        }
+    }
+
+    /// The apex of the stub.
+    #[must_use]
+    pub fn apex(&self) -> &Name<'static> {
+        &self.apex
+    }
+
+    /// Whether the answers under the stub are validated, and the note where they are not. The
+    /// pipeline reads it once the validation of a stub lands, a task of its own
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    #[must_use]
+    pub fn dnssec(&self) -> &Dnssec {
+        &self.dnssec
+    }
+
+    /// Whether an answer under the stub is held to the rebinding check. `true` by default, as for
+    /// a [`Forward`], and `false` for a private domain whose servers answer private addresses.
+    #[must_use]
+    pub fn rebind_protection(&self) -> bool {
+        self.rebind_protection
+    }
+}
+
 /// The forwards of one revision, in the order the file wrote them.
 ///
 /// In `core` for the reason [`crate::Recursion`] is: `config` checks what an operator wrote,
@@ -382,5 +427,20 @@ mod tests {
             None,
             "a forward that validates has nothing for a note to explain"
         );
+    }
+
+    /// A stub rule says what it was built with, and an insecure one keeps its note.
+    #[test]
+    fn a_stub_rule_holds_its_settings() {
+        let rule = StubRule::new(name("corp.example"), Dnssec::Validate, false);
+        assert_eq!(rule.apex(), &name("corp.example"));
+        assert_eq!(rule.dnssec(), &Dnssec::Validate);
+        assert!(!rule.rebind_protection());
+        let insecure = Dnssec::Insecure { note: None }
+            .with_note(String::from("no chain"))
+            .expect("a note");
+        let rule = StubRule::new(name("corp.example"), insecure, true);
+        assert_eq!(rule.dnssec().note(), Some("no chain"));
+        assert!(rule.rebind_protection());
     }
 }
