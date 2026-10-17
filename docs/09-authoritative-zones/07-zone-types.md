@@ -147,6 +147,18 @@ two answers:
 - A stub with no primary zone above it: REFUSED, because this server holds no data of the zone to
   answer with.
 
+As built, `Policy::route` reads the stubs after the zones of the operator, through
+`Policy::elsewhere`. That gives the stub or the `[[forward]]` of the longest apex that covers the
+name. The zones this build serves come next, and then the ordinary route. The step of a cut asks
+`Policy::elsewhere` too, so a recursive client below a cut reaches a stub at, below or above the
+cut. Each stub that is on gets a `StubRoute` in the policy. Its client walks from the servers of the
+stub with `RouteWalk::Stub`, made from `Settings::stub_base`. A client with RD clear under a stub
+with no primary zone above it gets REFUSED with extended error 20 (Not Authoritative), and the cache
+is not read for that client. A stub with no servers to start at, such as a learned stub before its
+first refresh, answers SERVFAIL with extended error 22 (No Reachable Authority), also behind an
+alias that leads into it. A reload keeps the delegation store of a stub whose servers stay the
+same. `Policy::offers_recursion` counts the stubs, so a server whose only route is a stub sets RA.
+
 **The walk from a stub.** `resolver::StubWalk::new(base, start, outside)` builds the walk of one stub route
 from the settings of the walk of the server, and `StubWalk::resolve` walks a name of the stub. The
 start, a `StubStart`, holds the NS set of the apex and the addresses that the stub knows. A start
@@ -164,8 +176,9 @@ outside it ends the walk with the chain so far, for the caller to chase on the r
 A server of the stub whose name is outside it gets its address from the ordinary route,
 `resolver::stub::Outside`: the walk from the root in recursive mode, and `forwarders` in forward
 mode. That route asks about no private name of this server. A private name is a name at or below
-the apex of a zone of the operator, the suffix of a `[[forward]]`, or the apex of a stub, this stub
-included. A server named under one is passed over, and its health is not marked, because the public
+the apex of a zone that is on, of an operator or of this build, the suffix of a `[[forward]]`, or
+the apex of a stub that is on, this stub included. A zone or a stub that is off sends its names to
+the next class, so it hides nothing. A server named under one is passed over, and its health is not marked, because the public
 root and the plain forwarders must not hear a private name. A later task gives such a server the
 route of its name. The walk from the root follows no alias for a server, and it asks about no
 private name on its way. A server named by an alias gets no address (RFC 2181 section 10.3). In
@@ -363,8 +376,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       `config`, the load at a start, and SERVFAIL to the walk past the expire.
 - [x] The stub zones of a revision and their rules beside the zones of the operator
       (`zone::Stubs`).
-- [ ] The route of a stub (`Route::Stub`), and the refusal of a stub and a `[[forward]]` at one
-      apex.
+- [x] The route of a stub (`Route::Stub`).
+- [ ] An alias that leaves a stub is chased on the route of its target.
+- [ ] The refusal of a stub and a `[[forward]]` at one apex, in the cross-file check of `config`.
 - [x] The walk from a stub, with its start pinned, and the delegation store per route
       (`resolver::StubWalk`).
 - [x] The address of a server outside a stub through the ordinary route
@@ -386,7 +400,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       `dropped_after` in the pipeline, so a change drops the flattened sets of ANAME owners
       (`03-aname.md`).
 - [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
-- [ ] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
+- [x] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [ ] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
       key, the rebinding rule, `Via::Stub` and `AnswerIdentity`, so no answer of a stub reaches the
       public cache.

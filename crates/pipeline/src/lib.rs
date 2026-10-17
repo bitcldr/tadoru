@@ -837,7 +837,7 @@ struct Policy {
     /// query then fell through to a route the operator did not ask for.
     by_suffix: Vec<(tadoru_core::Forward, Arc<Forwarder>)>,
     /// Each stub zone that is on, with the client that walks from its servers, in the order of
-    /// `settings.stubs`.
+    /// `settings.stubs`. A reload keeps the store of a walk whose servers are the same.
     stubs: Vec<StubRoute>,
     /// What the cache keys entries under, from the settings that decide what an
     /// answer **is** rather than how it was fetched.
@@ -1639,14 +1639,19 @@ impl RouteWalk {
     }
 }
 
-/// One route per stub zone that is on (`09-authoritative-zones/07-zone-types.md`).
+/// One route per stub zone that is on, keeping the store of a walk whose servers are the same
+/// (`09-authoritative-zones/07-zone-types.md`).
 ///
 /// The walk of each stub is made from [`Settings::stub_base`]. A server of a stub named outside it
 /// gets its address from `ordinary`, the ordinary route of the policy, which asks about no private
 /// name of this server: no name at or below an apex of a zone that is on, of an operator or of
 /// this build, a suffix of a `[[forward]]` or an apex of a stub that is on. A stub with no servers to start at, a learned stub before its
 /// first refresh among them, gets no client, and its walk answers SERVFAIL.
-fn build_stub_routes(settings: &Settings, ordinary: Option<&Arc<Forwarder>>) -> Vec<StubRoute> {
+fn build_stub_routes(
+    settings: &Settings,
+    running: Option<&Policy>,
+    ordinary: Option<&Arc<Forwarder>>,
+) -> Vec<StubRoute> {
     if settings.stubs.is_empty() {
         return Vec::new();
     }
@@ -1702,6 +1707,17 @@ fn build_stub_routes(settings: &Settings, ordinary: Option<&Arc<Forwarder>>) -> 
                         })
                         .ok()
                 });
+            let held = running.and_then(|running| {
+                let kept = running.stubs.iter().find(|kept| kept.apex == apex)?;
+                match &kept.forwarder.as_ref()?.walk {
+                    Some(RouteWalk::Stub(walk)) => Some(walk),
+                    _ => None,
+                }
+            });
+            let walk = match (walk, held) {
+                (Some(walk), Some(held)) => Some(walk.keeping(held)),
+                (walk, _) => walk,
+            };
             let forwarder = walk.map(|walk| {
                 Arc::new(Forwarder {
                     suffix: Some(apex.clone()),
@@ -2938,7 +2954,7 @@ impl DnsService {
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
             cache_generation,
-            stubs: build_stub_routes(&settings, forwarder.as_ref()),
+            stubs: build_stub_routes(&settings, None, forwarder.as_ref()),
             forwarder,
             by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
@@ -2996,7 +3012,7 @@ impl DnsService {
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
         let by_suffix = build_suffix_forwarders(&settings, Some(&running));
-        let stubs = build_stub_routes(&settings, forwarder.as_ref());
+        let stubs = build_stub_routes(&settings, Some(&running), forwarder.as_ref());
         let aggressive = settings
             .dnssec
             .as_ref()
@@ -32489,6 +32505,38 @@ mod tests {
             assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
             assert_eq!(asked.load(Ordering::SeqCst), 1);
             assert_eq!(upstream_asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// A reload whose stub keeps its servers keeps the store of its walk, and one that moves
+        /// them gets a new store.
+        #[tokio::test]
+        async fn a_reload_keeps_the_store_of_a_stub_with_the_same_servers() {
+            let (server, _) = dc1().await;
+            let settings = with_stubs(server, vec![stub("corp.example")], Arc::default());
+            let service = DnsService::new().built_with(settings.clone());
+            let store = |service: &DnsService| {
+                let policy = service.policy.load();
+                let forwarder = policy.stubs[0].forwarder.clone().expect("a walk");
+                match &forwarder.walk {
+                    Some(RouteWalk::Stub(walk)) => Arc::clone(walk.delegations()),
+                    other => panic!("{other:?}"),
+                }
+            };
+            let before = store(&service);
+            service.reload(2, settings);
+            assert!(Arc::ptr_eq(&before, &store(&service)), "the store went");
+            let text = "corp.example. 300 IN NS dc2.corp.example.\ndc2.corp.example. 300 IN A 192.0.2.54\n";
+            let moved = zone::StubZone::new(
+                zone::ZoneId::new("corp-example").expect("an id"),
+                name("corp.example"),
+                true,
+                zone::StubSource::Static(
+                    zone::StubServers::read(&name("corp.example"), text).expect("a stub"),
+                ),
+            )
+            .expect("a stub zone");
+            service.reload(3, with_stubs(server, vec![moved], Arc::default()));
+            assert!(!Arc::ptr_eq(&before, &store(&service)), "the store stayed");
         }
 
         /// A zone or a stub that is off hides no name, so a server of a stub named under one gets
