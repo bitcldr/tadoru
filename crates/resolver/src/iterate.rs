@@ -1014,10 +1014,14 @@ impl Iteration {
                 if target == request.question.name || collected.passed(&target) {
                     return Err(IterationError::AliasLoop);
                 }
-                // The ordinary route of a stub follows no alias. The address of a server named by
-                // an alias is not used (RFC 2181 section 10.3), and the target can be a private
-                // name. So the chain so far is the answer. Found by review.
-                if self.fence.is_some() {
+                // The ordinary route of a stub follows no alias. Nor does the lookup of the address
+                // of a server. The address of a server named by an alias is not used (RFC 2181
+                // section 10.3), and the target can be a private name, or fail after the alias and
+                // hide it. So the chain so far is the answer. Found by review.
+                if self.fence.is_some()
+                    || (matches!(qtype, RecordType::A | RecordType::AAAA)
+                        && walk.looks_up(&request.question.name))
+                {
                     return Ok(Resolved::Answer {
                         records: collected.into_records(),
                         zone: zone.apex().clone(),
@@ -2214,6 +2218,15 @@ impl Iteration {
                 if reason.is_lame() {
                     self.note_lame(zone.apex(), address, arrived);
                 }
+                // A chain that the reader refused still says that the name asked is an alias,
+                // which the lookup of the address of a server reads. Found by review.
+                if matches!(reason, crate::step::Useless::BrokenChain)
+                    && reply.answers.iter().any(|record| {
+                        record.name == *asked.name && record.record_type() == RecordType::CNAME
+                    })
+                {
+                    walk.note_alias(asked.name);
+                }
             }
             // Only a shortened query gets this, and for one it is an answer.
             Step::StopShortening(said) if query == Query::Shortened => {
@@ -2492,6 +2505,9 @@ impl Iteration {
     ) -> Result<Vec<IpAddr>, IterationError> {
         let (families, both) = self.families();
         let mut all = Vec::new();
+        // The sets found, each with the time it arrived, kept in the store once every family asked
+        // agrees that the name exists, or once a later question fails, which denies nothing.
+        let mut sets: Vec<(Name<'static>, RecordSet, std::time::Instant)> = Vec::new();
         for rtype in families.iter().copied() {
             let request = Request::new(Question {
                 name: server.clone(),
@@ -2499,10 +2515,33 @@ impl Iteration {
                 qclass: Class::IN,
             });
             // The address of a server is not part of the answer, so its reply leaves the time alone.
+            // The time its own reply arrived is read on the way, and its set lives from then. Review
+            // found the time the walk returned used, which can come later.
             let held = walk.arrived();
+            walk.restore_arrived(None);
             let resolved = self.walk(walk, &request, deadline, None).await;
+            let arrived = std::time::Instant::now();
             walk.restore_arrived(held);
-            let (records, answered_by, gone) = match resolved? {
+            // A later question that fails denies nothing, so the sets an earlier one found are
+            // kept. Review found an AAAA set dropped where the A question timed out, which left a
+            // server with IPv6 alone unreachable.
+            let resolved = match resolved {
+                Ok(resolved) => resolved,
+                // An error that an alias at the name caused, a loop or a chain past the bound, says
+                // that the server is named by an alias, which takes the earlier sets back as an
+                // alias in an answer does. Review found the set kept.
+                Err(
+                    error @ (IterationError::AliasLoop | IterationError::Spent(Bound::Aliases)),
+                ) => return Err(error),
+                // So does a reply that named the server as an alias in a chain that the reader
+                // refused, whatever error the question then ended in.
+                Err(error) if walk.aliased(server) => return Err(error),
+                Err(error) => {
+                    self.keep_found(walk, keep, sets);
+                    return Err(error);
+                }
+            };
+            let (records, answered_by, gone) = match resolved {
                 Resolved::Answer { records, zone, .. } => (records, Some(zone), false),
                 Resolved::Denial { denial, records } => {
                     (records, None, denial.kind == DenialKind::NoName)
@@ -2510,13 +2549,15 @@ impl Iteration {
                 Resolved::TooLong(records) => (records, None, true),
             };
             // A name that does not exist has no address of either family, so the second question
-            // is not asked. Found by review.
+            // is not asked. Found by review. A server named by an alias is not used (RFC 2181
+            // section 10.3). Where IPv6 comes first, either one also takes back the AAAA set that
+            // the first question found, and the store keeps none of it. Review found the set kept.
             if gone
                 || records
                     .iter()
                     .any(|record| record.record_type() == RecordType::CNAME)
             {
-                return Ok(all);
+                return Ok(Vec::new());
             }
             let found: Vec<Record<'static>> = records
                 .into_iter()
@@ -2529,22 +2570,39 @@ impl Iteration {
                 .collect();
             // The whole set is kept, the addresses the walk never sends to included, because it is
             // what the zone says now and it replaces an older copy. Found by review.
-            if let (Some(apex), Some(answered_by), Some(set)) =
-                (keep, answered_by, RecordSet::new(found))
-                && self.unflushed(walk)
-                && !self.pins(apex)
-            {
-                let now = std::time::Instant::now();
-                let known = Known::arrived(set, now, Source::Answer);
-                self.delegations
-                    .keep_address(apex, known, &answered_by, now);
+            if let (Some(answered_by), Some(set)) = (answered_by, RecordSet::new(found)) {
+                sets.push((answered_by, set, arrived));
             }
             all.extend(addresses);
             if !all.is_empty() && !both {
-                return Ok(all);
+                break;
             }
         }
+        self.keep_found(walk, keep, sets);
         Ok(all)
+    }
+
+    /// Keep the address sets that a lookup found in the delegation of `keep`, each from the time it
+    /// arrived, so a set lives no longer than its TTL. Review found each set given the time of the
+    /// last question. Nothing is kept for no zone, after a flush, or at the pinned start of a stub.
+    fn keep_found(
+        &self,
+        walk: &Walk,
+        keep: Option<&Name<'static>>,
+        sets: Vec<(Name<'static>, RecordSet, std::time::Instant)>,
+    ) {
+        let Some(apex) = keep else {
+            return;
+        };
+        if !self.unflushed(walk) || self.pins(apex) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        for (answered_by, set, arrived) in sets {
+            let known = Known::arrived(set, arrived, Source::Answer);
+            self.delegations
+                .keep_address(apex, known, &answered_by, now);
+        }
     }
 
     /// The families a lookup of an address asks for, in the order of the mode, and whether it asks
@@ -6862,6 +6920,180 @@ mod tests {
             assert_eq!(reply.rcode(), Rcode::NOERROR);
             assert!(six.queries() >= 1, "IPv6 was asked first");
             assert_eq!(four.queries(), 1);
+        }
+
+        /// `preferred` takes back the AAAA set of a name server where the A question then answers
+        /// NXDOMAIN or an alias. The server is not asked, and the store keeps no address of it.
+        /// Review found the set kept.
+        #[tokio::test]
+        async fn preferred_takes_back_an_address_that_the_other_family_denies() {
+            for alias in [false, true] {
+                let root = FakeServer::serve(Box::new(|query| {
+                    let (qname, _) = asked(query);
+                    Some(match qname.ends_with("provider.net") {
+                        true => {
+                            referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))])
+                        }
+                        false => referral(query, "example.com", &[("ns.provider.net", None)]),
+                    })
+                }))
+                .await;
+                let provider = FakeServer::serve(Box::new(move |query| {
+                    Some(match asked(query) {
+                        (qname, RecordType::AAAA) if qname == "ns.provider.net" => answer(
+                            query,
+                            vec![Record::new(
+                                name("ns.provider.net"),
+                                Class::IN,
+                                ttl(3600),
+                                RData::Aaaa(V6.parse().unwrap()),
+                            )],
+                        ),
+                        (qname, _) if alias => {
+                            answer(query, vec![cname(&qname, "host.provider.net")])
+                        }
+                        _ => nxdomain(query, "provider.net"),
+                    })
+                }))
+                .await;
+                let six = example_com().await;
+                let mut namespace =
+                    Namespace::new(&[(ip(1), &root), (ip(5), &provider)], Limits::default());
+                namespace
+                    .iteration
+                    .routes
+                    .push((V6.parse().unwrap(), six.socket));
+                namespace.iteration = namespace.iteration.clone().with_family(Family::Preferred);
+                let failed = namespace.resolve("www.example.com", RecordType::A).await;
+                assert!(failed.is_err(), "{alias}: {failed:?}");
+                assert_eq!(six.queries(), 0, "{alias}");
+                let now = std::time::Instant::now();
+                let held = namespace
+                    .iteration
+                    .delegations()
+                    .closest(&name("www.example.com"), RecordType::A, now)
+                    .expect("the cut");
+                assert_eq!(held.apex(), &name("example.com"));
+                assert!(
+                    held.addresses().is_empty(),
+                    "{alias}: {:?}",
+                    held.addresses()
+                );
+            }
+        }
+
+        /// A namespace whose `example.com` is delegated to `ns.provider.net` with no glue, where the
+        /// provider answers AAAA with [`V6`] and a TTL of `aaaa_ttl`, and A by `a`. The client waits
+        /// two seconds for a reply.
+        async fn provider_namespace(
+            aaaa_ttl: u32,
+            a: impl Fn(&Message<'_>) -> Option<Message<'static>> + Send + Sync + 'static,
+        ) -> (Namespace, [FakeServer; 3]) {
+            let root = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.ends_with("provider.net") {
+                    true => referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))]),
+                    false => referral(query, "example.com", &[("ns.provider.net", None)]),
+                })
+            }))
+            .await;
+            let provider = FakeServer::serve(Box::new(move |query| match asked(query) {
+                (qname, RecordType::AAAA) if qname == "ns.provider.net" => Some(answer(
+                    query,
+                    vec![Record::new(
+                        name("ns.provider.net"),
+                        Class::IN,
+                        ttl(aaaa_ttl),
+                        RData::Aaaa(V6.parse().unwrap()),
+                    )],
+                )),
+                (qname, RecordType::A) if qname == "ns.provider.net" => a(query),
+                _ => Some(nxdomain(query, "provider.net")),
+            }))
+            .await;
+            let six = example_com().await;
+            let mut namespace =
+                Namespace::new(&[(ip(1), &root), (ip(5), &provider)], Limits::default());
+            namespace
+                .iteration
+                .routes
+                .push((V6.parse().unwrap(), six.socket));
+            namespace.iteration.client = UpstreamClient::new().with_timeout(Duration::from_secs(2));
+            namespace.iteration = namespace.iteration.clone().with_family(Family::Preferred);
+            (namespace, [root, provider, six])
+        }
+
+        /// The AAAA set of the server of `example.com` in the store, where one is there.
+        fn held_aaaa(namespace: &Namespace) -> Option<Known<RecordSet>> {
+            let now = std::time::Instant::now();
+            let held = namespace.iteration.delegations().closest(
+                &name("www.example.com"),
+                RecordType::A,
+                now,
+            )?;
+            held.addresses()
+                .iter()
+                .find(|known| known.value().rtype() == RecordType::AAAA)
+                .cloned()
+        }
+
+        /// `preferred` keeps the AAAA set of a name server where the A question then fails, because a
+        /// failure denies nothing. Review found the set dropped, which left a server with IPv6
+        /// alone out of reach.
+        #[tokio::test]
+        async fn preferred_keeps_an_address_where_the_other_family_fails() {
+            let (namespace, _servers) = provider_namespace(3600, |_| None).await;
+            let _ = namespace.resolve("www.example.com", RecordType::A).await;
+            assert!(held_aaaa(&namespace).is_some(), "the AAAA set went");
+        }
+
+        /// Each set a lookup keeps lives from the time its reply arrived. Here the A reply comes a
+        /// second and a half after the A question reached the provider, and the AAAA reply came
+        /// before that question, so the AAAA set dies by the start of the A question plus its
+        /// TTL of three seconds. Review found every set given the time of the last reply.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_kept_set_lives_from_its_own_arrival() {
+            let asked: Arc<std::sync::Mutex<Option<std::time::Instant>>> = Arc::default();
+            let started = Arc::clone(&asked);
+            let (namespace, _servers) = provider_namespace(3, move |query| {
+                started
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(std::time::Instant::now);
+                std::thread::sleep(Duration::from_millis(1500));
+                Some(answer(query, vec![a("ns.provider.net", ip(3))]))
+            })
+            .await;
+            let _ = namespace.resolve("www.example.com", RecordType::A).await;
+            let held = held_aaaa(&namespace).expect("the AAAA set");
+            let a_asked = asked.lock().unwrap().expect("the A question");
+            assert!(
+                held.expires_at() <= a_asked + Duration::from_secs(3),
+                "the set lives {:?} past the A question",
+                held.expires_at() - a_asked
+            );
+        }
+
+        /// An A question that meets an alias at the name of the server takes back the AAAA set that
+        /// came first, however the question then ends: a server named by an alias is not used.
+        /// Here the alias loops on itself, or leads to a name whose lookup fails. The lookup stops
+        /// at the alias rather than following it. Review found the set kept.
+        #[tokio::test]
+        async fn an_alias_at_a_server_takes_back_its_addresses_however_it_ends() {
+            for target in ["ns.provider.net", "host.dead.test"] {
+                let (namespace, [_root, provider, six]) = provider_namespace(3600, move |query| {
+                    Some(answer(query, vec![cname("ns.provider.net", target)]))
+                })
+                .await;
+                let failed = namespace.resolve("www.example.com", RecordType::A).await;
+                assert!(failed.is_err(), "{target}: {failed:?}");
+                assert!(
+                    held_aaaa(&namespace).is_none(),
+                    "{target}: the AAAA set stayed"
+                );
+                assert_eq!(six.queries(), 0, "{target}");
+                assert_eq!(provider.queries(), 2, "{target}: the alias was followed");
+            }
         }
 
         /// A race is two sends, so a walk with room for one send left in its budget races
