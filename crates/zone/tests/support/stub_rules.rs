@@ -1,6 +1,6 @@
-//! The rules that every stub read from any text holds, shared by the fuzz target `zone_read` and
-//! the replay of its regressions in `tests/regressions.rs`, so the two check the same thing. Each
-//! includes this file by its path, and neither crate exports it.
+//! The rules that every stub read from any text holds, shared by the fuzz targets `zone_read` and
+//! `stub_learn` and the replay of the regressions in `tests/regressions.rs`, so all three check the
+//! same thing. Each includes this file by its path, and no crate exports it.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -54,6 +54,14 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
     }
 }
 
+/// Whether `name` is `localhost` or under it: its last label is `localhost` in any ASCII case.
+/// Written here rather than taken from `zone`, so the checks share no code with what they check.
+pub fn under_localhost(name: &Name<'_>) -> bool {
+    name.labels()
+        .last()
+        .is_some_and(|label| label.eq_ignore_ascii_case(b"localhost"))
+}
+
 /// Hold the static stub reader to its rules on the text of `records.zone`, as `config` reads a
 /// static stub: the servers or a refusal, never a panic. `named` says where the text came from.
 pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
@@ -83,7 +91,7 @@ pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
             "{named}: an address of a server outside the zone: {server:?}"
         );
         assert!(
-            !zone::under_localhost(server.name()),
+            !under_localhost(server.name()),
             "{named}: a server under localhost: {server:?}"
         );
         assert!(
