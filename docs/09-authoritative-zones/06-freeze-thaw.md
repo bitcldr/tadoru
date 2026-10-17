@@ -243,8 +243,12 @@ update between the two.
 - [x] The freeze and thaw kinds of the journal transaction, with the serial in the freeze.
 - [x] The frozen state, read from the journal at the start and published to the query path. The
       quiet checkpoint of `05-dynamic-updates.md` and every trigger skip a frozen zone, with a test.
-- [ ] `tadoru zone freeze`: drain the queue, checkpoint, append, publish.
-- [ ] The refusals of a frozen zone: updates, API record changes, ACME and aging.
+- [x] The freeze in `config` (`ConfigManager::freeze`): checkpoint, append, publish. A frozen
+      zone refuses an update and a checkpoint by hand, and a remake and a cut refuse a journal that
+      ends in a freeze.
+- [ ] `tadoru zone freeze` and `tadoru zone thaw` on the command line, with the server stopped. It
+      lands after the start finishes a thaw, so no operator can freeze a zone with no way back.
+- [ ] The query path answers an update of a frozen zone with REFUSED and Extended DNS Error 18.
 - [ ] The watcher leaves every file of a frozen zone alone, and logs it once.
 - [ ] The projection and the start check leave every file of a frozen zone alone.
 - [ ] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
@@ -255,9 +259,13 @@ update between the two.
 - [ ] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
       `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file. A `Batch` that deletes a zone
       and makes it again under the same id, and a change of `name` in `zone.toml`, are hand edits
-      too, because `journal::marks` moves the marks of the journal forward over them.
+      too, because `journal::marks` moves the marks of the journal forward over them. On a frozen
+      zone, `ReplaceFile`, `CreateFile` and `DeleteFile` of a file of the zone write the
+      configuration root and make no generation, and the thaw imports them.
 - [ ] The warning for a static zone whose records changed without its serial.
 - [ ] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
+      The route of the freeze first waits until the queue of updates is empty, at most for the
+      deadline of an update, and the command line uses the routes while the server runs.
 - [ ] `manual/zones.md` gains a section on editing a dynamic zone, and `manual/cli.md` the two
       commands. `manual/troubleshooting.md` gains the refusals.
 
