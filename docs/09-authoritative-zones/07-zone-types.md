@@ -147,11 +147,10 @@ two answers:
 - A stub with no primary zone above it: REFUSED, because this server holds no data of the zone to
   answer with.
 
-**The walk from a stub.** `resolver::StubWalk::new(base, start)` builds the walk of one stub route
+**The walk from a stub.** `resolver::StubWalk::new(base, start, outside)` builds the walk of one stub route
 from the settings of the walk of the server, and `StubWalk::resolve` walks a name of the stub. The
 start, a `StubStart`, holds the NS set of the apex and the addresses that the stub knows. A start
-with no server that the walk can ask, a server named twice, or an address of a server outside the
-stub is refused. The start is pinned, as the static stub of BIND is: the walk writes nothing at the
+with no server, a server named twice, or an address of a server outside the stub is refused. The start is pinned, as the static stub of BIND is: the walk writes nothing at the
 apex, so no NS set that a server of the stub gives replaces it. Where the store loses the start, the
 walk reads it from the start itself. The start lives for `START_LIFE`, one day, before the walk puts
 it back.
@@ -160,9 +159,20 @@ The store of a route is its own, one shard of 512 KiB, and the cuts below the st
 walk of a stub reads and writes no answer cache. It sends neither the DO bit nor the CD bit, and it
 validates nothing, until the `dnssec` task of a stub decides. It never primes the root. A name
 outside the stub ends in `IterationError::OutsideStub`. An alias from inside the stub to a name
-outside it ends the walk with the chain so far, for the caller to chase on the route of that name. A
-server of the stub whose name is outside it, with no address, is passed over for now, and its health
-is not marked. A later task gives it the address from the ordinary route.
+outside it ends the walk with the chain so far, for the caller to chase on the route of that name. 
+
+A server of the stub whose name is outside it gets its address from the ordinary route,
+`resolver::stub::Outside`: the walk from the root in recursive mode, and `forwarders` in forward
+mode. That route asks about no private name of this server. A private name is a name at or below
+the apex of a zone of the operator, the suffix of a `[[forward]]`, or the apex of a stub, this stub
+included. A server named under one is passed over, and its health is not marked, because the public
+root and the plain forwarders must not hear a private name. A later task gives such a server the
+route of its name. The walk from the root follows no alias for a server, and it asks about no
+private name on its way. A server named by an alias gets no address (RFC 2181 section 10.3). In
+forward mode, a failure reply gives no address, and a full socket budget ends the walk. The lookup
+reserves and charges every attempt of the forwarders against the bounds of the walk of the stub,
+and no store keeps the address. Without an ordinary route, or with forwarders that have no
+upstream, a server outside the stub is passed over, and a start of such servers alone is refused.
 
 `zone::Stubs` holds the stub zones of a revision beside its zones, 32 at most, and
 `Stubs::covering` gives the longest stub apex at or above a name, with a stub that is off passed
@@ -352,8 +362,12 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       apex.
 - [x] The walk from a stub, with its start pinned, and the delegation store per route
       (`resolver::StubWalk`).
-- [ ] The address of a server outside a stub through the ordinary route, and the walk of a
-      forward-mode server for the stub zones alone.
+- [x] The address of a server outside a stub through the ordinary route
+      (`resolver::stub::Outside`), which asks about no private name of this server.
+- [ ] The walk of a forward-mode server for the stub zones alone.
+- [ ] A server of a stub named under a private name of this server (a zone of the operator, a
+      `[[forward]]` or another stub) gets its address by the route of that name, rather than being
+      passed over.
 - [ ] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
       questions go to the walk of the stub, and the DS question at its apex goes to the route above
       it (`01-zone-lookup.md`).
