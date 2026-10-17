@@ -602,7 +602,7 @@ pub(super) fn journaled_commands(
 
 /// What the journal of a zone is before an update, once it is known that the zone served holds
 /// every transaction of it.
-enum Bound {
+pub(super) enum Bound {
     /// The journal exists, and stands where the zone served stands.
     Journal(OpenJournal),
     /// The zone never had a journal. The first change makes one.
@@ -2658,7 +2658,7 @@ impl ConfigManager {
     /// (ADR-074). The check of each generation replays the journal and sets the heads, so the other
     /// cases hold after a change of the configuration ([`ConfigManager::replay_for_generation`]).
     /// Review found a guess from the serial defeated by a hand edit that moved the serial by one.
-    fn bound(&self, id: &zone::ZoneId, revision: u64) -> Result<Bound, UpdateFailed> {
+    pub(super) fn bound(&self, id: &zone::ZoneId, revision: u64) -> Result<Bound, UpdateFailed> {
         let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
         let lost = || {
             UpdateFailed::failed(format!(
@@ -2903,7 +2903,11 @@ impl ConfigManager {
     /// steps before it made, and the next writer finishes it (`ConfigManager::finish_journal`), or
     /// `bound` records in place a journal that `updates.jnl` holds. No append goes to the journal
     /// before the record in place.
-    fn made_journal(&self, id: &zone::ZoneId, revision: u64) -> Result<OpenJournal, UpdateFailed> {
+    pub(super) fn made_journal(
+        &self,
+        id: &zone::ZoneId,
+        revision: u64,
+    ) -> Result<OpenJournal, UpdateFailed> {
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // `bound` found no journal, but a name in place of it, such as a link to nothing, would
         // refuse the move into place after the row. Nothing is written for it.
@@ -3598,6 +3602,11 @@ pub(super) struct OneReplay {
 }
 
 impl OneReplay {
+    /// The freeze that stands, where the journal ends in one.
+    pub(super) fn frozen(&self) -> Option<zone::journal::Frozen> {
+        self.frozen
+    }
+
     /// The zone after the replay, where a transaction past the base was replayed.
     pub(super) fn replayed_zone(self) -> Option<zone::Zone> {
         self.replayed.map(|(zone, _)| zone)
@@ -3614,7 +3623,7 @@ impl OneReplay {
 
 /// An open journal with the random id of its header, which the ledger records beside the
 /// sequence of each transaction.
-struct OpenJournal {
+pub(super) struct OpenJournal {
     journal: Journal,
     id: [u8; 16],
     /// The digest of the journal as it stands ([`history_of`]).
@@ -3624,7 +3633,7 @@ struct OpenJournal {
 }
 
 /// Why an append did not happen.
-enum Append {
+pub(super) enum Append {
     /// A write to the disk failed: the transaction can be whole on the disk or not at all.
     Io(String),
     /// Refused before anything was written.
@@ -3632,6 +3641,49 @@ enum Append {
 }
 
 impl OpenJournal {
+    /// The place that the journal holds before the next append.
+    pub(super) fn place(&self) -> JournalPlace {
+        JournalPlace {
+            journal: self.id,
+            sequence: self.journal.sequence(),
+        }
+    }
+
+    /// Append the freeze of the zone at `serial` as the next transaction, made by `command` at
+    /// `now`, synced, and give its place in the journal and the digest of the journal after it
+    /// (`06-freeze-thaw.md`).
+    pub(super) fn append_freeze(
+        &mut self,
+        command: &tadoru_core::CommandId,
+        serial: u32,
+        now: i64,
+    ) -> Result<(JournalPlace, [u8; 32]), Append> {
+        let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
+            Append::Refused("the journal is at the highest sequence there is".to_string())
+        })?;
+        let transaction = Transaction::freeze(
+            sequence,
+            serial,
+            u64::try_from(now).unwrap_or(0),
+            command_digest(command),
+        );
+        let checksum = self
+            .journal
+            .append(&transaction)
+            .map_err(|error| match error {
+                crate::journal::JournalFileError::Io { .. } => Append::Io(error.to_string()),
+                error => Append::Refused(error.to_string()),
+            })?;
+        self.history = history_step(self.history, sequence, &checksum);
+        Ok((
+            JournalPlace {
+                journal: self.id,
+                sequence,
+            },
+            self.history,
+        ))
+    }
+
     /// Append the change as one transaction, synced, and give its place in the journal and the
     /// digest of the journal after it.
     fn append_change(
@@ -6819,7 +6871,7 @@ mod tests {
                 &example_test(),
                 400,
                 current,
-                super::super::checkpoint::Asked::ByTrigger,
+                super::super::checkpoint::Asked::Trigger,
             )
             .expect_err("a trigger takes no frozen zone");
         assert!(error.to_string().contains("frozen"), "{error}");
@@ -7027,6 +7079,103 @@ mod tests {
         update_n(&manager, 0, 200);
         without_policy(&manager, 1_200);
         assert!(due(&manager), "the control is quiet");
+    }
+
+    /// The origin of the freezes of these tests: a person on the command line.
+    fn operator() -> ChangeOrigin {
+        ChangeOrigin::Api {
+            user: "operator".into(),
+        }
+    }
+
+    /// The transactions of the journal of `example-test` in `dir`.
+    fn journal_of(dir: &tempfile::TempDir) -> Vec<Transaction> {
+        zone::journal::read(&std::fs::read(journal(dir)).unwrap())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .map(|(transaction, _)| transaction)
+            .collect()
+    }
+
+    /// A freeze after updates checkpoints the zone, so its files hold the updates, then appends a
+    /// freeze at the serial of the zone and publishes the zone frozen. A start reads it frozen.
+    #[test]
+    fn a_freeze_checkpoints_appends_and_publishes() {
+        let (dir, manager, live) = serving();
+        for n in 0..3 {
+            update_n(&manager, n, 200);
+        }
+        let serial = last_serial(&dir);
+        let super::super::Freeze::Made(frozen) = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap()
+        else {
+            panic!("a freeze is made");
+        };
+        assert_eq!(
+            frozen,
+            zone::journal::Frozen {
+                sequence: 4,
+                serial,
+                since: 300
+            }
+        );
+        let (marks, _) = running_record(&manager);
+        let marks = marks
+            .iter()
+            .find(|marks| marks.zone == "example-test")
+            .unwrap();
+        assert_eq!(
+            (marks.base.sequence, marks.head.sequence),
+            (3, 3),
+            "the checkpoint holds the updates"
+        );
+        let last = journal_of(&dir).pop().unwrap();
+        assert_eq!(last, Transaction::freeze(4, serial, 300, last.command));
+        assert_eq!(example_served(&live).frozen(), Some(frozen));
+        assert!(serves(&live, "h2"));
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(example_served(&live).frozen(), Some(frozen));
+        assert!(serves(&live, "h2"));
+    }
+
+    /// A static zone, with no journal, needs no checkpoint and gets none: its freeze makes the
+    /// first journal of the zone, which holds the freeze alone. A second freeze answers the first,
+    /// and writes nothing.
+    #[test]
+    fn a_freeze_of_a_static_zone_makes_its_journal_and_a_second_answers_the_first() {
+        let (dir, manager, _live) = serving();
+        let revision = manager.generations.current().unwrap();
+        let super::super::Freeze::Made(frozen) = manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap()
+        else {
+            panic!("a freeze is made");
+        };
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            revision,
+            "no checkpoint"
+        );
+        let transactions = journal_of(&dir);
+        assert_eq!(transactions.len(), 1);
+        assert_eq!(transactions[0].kind, Kind::Freeze);
+        assert_eq!(frozen.serial, 1, "the serial of the file");
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        assert_eq!(
+            manager
+                .freeze(&example_test(), id("freeze-2"), operator(), 310)
+                .unwrap(),
+            super::super::Freeze::Already(frozen)
+        );
+        assert_eq!(
+            std::fs::read(journal(&dir)).unwrap(),
+            bytes,
+            "nothing written"
+        );
     }
 
     /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by
