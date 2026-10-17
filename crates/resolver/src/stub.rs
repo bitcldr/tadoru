@@ -224,7 +224,10 @@ impl StubWalk {
     /// Walk to the answer for `request`, a name at or below the apex of the stub, from its servers.
     ///
     /// A name above the apex ends in [`IterationError::OutsideStub`] rather than a walk from the
-    /// root, and so does a name outside the stub that the walk reaches.
+    /// root. An alias from inside the stub to a name outside it ends the walk with the records of
+    /// the chain so far and no set of the type asked for, so the caller chases the rest on the
+    /// route of that name. A server of the stub whose name is outside it, and that has no address,
+    /// is not asked.
     pub async fn resolve(
         &self,
         request: &Request<'_>,
