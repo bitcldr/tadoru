@@ -100,6 +100,22 @@ impl ConfigManager {
                 UpdateFailed::Command(error) => error,
                 other => refused(self, zone, &other.to_string()),
             })?;
+        // A frozen zone takes no checkpoint, by hand or by a trigger: its files wait for the edit
+        // and the thaw. The journal says whether a freeze stands, read after the finish, so a
+        // journal that a writer left in place of the current one is read too (`06-freeze-thaw.md`).
+        if let Ok(reading) = self.journal_reading(zone)
+            && let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading)
+        {
+            return Err(refused(
+                self,
+                zone,
+                &format!(
+                    "the zone is frozen since the freeze at serial {}, and its files wait for its \
+                     thaw",
+                    frozen.serial
+                ),
+            ));
+        }
         let head = self.journal_head(zone)?;
         if let Some(record) = self.recorded_generation(revision)?
             && !record.unmarked.iter().any(|listed| listed == zone.as_str())

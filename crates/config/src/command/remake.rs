@@ -226,6 +226,18 @@ impl ConfigManager {
         {
             return Ok(Prepared::Finished(journal));
         }
+        // A remake or a cut of a frozen journal would drop its freeze, and thaw the zone without
+        // a thaw (`06-freeze-thaw.md`).
+        if let Some(Ok(reading)) = read.bytes.as_deref().map(zone::journal::read)
+            && reading.header.zone == *id
+            && let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading)
+        {
+            return refused(format!(
+                "the journal of zone {id} ends in the freeze at serial {}, and a remake or a cut \
+                 would drop it. Thaw the zone first",
+                frozen.serial
+            ));
+        }
         let unfinished = self.control.unfinished()?;
         if let Some((command, revision)) = unfinished
             .iter()
