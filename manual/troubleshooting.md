@@ -387,6 +387,16 @@ and the `zones` list of the health route names each zone with the reason.
 | `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration |
 
+`tadoru zone freeze` refuses a zone that is `off`, `stopped`, `at_files` or `unsettled`, and a zone
+that the configuration does not hold, with the reason after `takes no freeze:`. A frozen zone
+answers as before, answers REFUSED to an update, and takes no checkpoint until its thaw. `tadoru
+zone thaw` refuses the same zones, with the reason after `takes no thaw:`, and a zone that is not
+frozen. It refuses an edit whose records changed at the serial of the freeze, and names both
+serials: raise the serial in the SOA record, then thaw again. A thaw whose generation is active and
+whose transaction could not be written stops the zone with `the thaw could not be appended, and the
+next start appends it`, and the server takes no other change of the configuration until it is
+restarted.
+
 No state takes a dynamic update, with one exception. Where the journal of a zone at its files is
 missing and the server knows no update past its files, the next update makes the journal again, and
 the server applies it. A stop lasts until the server stops, or until a change of the

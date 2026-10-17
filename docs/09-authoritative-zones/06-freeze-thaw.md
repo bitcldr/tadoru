@@ -349,6 +349,11 @@ serials, a file that does not read names its line, and the zone stays frozen. Th
 where the revision commits it and the append failed, so a caller does not report a thaw that the
 start still has to finish.
 
+`tadoru zone freeze <zone-id>` and `tadoru zone thaw <zone-id>` freeze and thaw a zone with the
+server stopped. While the server runs, each is refused with the way out of the journal commands: a
+freeze or a thaw of a running server comes with the routes `POST /api/zones/{id}/freeze` and `POST
+/api/zones/{id}/thaw`, and the drain of the queue with them, in the task of the routes.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
@@ -371,7 +376,7 @@ update between the two.
 - [x] The freeze in `config` (`ConfigManager::freeze`): checkpoint, append, publish. A frozen
       zone refuses an update and a checkpoint by hand, and a remake and a cut refuse a journal that
       ends in a freeze.
-- [ ] `tadoru zone freeze` and `tadoru zone thaw` on the command line, with the server stopped. It
+- [x] `tadoru zone freeze` and `tadoru zone thaw` on the command line, with the server stopped. It
       lands after the start finishes a thaw, so no operator can freeze a zone with no way back.
 - [ ] The query path answers an update of a frozen zone with REFUSED and Extended DNS Error 18.
 - [x] The watcher leaves every file of a frozen zone alone, and logs it once.
