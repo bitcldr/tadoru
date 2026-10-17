@@ -27,8 +27,11 @@ use tokio::time::Instant;
 
 use crate::delegation::{Delegation, Known, Source, sendable};
 use crate::delegations::Delegations;
+use crate::health::UpstreamHealth;
 use crate::iterate::{Iteration, IterationError, Walked};
 use crate::request::Request;
+use crate::resolution::Resolution;
+use crate::upstream::Upstream;
 
 /// Where the walk of a stub starts: its apex, and the servers of its NS set with the addresses that
 /// the stub knows. A server outside the stub has none.
@@ -204,11 +207,13 @@ pub struct Outside {
     private: Arc<[Name<'static>]>,
 }
 
-/// The ordinary routes.
+/// The two ordinary routes. Two real ways, so an enum and no trait (ADR-006).
 #[derive(Debug, Clone)]
 pub enum Ordinary {
     /// The walk from the root of a server in recursive mode.
     Walk(Iteration),
+    /// The `forwarders` of a server in forward mode.
+    Forward(Forwarders),
 }
 
 impl Outside {
@@ -232,6 +237,14 @@ impl Outside {
             .find(|private| name.is_subdomain_of(private))
     }
 
+    /// Whether the route has anybody to ask. Forwarders with no upstream have nobody.
+    fn asks(&self) -> bool {
+        match &self.ordinary {
+            Ordinary::Walk(_) => true,
+            Ordinary::Forward(forwarders) => !forwarders.upstreams.is_empty(),
+        }
+    }
+
     /// The route for the walk of the stub at `apex`: the apex joins the private names, and the walk
     /// from the root is fenced by them, so an alias or a server on its way never leads it to ask
     /// about one.
@@ -241,9 +254,36 @@ impl Outside {
             private.push(apex.clone());
         }
         let private: Arc<[Name<'static>]> = private.into();
-        let Ordinary::Walk(walk) = self.ordinary;
-        let ordinary = Ordinary::Walk(walk.fenced(Arc::clone(&private)));
+        let ordinary = match self.ordinary {
+            Ordinary::Walk(walk) => Ordinary::Walk(walk.fenced(Arc::clone(&private))),
+            forward @ Ordinary::Forward(_) => forward,
+        };
         Self { ordinary, private }
+    }
+}
+
+/// The ordinary `forwarders` of a server in forward mode, with their health, as the pipeline asks
+/// them.
+#[derive(Debug, Clone)]
+pub struct Forwarders {
+    pub(crate) resolution: Resolution,
+    pub(crate) upstreams: Vec<Upstream>,
+    pub(crate) health: Arc<UpstreamHealth>,
+}
+
+impl Forwarders {
+    /// The forwarders `upstreams`, asked by `resolution`, with the `health` that the ordinary route
+    /// measures them by.
+    pub fn new(
+        resolution: Resolution,
+        upstreams: Vec<Upstream>,
+        health: Arc<UpstreamHealth>,
+    ) -> Self {
+        Self {
+            resolution,
+            upstreams,
+            health,
+        }
     }
 }
 
@@ -273,14 +313,16 @@ impl StubWalk {
     /// stub say how (`09-authoritative-zones/07-zone-types.md`).
     ///
     /// `outside` is the ordinary route of the server, which finds the address of a server of the
-    /// stub named outside it. With none, such a server is not asked, and a start of such servers
-    /// alone is refused with [`StartError::NobodyToAsk`].
+    /// stub named outside it. With none, or with forwarders that have no upstream, such a server is
+    /// not asked, and a start of such servers alone is refused with [`StartError::NobodyToAsk`].
     pub fn new(
         base: &Iteration,
         start: StubStart,
         outside: Option<Outside>,
     ) -> Result<Self, StartError> {
-        let outside = outside.map(|outside| outside.for_stub(&start.apex));
+        let outside = outside
+            .filter(Outside::asks)
+            .map(|outside| outside.for_stub(&start.apex));
         if outside.is_none() && !start.has_address() {
             return Err(StartError::NobodyToAsk);
         }
