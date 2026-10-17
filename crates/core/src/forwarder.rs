@@ -1,7 +1,8 @@
-//! One entry of `forwarders`: a plain resolver, or one reached over TLS, HTTPS or QUIC.
+//! One destination of `forwarders` or of the `to` of a `[[forward]]`: a plain resolver, or one
+//! reached over TLS, HTTPS or QUIC.
 //!
-//! In `core` because `config` checks a written entry and the binary turns it into the upstreams of
-//! `resolver`, and `config` may not depend on `resolver`. The split of [`crate::Recursion`] and
+//! In `core` because `config` checks a written entry and `resolver::Upstream::of` turns it into
+//! upstreams, and `config` may not depend on `resolver`. The split of [`crate::Recursion`] and
 //! [`crate::Forwards`] (`08-encrypted-transports/04-encrypted-forwarders.md`).
 
 use std::net::{IpAddr, SocketAddr};
@@ -10,7 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 /// DNS over TLS and DNS over QUIC.
 const PLAIN_PORT: u16 = 53;
 
-/// One entry of `forwarders`.
+/// One destination of `forwarders` or of the `to` of a `[[forward]]`.
 ///
 /// An encrypted entry holds its own rules, through [`EncryptedForwarder::new`]. A plain entry is
 /// the socket address of phase 02, and `config` checks it there: no wildcard, no port zero, and no

@@ -1249,7 +1249,7 @@ fn build_forwarding(
     let upstreams: Vec<Upstream> = settings
         .forwarders()
         .iter()
-        .flat_map(upstreams_of)
+        .flat_map(Upstream::of)
         .collect();
 
     let policy = RetryPolicy {
@@ -1280,31 +1280,6 @@ fn build_forwarding(
         upstreams,
         resolution: Resolution::new(client, policy),
         latency_alpha: settings.latency_alpha(),
-    }
-}
-
-/// The upstreams of one entry of `forwarders`: one per address, of the entry's protocol.
-fn upstreams_of(forwarder: &config::Forwarder) -> Vec<Upstream> {
-    match forwarder {
-        config::Forwarder::Plain(address) => vec![Upstream::udp([*address])],
-        config::Forwarder::Encrypted(entry) => {
-            // `PeerName` holds a host name or an IP address, and both parse. Should one ever not,
-            // the entry is said, rather than left out without a word.
-            let Ok(name) = rustls::pki_types::ServerName::try_from(entry.name().to_string()) else {
-                tracing::error!(%entry, "a forwarder name is not one TLS can check, so it is not asked");
-                return Vec::new();
-            };
-            entry
-                .sockets()
-                .map(|socket| match entry.protocol() {
-                    tadoru_core::Encryption::Tls => Upstream::tls(name.clone(), [socket]),
-                    tadoru_core::Encryption::Https { path } => {
-                        Upstream::https(name.clone(), path.clone(), [socket])
-                    }
-                    tadoru_core::Encryption::Quic => Upstream::quic(name.clone(), [socket]),
-                })
-                .collect()
-        }
     }
 }
 

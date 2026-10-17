@@ -1,6 +1,6 @@
 //! Which names go to a resolver the operator chose, rather than out to the internet.
 
-use std::net::SocketAddr;
+use crate::Forwarder;
 
 use dns_proto::Name;
 
@@ -81,20 +81,21 @@ impl Dnssec {
 
 /// One suffix, and where the names inside it go.
 ///
-/// A query whose name is inside the suffix goes to the addresses in `to` and nowhere else. The
+/// A query whose name is inside the suffix goes to the destinations in `to` and nowhere else, each
+/// a [`Forwarder`] of the forms that `forwarders` takes. The
 /// answer comes back as it is, cached like any other answer, and carries the AA bit clear,
 /// because this server is not authoritative for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forward {
     suffix: Name<'static>,
-    first: SocketAddr,
-    rest: Vec<SocketAddr>,
+    first: Forwarder,
+    rest: Vec<Forwarder>,
     dnssec: Dnssec,
     rebind_protection: bool,
 }
 
 impl Forward {
-    /// The names under this suffix go to these addresses.
+    /// The names under this suffix go to these destinations.
     ///
     /// The first destination is its own argument, so an entry with none cannot be built. A forward
     /// with nowhere to send a query is not a forward, and a `Vec` a caller has to keep non-empty is
@@ -109,8 +110,8 @@ impl Forward {
     #[must_use]
     pub fn new(
         suffix: Name<'static>,
-        first: SocketAddr,
-        rest: Vec<SocketAddr>,
+        first: Forwarder,
+        rest: Vec<Forwarder>,
         dnssec: Dnssec,
         rebind_protection: bool,
     ) -> Self {
@@ -129,19 +130,15 @@ impl Forward {
         &self.suffix
     }
 
-    /// Where to send a query for a name inside the suffix. Never empty.
-    #[must_use]
-    pub fn to(&self) -> Vec<SocketAddr> {
-        let mut to = Vec::with_capacity(1 + self.rest.len());
-        to.push(self.first);
-        to.extend_from_slice(&self.rest);
-        to
+    /// Where to send a query for a name inside the suffix, in the order of the file. Never empty.
+    pub fn to(&self) -> impl Iterator<Item = &Forwarder> {
+        std::iter::once(&self.first).chain(&self.rest)
     }
 
-    /// The first destination, for a caller that wants one without building the list.
+    /// The first destination, for a caller that wants one without the others.
     #[must_use]
-    pub fn first(&self) -> SocketAddr {
-        self.first
+    pub fn first(&self) -> &Forwarder {
+        &self.first
     }
 
     /// Whether an answer from this destination is held to the rebinding check.
@@ -257,9 +254,11 @@ mod tests {
         Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"))
     }
 
-    fn to(text: &str) -> SocketAddr {
-        text.parse()
-            .unwrap_or_else(|_| panic!("{text} is an address"))
+    fn to(text: &str) -> Forwarder {
+        Forwarder::Plain(
+            text.parse()
+                .unwrap_or_else(|_| panic!("{text} is an address")),
+        )
     }
 
     fn forward(suffix: &str, destination: &str) -> Forward {
@@ -270,6 +269,24 @@ mod tests {
             Dnssec::default(),
             true,
         )
+    }
+
+    /// A forward gives its destinations in the order of the file, the first one first.
+    #[test]
+    fn a_forward_keeps_its_destinations_in_order() {
+        let forward = Forward::new(
+            name("home.lan"),
+            to("192.168.1.1:53"),
+            vec![to("192.168.1.2:53"), to("192.168.1.3:5353")],
+            Dnssec::default(),
+            true,
+        );
+        assert_eq!(forward.first(), &to("192.168.1.1:53"));
+        let all: Vec<String> = forward.to().map(ToString::to_string).collect();
+        assert_eq!(
+            all,
+            ["192.168.1.1:53", "192.168.1.2:53", "192.168.1.3:5353"]
+        );
     }
 
     /// A name inside a suffix finds it, and a name outside every suffix finds nothing.
