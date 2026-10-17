@@ -67,6 +67,11 @@ zones in the preflight of each revision, against the zones of the snapshot it is
   as data. An owner at or below a cut, or below a DNAME owner, is refused (`01-zone-lookup.md`). So is
   an owner that holds a CNAME other than the alias of the rule above, and one that holds data of
   another type than TXT.
+- An owner whose TXT set has another lifetime than 60 seconds is refused. A set has one lifetime,
+  so the record of the challenge cannot join it without changing the others (ADR-082). A set of 60
+  seconds takes the record.
+- A node that is not the primary of its cluster refuses dns-01 in its preflight, until phase 12
+  decides how a cluster answers it (ADR-082).
 - A wildcard name with `http-01` or `tls-alpn-01` is refused.
 - `dns-01` on a server with no forwarders and no recursion is refused where the server finds no
   address for a name server of the zone. The wait resolves the address of each name server through
@@ -150,32 +155,55 @@ that was pending. Until the five steps land, `Run::order` ends a dns-01 plan bef
 request, so no run publishes.
 
 The task of `acme` cannot write a zone, because the command applier of `config` owns the journal. It
-sends a request over a channel to the binary, which submits a `ZoneUpdate` command with the new
-origin `ChangeOrigin::Acme`. The request adds one TXT record and names it. The removal deletes that
-one record, with class NONE, so two values at one name come and go one at a time
-(`05-dynamic-updates.md`).
+hands the challenge to the binary through a closure of `Sinks`. The binary asks `config` for a
+request, `Payload::AcmeRecord`, with the origin `ChangeOrigin::Acme { zone }` (ADR-082). Only
+`config` makes one, from the live `node.toml`, a name of its `acme_names` and the value. The binary
+submits it through `ConfigManager::submit_acme_record`, the one entry point of the payload.
+
+The request is not an update of RFC 2136, so no update policy applies. Turning on dns-01 is the
+authorization. The applier builds one TXT record of class IN, so the command cannot change another
+name, type or value. An add writes the record with a lifetime of 60 seconds. A removal matches the
+value, whatever the lifetime of the set, and deletes that one record, as class NONE does in
+[Dynamic updates](05-dynamic-updates.md). So two values at one name come and go one at a time. The
+transaction of a removal records the record as the zone holds it, because a replay compares its
+lifetime. The journal, the serial and the freeze apply as they do to an update.
+
+The add places its owner again under the lock of the applier, with the function that the preflight
+calls. The removal proves itself by the row of its add, which the ledger keeps until the removal
+settles, and does not place again. A removal of a record that is gone succeeds, and writes nothing.
 
 The order of the steps for one order:
 
-1. Write the record name, the value and the zone into `pki/acme/challenges.toml`, and sync it. An
-   order in progress has no certificate directory yet, because `Store::write_certificate` makes that
-   directory after the issue. So the pending challenges get a file of their own.
-2. Add the record through the command, and wait for its outcome.
+1. Choose the id of the add. Write the name, the zone, the owner, the value, the digest of the
+   placement and that id into `pki/acme/challenges.toml`, and sync it. An order in progress has no
+   certificate directory yet, because `Store::write_certificate` makes that directory after the
+   issue. So the pending challenges get a file of their own.
+2. Add the record through the command with that id, and wait for its outcome. Where no outcome
+   comes, send the same id again, after a restart too.
 3. Wait until every name server of the zone answers it (below).
 4. POST to the challenge, and poll the authorization as for HTTP-01.
-5. Remove the record through a command, whatever the result. Remove its line from
-   `challenges.toml` only after the command commits.
+5. Remove the record through a command, whatever the result. Each try chooses a new id for the
+   removal and writes it into the line before the command goes. Remove the line only after the
+   outcome settles as applied, gone or final.
 
 The wait of step 3 is a check of propagation to the name servers. It proves nothing about the cache
 of a resolver that the authority uses. A resolver that asked before the record existed can hold the
 denial for the negative lifetime of the zone (RFC 2308 section 5). So a retry after a failed
 challenge waits at least that lifetime before it adds the next record, and the warning says so.
 
-A refused removal, such as one against a frozen zone, keeps the line. The task tries the removal
-again every 10 minutes, and a start tries every line of `challenges.toml`, whatever became of the
-order. So a record leaves the zone once the zone takes the removal, and no record outlives its
-line. A removal answered NOTAUTH or NOTZONE means that no zone holds the record any more, after a
-zone was deleted or its apex changed. The line then goes, with one line in the log.
+Each outcome of the command is typed, as the table of ADR-082 lists. An unsettled outcome keeps the
+line, and the task sends the same id again. A removal refused for a frozen zone, a zone stopped for
+its journal or a zone turned off keeps the line too. The task tries it again every 10 minutes, and a
+start tries every line of `challenges.toml`, whatever became of the order. A removal of a zone that
+is not held, or that its add does not prove, is final. The line then goes, with one line in the
+log.
+
+A backup holds `challenges.toml` with the rest of `pki/`, and the ledger, and no journal. At its
+end, `tadoru restore` gives each row of an add that no line names a line, so the task removes its
+record. It drops a line whose add the restored ledger does not hold, and lists that record as a
+candidate. It also lists a TXT record at the owner of a name of `acme_names` that no line names,
+such as one that a checkpoint wrote. A candidate can be a record of the operator or of another
+client, so the list says to check each one, and not to delete one on its word.
 
 A frozen zone refuses the command (`06-freeze-thaw.md`). The order then fails with a problem that
 names the freeze, and the next attempt follows the timer of `06-acme.md`.
@@ -234,7 +262,15 @@ does is a broken delegation, and the authority's failure says so.
 - [x] Wildcard names in the order machine: `on_authorization` in `crates/acme/src/order.rs` reads the
       `wildcard` field and matches `*.example.com` in the plan against the base name, and
       `der::is_host_name` accepts a leading `*.` label in the CSR.
-- [ ] `ChangeOrigin::Acme`, and the channel from the task of `acme` to the command applier.
+- [ ] `ChangeOrigin::Acme { zone }`, the opaque `Payload::AcmeRecord` and its one entry point
+      `ConfigManager::submit_acme_record` (ADR-082), with the refusal of the payload at every other
+      entry point, and the closure from the task of `acme` to the binary.
+- [ ] The row of an add kept in the ledger until a removal of it settles, past a prune.
+- [ ] The rule of the 60-second lifetime of a TXT set at the owner, in `cross_file::acme_dns01`
+      and at the add.
+- [ ] The refusal of dns-01 in the preflight of a node that is not the primary of its cluster.
+- [ ] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
+      of candidate records, with `manual/backup.md`.
 - [ ] The CNAME of `_acme-challenge` into another zone of this server.
 - [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for
       that file in `docs/00-project/05-storage-layout.md`. The add and the removal of the record
@@ -286,7 +322,8 @@ does is a broken delegation, and the authority's failure says so.
 ## References
 
 - `08-encrypted-transports/06-acme.md` - the ACME client, and its section "What phase 09 adds".
-- `05-dynamic-updates.md` - the command that adds and removes the record.
+- [Dynamic updates](05-dynamic-updates.md) - the journal, the transaction and class NONE, which the
+  record of a challenge shares.
 - `06-freeze-thaw.md` - the freeze that refuses it.
 - `08-zone-defaults.md` - `query_from`.
 - [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) sections 7.1.4, 8.1 and 8.4 - wildcard

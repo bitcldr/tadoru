@@ -2077,6 +2077,9 @@ Decided 2026-10-05, with the design of `09-authoritative-zones/05-dynamic-update
 - **Consequences:**
   - `nsupdate -v` works, and a plain `nsupdate` works where an operator allowed UDP on purpose.
   - Policies by key name follow TSIG in phase 10.
+- **Superseded in part by ADR-082:** the first point of the decision. Updates from clients are
+  refused until `zone.toml` names a policy. A record that the server writes for ACME is a command of
+  its own kind, which no update policy reads.
 
 ## ADR-072: A stub zone resolves through a walk that starts at its servers, and a conditional forwarder zone is a `[[forward]]`
 
@@ -2604,3 +2607,167 @@ Decided 2026-10-16, with the task of the size trigger in `09-authoritative-zones
   - The value follows the cost of a replay. Once the folding replay lands, the value is measured
     again and changed by a new ADR.
   - The rest of ADR-070 stands: an update makes no generation, and a checkpoint is a generation.
+
+## ADR-082: A record that the server writes for ACME is a command of its own kind, not an RFC 2136 update (supersedes part of ADR-071)
+
+Decided 2026-10-17, with the design of
+[ACME DNS-01](../09-authoritative-zones/09-acme-dns01.md).
+
+- **Context:**
+  - DNS-01 (the DNS challenge of ACME, [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)
+    section 8.4) needs one TXT record at `_acme-challenge.<name>` while an order runs. The record goes
+    after the order. ADR-070 makes such a record one transaction of the journal of its zone, and a
+    command of the ordered log of ADR-005.
+  - ADR-071 refuses every update until `zone.toml` names a policy. A policy by address names the
+    networks of the senders that it lets in. The server has no sender address of its own. A rule
+    that lets the server in lets in every client that the same rule names.
+  - `Payload::ZoneUpdate` carries a parsed update of RFC 2136 with its sender, and the applier holds
+    it to the policy. To send the record that way, the binary names a sender, or the command carries
+    a flag that skips the policy. An update that a client builds can then carry the flag too.
+  - A payload that names its zone and its owner gives its caller that authority. A type that limits
+    the record to one TXT does not limit where it goes.
+  - A node orders its own certificate from its own `node.toml`. In a cluster, the node that orders
+    and the primary that applies are two nodes, and the primary does not hold the `acme_names` of
+    the other. That path needs a decision of its own.
+- **Decision, the scope:**
+  - This ADR covers a server of one node, which is its own primary.
+  - A cluster decides its path in phase 12, with an ADR of its own. Until then, the preflight of a
+    node that is not the primary refuses `acme_challenge = "dns-01"`. The preflight is
+    `node_refusals` in the binary, which already refuses dns-01 until the five steps land.
+- **Decision, the command:**
+  - The record of a DNS-01 challenge is a command of its own kind, `Payload::AcmeRecord`, with the
+    origin `ChangeOrigin::Acme { zone }`. It is not an update of RFC 2136. No update policy applies
+    to it, ADR-071 included. Turning on `acme_challenge = "dns-01"` is the authorization, and a zone
+    needs no policy of its own for it.
+  - The label of the origin is `acme`, and its actor is the id of the zone. `ChangeOrigin::from_parts`
+    reads the pair back.
+  - The payload is opaque. Its fields are private to `config`, and it has no constructor outside
+    `config`. Only `config` makes a request to add. It reads the checked `node.toml` of the live
+    snapshot, one name of its `acme_names`, and the value of the challenge.
+  - `ConfigManager::submit_acme_record` is the one entry point. A revision, a batch,
+    `submit_update`, the API and the command line refuse the payload. The recovery of a start
+    settles the rows that it finds, and never builds a command of this kind.
+- **Decision, the identity of a command:**
+  - The id of a command is `acme:` and 128 random bits in hex. The task chooses it before it
+    submits, and writes it into the line of `pki/acme/challenges.toml` and syncs the file first.
+  - An add has one id. A retry of the add, after a lost answer or a restart, sends the same id, and
+    the applier answers a repeat from the row of that id, as ADR-005 asks of every command. So a
+    retry never meets its own record as a value that stands. Where the recovery of a start settles
+    the row as failed, because the journal holds no transaction of it, the add added nothing. The
+    order fails, and the line goes.
+  - Each try of a removal has a new id, which the task writes into the line before it submits. A
+    removal matches the record by its data, and a record that is gone is a success with no
+    transaction. So a second removal of one record finds it gone, and a removal that a crash left
+    without its transaction is tried again under a new id. The line keeps the id of the add, which
+    the proof reads.
+- **Decision, the record:**
+  - The command adds or removes one TXT record of class IN at one owner. The applier builds the
+    record under its lock, from the fields of the request. So the command cannot change another
+    name, another type, or another value.
+  - An add writes the record with a lifetime of 60 seconds. An owner that holds TXT records of 60
+    seconds takes it, because the set keeps one lifetime. The preflight and the add refuse an owner
+    whose TXT set has another lifetime. An add there changes every record of the set.
+  - A removal matches the data of the TXT record, the value, whatever the lifetime of the set is at
+    that moment. It deletes that one record, and every other value of the set stays.
+  - The transaction of a removal records the record as the zone holds it, its lifetime included. A
+    replay of the journal compares the lifetime of a removed record, so it removes the same record.
+  - The value is the base64url of a SHA-256 digest of a key authorization. The authority makes a new
+    token for each challenge, and a node runs one order at a time. So two leases of one value do not
+    happen. An add of another id whose value stands at the owner already is refused.
+- **Decision, the placement:**
+  - `config::cross_file::dns01_place` is the one implementation of the rules of placement. The
+    preflight calls it, and the applier calls it again under its lock with the live snapshot. The
+    rule of the name servers belongs to the wait, so the preflight alone reads it.
+  - The add proves its owner. Under the lock, the name must be in `acme_names` of the live
+    `node.toml`, and its placement must give the zone and the owner of the request.
+  - The line of `challenges.toml` holds the name, the zone, the owner, the value, a digest of the
+    placement, the id of the add, and the id of the removal once it is chosen.
+- **Decision, the proof of a removal:**
+  - The removal proves itself by its add. The row of the id of the add must be an applied add of the
+    same zone, owner and value. The removal does not place again, so a CNAME that changed since the
+    add does not move it. It needs only that the zone is held.
+  - The ledger keeps the row of an add until a removal of it settles as applied, gone or final,
+    whatever a prune of the journal drops. The applier then lets the row go, in the same commit as
+    the outcome of the removal. So the proof outlives a checkpoint.
+  - A ledger that cannot be read gives no answer. The outcome is unsettled, and the task tries again.
+    It never drops a line for a proof that it failed to read.
+  - A removal of a record that is not there deletes nothing and succeeds. It writes no transaction
+    and moves no serial.
+- **Decision, the journal and the crash contract:**
+  - The command takes the journal change of an update, the same function and the same steps:
+    - It records the zones of the command in its row.
+    - It writes the digest of the command into the transaction.
+    - It publishes the new zones.
+    - It records the place of the transaction, and the witness of the highest place.
+  - The digest covers the action, the zone, the owner and the value. The recovery finds a
+    transaction by that digest, as for an update, and never rebuilds the payload.
+  - The applier reads the serial scheme of the live zone and the clock under its lock, as for an
+    update. The serial moves by that scheme.
+  - The command makes no generation (ADR-070).
+- **Decision, the outcomes:** each outcome is typed. No DNS response code stands for one.
+
+  | Outcome | Add | Removal | The line of `challenges.toml` |
+  | ------- | --- | ------- | ----------------------------- |
+  | Applied | One transaction, and the serial moves | One transaction, and the serial moves | Kept after an add. Dropped after a removal |
+  | Gone | Does not happen | The record is not there. No transaction, no serial | Dropped |
+  | Unsettled | No answer came, or the ledger cannot be read. The task sends the same id again | The same. The task tries again with a new id | Kept |
+  | Refused, tried again | The zone is frozen, stopped for its journal, or turned off. The order fails, and its problem names the reason | The same reasons. The task tries again every 10 minutes and at each start | Dropped after a refused add, which added nothing. Kept after a refused removal |
+  | Refused, final | The zone is not held, or the owner is not placed there. The causes are a deleted zone, a new apex or a changed CNAME. A narrowed `query_from`, a split by `$INCLUDE` and a kind other than primary count too. So do a TXT set of another lifetime and a name gone from `acme_names`. The order fails | The zone is not held, or the row of the add does not prove the removal. One line in the log | Dropped |
+
+- **Decision, backup and restore:**
+  - An archive holds `control.sqlite` and all of `pki/`, so `pki/acme/challenges.toml` too, where
+    the passphrase seals the secrets. It holds no journal. A checkpoint can write a challenge record
+    into `records.zone` while it stands.
+  - At its end, `tadoru restore` holds the lines of `challenges.toml` and the rows of adds in the
+    restored ledger to each other, whatever the restore put back:
+    - A row of an add that no line names gets a line, with the zone, the owner, the value and the
+      id of the add. The task then removes the record, or finds it gone.
+    - A line whose add the restored ledger does not hold cannot prove a removal. The restore drops
+      the line and lists its record as a candidate.
+  - It then lists every other candidate: a TXT record at the owner of a name of `acme_names` that
+    no line names, such as one that a checkpoint wrote. A candidate can be a record of the operator
+    or of another ACME client. So the list says to check each one, and never to delete one on its
+    word. The start lists nothing.
+  - The 09 text drops the claim that no record outlives its line.
+- **Consequences:**
+  - DNS-01 works on a zone that names no update policy, and the operator writes no rule for it.
+  - ADR-071 stands for every update that a client sends. Its first point now reads: updates from
+    clients are refused until `zone.toml` names a policy.
+  - The log of commands shows a challenge record with the origin `acme` and the zone, apart from
+    updates and changes through the API.
+  - A record that the server added and failed to remove stays until a removal commits. A frozen zone
+    holds it until the thaw, and the task then removes it.
+  - The row of an add stays in the ledger past its prune until a removal of it settles. After a
+    restore, the rows that this keeps are again as many as the lines of `challenges.toml`.
+  - An owner that holds TXT records of another lifetime than 60 seconds cannot take a challenge. The
+    preflight says so, so the operator learns it before an order runs.
+  - A secondary of a cluster cannot use dns-01 until phase 12 decides how.
+- **Rejected:**
+  - A rule of the update policy that lets the server in. It costs the operator a step, and a rule by
+    address cannot name the server alone.
+  - A policy principal of ACME in `zone.toml`, limited to the owner of the challenge. It grants no
+    network updates, but it is a second switch beside `acme_challenge = "dns-01"`. A zone that the
+    operator forgot to switch fails the order after the authority asked.
+  - A flag on `Payload::ZoneUpdate` that skips the policy. An update that a client builds can carry
+    it.
+  - A write through the document of the zone, as the API writes a record. ADR-070 puts a challenge
+    record in the journal, and a zone that `$INCLUDE` splits takes no write of its document.
+  - A new id for each try of an add. A retry after a lost answer then meets its own record as a
+    value that stands.
+  - One id for every try of a removal, with a state of the recovery that takes that id again after
+    a crash. The recovery of the ledger is shared with updates, and a removal that matches by data
+    needs no such state.
+  - A proof of the removal by a secret in the line, such as a keyed digest. It needs a key of its
+    own and a way to rotate it, where a kept row of the ledger already proves the add.
+  - For the lifetime: give the record the lifetime of the TXT set that stands there. A resolver of the
+    authority can then hold the old set for that lifetime, and the check fails.
+  - For the lifetime: change the lifetime of the set and restore it at the removal. The command then
+    changes records that it does not own, and a crash between the two leaves the set changed.
+  - For backup: leave `challenges.toml` out of the archive. The restored ledger then keeps rows of
+    adds with no line, and their records with no removal.
+  - For backup: a restore that removes TXT records at `_acme-challenge` owners. A restore then
+    changes records that the operator wrote, such as those of another ACME client.
+  - For backup: a checkpoint that leaves challenge records out. The `records.zone` of a checkpoint
+    then differs from the zone at its head, which ADR-070 makes the same.
+  - For backup: a warning at each start. A start cannot tell an orphan from a record of the operator,
+    and a warning that repeats at every start teaches the operator to ignore it.
