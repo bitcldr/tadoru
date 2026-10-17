@@ -1202,6 +1202,17 @@ A runtime root nobody but the server can enter does the same. The server narrows
 directory to 0750 and never widens it, so a directory somebody made 0700 keeps the group
 out of the socket inside it.
 
+A command that runs as the server's own user and still asks for a token can come from this
+line at the start:
+
+```
+the management API is listening, and the owner of the socket could not be read, so only root uses it without a token
+```
+
+The server learns its own uid from the owner of the socket that it creates. Where it cannot read
+that owner, it accepts no uid but root without a token. Run the command as root, or log in with
+a token as any other client does.
+
 A refusal about a file names the file, and the setting and the line where it knows them.
 That holds with a server answering and with none. A command can add a sentence of its
 own: `edit` says where your typing was kept.
