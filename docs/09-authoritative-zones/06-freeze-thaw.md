@@ -216,6 +216,14 @@ zone that goes missing reads as lost. A ledger that does not finish the row reco
 alone, as after an update. A write that fails on the disk leaves the zone unsettled and the row at
 `received`, which the recovery of the next start decides by the digest of the command.
 
+A frozen zone refuses an update with REFUSED, under the lock of the applier. An update of a frozen
+zone does not make a missing journal again either. A frozen zone refuses a checkpoint by hand or by
+a trigger. The checkpoint reads the freeze from the journal after it finishes what a writer left, so
+it reads a journal that a writer left in place of the current one too. A remake or a cut of a
+journal that ends in a freeze is refused, because the new journal would drop the freeze and thaw the
+zone without a thaw. The answer to an update carries no Extended DNS Error yet: code 18 and the text
+`zone frozen` need the query path, which answers before the queue.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or

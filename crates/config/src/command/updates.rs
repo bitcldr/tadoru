@@ -1047,6 +1047,18 @@ impl ConfigManager {
                 "zone {id} is stopped, and takes no update in this process: {reason}"
             )));
         }
+        // A frozen zone takes no change that does not come from its files, so an edit by hand
+        // waits for its thaw (`06-freeze-thaw.md`).
+        if let Some(frozen) = before.frozen() {
+            return Err(UpdateFailed::refused(
+                Rcode::REFUSED,
+                format!(
+                    "zone {id} is frozen since the freeze at serial {}, and takes no update until \
+                     its thaw",
+                    frozen.serial
+                ),
+            ));
+        }
         // After the stop, so a zone that a generation stopped says why.
         if matches!(self.head(id), Some(Head::Unsettled { .. })) {
             return Err(UpdateFailed::failed(format!(
@@ -1272,6 +1284,7 @@ impl ConfigManager {
             command,
             published.server.zone_defaults().query_from(),
         ) || served.stopped().is_some()
+            || served.frozen().is_some()
             || !served.enabled()
             || matches!(self.head(updated), Some(Head::Unsettled { .. }))
         {
@@ -3071,12 +3084,15 @@ impl ConfigManager {
                 format!("a journal that an earlier writer left cannot be finished: {failure}"),
             );
         })?;
+        // A frozen zone takes no update, so it makes no journal again either: a journal made
+        // again would hold no freeze, and would thaw the zone without a thaw.
         if refused_by_policy(
             applying,
             held,
             command,
             published.server.zone_defaults().query_from(),
         ) || held.stopped().is_some()
+            || held.frozen().is_some()
             || matches!(self.head(id), Some(Head::Unsettled { .. }))
         {
             return Ok(());
@@ -7176,6 +7192,108 @@ mod tests {
             bytes,
             "nothing written"
         );
+    }
+
+    /// A remake and a cut of a frozen journal are refused, because each would drop the freeze and
+    /// thaw the zone without a thaw: a listed zone at its files, which a remake takes, and a damaged
+    /// journal, which a cut takes. The journal stays byte for byte. A frozen zone whose journal goes
+    /// missing makes no journal again at an update either.
+    #[test]
+    fn a_frozen_journal_takes_no_remake_and_no_cut() {
+        // A listed zone whose journal ends in a freeze, at its files.
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let mut made =
+            Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        let mut change = Transaction::freeze(1, 1, 1, [5; 16]);
+        change.kind = Kind::Change;
+        change.serial_after = 2;
+        made.append(&change).unwrap();
+        made.append(&Transaction::freeze(2, 2, 1_791_374_400, [6; 16]))
+            .unwrap();
+        drop(made);
+        let rename = |from: &str, to: &str| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        rename("journal_highest", "journal_highest_gone");
+        generation_of_files(&manager, "note", note(), 250);
+        rename("journal_highest_gone", "journal_highest");
+        drop(manager);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let error = stopped(&dir)
+            .decide_remake(&example_test())
+            .map(drop)
+            .expect_err("a frozen journal takes no remake");
+        assert!(error.to_string().contains("freeze"), "{error}");
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
+
+        // A damaged frame after the freeze, which the start stops for, and a cut before it.
+        let mut damaged = bytes.clone();
+        let mut frame = Vec::new();
+        Transaction::freeze(3, 2, 1, [7; 16])
+            .write(&mut frame)
+            .unwrap();
+        let last = frame.len() - 1;
+        frame[last] ^= 0xff;
+        damaged.extend_from_slice(&frame);
+        std::fs::write(journal(&dir), &damaged).unwrap();
+        let error = stopped(&dir)
+            .decide_cut(&example_test(), Some(1))
+            .map(drop)
+            .expect_err("a frozen journal takes no cut");
+        assert!(error.to_string().contains("freeze"), "{error}");
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), damaged);
+
+        // A missing journal of a frozen zone is not made again by an update.
+        let (dir, manager, _live) = serving();
+        manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap();
+        std::fs::remove_file(journal(&dir)).unwrap();
+        assert!(
+            manager
+                .submit_update(command("u1", add("a", 1)), 310)
+                .is_err()
+        );
+        assert!(!journal(&dir).exists(), "no journal made again");
+    }
+
+    /// A frozen zone refuses an update with REFUSED, and its journal takes nothing, and it refuses
+    /// a checkpoint by hand, so its files wait for the edit and the thaw.
+    #[test]
+    fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
+            .unwrap();
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let refused = manager
+            .submit_update(command("u-late", add("late", 9)), 310)
+            .expect_err("a frozen zone takes no update");
+        assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
+        assert!(refused.to_string().contains("frozen"), "{refused}");
+        assert_eq!(
+            std::fs::read(journal(&dir)).unwrap(),
+            bytes,
+            "nothing appended"
+        );
+
+        let (_dir, manager, _live, _replayed, _serial) = frozen_start();
+        let error = manager
+            .checkpoint(&example_test(), 400)
+            .expect_err("a frozen zone takes no checkpoint by hand");
+        assert!(error.to_string().contains("frozen"), "{error}");
     }
 
     /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by
