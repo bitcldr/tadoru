@@ -326,6 +326,7 @@ impl Zone {
         zone.frozen = self.frozen;
         zone.enabled = self.enabled;
         zone.overrides = self.overrides.clone();
+        zone.split = self.split;
         Ok(zone)
     }
 
@@ -2094,6 +2095,32 @@ a.b.deep A     192.0.2.60
             .update(&update, SerialScheme::Increment, now())
             .unwrap();
         assert_eq!(applied.zone.policy(), Some(&policy));
+    }
+
+    /// A zone is split where an `$INCLUDE` read another file, and not where a file of its directory
+    /// is left unread. An update and a stop keep the mark, because neither changes a file.
+    #[test]
+    fn a_split_zone_stays_split() {
+        assert!(!zone().split());
+        let read = |start: &str| {
+            let mut files = Files::one(start);
+            files.insert("more.zone", "printer IN A 192.168.1.9\n");
+            Zone::read_files(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &files).unwrap()
+        };
+        assert!(!read(ZONE).split(), "the other file is never read");
+        let split = read(&format!("{ZONE}$INCLUDE more.zone\n"));
+        assert!(split.split());
+        let bytes = message(&[], &[data("laptop", IN, 300, a(5))]);
+        let update = Update::parse(&bytes).unwrap();
+        let applied = split
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap();
+        assert!(applied.zone.split(), "an update changes no file");
+        assert!(
+            split
+                .with_stopped(std::sync::Arc::from("behind its journal"))
+                .split()
+        );
     }
 
     /// A serial that moves keeps every other field of the SOA and its lifetime.

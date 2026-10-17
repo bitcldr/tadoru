@@ -1358,6 +1358,9 @@ pub struct Zone {
     /// The values of `zone.toml` that win over `[zones]` of `server.toml`. `config` sets them, and
     /// an update, a replay and a stop keep them.
     overrides: Overrides,
+    /// Whether an `$INCLUDE` line split the records over more than one file. An update, a replay
+    /// and a stop keep it, because they change no file.
+    split: bool,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`
@@ -1450,6 +1453,7 @@ impl Zone {
     /// The zone of what its files hold, with a warning for each file that no `$INCLUDE` read.
     fn from_file(id: ZoneId, apex: Name<'static>, file: master::File) -> Result<Self, ZoneError> {
         let mut zone = Self::compile(id, apex, file.records, file.anames)?.with_off(file.off)?;
+        zone.split = file.split;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
             id: zone.id.clone(),
             file,
@@ -1769,6 +1773,7 @@ impl Zone {
             enabled: true,
             off: Vec::new(),
             overrides: Overrides::default(),
+            split: false,
         };
         zone.check_chains()?;
         zone.check_aname_places()?;
@@ -2454,6 +2459,7 @@ impl Zone {
             enabled: self.enabled,
             off: Vec::new(),
             overrides: self.overrides.clone(),
+            split: self.split,
         }
     }
 
@@ -2562,6 +2568,12 @@ impl Zone {
     /// The values of its `zone.toml` that win over `[zones]`.
     pub fn overrides(&self) -> &Overrides {
         &self.overrides
+    }
+
+    /// Whether an `$INCLUDE` line split the records of the zone over more than one file. A change
+    /// of records cannot be written back into such a zone (`04-zone-files.md`).
+    pub fn split(&self) -> bool {
+        self.split
     }
 
     /// Whether the zone answers. A zone turned off stays in its set, with its records and its
