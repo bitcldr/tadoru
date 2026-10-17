@@ -51,8 +51,8 @@ mod update;
 
 pub use document::{Document, Rewrite};
 pub use learned_stub::{
-    LearnedStub, MAX_STUB_EXPIRE, MAX_STUB_REFRESH, MAX_STUB_RETRY, MIN_STUB_REFRESH,
-    MIN_STUB_RETRY, StubState, StubTimers,
+    LearnedStub, LearnedStubError, MAX_STUB_EXPIRE, MAX_STUB_REFRESH, MAX_STUB_RETRY,
+    MIN_STUB_REFRESH, MIN_STUB_RETRY, RefreshField, StubState, StubTimers,
 };
 pub use master::{Files, Problem, made_by_a_signer};
 pub use policy::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};

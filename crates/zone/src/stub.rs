@@ -55,11 +55,11 @@ impl StubServer {
 /// A part of a stub that the walk can never use, which the log names.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StubWarning {
-    /// A server inside the zone with no address in the file, beside a server that the walk can
-    /// reach. A name inside the stub resolves through the stub, so nothing can find its address.
+    /// A server inside the zone with no address known to the stub, beside a server that the walk
+    /// can reach. A name inside the stub resolves through the stub, so nothing can find its address.
     #[error(
-        "the stub {apex} names the server {server}, which is inside the zone and has no address \
-         in records.zone, so it is never asked"
+        "the stub {apex} names the server {server}, which is inside the zone, and the stub holds \
+         no address for it, so it is never asked"
     )]
     Unreachable {
         apex: Name<'static>,
@@ -149,8 +149,8 @@ impl StubError {
         match self {
             Self::Line { problem, .. } => problem.to_string(),
             Self::Include { .. } => String::from(
-                "a stub holds its servers in records.zone alone, so it reads no $INCLUDE. Write \
-                 the records of that file here",
+                "a stub holds its servers in one file, so it reads no $INCLUDE. Write the records \
+                 of that file here",
             ),
             Self::Outside { name, .. } => format!(
                 "the stub holds a record at {name}, which is outside the zone. A zone file holds \
@@ -189,8 +189,8 @@ impl StubError {
                 "the stub holds no NS record at {apex}, and its NS set names the servers it asks"
             ),
             Self::Unreachable { apex } => format!(
-                "every server of the stub {apex} is inside the zone, and none has an address in \
-                 records.zone. Write an A or AAAA record for one"
+                "every server of the stub {apex} is inside the zone, and none has an address known \
+                 to the stub. Write an A or AAAA record for one"
             ),
         }
     }
