@@ -1154,6 +1154,12 @@ impl ConfigManager {
                 mut snapshot,
                 replay,
             }) => {
+                // The thaw goes into the journal after the flip and before the publish. A zone
+                // whose thaw could not be appended is stopped, which `keep_stops` below publishes
+                // (`06-freeze-thaw.md`).
+                if let Payload::Thaw { zone, thaw, .. } = &command.payload {
+                    self.finish_thaw(zone, thaw, &generation);
+                }
                 // A zone that this process stopped stays stopped, though the check of this
                 // generation read its journal.
                 self.keep_stops(&mut snapshot);
