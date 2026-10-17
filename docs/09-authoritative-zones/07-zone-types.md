@@ -100,7 +100,19 @@ weeks is the top of the common range of the SOA expire. `zone::StubTimers` holds
 A stub is fresh within the refresh of its last refresh, due past it, and expired past the expire. A
 refresh time later than the clock, after the clock moved back, is due at once and not expired. The
 servers are as good as before, and only the time is wrong. `zone::LearnedStub::state` gives the
-state. A stub past its expire
+state.
+
+A refresh asks one primary, with recursion clear. It asks for the SOA of the apex, then the NS set,
+then A and AAAA of each server inside the zone, in the order of the NS set. Every reply comes from
+that primary, so a failure at any step ends the refresh, and the next primary is asked from the
+start. A reply must be a NOERROR answer to the question, not truncated, and have the AA bit, because
+a primary answers for its own zone. Its answer records must be of the asked owner, type and class.
+The NS set holds one to eight servers, with eight addresses at most for each, and a repeated record
+counts once. An address question answered with NXDOMAIN and the AA bit gives no address. So does a
+referral: no AA bit, no SOA, and an NS set at a cut below the apex, at or above the server. No glue
+of a referral is taken, and any other reply without the AA bit ends the refresh. The servers then
+meet the rules of a static stub. `zone::Learning` holds the exchange, without IO. The caller checks
+the ID, the source and the transport of each reply. A stub past its expire
 answers SERVFAIL to the walk until a refresh succeeds, because its servers can be gone. The expire
 touches only the clients that take the walk. A client without recursion gets the answer of the route
 below, expired or not.
@@ -300,7 +312,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       by `config` before the stub refusal.
 - [x] The learned stub: the timers and their bounds, its states, and the text of `stub.zone`
       (`zone::StubTimers`, `zone::LearnedStub`).
-- [ ] The exchange of a learned stub with one primary (`zone::Learning`).
+- [x] The exchange of a learned stub with one primary (`zone::Learning`).
+- [ ] The refresh task of a learned stub: its timers, the durable write of `stub.zone` through
+      `config`, the load at a start, and SERVFAIL to the walk past the expire.
 - [ ] The route of a stub, and the refusals beside a primary and a forward, and serving a static
       stub, which takes out the stub refusal.
 - [ ] `Iteration::resolve_from`, the delegation store per route, and the walk of a forward-mode

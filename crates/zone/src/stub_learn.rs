@@ -561,6 +561,175 @@ mod tests {
         }
     }
 
+    /// The seeds of the fuzz target `stub_learn`: the apex `home.arpa`, then the replies of a
+    /// refresh, each with the choice that writes the asked question, its length and its octets.
+    /// One refresh that succeeds, one with a referral for an address, and one that fails at the
+    /// NS set. Written by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
+    #[test]
+    fn seeds_for_the_stub_learn_target() {
+        let wire = |reply: &Message<'static>| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            reply.write(&mut bytes).expect("a reply that writes");
+            bytes
+        };
+        let seed = |answer: &dyn Fn(&Learning) -> Message<'static>| -> Vec<u8> {
+            let apex = name("home.arpa");
+            let mut learning = Learning::new(&apex);
+            let mut out = vec![0u8];
+            for _ in 0..64 {
+                let reply = answer(&learning);
+                let bytes = wire(&reply);
+                out.push(1);
+                out.extend_from_slice(&u16::try_from(bytes.len()).unwrap().to_be_bytes());
+                out.extend_from_slice(&bytes);
+                match learning.take(&reply, now()) {
+                    Ok(Learned::Ask(next)) => learning = next,
+                    Ok(Learned::Done(_)) | Err(_) => break,
+                }
+            }
+            out
+        };
+        // The primary of these tests at `home.arpa`, the apex of the first byte 0.
+        let home = |learning: &Learning| -> Message<'static> {
+            let question = learning.question();
+            let at = |owner: &str| name(&format!("{owner}home.arpa"));
+            let answers = match (question.name.to_string().as_str(), question.qtype) {
+                ("home.arpa.", RecordType::SOA) => vec![Record::new(
+                    at(""),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    soa(),
+                )],
+                ("home.arpa.", RecordType::NS) => ["dc1.", "dc2."]
+                    .into_iter()
+                    .map(|server| {
+                        Record::new(
+                            at(""),
+                            Class::IN,
+                            Ttl::new(300).unwrap(),
+                            RData::Ns(at(server)),
+                        )
+                    })
+                    .chain([Record::new(
+                        at(""),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::Ns(name("ns.elsewhere.example")),
+                    )])
+                    .collect(),
+                ("dc1.home.arpa.", RecordType::A) => vec![Record::new(
+                    at("dc1."),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::A(Ipv4Addr::new(10, 0, 0, 53)),
+                )],
+                _ => Vec::new(),
+            };
+            reply(learning, true, Rcode::NOERROR, answers)
+        };
+        let referral = |learning: &Learning| -> Message<'static> {
+            if learning.question().name == name("dc2.home.arpa") {
+                let mut referral = reply(learning, false, Rcode::NOERROR, Vec::new());
+                referral.authorities.push(Record::new(
+                    name("dc2.home.arpa"),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Ns(name("dc2.home.arpa")),
+                ));
+                referral.additionals.push(Record::new(
+                    name("dc2.home.arpa"),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::A(Ipv4Addr::new(192, 0, 2, 99)),
+                ));
+                return referral;
+            }
+            home(learning)
+        };
+        let refused = |learning: &Learning| -> Message<'static> {
+            let mut answer = home(learning);
+            if learning.question().qtype == RecordType::NS {
+                answer.set_rcode(Rcode::SERVFAIL);
+            }
+            answer
+        };
+        // An address of class CH, which a refresh refuses, so a refresh that read the class
+        // nowhere fails the target on this seed.
+        let chaos = |learning: &Learning| -> Message<'static> {
+            let mut answer = home(learning);
+            if learning.question().name == name("dc1.home.arpa") {
+                for record in &mut answer.answers {
+                    record.class = Class::CH;
+                }
+            }
+            answer
+        };
+        // A server under `localhost`, which is this machine, so the refresh fails at the end.
+        let local = |learning: &Learning| -> Message<'static> {
+            let mut answer = home(learning);
+            if learning.question().qtype == RecordType::NS {
+                answer.answers = vec![Record::new(
+                    name("home.arpa"),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Ns(name("ns.localhost")),
+                )];
+            }
+            answer
+        };
+        // Eight servers inside the zone, each with an address: the 18 questions of the longest
+        // refresh, and the input ends with the last reply.
+        let eight = |learning: &Learning| -> Message<'static> {
+            let question = learning.question();
+            let at = |owner: &str| name(&format!("{owner}home.arpa"));
+            let answers = match question.qtype {
+                RecordType::SOA => vec![Record::new(
+                    at(""),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    soa(),
+                )],
+                RecordType::NS => (0..8)
+                    .map(|n| {
+                        Record::new(
+                            at(""),
+                            Class::IN,
+                            Ttl::new(300).unwrap(),
+                            RData::Ns(at(&format!("ns{n}."))),
+                        )
+                    })
+                    .collect(),
+                RecordType::A => vec![Record::new(
+                    question.name.clone(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::A(Ipv4Addr::new(10, 0, 4, 1)),
+                )],
+                _ => Vec::new(),
+            };
+            reply(learning, true, Rcode::NOERROR, answers)
+        };
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/stub_learn");
+        for (label, bytes) in [
+            ("refresh", seed(&home)),
+            ("referral", seed(&referral)),
+            ("servfail", seed(&refused)),
+            ("chaos", seed(&chaos)),
+            ("localhost", seed(&local)),
+            ("eight", seed(&eight)),
+        ] {
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(label), &bytes).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(dir.join(label)).unwrap(),
+                bytes,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+            );
+        }
+    }
+
     /// An empty reply without the AA bit to an address question is a referral only with an NS set
     /// of class IN at a cut below the apex and at or above the server, and no SOA. Any other ends
     /// the refresh as not authoritative: a lame primary is a reason to ask the next one. Review
