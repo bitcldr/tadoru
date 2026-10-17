@@ -235,10 +235,22 @@ impl ConfigManager {
             return Ok(Prepared::Finished(journal));
         }
         // A remake or a cut of a frozen journal would drop its freeze, and thaw the zone without
-        // a thaw (`06-freeze-thaw.md`).
+        // a thaw (`06-freeze-thaw.md`). Where the running generation thaws the zone already, the
+        // journal does not hold the thaw, and the journal ends in the very freeze that the thaw
+        // follows, the zone is thawed, and a remake or a cut is the way to a journal that it can
+        // use. A journal that ends in another freeze is refused.
+        let waiting = self
+            .waiting_thaw_record()?
+            .filter(|(waiting, _, _)| waiting == id)
+            .map(|(_, thaw, _)| thaw);
         if let Some(Ok(reading)) = read.bytes.as_deref().map(zone::journal::read)
             && reading.header.zone == *id
             && let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading)
+            // The freeze that the waiting thaw follows, and no other.
+            && !waiting.as_ref().is_some_and(|thaw| {
+                frozen.sequence.checked_add(1) == Some(thaw.sequence)
+                    && frozen.serial == thaw.serial_before
+            })
         {
             return refused(format!(
                 "the journal of zone {id} ends in the freeze at serial {}, and a remake or a cut \

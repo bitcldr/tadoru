@@ -126,8 +126,9 @@ impl ConfigManager {
 
     /// Append the thaw `thaw` of zone `zone` to its journal, synced, after the flip of its
     /// generation `generation`. Where it cannot, the zone is stopped in this process, which the
-    /// publish that follows keeps, and the next start appends it from the record of the generation
-    /// (`06-freeze-thaw.md`).
+    /// publish that follows keeps. The journal then does not hold the thaw that the running
+    /// generation commits, so every later generation is refused until a start appends it
+    /// ([`ConfigManager::waiting_thaw`], `06-freeze-thaw.md`).
     pub(super) fn finish_thaw(
         &self,
         zone: &zone::ZoneId,
@@ -176,6 +177,10 @@ impl ConfigManager {
         thaw: &ThawRecord,
         generation: &crate::generation::ConfigGeneration,
     ) -> Result<Waits, String> {
+        #[cfg(test)]
+        if FAIL_THAW_APPEND.with(|fail| fail.replace(false)) {
+            return Err("a write that fails, for a test".to_string());
+        }
         #[cfg(test)]
         if REPLACE_BEFORE_THAW_APPEND.with(|replace| replace.replace(false)) {
             replace_journal_for_a_test(&self.journal_path(zone));
@@ -231,6 +236,142 @@ impl ConfigManager {
             &checksum,
         );
         Ok(Waits::Appended(place, history))
+    }
+
+    /// The thaw that the running generation commits and the journal of its zone does not hold
+    /// yet, with the zone and why. While one waits, no generation comes after the one that
+    /// records it, so the record that the start appends it from stays the one that runs. It is
+    /// read from the record of the running generation and the journal, so a process that did not
+    /// make the thaw, and a start whose append failed, hold to it too. A journal that does not
+    /// read holds no thaw.
+    pub(super) fn waiting_thaw(&self) -> Result<Option<(zone::ZoneId, String)>, CommandError> {
+        Ok(self
+            .waiting_thaw_record()?
+            .map(|(zone, _, why)| (zone, why)))
+    }
+
+    /// [`ConfigManager::waiting_thaw`], with the record of the thaw that waits.
+    pub(super) fn waiting_thaw_record(
+        &self,
+    ) -> Result<Option<(zone::ZoneId, ThawRecord, String)>, CommandError> {
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            return Ok(None);
+        };
+        let Some(record) = self.recorded_generation(revision)? else {
+            return Ok(None);
+        };
+        for thaw in &record.thaws {
+            let Ok(zone) = zone::ZoneId::new(&thaw.zone) else {
+                continue;
+            };
+            let Some(marks) = record
+                .journals
+                .iter()
+                .find(|marks| marks.zone == zone.as_str())
+            else {
+                continue;
+            };
+            let held = std::fs::read(self.journal_path(&zone))
+                .ok()
+                .and_then(|bytes| zone::journal::read(&bytes).ok())
+                .is_some_and(|reading| self.thaw_resolved(&zone, revision, marks, thaw, &reading));
+            if !held {
+                return Ok(Some((
+                    zone,
+                    thaw.clone(),
+                    format!(
+                        "revision {revision} thaws the zone, and its journal does not hold the \
+                         thaw"
+                    ),
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the thaw `thaw` that generation `revision` commits with the marks `marks` no
+    /// longer waits on the journal of `reading`. The journal holds it, or the ledger records the
+    /// journal as the current journal of the zone, which no recorded journal replaces, and either
+    /// records a path of cuts and remakes from the journal of the thaw to it, or records it as a
+    /// cut or a remake made while generation `revision` or a later one ran. A cut that keeps the
+    /// thaw holds it under the id of the cut, and an explicit remake or cut of the zone ends the
+    /// wait for good. A replacement that only the header of the file claims, a journal that the
+    /// ledger does not record, and a journal that a later one replaces keep the wait.
+    fn thaw_resolved(
+        &self,
+        zone: &zone::ZoneId,
+        revision: u64,
+        marks: &crate::generation::ZoneMarks,
+        thaw: &ThawRecord,
+        reading: &zone::journal::Reading,
+    ) -> bool {
+        if holds_thaw(reading, marks, thaw) {
+            return true;
+        }
+        let file = reading.header.id.octets();
+        let origin = marks.base.journal;
+        if file == origin {
+            return false;
+        }
+        let Ok(rows) = self.control.journals_of(zone.as_str(), &[file, origin]) else {
+            return false;
+        };
+        let of_zone = |row: &&state::ZoneJournal| {
+            row.row
+                .zone
+                .as_deref()
+                .is_none_or(|other| other == zone.as_str())
+        };
+        // The file is the current journal: no journal of the zone that the ledger records
+        // replaces it.
+        if rows
+            .iter()
+            .filter(of_zone)
+            .any(|row| row.replaces.is_some_and(|(from, _)| from == file))
+        {
+            return false;
+        }
+        let Some(current) = rows.iter().filter(of_zone).find(|row| row.journal == file) else {
+            return false;
+        };
+        // A cut or a remake of the zone that the ledger records since the thaw: the operator made a
+        // journal that the zone can use.
+        if current.replaces.is_some() && current.first_revision.is_some_and(|made| made >= revision)
+        {
+            return true;
+        }
+        // A path back from the file to the journal of the thaw, every step a row of the ledger.
+        let mut at = file;
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(at) {
+            let Some(row) = rows.iter().filter(of_zone).find(|row| row.journal == at) else {
+                return false;
+            };
+            let Some((from, _)) = row.replaces else {
+                return false;
+            };
+            if from == origin {
+                return true;
+            }
+            at = from;
+        }
+        false
+    }
+
+    /// Refuse a change while a thaw waits for the start ([`ConfigManager::waiting_thaw`]).
+    pub(super) fn no_waiting_thaw(&self) -> Result<(), CommandError> {
+        match self.waiting_thaw()? {
+            Some((zone, why)) => Err(CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path,
+                "configuration",
+                format!(
+                    "a thaw of zone {zone} waits for the start to append it ({why}), so no \
+                     change of the configuration comes before it. Restart the server: the start \
+                     appends the thaw"
+                ),
+            ))),
+            None => Ok(()),
+        }
     }
 }
 
@@ -291,6 +432,12 @@ fn replace_journal_for_a_test(path: &std::path::Path) {
         }
     }
     let _ = std::fs::write(path, out);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to fail the next append of a thaw.
+    pub(super) static FAIL_THAW_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The records of `zone`, written out and in order, the records it serves apart from the records

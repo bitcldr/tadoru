@@ -312,6 +312,21 @@ knows nothing past the freeze. Only then does it append the thaw, synced, record
 ledger, and set the head of the zone. Where the append fails, the generation is committed all the
 same, and the zone is stopped with `the thaw could not be appended, and the next start appends it`.
 
+While the running generation commits a thaw that the journal of its zone does not hold, no change of
+the configuration comes after it (`ConfigManager::waiting_thaw`): the record that the start appends
+the thaw from stays the one that runs. The hold is read from the record of the running generation
+and the journal, not from the memory of a process, and the ledger resolves it. The wait ends where
+the ledger records the journal of the file as the current journal of the zone, which no recorded
+journal replaces, and records either a path of cuts and remakes to it from the journal of the thaw,
+or the journal as a cut or a remake made since the thaw. So a cut that keeps the thaw ends the wait,
+and so does an explicit remake or cut of the zone. A replacement that only the header of the file
+claims, a journal that the ledger does not record, and a journal that a later one replaces keep the
+wait. A remake or a cut takes a journal that ends in a freeze only where the running generation
+thaws the zone and the freeze is the one that the thaw follows, at its sequence and serial. So the
+process that made the thaw, a command line that opens the roots again, and a start whose append
+failed all refuse every new generation, with a message that says to restart the server. A freeze and
+a thaw of the zone are refused too: `a thaw of the zone waits for the start to append it`.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or

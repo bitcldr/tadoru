@@ -7710,6 +7710,50 @@ mod tests {
         );
     }
 
+    /// A thaw whose transaction cannot be appended after the flip is committed all the same: the
+    /// zone is stopped with the reason, and every later generation of this process is refused
+    /// until a restart, which says so.
+    #[test]
+    fn a_thaw_that_cannot_be_appended_stops_the_zone_and_holds_back_generations() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+        let applied = manager
+            .submit(
+                thaw_command(
+                    "thaw-1",
+                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial + 1),
+                ),
+                400,
+            )
+            .unwrap();
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
+        let reason = example_served(&live).stopped().unwrap().to_string();
+        assert!(reason.contains("the next start appends it"), "{reason}");
+        assert_eq!(
+            journal_of(&dir).last().unwrap().kind,
+            zone::journal::Kind::Freeze
+        );
+        let refused = manager
+            .submit(
+                Command {
+                    id: id("later"),
+                    origin: operator(),
+                    revision: None,
+                    payload: note(),
+                },
+                500,
+            )
+            .expect_err("no generation after it");
+        assert!(
+            refused.to_string().contains("Restart the server"),
+            "{refused}"
+        );
+    }
+
     /// A freeze after updates checkpoints the zone, so its files hold the updates, then appends a
     /// freeze at the serial of the zone and publishes the zone frozen. A start reads it frozen.
     #[test]
