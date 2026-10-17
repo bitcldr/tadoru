@@ -79,6 +79,8 @@ webpki.workspace = true
 workspace = true
 
 [dev-dependencies]
+# A record of the `log` crate, for the test that the bridge to `tracing` is installed.
+log.workspace = true
 tempfile.workspace = true
 # A DNS over TLS client and its certificates, for the tests that a TLS address of the listener
 # set answers.

@@ -47,8 +47,16 @@ Our conventions (no RFC):
 
 ## Design
 
-- `tracing` + `tracing-subscriber` (env-filter, compact console format now; JSON
-  file appender arrives phase 03).
+- `tracing` + `tracing-subscriber` (env-filter). The log goes to standard output in
+  one of two forms, chosen at the start by `TADORU_LOG_FORMAT`: `text`, the
+  default, for a person, or `json`, one object per line. The JSON form uses
+  `flatten_event(true)`, so the message and the fields of an event are keys of the
+  object beside `timestamp`, `level` and `target`, rather than nested under a
+  `fields` key. A value that is neither gives `text` and one warning that names the
+  value and the two choices. The subscriber is installed with `try_init`, which
+  also bridges the `log` crate, so the records of rustls, notify and mio reach the
+  log. There is no file appender: the journal or the container runtime keeps the
+  log, and a collector reads the JSON from there.
 - Each query gets a span: `span!(Level::TRACE, "query", %client, transport)`
   created by the transport, entered across the pipeline - the async-context
   learning piece.
@@ -88,6 +96,7 @@ a query with its full context.
 ## Tasks
 
 - [x] tracing-subscriber in main, with `TADORU_LOG` support (`RUST_LOG` until 2026-10-17).
+- [x] JSON log output, chosen by `TADORU_LOG_FORMAT` (`text` or `json`).
 - [x] A query span from both transports, carried across await points into the
       pipeline. The span holds the client and the transport, and one trace event
       in the routing stage names the question.

@@ -1824,6 +1824,8 @@ The rest of ADR-035 stands: the binary never runs as root and never drops privil
   - Root inside the container was rejected because it breaks the promise of ADR-035 point 1.
     Dropping port 53 from containers was rejected because host networking is the deployment the
     manual tells an operator to use.
+- **Superseded in part by ADR-083:** the log level follows `TADORU_LOG`, and the server reads no
+  `RUST_LOG`. Secure mode strips neither name.
 
 ## ADR-063: The project is named Tadoru
 
@@ -2771,3 +2773,48 @@ Decided 2026-10-17, with the design of
     then differs from the zone at its head, which ADR-070 makes the same.
   - For backup: a warning at each start. A start cannot tell an orphan from a record of the operator,
     and a warning that repeats at every start teaches the operator to ignore it.
+
+## ADR-083: The log follows `TADORU_LOG`, and `TADORU_LOG_FORMAT` chooses its form (supersedes part of ADR-062)
+
+Decided 2026-10-17. The maintainer chose to rename the log variable from `RUST_LOG` to `TADORU_LOG`,
+so that the variable carries the name of the product. This replaces one consequence of ADR-062,
+which says that the log level still follows `RUST_LOG`. The rest of ADR-062 stands.
+
+- **Context:** `RUST_LOG` is read by many programs written in Rust. A host or a container that sets
+  it for one program changes what every other program of that host logs. A value meant for a
+  tool, such as `trace`, turns on the query-level detail of this server. The log was also only
+  text. A log collector must cut each line by a pattern, and the pattern breaks when a message
+  changes.
+- **Decision:**
+  - The server reads `TADORU_LOG` for what it logs, in the syntax of `RUST_LOG`. The default is
+    `info`. A value that does not read gives `info` and one warning at the start that names the
+    value.
+  - The server does not read `RUST_LOG`. Where `RUST_LOG` is set and `TADORU_LOG` is not, the server
+    logs one warning at the start, so an operator who kept the old name learns why it does
+    nothing.
+  - `TADORU_LOG_FORMAT` chooses the form: `text`, the default and today's output, or `json`, one
+    JSON object to a line with `timestamp`, `level`, `target`, the message and the fields of the
+    event as keys (`flatten_event`). A value that is neither gives `text` and one warning at the
+    start that names the value and the two choices.
+  - Both variables are read once at the start. A new value needs a restart.
+- **Consequences:**
+  - A setup that set `RUST_LOG` loses its level on upgrade, and the warning says so. This is a
+    change an operator sees, so the manual (`observability.md`, `install.md`) names the new
+    variables and the old one.
+  - The file capability of ADR-062 starts the binary in the secure mode of glibc. That mode strips
+    a fixed list of variables:
+    - the `LD_` family
+    - `GCONV_PATH`, `GETCONF_DIR`, `GLIBC_TUNABLES` and `HOSTALIASES`
+    - `LOCALDOMAIN`, `LOCPATH`, `MALLOC_TRACE`, `NIS_PATH` and `NLSPATH`
+    - `RESOLV_HOST_CONF`, `RES_OPTIONS`, `TMPDIR` and `TZDIR`
+
+    Neither `TADORU_LOG` nor `TADORU_LOG_FORMAT` is on the list, and `RUST_LOG` was not. So the
+    container image keeps the setting.
+  - The subscriber is installed through `try_init`, which also bridges the `log` crate, so the
+    records of rustls, notify and mio still reach the log.
+  - The JSON form adds the `json` feature of `tracing-subscriber`, which pulls in one new crate,
+    `tracing-serde`. The journal still stores a JSON line as text. A collector that parses it
+    makes the keys searchable.
+  - Reading both names was rejected. It needs a rule for which name wins. Every host that sets
+    `RUST_LOG` for another program also still changes this server. The one warning is the whole cost
+    of the rename.
