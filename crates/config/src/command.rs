@@ -300,6 +300,9 @@ pub struct ConfigManager {
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
     /// accepts it for an update, or when a generation deletes it (`command/updates.rs`).
     at_files: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    /// The freeze that stands of each zone, read from its journal at the start and kept for each
+    /// generation (`09-authoritative-zones/06-freeze-thaw.md`).
+    frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
     /// The zones due for a checkpoint, the checkpoints that failed, and the limits of the triggers
     /// (`command/checkpoint.rs`).
     checkpoints: Mutex<checkpoint::Checkpoints>,
@@ -388,6 +391,7 @@ impl ConfigManager {
             heads: Mutex::default(),
             stopped: Mutex::default(),
             at_files: Mutex::default(),
+            frozen: Mutex::default(),
             checkpoints: Mutex::default(),
             clock: None,
         };

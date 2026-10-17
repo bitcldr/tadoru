@@ -29,7 +29,7 @@ pub enum Checkpointed {
 
 /// Who asks for a checkpoint: a person or a command by hand, or a trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
+pub(super) enum Asked {
     ByHand,
     ByTrigger,
 }
@@ -66,7 +66,7 @@ impl ConfigManager {
 
     /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
     /// `current` that the caller read before any check that can fail.
-    fn checkpoint_locked(
+    pub(super) fn checkpoint_locked(
         &self,
         zone: &zone::ZoneId,
         now: i64,
@@ -74,6 +74,21 @@ impl ConfigManager {
         asked: Asked,
     ) -> Result<Checkpointed, CommandError> {
         self.settled(zone)?;
+        // A trigger never checkpoints a frozen zone, whatever path brought it here: the scans
+        // pass over it, and a reading that does not read reaches this (`06-freeze-thaw.md`).
+        if asked == Asked::ByTrigger
+            && self
+                .frozen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(zone)
+        {
+            return Err(refused(
+                self,
+                zone,
+                "the zone is frozen, and a trigger writes no file over an edit in progress",
+            ));
+        }
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
@@ -1035,6 +1050,16 @@ impl ConfigManager {
         revision: u64,
         policy: bool,
     ) -> Trigger {
+        // A frozen zone takes no checkpoint from a trigger, which would write `records.zone` over
+        // an edit in progress (`06-freeze-thaw.md`).
+        if self
+            .frozen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(zone)
+        {
+            return Trigger::Below;
+        }
         let path = self.journal_path(zone);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
