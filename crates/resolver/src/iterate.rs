@@ -751,13 +751,22 @@ impl Iteration {
             let mut effective: Name<'static> = request.question.name.clone().into_owned();
             loop {
                 let now = std::time::Instant::now();
-                // A walk of a stub stops at a name outside the stub. The store of the stub has
-                // nothing to say about it.
+                // A walk of a stub stops at a name outside the stub. Where an alias led there, the
+                // chain so far is the answer, and the caller chases the rest on the route of that
+                // name. The store of the stub has nothing to say about it.
                 if let Some(start) = &self.bound
                     && !effective.is_subdomain_of(start.apex())
                 {
-                    return Err(IterationError::OutsideStub {
-                        apex: start.apex().clone(),
+                    let records = collected.into_records();
+                    if records.is_empty() {
+                        return Err(IterationError::OutsideStub {
+                            apex: start.apex().clone(),
+                        });
+                    }
+                    return Ok(Resolved::Answer {
+                        records,
+                        zone: start.apex().clone(),
+                        evidence: tadoru_core::Evidence::default(),
                     });
                 }
                 // The root comes from priming, which answers from the store where it holds a live
@@ -2204,6 +2213,11 @@ impl Iteration {
         // A bound ends the whole resolution, whoever spent it. Recovering from a spent bound here let
         // the outer walk send queries after the refused-reply bound fired. Found by review.
         let found = match found {
+            // A server of a stub whose name is outside the stub has no address that the walk of the
+            // stub can find, so it is not asked, as a server with no address is not. Its health is
+            // left alone: every clone shares it, and the public walk can find that address. Review
+            // found the mark keeping the server out of the explore turns of the public walk.
+            Err(IterationError::OutsideStub { .. }) => return Ok(Vec::new()),
             Err(IterationError::DeadlineSpent) if until < deadline => {
                 tracing::debug!(%server, "name server address not found in its time");
                 Ok(Vec::new())
@@ -7876,6 +7890,187 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(walked.reply.answers.len(), 1);
+        }
+    }
+
+    /// The names of a stub that lead outside it (`crate::stub`).
+    mod stub_walk_outside {
+        use super::*;
+        use crate::stub::{StubStart, StubWalk};
+
+        fn request(qname: &str) -> Request<'static> {
+            Request::new(Question {
+                name: name(qname),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            })
+        }
+
+        fn deadline() -> Instant {
+            Instant::now() + Duration::from_secs(5)
+        }
+
+        /// A walk that primes from the server at `ip(1)`, bound to `start`.
+        fn walk_from(
+            routes: &[(Ipv4Addr, &FakeServer)],
+            start: StubStart,
+        ) -> (StubWalk, Namespace) {
+            let namespace = Namespace::new(routes, Limits::default());
+            let base = namespace
+                .iteration
+                .clone()
+                .with_hints(vec![IpAddr::V4(ip(1))]);
+            (StubWalk::new(&base, start), namespace)
+        }
+
+        fn start(servers: Vec<(&str, Vec<IpAddr>)>) -> StubStart {
+            StubStart::new(
+                name("corp.example"),
+                servers
+                    .into_iter()
+                    .map(|(server, addresses)| (name(server), addresses))
+                    .collect(),
+            )
+            .expect("a start")
+        }
+
+        /// A cut below the stub whose one server is named outside it, with no glue, cannot be
+        /// followed: the walk of a stub finds no address outside the stub, and never primes the root
+        /// to look. The cut is a zone nobody answers for.
+        #[tokio::test]
+        async fn the_walk_of_a_stub_never_primes_the_root() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("ns.elsewhere.example", ip(55))]))
+            }))
+            .await;
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "lab.corp.example",
+                    &[("ns.elsewhere.example", None)],
+                ))
+            }))
+            .await;
+            let (walk, _) = walk_from(
+                &[(ip(1), &root), (ip(53), &dc1)],
+                start(vec![("dc1.corp.example", vec![IpAddr::V4(ip(53))])]),
+            );
+            let failed = walk
+                .resolve(&request("host.lab.corp.example"), deadline())
+                .await;
+            assert!(
+                matches!(&failed, Err(IterationError::Unresolvable { zone }) if *zone == name("lab.corp.example")),
+                "{failed:?}"
+            );
+            assert_eq!(root.queries(), 0, "the root was asked");
+        }
+
+        /// A server of the stub named outside it with no address is not asked, and each name of the
+        /// stub is answered by the server that has one, query after query. The server outside is
+        /// not marked in the health that the public walk shares. Review found the walk ending at the
+        /// first explore turn that chose the server outside.
+        #[tokio::test]
+        async fn a_server_outside_without_an_address_is_passed_over() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(answer(query, vec![a(&qname, ip(80))]))
+            }))
+            .await;
+            let (walk, namespace) = walk_from(
+                &[(ip(1), &root), (ip(53), &dc1)],
+                start(vec![
+                    ("ns.elsewhere.example", Vec::new()),
+                    ("dc1.corp.example", vec![IpAddr::V4(ip(53))]),
+                ]),
+            );
+            for at in 0..120 {
+                let qname = format!("host{at}.corp.example");
+                let walked = walk.resolve(&request(&qname), deadline()).await.unwrap();
+                assert_eq!(walked.reply.answers, vec![a(&qname, ip(80))], "{qname}");
+            }
+            assert_eq!(root.queries(), 0);
+            // The health is shared with the public walk, which can find the address. Review found
+            // the server marked as one whose lookup found nothing.
+            assert!(
+                !namespace
+                    .iteration
+                    .health
+                    .unfound(&name("ns.elsewhere.example"), std::time::Instant::now()),
+                "marked unfound"
+            );
+        }
+
+        /// An alias from inside the stub to a name outside it ends the walk with the chain so far and
+        /// no set of the type asked for, for the caller to chase on the route of that name. Neither
+        /// the root nor the public store is touched. Review found the chain thrown away.
+        #[tokio::test]
+        async fn an_alias_out_of_the_stub_ends_with_the_chain() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.as_str() {
+                    "www.corp.example" => answer(
+                        query,
+                        vec![Record::new(
+                            name("www.corp.example"),
+                            Class::IN,
+                            ttl(300),
+                            RData::Cname(name("www.example.net")),
+                        )],
+                    ),
+                    _ => answer(
+                        query,
+                        vec![
+                            dname("old.corp.example", "example.net"),
+                            Record::new(
+                                name("x.old.corp.example"),
+                                Class::IN,
+                                ttl(300),
+                                RData::Cname(name("x.example.net")),
+                            ),
+                        ],
+                    ),
+                })
+            }))
+            .await;
+            let (walk, namespace) = walk_from(
+                &[(ip(1), &root), (ip(53), &dc1)],
+                start(vec![("dc1.corp.example", vec![IpAddr::V4(ip(53))])]),
+            );
+            let walked = walk
+                .resolve(&request("www.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(walked.reply.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                walked.reply.answers,
+                vec![Record::new(
+                    name("www.corp.example"),
+                    Class::IN,
+                    ttl(300),
+                    RData::Cname(name("www.example.net")),
+                )]
+            );
+            let walked = walk
+                .resolve(&request("x.old.corp.example"), deadline())
+                .await
+                .unwrap();
+            let types: Vec<RecordType> = walked
+                .reply
+                .answers
+                .iter()
+                .map(Record::record_type)
+                .collect();
+            assert_eq!(types, vec![RecordType::DNAME, RecordType::CNAME]);
+            assert_eq!(root.queries(), 0);
+            let now = std::time::Instant::now();
+            let public = namespace.iteration.delegations();
+            let held = public.closest(&name("www.example.net"), RecordType::A, now);
+            assert!(
+                held.is_some_and(|zone| zone.apex().is_root()),
+                "the public store"
+            );
         }
     }
 }

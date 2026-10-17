@@ -147,15 +147,28 @@ two answers:
 - A stub with no primary zone above it: REFUSED, because this server holds no data of the zone to
   answer with.
 
-**The walk from a stub.** `resolver` gains a start point:
+**The walk from a stub.** `resolver::StubWalk::new(base, start)` builds the walk of one stub route
+from the settings of the walk of the server, and `StubWalk::resolve` walks a name of the stub. The
+start, a `StubStart`, holds the NS set of the apex and the addresses that the stub knows. A start
+with no server that the walk can ask, a server named twice, or an address of a server outside the
+stub is refused. The start is pinned, as the static stub of BIND is: the walk writes nothing at the
+apex, so no NS set that a server of the stub gives replaces it. Where the store loses the start, the
+walk reads it from the start itself. The start lives for `START_LIFE`, one day, before the walk puts
+it back.
 
-```rust
-impl Iteration {
-    /// Resolve a name below a stub zone, starting from its servers rather than from the closest
-    /// zone of the delegation store.
-    pub async fn resolve_from(&self, start: &StubStart, question: &Question<'_>) -> Resolution;
-}
-```
+The store of a route is its own, one shard of 512 KiB, and the cuts below the stub stay in it. The
+walk of a stub reads and writes no answer cache. It sends neither the DO bit nor the CD bit, and it
+validates nothing, until the `dnssec` task of a stub decides. It never primes the root. A name
+outside the stub ends in `IterationError::OutsideStub`. An alias from inside the stub to a name
+outside it ends the walk with the chain so far, for the caller to chase on the route of that name. A
+server of the stub whose name is outside it, with no address, is passed over for now, and its health
+is not marked. A later task gives it the address from the ordinary route.
+
+`zone::Stubs` holds the stub zones of a revision beside its zones, 32 at most, and
+`Stubs::covering` gives the longest stub apex at or above a name, with a stub that is off passed
+over. A stub at the root or at a reserved name, a stub whose servers name another apex, two stubs
+at one apex, a stub at the apex of a zone of the operator, and a stub inside such a zone at no cut
+of it are refused. A stub at or below a cut is allowed.
 
 The delegations that the walk learns below a stub stay in a store of that route. They never enter the
 public tree, because a private `corp.example` and a public one are different zones. This is the
@@ -333,10 +346,14 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [x] The exchange of a learned stub with one primary (`zone::Learning`).
 - [ ] The refresh task of a learned stub: its timers, the durable write of `stub.zone` through
       `config`, the load at a start, and SERVFAIL to the walk past the expire.
-- [ ] The route of a stub, and the refusals beside a primary and a forward, and serving a static
-      stub, which takes out the stub refusal.
-- [ ] `Iteration::resolve_from`, the delegation store per route, and the walk of a forward-mode
-      server for the stub zones alone.
+- [x] The stub zones of a revision and their rules beside the zones of the operator
+      (`zone::Stubs`).
+- [ ] The route of a stub (`Route::Stub`), and the refusal of a stub and a `[[forward]]` at one
+      apex.
+- [x] The walk from a stub, with its start pinned, and the delegation store per route
+      (`resolver::StubWalk`).
+- [ ] The address of a server outside a stub through the ordinary route, and the walk of a
+      forward-mode server for the stub zones alone.
 - [ ] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
       questions go to the walk of the stub, and the DS question at its apex goes to the route above
       it (`01-zone-lookup.md`).
@@ -351,6 +368,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       (`03-aname.md`).
 - [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
 - [ ] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
+- [ ] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
+      key, the rebinding rule, `Via::Stub` and `AnswerIdentity`, so no answer of a stub reaches the
+      public cache.
 - [x] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
       and `quic://`. This closes the open task of `08-encrypted-transports/04-encrypted-forwarders.md`.
 - [ ] The routes of the table, with the `Batch` of `POST /api/zones`. A record change moves the
