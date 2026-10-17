@@ -6,13 +6,17 @@
 //!
 //! The input is a list of answers. Each is one octet that picks the status, one octet of flags
 //! (bit 0 a nonce, bit 1 a location, bit 2 a `Retry-After` of the next octet in seconds), two
-//! octets of body length, and the body. The first octet of the input picks the challenge.
+//! octets of body length, and the body. The first octet of the input picks the challenge: 2 is
+//! DNS-01, any other even octet HTTP-01, and an odd one TLS-ALPN-01. Before DNS-01 the low bit
+//! alone decided, so only an input that starts with 2 changed its challenge.
 //!
 //! What this target holds the machine to:
 //!
 //! - It never panics.
 //! - A wait is never longer than a minute.
 //! - A challenge it asks to serve has a base64url token and a name of the order.
+//! - The DNS-01 record of such a challenge stands at `_acme-challenge.` and the name, and its value
+//!   is the 43 base64url characters of a SHA-256 digest.
 //! - After `Issued` or `Failed`, every step is `Failed`.
 //!
 //! `docs/08-encrypted-transports/06-acme.md` has the machine.
@@ -24,7 +28,7 @@ use std::time::Duration;
 
 use acme::der::CertificateKey;
 use acme::jws::AccountKey;
-use acme::order::{Answer, ChallengeKind, Order, Plan, Step};
+use acme::order::{Answer, ChallengeKind, Order, Plan, Step, dns01_record};
 use libfuzzer_sys::fuzz_target;
 
 const STATUSES: [u16; 8] = [200, 201, 204, 400, 403, 404, 429, 500];
@@ -73,8 +77,9 @@ fuzz_target!(|data: &[u8]| {
         directory: "https://ca.test/dir".to_owned(),
         names: vec!["dns.example.net".to_owned(), "doh.example.net".to_owned()],
         contact: Vec::new(),
-        challenge: match choice & 1 {
-            0 => ChallengeKind::Http01,
+        challenge: match choice {
+            2 => ChallengeKind::Dns01,
+            even if even & 1 == 0 => ChallengeKind::Http01,
             _ => ChallengeKind::TlsAlpn01,
         },
         replaces: None,
@@ -105,6 +110,18 @@ fuzz_target!(|data: &[u8]| {
                     "{}",
                     challenge.token
                 );
+                if challenge.kind == ChallengeKind::Dns01 {
+                    let record = dns01_record(&challenge.name, &challenge.key_authorization);
+                    assert_eq!(record.owner, format!("_acme-challenge.{}", challenge.name));
+                    assert!(
+                        record.value.len() == 43
+                            && record.value.bytes().all(
+                                |octet| octet.is_ascii_alphanumeric() || b"-_".contains(&octet)
+                            ),
+                        "{}",
+                        record.value
+                    );
+                }
             }
             Step::Issued(_) | Step::Failed(_) => ended = true,
             Step::Send(_) => {}

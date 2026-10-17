@@ -104,6 +104,16 @@ impl Run<'_> {
     /// the caller read together with the source it built `plan` from, so a change of source after
     /// that read makes the order stale.
     pub async fn order(&self, generation: u64, plan: Plan) -> Result<Outcome, RunError> {
+        // The binary refuses dns-01 before an order starts, until the task can write a record into
+        // a zone (`09-authoritative-zones/09-acme-dns01.md`). A plan that carries it anyway ends
+        // here, before the account key and before any request. An authorization that is already
+        // valid skips the response, and a stop at the response then lets the order reach the
+        // finalize step. Found by review.
+        if plan.challenge == ChallengeKind::Dns01 {
+            return Err(RunError::Challenge(String::from(
+                "this build does not answer the dns-01 challenge yet",
+            )));
+        }
         match tokio::time::timeout(ORDER_TIMEOUT, self.order_within(generation, plan)).await {
             Ok(outcome) => outcome,
             Err(_) => Err(RunError::TimedOut),
@@ -236,6 +246,14 @@ impl Run<'_> {
                             (self.sinks.insert_tls_alpn01)(&challenge.name, certificate, key)
                                 .map_err(RunError::Challenge)?;
                         }
+                        // `Run::order` ends a dns-01 plan before its first request, so no
+                        // challenge of the kind reaches this arm. If one did, the order ends
+                        // before the POST that asks for a record that is not there.
+                        ChallengeKind::Dns01 => {
+                            return Err(RunError::Challenge(String::from(
+                                "this build does not answer the dns-01 challenge yet",
+                            )));
+                        }
                     }
                     then
                 }
@@ -261,6 +279,8 @@ impl Drop for Served<'_> {
             match kind {
                 ChallengeKind::Http01 => self.sinks.http01.remove(&token),
                 ChallengeKind::TlsAlpn01 => (self.sinks.remove_tls_alpn01)(&name),
+                // Nothing went in, because the order ended at the response.
+                ChallengeKind::Dns01 => {}
             }
         }
     }
@@ -364,6 +384,55 @@ mod tests {
                 ("dns.example.net".to_owned(), false)
             ]
         );
+    }
+
+    /// A dns-01 plan ends before its first request: no account key is made, and the authority
+    /// sees nothing. The same holds where the authorization is already valid, which skips the
+    /// response, and for a name with its wildcard.
+    #[tokio::test]
+    async fn a_dns01_order_sends_no_request() {
+        for (ready, names) in [
+            (false, vec!["dns.example.net"]),
+            (true, vec!["dns.example.net"]),
+            (false, vec!["example.net", "*.example.net"]),
+        ] {
+            let authority = Authority::start(Vec::new()).await;
+            let mut canned = answers(&authority, "dns-01");
+            if ready {
+                // The pending authorization and the answer to its challenge go, so the
+                // authorization reads valid at once.
+                canned.drain(4..6);
+            }
+            *authority.answers.lock().unwrap() = canned;
+            let requests = Arc::new(Mutex::new(0usize));
+            let counted = Arc::clone(&requests);
+            hook(&authority, move |_| *counted.lock().unwrap() += 1);
+            let fixture = fixture();
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::new(dir.path());
+            let client = authority.client();
+            let run = Run {
+                client: &client,
+                store: &store,
+                sinks: &fixture.sinks,
+            };
+            let mut planned = plan(&authority, ChallengeKind::Dns01);
+            planned.names = names.iter().map(|name| (*name).to_owned()).collect();
+            let error = run
+                .order(started(&fixture), planned)
+                .await
+                .expect_err("this build answers no dns-01 challenge");
+            assert!(
+                matches!(&error, RunError::Challenge(why) if why.contains("dns-01")),
+                "{error:?}"
+            );
+            assert_eq!(*requests.lock().unwrap(), 0, "{names:?}, ready {ready}");
+            assert!(
+                store.account(&authority.url("/dir")).unwrap().is_none(),
+                "an account key was made"
+            );
+            assert!(fixture.published.lock().unwrap().is_empty());
+        }
     }
 
     /// An order held at its finalize step while the source changes, then let finish, is stale: it
