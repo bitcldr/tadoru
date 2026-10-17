@@ -4848,7 +4848,7 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
     Ok(ConfigManager::open(roots)
         .map_err(|error| error.to_string())?
         .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
-            crate::node_refusals(&root, &snapshot.server, &snapshot.node)?;
+            crate::node_refusals(&root, &snapshot.server, &snapshot.node, &snapshot.zones)?;
             trust.refusal(&snapshot.server)
         }))
         .with_clock(crate::clock::gate(std::time::Duration::ZERO)))

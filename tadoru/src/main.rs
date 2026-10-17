@@ -1710,7 +1710,10 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// answer to both questions is a different answer, and this runs in the preflight instead: after the
 /// generation is validated, before it becomes current here.
 ///
-/// A free function rather than a method, so a test can call it with two checked values instead of a
+/// The pair of `node.toml` and the zones for `acme_challenge = "dns-01"` is checked here too, on the
+/// zones of the snapshot, for the same reason (`09-authoritative-zones/09-acme-dns01.md`).
+///
+/// A free function rather than a method, so a test can call it with checked values instead of a
 /// whole snapshot and a bound listener. `cli` calls it as well: the command line activates a
 /// revision while the server is stopped, and a revision this node cannot start on must not become
 /// current by that route either. Review found that hole.
@@ -1718,10 +1721,14 @@ pub(crate) fn node_refusals(
     config_root: &std::path::Path,
     server: &config::Server,
     node: &config::Node,
+    zones: &zone::Zones,
 ) -> Result<(), String> {
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
     }
+    // Before the refusal below, so the operator learns what the zones lack while dns-01 waits.
+    config::cross_file::acme_dns01(config_root, server, node, zones)
+        .map_err(|refused| refused.to_string())?;
     // `config` reads dns-01 and its wildcard names, and the task cannot write the record into a
     // zone yet. So a node that asks for it is refused here, before an order spends a limit of the
     // authority on a challenge nothing answers (`09-authoritative-zones/09-acme-dns01.md`). The
@@ -1804,7 +1811,12 @@ impl Reload {
         // Refusing here rather than at startup alone is deliberate: an operator
         // who sets it gets the message when they apply the change, instead of
         // months later when a restart will not come back up.
-        node_refusals(&self.config_root, &snapshot.server, &snapshot.node)?;
+        node_refusals(
+            &self.config_root,
+            &snapshot.server,
+            &snapshot.node,
+            &snapshot.zones,
+        )?;
         self.trust.refusal(&snapshot.server)?;
         // Beside the bind rather than in `node_refusals`, because the owner rule asks which account
         // runs the server. The command line runs as whoever typed it, and it binds nothing either.
@@ -2371,13 +2383,14 @@ mod tests {
             (node, server)
         };
         let root = std::path::Path::new("/etc/tadoru");
+        let none = zone::Zones::new(Vec::new(), zone::Served::Locally).expect("no zone");
 
         let (node, server) = checked(
             "listen = [\"127.0.0.1:5300\"]\n",
             "[[forward]]\nsuffix = \"home.lan\"\nto = [\"127.0.0.1:5300\"]\n",
         );
-        let refused =
-            node_refusals(root, &server, &node).expect_err("that destination is this server");
+        let refused = node_refusals(root, &server, &node, &none)
+            .expect_err("that destination is this server");
         assert!(refused.contains("127.0.0.1:5300"), "{refused}");
         assert!(refused.contains("home.lan"), "{refused}");
         assert!(refused.contains("server.toml"), "{refused}");
@@ -2387,7 +2400,7 @@ mod tests {
             "listen = [\"127.0.0.1:5300\"]\n",
             "[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n",
         );
-        assert!(node_refusals(root, &server, &node).is_ok());
+        assert!(node_refusals(root, &server, &node, &none).is_ok());
 
         // And the other refusal of this function still fires.
         let (node, server) = checked(
@@ -2395,13 +2408,13 @@ mod tests {
             "# nothing\n",
         );
         assert!(
-            node_refusals(root, &server, &node).is_err(),
+            node_refusals(root, &server, &node, &none).is_err(),
             "api_listen is refused whatever it says"
         );
 
         // A list of load balancers passes, because every DNS listener reads their header.
         let (node, server) = checked("proxy_protocol_from = [\"192.168.1.2\"]\n", "# nothing\n");
-        assert!(node_refusals(root, &server, &node).is_ok());
+        assert!(node_refusals(root, &server, &node, &none).is_ok());
 
         // ACME passes, because the server orders the certificate.
         let (node, server) = checked(
@@ -2409,7 +2422,7 @@ mod tests {
              acme_terms_agreed = true\nacme_http_listen = [\"192.168.1.2\"]\n",
             "# nothing\n",
         );
-        assert!(node_refusals(root, &server, &node).is_ok());
+        assert!(node_refusals(root, &server, &node, &none).is_ok());
 
         // dns-01 is read, and this build answers no record yet, so it is refused, wildcard or not,
         // and with no name at all, where ACME is off. Review found that last case passing.
@@ -2419,15 +2432,26 @@ mod tests {
                  acme_terms_agreed = true\nacme_challenge = \"dns-01\"\n"
             )
         };
+        let example = zone::Zone::read(
+            zone::ZoneId::new("example-net").expect("an id"),
+            dns_proto::Name::from_text("example.net").expect("a name"),
+            "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.53\n",
+        )
+        .expect("the zone this test wrote");
+        let zones = zone::Zones::new(vec![example], zone::Served::Locally).expect("one zone");
         for text in [
             on("\"dns.example.net\""),
             on("\"example.net\", \"*.example.net\""),
             String::from("acme_challenge = \"dns-01\"\n"),
         ] {
             let (node, server) = checked(&text, "# nothing\n");
-            let refused = node_refusals(root, &server, &node).expect_err(&text);
+            let refused = node_refusals(root, &server, &node, &zones).expect_err(&text);
             assert!(refused.contains("does not answer it yet"), "{refused}");
         }
+        // The zones are checked first, so a name outside them says so.
+        let (node, server) = checked(&on("\"dns.example.org\""), "# nothing\n");
+        let refused = node_refusals(root, &server, &node, &zones).expect_err("no zone");
+        assert!(refused.contains("in no zone of this server"), "{refused}");
 
         // An encrypted forwarder passes, because the transports exist. The trust store decides
         // whether its certificate can be checked.
@@ -2435,7 +2459,7 @@ mod tests {
             "listen = [\"127.0.0.1:5300\"]\n",
             "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
         );
-        assert!(node_refusals(root, &server, &node).is_ok());
+        assert!(node_refusals(root, &server, &node, &none).is_ok());
     }
 
     /// The stop of the writers lets a change that holds the lock land, and refuses the next one.
@@ -2641,6 +2665,7 @@ mod tests {
             std::path::Path::new("server.toml"),
         )
         .expect("valid server.toml");
+        let none = zone::Zones::new(Vec::new(), zone::Served::Locally).expect("no zone");
         let node = |text: &str| {
             config::Node::validate(
                 toml::from_str(text).expect("valid TOML"),
@@ -2652,6 +2677,7 @@ mod tests {
             root,
             &server,
             &node("outbound_addresses = [\"127.0.0.1\", \"192.0.2.1\"]\n"),
+            &none,
         )
         .expect_err("no machine holds 192.0.2.1");
         assert!(refused.contains("192.0.2.1"), "{refused}");
@@ -2660,7 +2686,8 @@ mod tests {
             node_refusals(
                 root,
                 &server,
-                &node("outbound_addresses = [\"127.0.0.1\"]\n")
+                &node("outbound_addresses = [\"127.0.0.1\"]\n"),
+                &none,
             )
             .is_ok()
         );

@@ -93,6 +93,21 @@ the setting whether or not `acme_names` names a name. So no order spends a limit
 a challenge that nothing answers. If a plan carries dns-01 anyway, `Run::order` ends it before the
 account key and before any request.
 
+As built, `config::cross_file::acme_dns01` holds the rules of the list above, and `node_refusals`
+calls it with the zones of the snapshot, before the refusal of dns-01 itself. The zone of a name is
+the zone that the query path answers it from, `Zones::covering_query`, and it must be a zone of an
+operator. A built-in zone does not count, because the server writes no record into it. So a zone
+of yours at `arpa` does not take a record under `resolver.arpa`, which the built-in zone answers
+first, and the refusal names that built-in zone. A zone turned off below an enabled zone leaves the
+name to the zone above, as a query does. Where no zone answers, a zone turned off with the longest
+apex above the owner names the reason.
+
+The owner is looked up as a TXT question. A referral is an owner at or below a cut, and a DNAME
+rewrite is an owner below a DNAME.
+
+`Zone::split` tells a zone that `$INCLUDE` splits, from the reader of its files. A zone stopped for
+its journal is not refused here, because a stop clears at the next start.
+
 ### The responder
 
 `ChallengeKind` in `crates/acme/src/order.rs` gains `Dns01`. A challenge is a token and a key

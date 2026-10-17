@@ -201,6 +201,179 @@ pub fn no_forward_points_here(
     Ok(())
 }
 
+/// The zones that take the record of each name of `acme_names`, where `acme_challenge` is
+/// `dns-01` (`09-authoritative-zones/09-acme-dns01.md`).
+///
+/// The record of a name stands at `_acme-challenge.` and the name, a wildcard without its `*.`. The
+/// zone of an operator that answers that owner on the query path takes it. The zone is refused
+/// where the authority could not read the record, or where the server could not write it: turned
+/// off, answered by a built-in zone ahead of it, split by `$INCLUDE`, narrowed by `query_from`, and
+/// an owner at or below a cut or below a DNAME.
+///
+/// Not from [`check`], for the reason of [`no_forward_points_here`]: `node.toml` is the file of one
+/// node, and every node runs the same generation. So the preflight runs this, on the zones of the
+/// snapshot that is about to be served.
+pub fn acme_dns01(
+    root: &Path,
+    server: &Server,
+    node: &crate::node::Node,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
+    let Some(acme) = node.acme() else {
+        return Ok(());
+    };
+    if *acme.challenge() != crate::AcmeChallenge::Dns01 {
+        return Ok(());
+    }
+    let file = root.join(crate::node::FILE);
+    let refuse = |name: &str, why: String| {
+        ConfigError::invalid(&file, "acme_names", format!("{name:?} {why}"))
+    };
+    for name in acme.names() {
+        let base = name.strip_prefix("*.").unwrap_or(name);
+        let Some(owner) = dns_proto::Name::from_text(&format!("_acme-challenge.{base}")) else {
+            return Err(refuse(
+                name,
+                String::from(
+                    "is too long for the name of its record, _acme-challenge. and the name",
+                ),
+            ));
+        };
+        let zone = match answering(zones, &owner) {
+            Ok(zone) => zone,
+            Err(Unanswered::Nowhere) => {
+                return Err(refuse(
+                    name,
+                    format!(
+                        "has its record at {owner}, which is in no zone of this server. Add a \
+                         zone that holds it, or set another acme_challenge"
+                    ),
+                ));
+            }
+            Err(why) => return Err(refuse(name, why.said(&owner))),
+        };
+        takes(server, zone, &owner).map_err(|why| {
+            refuse(
+                name,
+                format!(
+                    "has its record at {owner}, and the zone {} {why}",
+                    zone.id()
+                ),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Why no zone of an operator answers a name of dns-01 on the query path.
+enum Unanswered<'z> {
+    /// No zone of an operator is at or above the name.
+    Nowhere,
+    /// The zone of an operator with the longest apex above the name is turned off.
+    TurnedOff(&'z zone::Zone),
+    /// This built-in zone answers the name ahead of every zone of an operator, as the one of
+    /// `resolver.arpa` does.
+    BuiltIn(&'z zone::Zone),
+}
+
+impl Unanswered<'_> {
+    /// What the refusal says of `name`. [`Unanswered::Nowhere`] is said by the caller, which knows
+    /// whether the name is the owner or the target of an alias.
+    fn said(&self, name: &dns_proto::Name<'_>) -> String {
+        match self {
+            Self::Nowhere => format!("{name} is in no zone of this server"),
+            Self::TurnedOff(zone) => format!(
+                "is in the zone {}, which is turned off. A zone turned off answers nothing, so \
+                 turn it on or let another zone hold {name}",
+                zone.id()
+            ),
+            Self::BuiltIn(zone) => format!(
+                "is answered by the built-in zone {} of this server at {name}, ahead of every \
+                 zone of yours. The record would never be seen",
+                zone.apex()
+            ),
+        }
+    }
+}
+
+/// The zone of an operator that answers `name` on the query path, or why none does.
+///
+/// The query path decides, so a zone turned off below an enabled zone leaves the name to the zone
+/// above, as a query does. Where no zone of an operator answers, the one with the longest apex
+/// above the name, turned off or not, says why. Review found the first version refusing a name that
+/// the zone above answers.
+fn answering<'z>(
+    zones: &'z Zones,
+    name: &dns_proto::Name<'_>,
+) -> Result<&'z zone::Zone, Unanswered<'z>> {
+    match zones.covering_query(name) {
+        Some(served) if served.origin() == zone::Origin::Operator => return Ok(served),
+        // The built-in zone of `resolver.arpa` answers ahead of every zone of an operator, and the
+        // refusal names it, whatever zone of an operator is above. Review found the first version
+        // saying no zone or a zone turned off there.
+        Some(served) if zone::under_resolver_arpa(name) => return Err(Unanswered::BuiltIn(served)),
+        _ => {}
+    }
+    match holding(zones, name) {
+        Some(zone) if !zone.enabled() => Err(Unanswered::TurnedOff(zone)),
+        _ => Err(Unanswered::Nowhere),
+    }
+}
+
+/// Whether `zone` can take the record of dns-01 at `owner`, or why it cannot.
+fn takes(server: &Server, zone: &zone::Zone, owner: &dns_proto::Name<'_>) -> Result<(), String> {
+    use dns_proto::RecordType;
+    if zone.split() {
+        return Err(String::from(
+            "is split by $INCLUDE, and the server cannot write a record into a zone of several \
+             files",
+        ));
+    }
+    let list = zone
+        .overrides()
+        .query_from()
+        .unwrap_or(server.zone_defaults().query_from());
+    if !answers_everybody(list) {
+        return Err(String::from(
+            "answers only the networks of its query_from, and the authority asks from the \
+             internet. Write query_from = [\"0.0.0.0/0\", \"::/0\"] in its zone.toml",
+        ));
+    }
+    match zone.look_up(owner, RecordType::TXT) {
+        zone::Found::Referral(cut) => {
+            return Err(format!(
+                "hands {} to other servers, so it holds nothing at {owner}",
+                cut.name()
+            ));
+        }
+        zone::Found::Rewritten { dname, .. } | zone::Found::TooLong(dname) => {
+            return Err(format!(
+                "maps every name below {} with a DNAME, so it holds nothing at {owner}",
+                dname.name
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The zone of an operator with the longest apex at or above `name`, turned off or not. The lookups
+/// of a set pass over a zone turned off, and a refusal has to name it. Only a refusal reads this.
+fn holding<'z>(zones: &'z Zones, name: &dns_proto::Name<'_>) -> Option<&'z zone::Zone> {
+    zones
+        .iter()
+        .filter(|zone| zone.origin() == zone::Origin::Operator && name.is_subdomain_of(zone.apex()))
+        .max_by_key(|zone| zone.apex().labels().count())
+}
+
+/// Whether `list` holds every IPv4 address and every IPv6 address.
+fn answers_everybody(list: &[dns_proto::IpNet]) -> bool {
+    [true, false].into_iter().all(|v4| {
+        list.iter()
+            .any(|net| net.prefix() == 0 && net.address().is_ipv4() == v4)
+    })
+}
+
 /// One endpoint as what decides which socket it names: the address, the port, and the scope where
 /// the scope is part of the address.
 ///
@@ -1779,6 +1952,209 @@ mod tests {
             }
         }
         assert!(lifted > 0, "no refusal went with a stop");
+    }
+
+    /// A `node.toml` that answers ACME with dns-01 for these names.
+    fn dns01_node(names: &str) -> crate::node::Node {
+        node_from(&format!(
+            "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\n\
+             acme_challenge = \"dns-01\"\nacme_names = [{names}]\n"
+        ))
+    }
+
+    /// The refusal of `acme_dns01` for `names` over `zones`, or `None` where it passes.
+    fn dns01_refusal(names: &str, server_text: &str, zones: Vec<zone::Zone>) -> Option<String> {
+        let zones = Zones::new(zones, zone::Served::Locally).expect("zones this test wrote");
+        acme_dns01(root(), &server(server_text), &dns01_node(names), &zones)
+            .err()
+            .map(|refused| {
+                assert_eq!(refused.setting.as_deref(), Some("acme_names"), "{refused}");
+                refused.to_string()
+            })
+    }
+
+    /// A zone of an operator at `apex` whose files `$INCLUDE` splits.
+    fn split_zone(apex: &str, lines: &str) -> zone::Zone {
+        let start = format!(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n{lines}\
+             $INCLUDE hosts.zone\n"
+        );
+        let mut files = zone::Files::one(&start);
+        files.insert("hosts.zone", "ns IN A 192.0.2.1\n");
+        zone::Zone::read_files(
+            zone::ZoneId::new(&apex.replace('.', "-")).expect("an id"),
+            dns_proto::Name::from_text(apex).expect("a name"),
+            &files,
+        )
+        .expect("the zone this test wrote")
+    }
+
+    /// Refuse `name` alone over `zones`, and hold the refusal to the name, the owner, the zone where
+    /// the refusal names one, and the words of the rule.
+    fn dns01_refused(
+        name: &str,
+        server_text: &str,
+        zones: Vec<zone::Zone>,
+        owner: &str,
+        zone_id: Option<&str>,
+        words: &str,
+    ) {
+        let quoted = format!("{name:?}");
+        let refusal = dns01_refusal(&quoted, server_text, zones).expect(name);
+        let mut says = vec![quoted, owner.to_owned(), words.to_owned()];
+        if let Some(id) = zone_id {
+            says.push(format!("zone {id}"));
+        }
+        for said in &says {
+            assert!(
+                refusal.contains(said.as_str()),
+                "{name}: {said:?} is not in {refusal}"
+            );
+        }
+    }
+
+    /// `example.net` with an alias at `_acme-challenge.www` into `challenges.example.org`, an alias
+    /// at `_acme-challenge.deep` to a name below a DNAME there, a cut at `lab`, a cut at the owner
+    /// of `at`, and a DNAME at `old`.
+    fn example(list: Option<&[&str]>) -> zone::Zone {
+        listed_zone(
+            "example.net",
+            "_acme-challenge.www IN CNAME www.challenges.example.org.\n\
+             _acme-challenge.deep IN CNAME x.old.challenges.example.org.\n\
+             lab IN NS ns.example.org.\n_acme-challenge.at IN NS ns.example.org.\n\
+             old IN DNAME new.example.net.\n",
+            list,
+        )
+    }
+
+    /// A name and its wildcard pass, and so does an owner in a zone of its own below a split zone.
+    /// A zone turned off below an enabled zone leaves the name to the zone above, as a query does.
+    /// Each refusal names the name, the owner and the zone.
+    #[test]
+    fn dns01_needs_a_zone_of_an_operator_that_answers() {
+        let narrow: &[&str] = &["192.168.0.0/16", "::/0"];
+        assert_eq!(
+            dns01_refusal(r#""example.net", "*.example.net""#, "", vec![example(None)]),
+            None
+        );
+        let own = zone::Zone::read(
+            zone::ZoneId::new("acme-challenge").expect("an id"),
+            dns_proto::Name::from_text("_acme-challenge.example.net").expect("a name"),
+            "$TTL 300\n@ IN SOA ns.example.net. admin.example.net. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.example.net.\n",
+        )
+        .expect("the zone this test wrote");
+        assert_eq!(
+            dns01_refusal(
+                r#""example.net""#,
+                "",
+                vec![split_zone("example.net", ""), own]
+            ),
+            None
+        );
+        let below = listed_zone("lab2.example.net", "", None).with_enabled(false);
+        assert_eq!(
+            dns01_refusal(r#""lab2.example.net""#, "", vec![example(None), below]),
+            None,
+            "the zone above answers the name of a zone turned off"
+        );
+
+        let owner = "_acme-challenge.example.net";
+        let net = Some("example-net");
+        for (name, zones, owner, zone_id, words) in [
+            (
+                "dns.example.org",
+                vec![example(None)],
+                "_acme-challenge.dns.example.org",
+                None,
+                "which is in no zone of this server",
+            ),
+            (
+                "nas.home.arpa",
+                vec![example(None)],
+                "_acme-challenge.nas.home.arpa",
+                None,
+                "which is in no zone of this server",
+            ),
+            (
+                "x.resolver.arpa",
+                vec![listed_zone("arpa", "", None)],
+                "_acme-challenge.x.resolver.arpa",
+                None,
+                "the built-in zone resolver.arpa.",
+            ),
+            (
+                "x.resolver.arpa",
+                vec![example(None)],
+                "_acme-challenge.x.resolver.arpa",
+                None,
+                "the built-in zone resolver.arpa.",
+            ),
+            (
+                "x.resolver.arpa",
+                vec![listed_zone("arpa", "", None).with_enabled(false)],
+                "_acme-challenge.x.resolver.arpa",
+                None,
+                "the built-in zone resolver.arpa.",
+            ),
+            (
+                "example.net",
+                vec![example(None).with_enabled(false)],
+                owner,
+                net,
+                "which is turned off",
+            ),
+            (
+                "example.net",
+                vec![split_zone("example.net", "")],
+                owner,
+                net,
+                "split by $INCLUDE",
+            ),
+            (
+                "example.net",
+                vec![example(Some(narrow))],
+                owner,
+                net,
+                "query_from",
+            ),
+            (
+                "lab.example.net",
+                vec![example(None)],
+                "_acme-challenge.lab.example.net",
+                net,
+                "hands lab.example.net",
+            ),
+            (
+                "at.example.net",
+                vec![example(None)],
+                "_acme-challenge.at.example.net",
+                net,
+                "hands _acme-challenge.at.example.net",
+            ),
+            (
+                "x.old.example.net",
+                vec![example(None)],
+                "_acme-challenge.x.old.example.net",
+                net,
+                "DNAME",
+            ),
+        ] {
+            dns01_refused(name, "", zones, owner, zone_id, words);
+        }
+    }
+
+    /// Another challenge, or no ACME at all, reads no zone.
+    #[test]
+    fn only_dns01_reads_the_zones() {
+        let zones = Zones::new(Vec::new(), zone::Served::Locally).expect("no zone");
+        let http = node_from(
+            "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\n\
+             acme_http_listen = [\"192.168.1.2\"]\nacme_names = [\"dns.example.net\"]\n",
+        );
+        assert!(acme_dns01(root(), &server(""), &http, &zones).is_ok());
+        let off = node_from("acme_challenge = \"dns-01\"\n");
+        assert!(acme_dns01(root(), &server(""), &off, &zones).is_ok());
     }
 
     #[test]
