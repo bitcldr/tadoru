@@ -204,6 +204,13 @@ impl ConfigManager {
             serial,
             since: u64::try_from(now).unwrap_or(0),
         };
+        // The files of the zone wait from the moment the freeze is on the disk, before any hook
+        // runs: a zones hook that panics leaves the freeze there, and a later pass or projection of
+        // this process reads the map (`files_held`).
+        self.frozen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(zone.clone(), frozen);
         // The zone is unsettled until the publish returns, as after the append of an update: a
         // zones hook that panics leaves the freeze on the disk and the query path thawed, and the
         // next update meets the unsettled zone rather than the thawed one.
@@ -219,10 +226,6 @@ impl ConfigManager {
                 },
             );
         }
-        self.frozen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(zone.clone(), frozen);
         self.set_head(
             zone,
             Head::At {
@@ -251,6 +254,55 @@ impl ConfigManager {
             );
         }
         Ok(Freeze::Made(frozen))
+    }
+
+    /// Whether the files of zone `zone` wait for its thaw, as a writer of them reads it. After a
+    /// replay, the start's or a generation's, the frozen state that it published says, and nothing
+    /// is read. Before one, as in the pass of the start, the journal says, read as the replay
+    /// reads it ([`super::updates::freeze_in`]). Only a journal that is not there says that the
+    /// zone is not frozen: a journal that does not read, that holds another zone, that is damaged,
+    /// or whose marks are out of order holds the files, and the replay says what the zone is.
+    pub(crate) fn files_held(&self, zone: &zone::ZoneId) -> Held {
+        if self.frozen_read.load(std::sync::atomic::Ordering::Acquire) {
+            return self
+                .frozen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(zone)
+                .map_or(Held::Free, |frozen| Held::Frozen(*frozen));
+        }
+        #[cfg(test)]
+        JOURNAL_READS.with(|reads| reads.set(reads.get() + 1));
+        let path = self.journal_path(zone);
+        if std::fs::symlink_metadata(&path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Held::Free;
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => return Held::Unread(format!("the journal cannot be read: {error}")),
+        };
+        match super::updates::freeze_in(zone, &bytes) {
+            Ok(Some(frozen)) => Held::Frozen(frozen),
+            Ok(None) => Held::Free,
+            Err(why) => Held::Unread(why),
+        }
+    }
+
+    /// Note that the files of `zone`, held as `held`, wait, and say whether this is the first time
+    /// for this freeze in this process. A freeze is its zone and its sequence, so a later freeze of
+    /// the zone is noted again.
+    pub(crate) fn first_wait(&self, zone: &zone::ZoneId, held: &Held) -> bool {
+        let sequence = match held {
+            Held::Free => return false,
+            Held::Frozen(frozen) => Some(frozen.sequence),
+            Held::Unread(_) => None,
+        };
+        self.logged_waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((zone.clone(), sequence))
     }
 
     /// Refuse a freeze while the ledger holds an unfinished command of a revision, or of `zone`:
@@ -350,4 +402,99 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
         "freeze",
         format!("zone {zone} takes no freeze: {problem}"),
     ))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a journal for [`ConfigManager::files_held`], for a test.
+    pub(crate) static JOURNAL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the files of a zone wait for its thaw ([`ConfigManager::files_held`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The zone is not frozen, and its files take changes.
+    Free,
+    /// The zone is frozen by this freeze, and its files wait for its thaw.
+    Frozen(Frozen),
+    /// Before a replay, the journal of the zone does not say, for this reason. Its files wait,
+    /// because the start can still find the zone frozen.
+    Unread(String),
+}
+
+impl Held {
+    /// Whether the files wait.
+    pub(crate) fn waits(&self) -> bool {
+        !matches!(self, Self::Free)
+    }
+}
+
+/// The zone of a path under `zones/<id>/`, whatever the rest of the path is: a file there that is
+/// no file of a zone still belongs to the directory of the zone.
+pub(crate) fn zone_of_path(path: &std::path::Path) -> Option<zone::ZoneId> {
+    let mut parts = path.components();
+    match (parts.next(), parts.next(), parts.next()) {
+        (
+            Some(std::path::Component::Normal(first)),
+            Some(std::path::Component::Normal(id)),
+            Some(_),
+        ) if first == crate::zones::DIR => zone::ZoneId::new(id.to_str()?).ok(),
+        _ => None,
+    }
+}
+
+/// Which files of the config root wait for the thaw of a frozen zone, for one pass of the watcher
+/// or one projection (`09-authoritative-zones/06-freeze-thaw.md`). Every path under `zones/<id>/`
+/// of a frozen zone that the revision holds waits, whatever it holds and whoever wrote it.
+pub(crate) struct Waiting<'m> {
+    manager: &'m ConfigManager,
+    /// Each file of the revision, with its digest.
+    files: &'m crate::generation::Digests,
+    held: std::collections::HashMap<zone::ZoneId, Held>,
+    /// The frozen zones that a file waited for, and how each is held.
+    pub(crate) zones: std::collections::BTreeMap<zone::ZoneId, Held>,
+}
+
+impl<'m> Waiting<'m> {
+    /// The waiting files of a revision, whose files and digests are `files`.
+    pub(crate) fn new(manager: &'m ConfigManager, files: &'m crate::generation::Digests) -> Self {
+        Self {
+            manager,
+            files,
+            held: std::collections::HashMap::new(),
+            zones: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Whether zone `zone` is one that the revision holds.
+    fn holds(&self, zone: &zone::ZoneId) -> bool {
+        self.files.contains_key(
+            &std::path::Path::new(crate::zones::DIR)
+                .join(zone.as_str())
+                .join(crate::zones::META),
+        )
+    }
+
+    /// How zone `zone` of the revision is held, read once.
+    fn held(&mut self, zone: &zone::ZoneId) -> Held {
+        let manager = self.manager;
+        self.held
+            .entry(zone.clone())
+            .or_insert_with(|| manager.files_held(zone))
+            .clone()
+    }
+
+    /// The frozen zone that the file at `path` waits for, noted in [`Waiting::zones`].
+    pub(crate) fn waits(&mut self, path: &std::path::Path) -> Option<zone::ZoneId> {
+        let frozen = zone_of_path(path)?;
+        if !self.holds(&frozen) {
+            return None;
+        }
+        let held = self.held(&frozen);
+        if !held.waits() {
+            return None;
+        }
+        self.zones.insert(frozen.clone(), held);
+        Some(frozen)
+    }
 }
