@@ -8157,6 +8157,124 @@ mod tests {
             }
         }
 
+        /// The public walk follows no alias for the address of a server: an alias into the stub, or
+        /// to a public name, ends the lookup with no address. Here `public.example` is delegated to
+        /// a server at `ip(2)`, which answers with the alias. Review found the public walk asking
+        /// the public root for `dc1.corp.example`.
+        #[tokio::test]
+        async fn the_public_walk_follows_no_alias_for_a_server() {
+            for target in ["dc1.corp.example", "host.public.net"] {
+                let (root, heard) = hearing(|query| {
+                    let (qname, _) = asked(query);
+                    Some(match qname.as_str() {
+                        "ns.public.example" => referral(
+                            query,
+                            "public.example",
+                            &[("ns.public-dns.net", Some(ip(2)))],
+                        ),
+                        _ => answer(query, vec![a(&qname, ip(55))]),
+                    })
+                })
+                .await;
+                let zone = FakeServer::serve(Box::new(move |query| {
+                    Some(answer(query, vec![cname("ns.public.example", target)]))
+                }))
+                .await;
+                let server = stub_server().await;
+                let (walk, _) = walk_outside(
+                    &[(ip(1), &root), (ip(2), &zone), (ip(55), &server)],
+                    start(vec![("ns.public.example", Vec::new())]),
+                    Limits::default(),
+                    |public| Ordinary::Walk(public.clone()),
+                );
+                let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+                assert!(
+                    matches!(&failed, Err(IterationError::Unresolvable { .. })),
+                    "{target}: {failed:?}"
+                );
+                assert_eq!(zone.queries(), 1, "{target}");
+                assert_eq!(
+                    *heard.lock().unwrap(),
+                    vec![String::from("ns.public.example")],
+                    "{target}"
+                );
+                assert_eq!(server.queries(), 0);
+            }
+        }
+
+        /// A server on the way to the server of the stub, named under a private name, is not looked
+        /// up on the public route either. Here the zone of the server is delegated to
+        /// `ns.corp.example`, a name of the stub.
+        #[tokio::test]
+        async fn the_public_walk_asks_no_private_name_on_its_way() {
+            let (root, heard) = hearing(|query| {
+                Some(referral(
+                    query,
+                    "public.example",
+                    &[("ns.corp.example", None)],
+                ))
+            })
+            .await;
+            let server = stub_server().await;
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(55), &server)],
+                start(vec![("ns.public.example", Vec::new())]),
+                Limits::default(),
+                |public| Ordinary::Walk(public.clone()),
+            );
+            let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(
+                matches!(&failed, Err(IterationError::Unresolvable { .. })),
+                "{failed:?}"
+            );
+            let heard = heard.lock().unwrap();
+            assert!(!heard.is_empty());
+            assert!(
+                heard.iter().all(|qname| !qname.ends_with("corp.example")),
+                "{heard:?}"
+            );
+        }
+
+        /// A server named inside the stub, with no address, is looked up through the stub itself and
+        /// never on the ordinary route, whatever that route is. Here a cut inside the stub names
+        /// `ns2.corp.example` with no glue, and `dc1` gives its address.
+        #[tokio::test]
+        async fn a_server_inside_the_stub_is_looked_up_through_the_stub() {
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let (dc1, heard) = hearing(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.as_str() {
+                    "ns2.corp.example" => answer(query, vec![a("ns2.corp.example", ip(54))]),
+                    _ => referral(query, "lab.corp.example", &[("ns2.corp.example", None)]),
+                })
+            })
+            .await;
+            let lab = stub_server().await;
+            let (walk, _) = walk_outside(
+                &[(ip(1), &root), (ip(53), &dc1), (ip(54), &lab)],
+                start(vec![("dc1.corp.example", vec![IpAddr::V4(ip(53))])]),
+                Limits::default(),
+                |public| Ordinary::Walk(public.clone()),
+            );
+            let walked = walk
+                .resolve(&request("host.lab.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(
+                walked.reply.answers,
+                vec![a("host.lab.corp.example", ip(80))]
+            );
+            assert_eq!(root.queries(), 0);
+            assert!(
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|qname| qname == "ns2.corp.example"),
+                "ns2 not looked up through the stub"
+            );
+        }
+
         /// A walk with no ordinary route refuses a start of servers outside the stub alone, which it
         /// could never ask, and takes one with a server inside.
         #[tokio::test]
