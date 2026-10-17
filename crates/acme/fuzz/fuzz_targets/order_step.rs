@@ -7,16 +7,19 @@
 //! The input is a list of answers. Each is one octet that picks the status, one octet of flags
 //! (bit 0 a nonce, bit 1 a location, bit 2 a `Retry-After` of the next octet in seconds), two
 //! octets of body length, and the body. The first octet of the input picks the challenge: 2 is
-//! DNS-01, any other even octet HTTP-01, and an odd one TLS-ALPN-01. Before DNS-01 the low bit
-//! alone decided, so only an input that starts with 2 changed its challenge.
+//! DNS-01, 4 is DNS-01 with the wildcard of the first name in the plan, any other even octet
+//! HTTP-01, and an odd one TLS-ALPN-01. Before DNS-01 the low bit alone decided, so only an input
+//! that starts with 2 or 4 changed its challenge.
 //!
 //! What this target holds the machine to:
 //!
 //! - It never panics.
 //! - A wait is never longer than a minute.
 //! - A challenge it asks to serve has a base64url token and a name of the order.
-//! - The DNS-01 record of such a challenge stands at `_acme-challenge.` and the name, and its value
-//!   is the 43 base64url characters of a SHA-256 digest.
+//! - DNS-01 never asks to serve one challenge alone. It publishes every challenge at once.
+//! - Each published challenge has a base64url token and a name of the order. Its record stands at
+//!   `_acme-challenge.` and the name without `*.`, and its value is 43 base64url characters. The
+//!   value of a known key authorization is held by the unit test of `dns01_record`.
 //! - After `Issued` or `Failed`, every step is `Failed`.
 //!
 //! `docs/08-encrypted-transports/06-acme.md` has the machine.
@@ -73,16 +76,26 @@ fuzz_target!(|data: &[u8]| {
     let Some((choice, mut input)) = data.split_first() else {
         return;
     };
+    let mut names = vec!["dns.example.net".to_owned(), "doh.example.net".to_owned()];
+    if *choice == 4 {
+        names.push("*.dns.example.net".to_owned());
+    }
     let plan = Plan {
         directory: "https://ca.test/dir".to_owned(),
-        names: vec!["dns.example.net".to_owned(), "doh.example.net".to_owned()],
+        names,
         contact: Vec::new(),
         challenge: match choice {
-            2 => ChallengeKind::Dns01,
+            2 | 4 => ChallengeKind::Dns01,
             even if even & 1 == 0 => ChallengeKind::Http01,
             _ => ChallengeKind::TlsAlpn01,
         },
         replaces: None,
+    };
+    let base64url = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|octet| octet.is_ascii_alphanumeric() || b"-_".contains(&octet))
     };
     let (account_key, certificate_key) = keys();
     let mut order = Order::new(plan.clone(), account_key, certificate_key);
@@ -100,28 +113,9 @@ fuzz_target!(|data: &[u8]| {
         match step {
             Step::Wait { until, .. } => assert!(until <= Duration::from_secs(60), "{until:?}"),
             Step::Respond { challenge, .. } => {
+                assert_ne!(plan.challenge, ChallengeKind::Dns01, "DNS-01 publishes");
                 assert!(plan.names.contains(&challenge.name), "{}", challenge.name);
-                assert!(
-                    !challenge.token.is_empty()
-                        && challenge
-                            .token
-                            .bytes()
-                            .all(|octet| octet.is_ascii_alphanumeric() || b"-_".contains(&octet)),
-                    "{}",
-                    challenge.token
-                );
-                if challenge.kind == ChallengeKind::Dns01 {
-                    let record = dns01_record(&challenge.name, &challenge.key_authorization);
-                    assert_eq!(record.owner, format!("_acme-challenge.{}", challenge.name));
-                    assert!(
-                        record.value.len() == 43
-                            && record.value.bytes().all(
-                                |octet| octet.is_ascii_alphanumeric() || b"-_".contains(&octet)
-                            ),
-                        "{}",
-                        record.value
-                    );
-                }
+                assert!(base64url(&challenge.token), "{}", challenge.token);
             }
             Step::Publish { challenges, .. } => {
                 assert_eq!(
@@ -132,8 +126,15 @@ fuzz_target!(|data: &[u8]| {
                 assert!(!challenges.is_empty(), "a publish holds a challenge");
                 for challenge in &challenges {
                     assert!(plan.names.contains(&challenge.name), "{}", challenge.name);
+                    assert!(base64url(&challenge.token), "{}", challenge.token);
+                    let base = challenge.name.strip_prefix("*.").unwrap_or(&challenge.name);
                     let record = dns01_record(&challenge.name, &challenge.key_authorization);
-                    assert_eq!(record.value.len(), 43, "{}", record.value);
+                    assert_eq!(record.owner, format!("_acme-challenge.{base}"));
+                    assert!(
+                        record.value.len() == 43 && base64url(&record.value),
+                        "{}",
+                        record.value
+                    );
                 }
             }
             Step::Issued(_) | Step::Failed(_) => ended = true,
