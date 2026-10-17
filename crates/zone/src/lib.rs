@@ -64,7 +64,7 @@ pub use stub::{
     MAX_STUB_ADDRESSES, MAX_STUB_SERVERS, StubError, StubServer, StubServers, StubWarning,
 };
 pub use stub_learn::{LearnError, Learned, Learning};
-pub use stub_set::{StubSetError, StubSource, StubZone};
+pub use stub_set::{MAX_STUBS, StubSetError, StubSource, StubZone, Stubs};
 pub use update::{Applied, Change, MAX_UPDATE_RECORDS, UpdateError};
 
 use std::borrow::Cow;
