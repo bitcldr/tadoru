@@ -203,8 +203,13 @@ The cache moves its generation where a forward changes `rebind_protection` or `d
 primaries or the static servers, `rebind_protection` and the `dnssec` word, sorted. The snapshot form
 moves with it.
 
-A server in forward mode has no walk today. It builds the walk for the stub zones alone. That walk
-never goes above the apex of a stub, so it needs no root hints.
+A server in forward mode has no walk from the root. It builds the walk for the stub zones alone,
+`pipeline::WalkBase::Stubs`, with the client, the bounds and the family of the walk from the root,
+and no root hints. That walk never goes above the apex of a stub, so it never primes.
+`Settings::walk` holds one of the two walks, and `Settings::stub_base` gives the one that the stub
+zones are bound to. A reload keeps what the walk before it measured of the servers, in either mode.
+Its minimisation mode and its subnet exclusions are part of `AnswerIdentity`, as those of the walk
+from the root are.
 
 A stub is a route that offers recursion. `Policy::offers_recursion` in `crates/pipeline/src/lib.rs`
 counts the forwarders and the `[[forward]]` entries today, and it counts the stub zones as well. So
@@ -364,7 +369,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       (`resolver::StubWalk`).
 - [x] The address of a server outside a stub through the ordinary route
       (`resolver::stub::Outside`), which asks about no private name of this server.
-- [ ] The walk of a forward-mode server for the stub zones alone.
+- [x] The walk of a forward-mode server for the stub zones alone (`pipeline::WalkBase`).
 - [ ] A server of a stub named under a private name of this server (a zone of the operator, a
       `[[forward]]` or another stub) gets its address by the route of that name, rather than being
       passed over.

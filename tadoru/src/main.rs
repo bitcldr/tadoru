@@ -1283,20 +1283,50 @@ fn build_forwarding(
     }
 }
 
-/// The walk from the root, where the generation asks for it.
+/// The walk of a generation: from the root where it recurses, and for its stub zones alone where
+/// it forwards.
 ///
 /// One store of zone cuts for the whole run, passed in rather than built here, so a reload keeps
 /// what the walk learned. The rest is per generation: the hints, the per-server timeout and the
 /// failure time each come from `server.toml`, and a new `Iteration` starts with a priming state of
-/// its own (`05-recursive-resolver/02-root-priming.md`).
-fn build_recursion(
+/// its own (`05-recursive-resolver/02-root-priming.md`). It keeps what the walk before it measured
+/// of the servers, in either mode, because that is about the machines. Review found the walk for
+/// the stubs forgetting it at each reload.
+///
+/// The walk for the stub zones alone has no root hints, and it never primes, because every walk
+/// made from it starts at the servers of a stub and never goes above the apex
+/// (`09-authoritative-zones/07-zone-types.md`). It is built for every revision in forward mode. A
+/// revision holds no stub zone until the route of a stub serves one, and the walk costs nothing
+/// until a stub is bound to it: its store is the store of the run, which a walk bound to a stub
+/// replaces with one of its own.
+fn build_walk_base(
     settings: &config::Server,
     node: &config::Node,
     walking: &Walking,
-) -> Option<resolver::Iteration> {
-    if *settings.resolving() != config::Resolving::Recurse {
-        return None;
+) -> pipeline::WalkBase {
+    let walk = walk_of(settings, node, walking);
+    let recurses = *settings.resolving() == config::Resolving::Recurse;
+    let walk = match recurses {
+        true => walk.with_hints(hints_of(settings)),
+        false => walk.with_hints(Vec::new()),
+    };
+    let walk = match &walking.previous {
+        Some(previous) => walk.keeping(previous.iteration()),
+        None => walk,
+    };
+    match recurses {
+        true => pipeline::WalkBase::Root(walk),
+        false => pipeline::WalkBase::Stubs(walk),
     }
+}
+
+/// A walk with the client, the bounds and the family of `server.toml` and `node.toml`, and the
+/// default hints, which [`build_walk_base`] sets.
+fn walk_of(
+    settings: &config::Server,
+    node: &config::Node,
+    walking: &Walking,
+) -> resolver::Iteration {
     let client = randomising(
         UpstreamClient::new()
             .with_timeout(settings.upstream_timeout())
@@ -1306,12 +1336,11 @@ fn build_recursion(
         settings,
         &walking.case_marks,
     );
-    let walk = resolver::Iteration::new(
+    resolver::Iteration::new(
         client,
         Arc::clone(&walking.delegations),
         resolver::Limits::default(),
     )
-    .with_hints(hints_of(settings))
     .with_failure(Duration::from_secs(u64::from(settings.failure_ttl())))
     .with_lame_interval(settings.lame_interval())
     .with_hedge(settings.hedge())
@@ -1325,11 +1354,7 @@ fn build_recursion(
         config::Minimization::Relaxed => resolver::Mode::Relaxed,
         config::Minimization::Strict => resolver::Mode::Strict,
         config::Minimization::Off => resolver::Mode::Off,
-    }));
-    Some(match &walking.previous {
-        Some(previous) => walk.keeping(previous),
-        None => walk,
-    })
+    }))
 }
 
 /// `client`, writing each name in a random case where `server.toml` says so, with the marks both
@@ -1362,7 +1387,7 @@ fn hints_of(settings: &config::Server) -> Vec<std::net::IpAddr> {
 struct Walking {
     delegations: Arc<resolver::Delegations>,
     hints: Vec<std::net::IpAddr>,
-    previous: Option<resolver::Iteration>,
+    previous: Option<pipeline::WalkBase>,
     case_marks: Arc<resolver::CaseMarks>,
     /// The links the chases of the ordinary route proved, and the trust point they hang under
     /// (`07-dnssec-validation/01-chain-of-trust.md`). A generation that moves the cache generation
@@ -1425,7 +1450,7 @@ fn needs_new_store(
 ) -> bool {
     walking.delegations.budget() != budget
         || walking.hints != hints
-        || (recurses && walking.previous.is_none())
+        || (recurses && !matches!(walking.previous, Some(pipeline::WalkBase::Root(_))))
 }
 
 /// What each group blocks, from the two files of one generation.
@@ -1595,7 +1620,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
         forwarding: build_forwarding(settings, &snapshot.node, walking),
-        recurse: build_recursion(settings, &snapshot.node, walking),
+        walk: Some(build_walk_base(settings, &snapshot.node, walking)),
         // The suffixes that go somewhere of the operator's choosing, checked where the revision
         // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
         // client per entry, so the timeout and the retry policy of the list above apply to each.
@@ -1819,10 +1844,10 @@ impl Reload {
         if self.service.moves_cache_generation(&settings) {
             walking.chain = Arc::new(resolver::Chain::default());
             let settings = self.with_certificate(build_settings(snapshot, &walking));
-            walking.previous = settings.recurse.clone();
+            walking.previous = settings.walk.clone();
             return settings;
         }
-        walking.previous = settings.recurse.clone();
+        walking.previous = settings.walk.clone();
         settings
     }
 
@@ -3256,11 +3281,17 @@ mod tests {
             !needs_new_store(&walking, budget, &hints, false),
             "forwarding keeps it"
         );
-        walking.previous = Some(resolver::Iteration::new(
+        let walk = resolver::Iteration::new(
             resolver::UpstreamClient::new(),
             Arc::clone(&walking.delegations),
             resolver::Limits::default(),
-        ));
+        );
+        walking.previous = Some(pipeline::WalkBase::Stubs(walk.clone()));
+        assert!(
+            needs_new_store(&walking, budget, &hints, true),
+            "a walk for the stubs alone keeps no store for the root"
+        );
+        walking.previous = Some(pipeline::WalkBase::Root(walk));
         assert!(
             !needs_new_store(&walking, budget, &hints, true),
             "a walk that goes on keeps it"
@@ -3269,6 +3300,96 @@ mod tests {
             needs_new_store(&walking, budget + 1, &hints, true),
             "another budget"
         );
+    }
+
+    /// A server in forward mode gets a walk for its stub zones alone, with no root hints, and a
+    /// recursive server gets none, because its walk from the root is the one the stubs take
+    /// (`09-authoritative-zones/07-zone-types.md`). A walk bound to a stub from that base walks
+    /// nothing outside the stub.
+    #[tokio::test]
+    async fn a_forwarding_revision_gets_a_walk_for_its_stubs_alone() {
+        let snapshot = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            config::Snapshot::new(
+                1,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
+        };
+        let forwarding = build_settings(&snapshot(""), &Walking::default());
+        assert!(forwarding.recurse().is_none());
+        let Some(pipeline::WalkBase::Stubs(base)) = &forwarding.walk else {
+            panic!("a walk for the stubs: {:?}", forwarding.walk);
+        };
+        assert!(base.hints().is_empty(), "{:?}", base.hints());
+        assert!(std::ptr::eq(forwarding.stub_base().expect("a base"), base));
+
+        let recursive =
+            build_settings(&snapshot("resolution = \"recurse\"\n"), &Walking::default());
+        let Some(pipeline::WalkBase::Root(walk)) = &recursive.walk else {
+            panic!("a walk from the root: {:?}", recursive.walk);
+        };
+        assert!(!walk.hints().is_empty());
+        assert!(std::ptr::eq(recursive.recurse().expect("a walk"), walk));
+        assert!(std::ptr::eq(recursive.stub_base().expect("a base"), walk));
+
+        let apex = dns_proto::Name::from_text("corp.example").unwrap();
+        let start = resolver::StubStart::new(
+            apex.clone(),
+            vec![(
+                dns_proto::Name::from_text("dc1.corp.example").unwrap(),
+                vec![std::net::IpAddr::from([192, 0, 2, 53])],
+            )],
+        )
+        .unwrap();
+        let stub = resolver::StubWalk::new(base, start, None).unwrap();
+        let outside = resolver::Request::new(dns_proto::Question {
+            name: dns_proto::Name::from_text("www.example.net").unwrap(),
+            qtype: dns_proto::RecordType::A,
+            qclass: dns_proto::Class::IN,
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert!(matches!(
+            stub.resolve(&outside, deadline).await,
+            Err(resolver::IterationError::OutsideStub { apex: at }) if at == apex
+        ));
+    }
+
+    /// The walk of a revision keeps what the walk of the revision before it measured of the
+    /// servers, in forward mode as in recursive mode, and across a switch between the two. Review
+    /// found the walk for the stubs forgetting it at each reload.
+    #[test]
+    fn a_reload_keeps_the_health_of_the_servers_of_the_walk() {
+        let snapshot = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            config::Snapshot::new(
+                1,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
+        };
+        let health = |settings: &pipeline::Settings| {
+            Arc::clone(settings.stub_base().expect("a walk").health())
+        };
+        let mut walking = Walking::default();
+        for text in ["", "", "resolution = \"recurse\"\n", ""] {
+            let first = build_settings(&snapshot(text), &walking);
+            walking.previous = first.walk.clone();
+            let next = build_settings(&snapshot(""), &walking);
+            assert!(Arc::ptr_eq(&health(&first), &health(&next)), "{text:?}");
+        }
     }
 
     /// `cache flush` takes a name or `--all`, not both and not neither, and `--below` goes with a

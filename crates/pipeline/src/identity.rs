@@ -24,9 +24,11 @@ pub(crate) struct AnswerIdentity {
     upstreams: Vec<String>,
     /// The bits of a client's address that go out (`05-recursive-resolver/08-ecs.md`).
     send: Option<SendBits>,
-    /// The recursive mode: the hints in written order, the minimisation mode, and the suffixes
-    /// that never hear a client's subnet, sorted and lowercase.
-    recurse: Option<(Vec<IpAddr>, String, Vec<String>)>,
+    /// The walk: whether it serves the stub zones alone, the hints in written order, the
+    /// minimisation mode, and the suffixes that never hear a client's subnet, sorted and
+    /// lowercase. The walk for the stub zones alone shapes the answers of a stub as the walk from
+    /// the root shapes the rest, so both count. Review found the first left out.
+    walk: Option<(bool, Vec<IpAddr>, String, Vec<String>)>,
     /// The `[[forward]]` map: suffix, destinations, `rebind_protection` and the `dnssec` word,
     /// sorted by suffix. The word decides whether an answer of that suffix was validated, so an
     /// answer stored under `insecure` carries no state that `validate` can serve. Found by review.
@@ -62,7 +64,7 @@ impl AnswerIdentity {
     pub(crate) fn of(settings: &Settings) -> Self {
         let Settings {
             deadline: _,
-            recurse,
+            walk,
             failure_ttl: _,
             stale_wait: _,
             stale_reset_ttl: _,
@@ -96,7 +98,11 @@ impl AnswerIdentity {
             .iter()
             .map(|upstream| format!("{upstream:?}"))
             .collect();
-        let recurse = recurse.as_ref().map(|walk| {
+        let walk = walk.as_ref().map(|walk| {
+            let (stubs_alone, walk) = match walk {
+                crate::WalkBase::Root(walk) => (false, walk),
+                crate::WalkBase::Stubs(walk) => (true, walk),
+            };
             let mut excluded: Vec<String> = walk
                 .subnet_exclusions()
                 .iter()
@@ -104,6 +110,7 @@ impl AnswerIdentity {
                 .collect();
             excluded.sort();
             (
+                stubs_alone,
                 walk.hints().to_vec(),
                 format!("{:?}", walk.minimiser()),
                 excluded,
@@ -129,7 +136,7 @@ impl AnswerIdentity {
         Self {
             upstreams,
             send: subnets.send(),
-            recurse,
+            walk,
             forwards,
             rebinding: rebinding.is_on(),
             dnssec: dnssec
@@ -146,7 +153,7 @@ impl AnswerIdentity {
     pub(crate) fn answers_as(&self, other: &Self) -> bool {
         self.upstreams == other.upstreams
             && self.send == other.send
-            && self.recurse == other.recurse
+            && self.walk == other.walk
             && self.forwards == other.forwards
             && self.dnssec == other.dnssec
             && self.inside == other.inside
@@ -178,10 +185,12 @@ impl AnswerIdentity {
             None => out.push(0),
             Some(bits) => out.extend_from_slice(&[1, bits.v4, bits.v6]),
         }
-        match &self.recurse {
+        // One for the walk from the root, which is the byte of the form before the walk for the stub
+        // zones alone, and two for that walk.
+        match &self.walk {
             None => out.push(0),
-            Some((hints, minimiser, excluded)) => {
-                out.push(1);
+            Some((stubs_alone, hints, minimiser, excluded)) => {
+                out.push(1 + u8::from(*stubs_alone));
                 count(&mut out, hints.len());
                 for hint in hints {
                     text(&mut out, &hint.to_string());

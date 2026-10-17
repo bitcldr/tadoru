@@ -449,7 +449,9 @@ impl Iteration {
 
     /// The same, priming from `hints` rather than from [`ROOT_HINTS`]. An operator with a root of
     /// their own names its servers here. An empty list is the configuration reader's to refuse,
-    /// because a recursive mode with no way to a root answers nothing.
+    /// because a recursive mode with no way to a root answers nothing. The walk that the stub zones
+    /// of a forwarding server are bound to takes an empty list, because a walk bound to a stub never
+    /// primes (`crate::stub`).
     pub fn with_hints(mut self, hints: Vec<IpAddr>) -> Self {
         let retry_floor = self.priming.retry_floor;
         let mut priming = Priming::new(hints);
@@ -550,6 +552,12 @@ impl Iteration {
     /// How much of the name each server on the way down is told.
     pub const fn minimiser(&self) -> Minimiser {
         self.minimiser
+    }
+
+    /// How fast each name server address answered, and which failed, shared by every clone of this
+    /// walk and carried across a reload by [`Iteration::keeping`].
+    pub fn health(&self) -> &Arc<ServerHealth> {
+        &self.health
     }
 
     /// The addresses priming asks.
