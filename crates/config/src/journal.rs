@@ -1518,6 +1518,7 @@ mod tests {
             deletions: Vec::new(),
             journals,
             unmarked,
+            thaws: Vec::new(),
         };
         let empty_parent = generation(Vec::new(), Vec::new());
         let listed = generation(Vec::new(), vec!["home-arpa".into()]);
@@ -1638,6 +1639,7 @@ mod tests {
             crate::generation::Marks {
                 zones: Vec::new(),
                 unmarked: vec!["home-arpa".into()],
+                thaws: Vec::new(),
             },
             "an empty journal of a zone the parent does not hold, under files put back"
         );
@@ -1816,6 +1818,7 @@ mod tests {
             deletions: Vec::new(),
             journals: Vec::new(),
             unmarked,
+            thaws: Vec::new(),
         };
         let known = |_: [u8; 16]| None;
         let ledger = |_: [u8; 16], _: u64| false;

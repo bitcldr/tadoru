@@ -41,7 +41,7 @@ impl SerialScheme {
 /// Whether serial `new` is ahead of serial `old` by RFC 1982 section 3.2: the distance from `old` to
 /// `new`, modulo 2^32, is between 1 and 2^31 - 1. A distance of exactly 2^31 is no order, so it is
 /// not ahead either.
-pub(crate) fn is_ahead(new: u32, old: u32) -> bool {
+pub fn is_ahead(new: u32, old: u32) -> bool {
     new != old && new.wrapping_sub(old) < 1 << 31
 }
 

@@ -112,6 +112,55 @@ pub struct ConfigGeneration {
     /// (`09-authoritative-zones/05-dynamic-updates.md`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmarked: Vec<String>,
+    /// The thaw of each zone that this generation thaws (`09-authoritative-zones/06-freeze-thaw.md`).
+    /// Activating the generation commits the thaw, and the thaw transaction is appended after it,
+    /// so a start that finds the journal without it appends it from this. A generation written
+    /// before thaws existed reads with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thaws: Vec<ThawRecord>,
+}
+
+/// The thaw of one zone that a generation commits: every field of its journal transaction, so the
+/// transaction can be made again with the same checksum (`Transaction::thaw`). Its sequence is the
+/// freeze plus one, and both its serials are the serial of the freeze and the serial of the edited
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThawRecord {
+    /// The id of the zone, as its directory is named.
+    pub zone: String,
+    pub sequence: u64,
+    /// The serial of the freeze.
+    pub serial_before: u32,
+    /// The serial of the edited file.
+    pub serial_after: u32,
+    /// Seconds since 1970 in UTC.
+    pub time: u64,
+    /// The first 16 octets of the `blake3` digest of the id of the thaw command.
+    pub command: [u8; 16],
+}
+
+impl ThawRecord {
+    /// The thaw transaction of this record.
+    pub fn transaction(&self) -> zone::journal::Transaction {
+        zone::journal::Transaction::thaw(
+            self.sequence,
+            self.serial_before,
+            self.serial_after,
+            self.time,
+            self.command,
+        )
+    }
+
+    /// The mark of the thaw in journal `journal`: its sequence and the checksum of its frame. A
+    /// thaw holds no record, so its frame always writes.
+    pub fn mark(&self, journal: [u8; 16]) -> Result<JournalMark, zone::journal::JournalError> {
+        let checksum = self.transaction().write(&mut Vec::new())?;
+        Ok(JournalMark {
+            journal,
+            sequence: self.sequence,
+            checksum,
+        })
+    }
 }
 
 /// The marks a new generation records: the marks of each zone it can mark, and the zones whose
@@ -120,6 +169,8 @@ pub struct ConfigGeneration {
 pub struct Marks {
     pub zones: Vec<ZoneMarks>,
     pub unmarked: Vec<String>,
+    /// The thaws that the generation commits ([`ConfigGeneration::thaws`]).
+    pub thaws: Vec<ThawRecord>,
 }
 
 /// One point of the journal of a zone: the random id of the journal, a sequence number, and the
@@ -364,6 +415,7 @@ impl Generations {
                     deletions,
                     journals: marks.zones,
                     unmarked: marks.unmarked,
+                    thaws: marks.thaws,
                 };
                 // Read back what was written. A full disk truncates without
                 // saying so, and a generation checked only at startup is one
@@ -1179,12 +1231,140 @@ mod tests {
                 },
             }],
             unmarked: vec!["lab".into()],
+            thaws: Vec::new(),
         };
         let bytes = generation.to_bytes().unwrap();
         assert_eq!(ConfigGeneration::from_bytes(&bytes).unwrap(), generation);
         let older = "revision = 1\nmanifest = []\ndeletions = []\n";
         let read = ConfigGeneration::from_bytes(older.as_bytes()).unwrap();
         assert!(read.journals.is_empty() && read.unmarked.is_empty());
+    }
+
+    /// A generation with the thaws it commits reads back with them, and one written before thaws
+    /// existed reads with none. A generation with none writes no key for them.
+    #[test]
+    fn a_generation_keeps_its_thaws() {
+        let thaw = ThawRecord {
+            zone: "home-arpa".into(),
+            sequence: 4,
+            serial_before: 7,
+            serial_after: 9,
+            time: 1_700_000_000,
+            command: [3; 16],
+        };
+        let generation = ConfigGeneration {
+            revision: 2,
+            parent_revision: Some(1),
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: Vec::new(),
+            unmarked: Vec::new(),
+            thaws: vec![thaw],
+        };
+        let bytes = generation.to_bytes().unwrap();
+        assert_eq!(ConfigGeneration::from_bytes(&bytes).unwrap(), generation);
+        let older = "revision = 1\nmanifest = []\ndeletions = []\n";
+        assert!(
+            ConfigGeneration::from_bytes(older.as_bytes())
+                .unwrap()
+                .thaws
+                .is_empty()
+        );
+        let none = ConfigGeneration {
+            thaws: Vec::new(),
+            ..generation
+        };
+        let text = String::from_utf8(none.to_bytes().unwrap()).unwrap();
+        assert!(!text.contains("thaws"), "{text}");
+    }
+
+    /// For many thaws, the record makes again the transaction that a journal reads back, with
+    /// the checksum of its mark, and a record that differs in any field has another mark. So a
+    /// mark of a thaw names one transaction, which the start can append again from the record.
+    #[test]
+    fn the_mark_of_a_thaw_names_its_transaction_alone() {
+        // A small generator of its own, so each run tries the same cases.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let edges = [0, 1, u64::from(u32::MAX), u64::MAX / 2, u64::MAX - 1];
+        for case in 0..400_u64 {
+            let wide = |value: u64| {
+                edges
+                    .get(usize::try_from(value % 8).unwrap_or(0))
+                    .copied()
+                    .unwrap_or(value)
+            };
+            let sequence = wide(next()).clamp(1, u64::MAX / 2);
+            let thaw = ThawRecord {
+                zone: "home-arpa".into(),
+                sequence,
+                serial_before: u32::try_from(next() >> 32).unwrap_or(0),
+                serial_after: u32::try_from(next() >> 32).unwrap_or(0),
+                time: wide(next()),
+                command: u128::from(next()).to_be_bytes(),
+            };
+            // An id of zeros names no journal.
+            let journal = [u8::try_from(case % 251 + 1).unwrap_or(1); 16];
+            let mark = thaw.mark(journal).unwrap();
+            assert_eq!((mark.journal, mark.sequence), (journal, sequence));
+
+            let mut bytes = Vec::new();
+            zone::journal::Header {
+                zone: zone::ZoneId::new("home-arpa").unwrap(),
+                id: zone::journal::JournalId::new(journal),
+                base: sequence - 1,
+                base_checksum: [0; 32],
+                replacement: None,
+            }
+            .write(&mut bytes);
+            thaw.transaction().write(&mut bytes).unwrap();
+            let reading = zone::journal::read(&bytes).unwrap();
+            assert_eq!(
+                reading.transactions,
+                [(thaw.transaction(), mark.checksum)],
+                "case {case}"
+            );
+            assert_eq!(reading.transactions[0].0.kind, zone::journal::Kind::Thaw);
+
+            let others = [
+                ThawRecord {
+                    sequence: sequence + 1,
+                    ..thaw.clone()
+                },
+                ThawRecord {
+                    serial_before: thaw.serial_before.wrapping_add(1),
+                    ..thaw.clone()
+                },
+                ThawRecord {
+                    serial_after: thaw.serial_after.wrapping_add(1),
+                    ..thaw.clone()
+                },
+                ThawRecord {
+                    time: thaw.time.wrapping_add(1),
+                    ..thaw.clone()
+                },
+                ThawRecord {
+                    command: {
+                        let mut command = thaw.command;
+                        command[15] ^= 1;
+                        command
+                    },
+                    ..thaw.clone()
+                },
+            ];
+            for other in others {
+                assert_ne!(
+                    other.mark(journal).unwrap().checksum,
+                    mark.checksum,
+                    "case {case}: {other:?}"
+                );
+            }
+        }
     }
 
     fn store() -> (tempfile::TempDir, Generations) {
