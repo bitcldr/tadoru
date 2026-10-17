@@ -1094,6 +1094,10 @@ impl ConfigManager {
                  of the configuration",
             )));
         }
+        // A thaw that the running generation commits and its journal does not hold holds every
+        // generation back until a start appends it, from the record of that generation, whatever
+        // process made the thaw (`command/thaw.rs`).
+        self.no_waiting_thaw()?;
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before.
         let summary = summarize(&command.payload);
