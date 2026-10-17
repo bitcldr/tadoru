@@ -32272,6 +32272,52 @@ mod tests {
             (local, asked)
         }
 
+        /// A server on loopback that answers each A question with the address `at`.
+        async fn answering_with(at: std::net::Ipv4Addr) -> (SocketAddr, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let question = query.questions[0].clone().into_owned();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    reply.answers.push(Record::new(
+                        question.name.clone(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::A(at),
+                    ));
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (local, asked)
+        }
+
+        /// A static stub at `apex`, on where `enabled`, whose one server is `server`, with no
+        /// address where it is outside the stub.
+        fn stub_served_by(apex: &str, server: &str, enabled: bool) -> zone::StubZone {
+            let text = match server.ends_with(apex) {
+                true => format!("{apex}. 300 IN NS {server}.\n{server}. 300 IN A {DC1}\n"),
+                false => format!("{apex}. 300 IN NS {server}.\n"),
+            };
+            let servers =
+                zone::StubServers::read(&name(apex), &text).expect("a stub this test wrote");
+            zone::StubZone::new(
+                zone::ZoneId::new(&apex.replace('.', "-")).expect("an id"),
+                name(apex),
+                enabled,
+                zone::StubSource::Static(servers),
+            )
+            .expect("a stub zone")
+        }
+
         /// A static stub at `apex` whose one server `dc1.<apex>` is at [`DC1`].
         fn stub(apex: &str) -> zone::StubZone {
             let text = format!("{apex}. 300 IN NS dc1.{apex}.\ndc1.{apex}. 300 IN A {DC1}\n");
@@ -32396,6 +32442,253 @@ mod tests {
             assert!(message.answers.is_empty());
             assert_eq!(codes(&message), [20]);
             assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// A stub at a cut of a zone of the operator keeps the referral of the cut for a client
+        /// with RD clear, and a recursive client gets the walk of the stub (ADR-067).
+        #[tokio::test]
+        async fn a_stub_at_a_cut_keeps_the_referral() {
+            let (server, asked) = dc1().await;
+            let settings = with_stubs(server, vec![stub("lab.example.test")], cut_zone(""));
+            let service = DnsService::new().built_with(settings);
+            let name = b"\x03www\x03lab\x07example\x04test\x00";
+            let referred = answer_from(&service, &rd_clear(query_for(name, RecordType::A))).await;
+            assert_eq!(referred.rcode(), Rcode::NOERROR);
+            assert!(referred.answers.is_empty());
+            assert!(!referred.authorities.is_empty(), "the referral");
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+            let walked = answer_from(&service, &query_for(name, RecordType::A)).await;
+            assert_eq!(walked.rcode(), Rcode::NOERROR);
+            assert_eq!(walked.answers.len(), 1);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// The longest apex wins between a stub and a forward: a forward inside a stub takes its
+        /// names, and the rest of the stub goes to the walk of the stub.
+        #[tokio::test]
+        async fn the_longest_apex_wins_between_a_stub_and_a_forward() {
+            let (server, asked) = dc1().await;
+            let (forwarded, upstream_asked) = dc1().await;
+            let forward = tadoru_core::Forward::new(
+                name("lab.corp.example"),
+                tadoru_core::Forwarder::Plain(forwarded),
+                Vec::new(),
+                tadoru_core::Dnssec::Insecure { note: None },
+                true,
+            );
+            let settings = Settings {
+                forwards: tadoru_core::Forwards::of(vec![forward]),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            };
+            let service = DnsService::new().built_with(settings);
+            let lab = query_for(b"\x01x\x03lab\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &lab).await.rcode(), Rcode::NOERROR);
+            assert_eq!(upstream_asked.load(Ordering::SeqCst), 1);
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+            let www = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(upstream_asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// A zone or a stub that is off hides no name, so a server of a stub named under one gets
+        /// its address from the forwarders. Review found both read as private names.
+        #[tokio::test]
+        async fn a_zone_or_a_stub_that_is_off_hides_no_server() {
+            for off_zone in [true, false] {
+                let (server, asked) = dc1().await;
+                let (forwarder, forwarded) = answering_with(DC1).await;
+                let mut stubs = vec![stub_served_by("corp.example", "ns.lab.example.net", true)];
+                let zones = match off_zone {
+                    true => {
+                        let text = "$TTL 300\n\
+                                    @ IN SOA ns.lab.example.net. admin.lab.example.net. ( 1 3600 600 604800 300 )\n\
+                                    @ IN NS  ns.lab.example.net.\n\
+                                    ns IN A  192.0.2.9\n";
+                        let lab = zone::Zone::read(
+                            zone::ZoneId::new("lab-example-net").expect("an id"),
+                            name("lab.example.net"),
+                            text,
+                        )
+                        .expect("a zone")
+                        .with_enabled(false);
+                        Arc::new(
+                            zone::Zones::new(vec![lab], zone::Served::Upstream).expect("a set"),
+                        )
+                    }
+                    false => {
+                        stubs.push(stub_served_by(
+                            "lab.example.net",
+                            "dc1.lab.example.net",
+                            false,
+                        ));
+                        Arc::default()
+                    }
+                };
+                let service = DnsService::new().built_with(Settings {
+                    forwarding: Forwarding::to(vec![Upstream::udp([forwarder])]),
+                    ..with_stubs(server, stubs, zones)
+                });
+                let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR, "{off_zone}");
+                assert_eq!(message.answers.len(), 1, "{off_zone}");
+                assert_eq!(forwarded.load(Ordering::SeqCst), 1, "{off_zone}");
+                assert_eq!(asked.load(Ordering::SeqCst), 1, "{off_zone}");
+            }
+        }
+
+        /// A zone that this build serves is a private name as well: a server of a stub named under
+        /// `test.` is passed over, and the forwarders never hear it.
+        #[tokio::test]
+        async fn a_server_under_a_zone_of_this_build_is_passed_over() {
+            let (server, asked) = dc1().await;
+            let (forwarder, forwarded) = answering_with(DC1).await;
+            let zones =
+                Arc::new(zone::Zones::new(Vec::new(), zone::Served::Upstream).expect("a set"));
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([forwarder])]),
+                ..with_stubs(
+                    server,
+                    vec![stub_served_by("corp.example", "ns.lab.test", true)],
+                    zones,
+                )
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            assert_eq!(forwarded.load(Ordering::SeqCst), 0);
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// An alias of a zone of the operator into a stub with no servers to start at answers
+        /// SERVFAIL with code 22 behind the alias, for a recursive client. Review found it read as
+        /// nobody to ask, which answered NOERROR with the alias alone.
+        #[tokio::test]
+        async fn an_alias_into_a_stub_without_servers_answers_servfail() {
+            let (server, asked) = dc1().await;
+            let learned = zone::StubZone::new(
+                zone::ZoneId::new("corp-example").expect("an id"),
+                name("corp.example"),
+                true,
+                zone::StubSource::Learned {
+                    primaries: vec![server],
+                },
+            )
+            .expect("a stub zone");
+            let zones = cut_zone("alias IN CNAME www.corp.example.\n");
+            let service = DnsService::new().built_with(with_stubs(server, vec![learned], zones));
+            let query = query_with_edns(b"\x05alias\x07example\x04test\x00", RecordType::A, 1232);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            assert_eq!(codes(&message), [22]);
+            let types: Vec<RecordType> = message.answers.iter().map(Record::record_type).collect();
+            assert_eq!(types, [RecordType::CNAME]);
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// The probe of a negative trust anchor under a stub is skipped: the walk of a stub
+        /// validates nothing, so it would read every chain as failed. Review found it Failed.
+        #[tokio::test]
+        async fn a_probe_under_a_stub_is_skipped() {
+            let (server, asked) = dc1().await;
+            let root = resolver::testing::Signed::around_now(".");
+            let service = DnsService::new().built_with(Settings {
+                dnssec: Some(validating(root.anchor())),
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            assert_eq!(service.probe(&name("corp.example")).await, Probed::Skipped);
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// A stub inside a forward takes the names below its apex, and the forward the rest.
+        #[tokio::test]
+        async fn a_stub_inside_a_forward_takes_its_names() {
+            let (server, asked) = dc1().await;
+            let (forwarded, upstream_asked) = dc1().await;
+            let forward = tadoru_core::Forward::new(
+                name("corp.example"),
+                tadoru_core::Forwarder::Plain(forwarded),
+                Vec::new(),
+                tadoru_core::Dnssec::Insecure { note: None },
+                true,
+            );
+            let service = DnsService::new().built_with(Settings {
+                forwards: tadoru_core::Forwards::of(vec![forward]),
+                ..with_stubs(server, vec![stub("lab.corp.example")], Arc::default())
+            });
+            let lab = query_for(b"\x01x\x03lab\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &lab).await.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(upstream_asked.load(Ordering::SeqCst), 0);
+            let www = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            assert_eq!(upstream_asked.load(Ordering::SeqCst), 1);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// A stub that is off sends its names to the next class, here the forwarders, and its
+        /// servers hear nothing.
+        #[tokio::test]
+        async fn a_stub_that_is_off_sends_its_names_on() {
+            let (server, asked) = dc1().await;
+            let (forwarder, forwarded) = dc1().await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([forwarder])]),
+                ..with_stubs(
+                    server,
+                    vec![stub_served_by("corp.example", "dc1.corp.example", false)],
+                    Arc::default(),
+                )
+            });
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
+            assert_eq!(forwarded.load(Ordering::SeqCst), 1);
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// A client outside the recursion list gets the referral of the cut above a stub, as any
+        /// client of the zone does, and the servers of the stub hear nothing.
+        #[tokio::test]
+        async fn a_client_outside_the_list_gets_the_referral_above_a_stub() {
+            let (server, asked) = dc1().await;
+            let service = DnsService::new().built_with(Settings {
+                recursion: tadoru_core::Recursion::of(Vec::new()),
+                ..with_stubs(server, vec![stub("lab.example.test")], cut_zone(""))
+            });
+            let name = b"\x03www\x03lab\x07example\x04test\x00";
+            let message = answer_from(&service, &query_for(name, RecordType::A)).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            assert!(message.answers.is_empty());
+            assert!(!message.authorities.is_empty(), "the referral");
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// A learned stub has no servers before its first refresh, so its walk answers SERVFAIL
+        /// with code 22, and no other route answers for it.
+        #[tokio::test]
+        async fn a_learned_stub_without_servers_answers_servfail() {
+            let (server, asked) = dc1().await;
+            let learned = zone::StubZone::new(
+                zone::ZoneId::new("corp-example").expect("an id"),
+                name("corp.example"),
+                true,
+                zone::StubSource::Learned {
+                    primaries: vec![server],
+                },
+            )
+            .expect("a stub zone");
+            let service = DnsService::new()
+                .with_upstreams(vec![Upstream::udp([server])])
+                .built_with(Settings {
+                    forwarding: Forwarding::to(vec![Upstream::udp([server])]),
+                    ..with_stubs(server, vec![learned], Arc::default())
+                });
+            let query = query_with_edns(b"\x03www\x04corp\x07example\x00", RecordType::A, 1232);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            assert_eq!(codes(&message), [22]);
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "the forwarders were asked");
         }
     }
 }
