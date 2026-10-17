@@ -386,14 +386,9 @@ impl NamesKept {
 pub struct Settings {
     /// How long one query gets before the server gives up and answers SERVFAIL.
     pub deadline: Duration,
-    /// The walk from the root, where the server recurses rather than forwards.
-    ///
-    /// `Some` means every name no zone and no `[[forward]]` covers is walked to, and
-    /// `forwarding.upstreams` is then empty: the configuration reader refuses a file that asks for
-    /// both (`05-recursive-resolver/01-iterative-resolution.md`). The rest of `forwarding` still
-    /// applies, because its deadline bounds a walk as it bounds a forward, and the `[[forward]]`
-    /// entries use its timeout and retries.
-    pub recurse: Option<resolver::Iteration>,
+    /// The walk of the server: from the root where it recurses, or for its stub zones alone where
+    /// it forwards. [`Settings::recurse`] and [`Settings::stub_base`] read it.
+    pub walk: Option<WalkBase>,
     /// How long a resolution failure is remembered, so an upstream outage does
     /// not become a flood this server aims at itself.
     pub failure_ttl: Ttl,
@@ -549,6 +544,53 @@ impl Settings {
         match transport {
             Transport::Udp | Transport::Tcp => &self.recursion,
             Transport::Tls | Transport::Https | Transport::Quic => &self.encrypted_recursion,
+        }
+    }
+
+    /// The walk from the root, where the server recurses rather than forwards.
+    ///
+    /// `Some` means every name no zone and no `[[forward]]` covers is walked to, and
+    /// `forwarding.upstreams` is then empty: the configuration reader refuses a file that asks for
+    /// both (`05-recursive-resolver/01-iterative-resolution.md`). The rest of `forwarding` still
+    /// applies, because its deadline bounds a walk as it bounds a forward, and the `[[forward]]`
+    /// entries use its timeout and retries.
+    pub fn recurse(&self) -> Option<&resolver::Iteration> {
+        match &self.walk {
+            Some(WalkBase::Root(walk)) => Some(walk),
+            Some(WalkBase::Stubs(_)) | None => None,
+        }
+    }
+
+    /// The walk that the walk of each stub zone is made from: the walk from the root where the
+    /// server recurses, and the walk for the stub zones alone where it forwards. `None` for
+    /// settings that have neither.
+    pub fn stub_base(&self) -> Option<&resolver::Iteration> {
+        match &self.walk {
+            Some(WalkBase::Root(walk) | WalkBase::Stubs(walk)) => Some(walk),
+            None => None,
+        }
+    }
+}
+
+/// The walk of a server, by where it starts.
+///
+/// One value rather than two, because a server either recurses or forwards: its walk starts at the
+/// root, or it serves the stub zones alone. Review found two fields that a caller could fill both.
+#[derive(Debug, Clone)]
+pub enum WalkBase {
+    /// The walk from the root, where the server recurses.
+    Root(resolver::Iteration),
+    /// The walk that the stub zones are bound to where the server forwards, and so has no walk
+    /// from the root (`09-authoritative-zones/07-zone-types.md`). It has no root hints, and every
+    /// walk made from it starts at the servers of a stub and never goes above its apex.
+    Stubs(resolver::Iteration),
+}
+
+impl WalkBase {
+    /// The walk itself.
+    pub fn iteration(&self) -> &resolver::Iteration {
+        match self {
+            Self::Root(walk) | Self::Stubs(walk) => walk,
         }
     }
 }
@@ -729,7 +771,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             deadline: DnsService::DEFAULT_DEADLINE,
-            recurse: None,
+            walk: None,
             failure_ttl: DnsService::DEFAULT_FAILURE_TTL,
             stale_wait: DnsService::DEFAULT_STALE_WAIT,
             stale_reset_ttl: DnsService::DEFAULT_STALE_RESET_TTL,
@@ -871,8 +913,7 @@ impl Policy {
         let after = identity::AnswerIdentity::of(settings);
         let store = |settings: &Settings| {
             settings
-                .recurse
-                .as_ref()
+                .recurse()
                 .map(|walk| Arc::as_ptr(walk.delegations()))
         };
         if after.answers_as(&before)
@@ -1582,7 +1623,7 @@ fn build_ordinary(
     (cache, generation): (&Arc<Cache>, Generation),
     flushes: &Arc<tadoru_core::Flushes>,
 ) -> Option<Arc<Forwarder>> {
-    match &settings.recurse {
+    match settings.recurse() {
         Some(walk) => {
             let walk = walk
                 .clone()
@@ -2489,8 +2530,7 @@ impl DnsService {
             tailored: self.scoped.flush(flush),
             delegations: policy
                 .settings
-                .recurse
-                .as_ref()
+                .recurse()
                 .map_or(0, |walk| walk.delegations().flush(flush)),
             // Every store: the ordinary route's, and the one each `[[forward]]` proves its own
             // links in (`07-dnssec-validation/01-chain-of-trust.md`).
@@ -2542,7 +2582,7 @@ impl DnsService {
                 answer.network = None;
             }
         }
-        let (delegation, delegation_totals) = match &settings.recurse {
+        let (delegation, delegation_totals) = match settings.recurse() {
             Some(walk) => walk.delegations().survey(name, now, below),
             None => (None, cached::CutTotals::default()),
         };
@@ -2550,8 +2590,7 @@ impl DnsService {
         // the forwarding mode and not under a `[[forward]]`. The walk reads the reach up to the
         // first cut it knows (RFC 8020), and so does this.
         let walked = settings
-            .recurse
-            .as_ref()
+            .recurse()
             .filter(|_| policy.forward_for(name).is_none());
         let denied_by = walked.and_then(|walk| {
             let denier = answers.denied_by?;
@@ -2633,7 +2672,7 @@ impl DnsService {
             return Err(RestoreProblem::OtherAnchors);
         }
         let mut dropped = 0;
-        if policy.settings.recurse.is_some() {
+        if policy.settings.recurse().is_some() {
             for block in &mut read.blocks {
                 let before = block.values.len();
                 block
@@ -19263,7 +19302,7 @@ mod tests {
         .with_hints(vec![hint])
         .with_route(hint, upstream.addresses()[0].socket());
         let service = DnsService::new().built_with(Settings {
-            recurse: Some(walk),
+            walk: Some(WalkBase::Root(walk)),
             dnssec: Some(validating(root.anchor())),
             ..settings()
         });
@@ -21242,7 +21281,7 @@ mod tests {
         };
         let service = DnsService::new().built_with(zoned_settings());
         let recursing = |excluded: &[&str]| Settings {
-            recurse: Some(walking(excluded)),
+            walk: Some(WalkBase::Root(walking(excluded))),
             ..settings_of(&service)
         };
         service.reload(2, recursing(&["a.example", "b.example"]));
@@ -26934,7 +26973,7 @@ mod tests {
             service.reload(
                 1,
                 Settings {
-                    recurse: Some(walk),
+                    walk: Some(WalkBase::Root(walk)),
                     ..settings()
                 },
             );
@@ -27307,7 +27346,7 @@ mod tests {
             service.reload(
                 1,
                 Settings {
-                    recurse: Some(walk),
+                    walk: Some(WalkBase::Root(walk)),
                     deadline: Duration::from_millis(200),
                     ..settings()
                 },
@@ -27484,7 +27523,7 @@ mod tests {
             service.reload(
                 1,
                 Settings {
-                    recurse: Some(walk),
+                    walk: Some(WalkBase::Root(walk)),
                     subnets: tadoru_core::SubnetPolicy::new(
                         Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                         false,
@@ -27592,7 +27631,7 @@ mod tests {
             service.reload(
                 1,
                 Settings {
-                    recurse: Some(walk),
+                    walk: Some(WalkBase::Root(walk)),
                     subnets: tadoru_core::SubnetPolicy::new(
                         Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                         true,
@@ -27775,7 +27814,7 @@ mod tests {
             service.reload(
                 1,
                 Settings {
-                    recurse: Some(walk),
+                    walk: Some(WalkBase::Root(walk)),
                     subnets: tadoru_core::SubnetPolicy::new(
                         Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                         false,
@@ -28559,7 +28598,7 @@ mod tests {
             };
             let hint = |last: u8| std::net::IpAddr::from([192, 0, 2, last]);
             let recursing = |hints, mode| Settings {
-                recurse: Some(walk(hints, mode)),
+                walk: Some(WalkBase::Root(walk(hints, mode))),
                 ..base.clone()
             };
             let relaxed = bytes(&recursing(vec![hint(1), hint(2)], resolver::Mode::Relaxed));
@@ -28573,6 +28612,30 @@ mod tests {
                 relaxed,
                 bytes(&recursing(vec![hint(1), hint(2)], resolver::Mode::Strict)),
                 "the minimisation mode"
+            );
+            // The walk for the stub zones alone shapes the answers of a stub as the walk from the
+            // root shapes the rest, so its settings decide answers too. Review found it left out.
+            let stubs_alone = |mode| Settings {
+                walk: Some(WalkBase::Stubs(walk(Vec::new(), mode))),
+                ..base.clone()
+            };
+            let alone = bytes(&stubs_alone(resolver::Mode::Relaxed));
+            assert_ne!(alone, bytes(&base), "the walk for the stub zones alone");
+            assert_ne!(
+                alone,
+                bytes(&stubs_alone(resolver::Mode::Strict)),
+                "the minimisation mode of the walk for the stub zones"
+            );
+            assert_ne!(
+                alone,
+                bytes(&recursing(Vec::new(), resolver::Mode::Relaxed)),
+                "the walk for the stub zones is not the walk from the root"
+            );
+            assert!(
+                !identity::AnswerIdentity::of(&stubs_alone(resolver::Mode::Relaxed)).answers_as(
+                    &identity::AnswerIdentity::of(&stubs_alone(resolver::Mode::Strict))
+                ),
+                "the live rule"
             );
             let router = |port| SocketAddr::from(([192, 168, 1, 1], port));
             let forwarding = |forwards: Vec<tadoru_core::Forward>| Settings {
@@ -29146,7 +29209,7 @@ mod tests {
                 resolver::Limits::default(),
             );
             let recursing = Settings {
-                recurse: Some(walk),
+                walk: Some(WalkBase::Root(walk)),
                 ..settings()
             };
             let first = DnsService::new().built_with(recursing.clone());
