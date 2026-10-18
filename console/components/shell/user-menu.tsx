@@ -43,6 +43,10 @@ export function UserMenu({ identity }: { identity: Identity }) {
   const { theme, setTheme } = useTheme()
   const { leave, guardLink } = useLeaveGuard()
 
+  function closeOnMobile() {
+    if (isMobile) setOpenMobile(false)
+  }
+
   // On success, the store is empty, and the dashboard layout opens the login
   // page. A refusal keeps the session and shows the problem. A logout that a
   // newer login stopped shows nothing. While the page holds changes that are
@@ -77,12 +81,10 @@ export function UserMenu({ identity }: { identity: Identity }) {
             <RiExpandUpDownLine aria-hidden="true" className="ml-auto" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
-            {/* On a phone, the sidebar is a sheet over the page. It closes, so
-                the account page shows. */}
-            <DropdownMenuItem
-              render={<Link href={ACCOUNT_PATH} onNavigate={guardLink(ACCOUNT_PATH)} />}
-              onClick={() => isMobile && setOpenMobile(false)}
-            >
+            {/* On a phone, the sidebar is a sheet over the page. It closes when
+                the move goes ahead, so the account page shows, and "Cancel" in
+                the leave question keeps it open. */}
+            <DropdownMenuItem render={<Link href={ACCOUNT_PATH} onNavigate={guardLink(ACCOUNT_PATH, closeOnMobile)} />}>
               <RiUserLine aria-hidden="true" />
               {t("page.account")}
             </DropdownMenuItem>
