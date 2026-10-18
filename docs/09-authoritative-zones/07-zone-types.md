@@ -202,9 +202,19 @@ A server of the stub whose name is outside it gets its address from the ordinary
 mode. That route asks about no private name of this server. A private name is a name at or below
 the apex of a zone that is on, of an operator or of this build, the suffix of a `[[forward]]`, or
 the apex of a stub that is on, this stub included. A zone or a stub that is off sends its names to
-the next class, so it hides nothing. A server named under one is passed over, and its health is not marked, because the public
-root and the plain forwarders must not hear a private name. A later task gives such a server the
-route of its name. The walk from the root follows no alias for a server, and it asks about no
+the next class, so it hides nothing. The public root and the plain forwarders must not hear a
+private name. So a server named under one takes the route of its name
+(`resolver::stub::PrivateRoute`): the addresses that a zone of the operator holds, the forwarders of
+a `[[forward]]`, or the walk of another stub, which takes no such route of its own. The addresses of
+a zone follow the family mode: IPv6 first where it is preferred, and with both families on, IPv6
+only where IPv4 has no address. Below a cut of a zone, the stub or the forward that covers the name
+comes first, then a zone of this build at or below the cut, and the glue of the cut only where none
+does. Each policy builds the routes, and a publish of zones reads them again. The fence of private
+names stays, because only a revision turns a zone on or off. An address from a validating forward
+or from an inner stub is not validated, as on the ordinary route. A walk with no ordinary route has
+no `Outside`, so it drops these routes, and such a server is passed over. A server met at a cut
+that the walk learns below the stub, or in the lookup of another stub, takes no route of its own.
+It is passed over where its name is private, and its health is not marked. The walk from the root follows no alias for a server, and it asks about no
 private name on its way. A server named by an alias gets no address (RFC 2181 section 10.3). In
 forward mode, a failure reply gives no address, and a full socket budget ends the walk. The lookup
 reserves and charges every attempt of the forwarders against the bounds of the walk of the stub,
@@ -492,7 +502,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [x] The address of a server outside a stub through the ordinary route
       (`resolver::stub::Outside`), which asks about no private name of this server.
 - [x] The walk of a forward-mode server for the stub zones alone (`pipeline::WalkBase`).
-- [ ] A server of a stub named under a private name of this server (a zone of the operator, a
+- [x] A server of a stub named under a private name of this server (a zone of the operator, a
       `[[forward]]` or another stub) gets its address by the route of that name, rather than being
       passed over.
 - [x] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
