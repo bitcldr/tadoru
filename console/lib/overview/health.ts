@@ -5,6 +5,7 @@
 import { isSameDay } from "date-fns"
 
 import type { Health } from "../api/health.ts"
+import { type Switch, switchAt, switchOf } from "../blocking/switch.ts"
 import { formatHour, formatHourOfDate } from "../format.ts"
 import { DAY_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
@@ -20,15 +21,16 @@ export type HealthProblem = Phrase & {
 }
 
 type Certificate = NonNullable<Health["certificates"]>[number]
-type BlockingState = NonNullable<Health["blocking_disabled"]>
-
 // The states of a certificate that the console has words for. An expired
 // certificate is failing. The others still serve, so they are degraded.
 const CERTIFICATE_STATES = new Set(["expired", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme"])
 
 // `now` is the clock of the browser in epoch milliseconds. It gives the end
 // time of a timed disable of blocking and the days left of a certificate.
-export function healthProblems(health: Health, now: number): HealthProblem[] {
+// `current` is the Switch of the top bar. With it, the problem of blocking
+// comes from the Switch, and `blocking_disabled` is not used. So a change of
+// the switch shows at once, with no new read of the health.
+export function healthProblems(health: Health, now: number, current?: Switch): HealthProblem[] {
   const problems: HealthProblem[] = []
   const { blocking, blocking_disabled: disabled, dnssec, clock, discovery, last_failure: lastFailure } = health
 
@@ -40,9 +42,10 @@ export function healthProblems(health: Health, now: number): HealthProblem[] {
       href: "/blocklists/",
     })
   }
-  // The page that turns blocking on again comes in phase 03, so no link yet.
-  if (disabled) {
-    const problem = blockingProblem(disabled, now)
+  // No link, because the switch is in the top bar of the same page (ADR-020).
+  const blockingSwitch = current ?? (disabled ? switchOf(disabled, now) : undefined)
+  if (blockingSwitch) {
+    const problem = blockingProblem(switchAt(blockingSwitch, now), now)
     if (problem) problems.push(problem)
   }
   for (const certificate of health.certificates ?? []) {
@@ -78,14 +81,13 @@ export function healthLevel(problems: readonly HealthProblem[]): HealthLevel {
 // `on` is no problem. `off` gives its end time, if it has one. The time has
 // the date too when the disable ends on another day. A state that the console
 // does not know is degraded and named, because blocking may not work.
-function blockingProblem(disabled: BlockingState, now: number): HealthProblem | null {
-  if (disabled.state === "on") return null
-  if (disabled.state !== "off") {
-    return { key: "overview.health.blockingState", level: "degraded", values: { state: disabled.state } }
+function blockingProblem(current: Switch, now: number): HealthProblem | null {
+  if (current.kind === "on") return null
+  if (current.kind === "other") {
+    return { key: "overview.health.blockingState", level: "degraded", values: { state: current.state } }
   }
-  const seconds = disabled.remaining_seconds
-  if (typeof seconds !== "number") return { key: "overview.health.blockingOff", level: "degraded", values: {} }
-  const end = now + seconds * 1000
+  const end = current.until
+  if (end === null) return { key: "overview.health.blockingOff", level: "degraded", values: {} }
   const time = isSameDay(end, now) ? formatHour(end) : formatHourOfDate(end)
   return { key: "overview.health.blockingTill", level: "degraded", values: { time } }
 }

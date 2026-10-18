@@ -143,8 +143,8 @@ The choices are data, in the order of the page map:
 - Both reads poll every 15 seconds. So the console does not compare the times of the two reads.
 - "Blocking is off" in the health line has no link, because the switch is in the top bar of the
   same page. ADR-020 records this deviation from ADR-014.
-- The health line uses the keys `overview.problems.blockingOff`, `overview.problems.blockingTill`
-  and `overview.problems.blockingState` of phase 02.
+- The health line uses the keys `overview.health.blockingOff`, `overview.health.blockingTill`
+  and `overview.health.blockingState` of phase 02.
 
 ### Words on the screen
 
@@ -174,7 +174,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 
 - [x] Write `readBlockingState` and `setBlockingState`, with their tests.
 - [x] Write the rules of `lib/blocking/switch.ts`, with their tests.
-- [ ] Give `healthProblems` the optional `Switch`, with its tests.
+- [x] Give `healthProblems` the optional `Switch`, with its tests.
 - [ ] Write `BlockingProvider`, `useBlocking` and `useNow`, and put the provider in the dashboard
       layout. Write ADR-020.
 - [ ] Build the switch in the top bar, with its words test. Write the switch into

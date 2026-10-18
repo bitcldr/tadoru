@@ -484,14 +484,14 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `lib/overview/health.ts`
 - Modify: `tests/lib/overview/health.test.ts`
 
-- [ ] write tests: with a `Switch` of `on`, a health answer with `blocking_disabled` gives no
+- [x] write tests: with a `Switch` of `on`, a health answer with `blocking_disabled` gives no
       problem of blocking
-- [ ] write tests: with an off `Switch`, a health answer with no `blocking_disabled` gives "Blocking
+- [x] write tests: with an off `Switch`, a health answer with no `blocking_disabled` gives "Blocking
       is off until 21:40", or "Blocking is off" with no end. Assert "until 21:40" inside
       `withZone("America/New_York", ...)`
-- [ ] write tests: without a `Switch`, each old test still passes
-- [ ] give `healthProblems` the optional `Switch`, and take the problem of blocking from it
-- [ ] run all five checks, which must pass before task 5
+- [x] write tests: without a `Switch`, each old test still passes
+- [x] give `healthProblems` the optional `Switch`, and take the problem of blocking from it
+- [x] run all five checks, which must pass before task 5
 
 ### Task 5: The state of the switch for every page
 
