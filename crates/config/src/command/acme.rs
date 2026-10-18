@@ -275,11 +275,12 @@ fn is_acme_id(id: &CommandId) -> bool {
     })
 }
 
-/// Why the applier refuses `record` for good against the snapshot served, under its lock, or
+/// Why the applier refuses `record` for good against the zone served, `before`, under its lock, or
 /// `None`. An add proves its owner by the placement of its name, which holds the TXT set to its
-/// lifetime. A removal proves itself by the entry of its add.
+/// lifetime, and refuses a value that stands. A removal proves itself by the entry of its add.
 pub(super) fn refusal(
     record: &AcmeRecord,
+    before: &zone::Zone,
     published: &Snapshot,
     control: &ControlStore,
 ) -> Result<Option<String>, StoreError> {
@@ -306,6 +307,18 @@ pub(super) fn refusal(
             )));
         }
         Err(why) => return Ok(Some(format!("{name:?} {why}"))),
+    }
+    let ours = match record.record() {
+        Ok(ours) => ours,
+        Err(why) => return Ok(Some(why)),
+    };
+    if let zone::Found::Data(set) = before.look_up(&record.owner, dns_proto::RecordType::TXT)
+        && set.iter().any(|held| held.rdata == ours.rdata)
+    {
+        return Ok(Some(format!(
+            "the value stands at {} already, from another command",
+            record.owner
+        )));
     }
     Ok(None)
 }
@@ -597,6 +610,41 @@ mod tests {
         };
         assert!(reason.contains("is not a name of acme_names"), "{reason}");
         assert!(!held(&manager, &refused), "a refused add wrote nothing");
+    }
+
+    /// The add refuses for good an owner whose TXT set has another lifetime than 60 seconds, and a
+    /// value that stands there already. A set of 60 seconds takes the record beside its own
+    /// values.
+    #[test]
+    fn an_add_is_held_to_the_lifetime_and_the_values_that_stand() {
+        let (_dir, manager, live) = serving();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let records = format!("{ZONE_RECORDS}_acme-challenge 300 IN TXT \"old\"\n");
+        let zone_file = "zones/example-test/records.zone";
+        let replace = Payload::ReplaceFile {
+            path: std::path::PathBuf::from(zone_file),
+            content: records,
+        };
+        change(&manager, "longer-set", replace);
+        let AcmeOutcome::RefusedFinal(reason) = manager.submit_acme_record(record, acme_id(), 200)
+        else {
+            panic!("a set of 300 seconds is refused for good");
+        };
+        assert!(reason.contains("a lifetime of 300 seconds"), "{reason}");
+
+        let standing = format!("{ZONE_RECORDS}_acme-challenge 60 IN TXT \"{VALUE}\"\n");
+        let (_dir, manager, live) = serving_with(&standing);
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let AcmeOutcome::RefusedFinal(reason) = manager.submit_acme_record(record, acme_id(), 200)
+        else {
+            panic!("a value that stands is refused for good");
+        };
+        assert!(reason.contains("stands at _acme-challenge.example.test. already"));
+
+        let beside = format!("{ZONE_RECORDS}_acme-challenge 60 IN TXT \"old\"\n");
+        let (_dir, manager, live) = serving_with(&beside);
+        added(&manager, &live, VALUE);
+        assert_eq!(txt(&live).len(), 2);
     }
 
     /// The entry point makes the whole command, with an id of `acme:` and 128 bits in hex: an id of

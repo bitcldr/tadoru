@@ -1177,7 +1177,7 @@ impl ConfigManager {
                 (sender, transport),
                 published.server.zone_defaults().query_from(),
             ),
-            Writer::Acme(record) => super::acme::refusal(record, &published, &self.control)
+            Writer::Acme(record) => super::acme::refusal(record, before, &published, &self.control)
                 .map_err(super::CommandError::from)?,
         };
         if let Some(reason) = refusal {
