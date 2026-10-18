@@ -134,6 +134,12 @@ An entry is data:
 - `limitsPhrase(field)` gives the line under the help: "From 1 to 300 seconds. Default: 60." The
   numbers come from the table, so the words in `common.json` never repeat them. A field with a
   default and no stated limit gives "Default: 60." alone.
+- `limitsPhrase(field)` gives the line as a list of parts, one `Phrase` for each sentence. A field
+  with no limit and no default gives an empty list. The value `unit` is the id of the unit, such
+  as `seconds`, and the component puts the words of `settings.unit.seconds` there.
+- `least` and `most` are only on a `whole` field. `fallback` is on a `whole`, a `choice` or a
+  `text` field. A switch or a list gives its default in words, such as "On by default", so it has
+  no `fallback`.
 - The table copies `fallback`, `least` and `most` by hand from the prose of the server. A test
   finds each of these values as text in the description of its property in the fixture. A value
   that the description does not state stays out of the table, and the server still checks it.
@@ -431,7 +437,7 @@ These are the words of the frame of the form. The words of each page, section an
       their tests (task 2).
 - [x] Write the field table with its names, kinds, sections, units, choices and flags, with its
       tests. Write ADR-022 (task 5).
-- [ ] Add the defaults and the limits to the table, and write `limitsPhrase`, with their tests
+- [x] Add the defaults and the limits to the table, and write `limitsPhrase`, with their tests
       (task 6).
 - [ ] Write `flatten`, `inputOf`, `valueOf` and `sameValue`, with their tests (task 7).
 - [ ] Write the draft: `changesOf`, `bodyOf`, `restartPhrase`, `fieldOfProblem` and

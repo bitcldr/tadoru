@@ -819,14 +819,14 @@ This design is a draft in `05-accounts.md` too.
 - Modify: `lib/settings/fields.ts`
 - Modify: `tests/lib/settings/fields.test.ts`
 
-- [ ] write tests: each `fallback`, `least` and `most` value of an entry appears as text in the
+- [x] write tests: each `fallback`, `least` and `most` value of an entry appears as text in the
       description of its property in the fixture.
-- [ ] write tests: `limitsPhrase` gives a range with its unit and default, a lower limit alone,
+- [x] write tests: `limitsPhrase` gives a range with its unit and default, a lower limit alone,
       a default alone, and nothing for a field with neither.
-- [ ] add `fallback` to each entry whose description gives a default. Add `least` and `most` only
+- [x] add `fallback` to each entry whose description gives a default. Add `least` and `most` only
       where the description states them.
-- [ ] write `limitsPhrase`. It gives a `Phrase`.
-- [ ] run all five checks, which must pass before task 7.
+- [x] write `limitsPhrase`. It gives a `Phrase`.
+- [x] run all five checks, which must pass before task 7.
 
 ### Task 7: The values of a field
 
