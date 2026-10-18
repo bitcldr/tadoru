@@ -2,7 +2,7 @@
 // docs/04-server/05-accounts.md. Each key of the table that starts with
 // "accounts." has its text in common.json, and each key that the helpers of
 // lib/accounts/ can give has a text. The keys of the tokens follow the same
-// rule. Your account adds its keys in later tasks.
+// rule, and so do the keys of Your account.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -38,6 +38,14 @@ test("each tokens key of the table has the text of the table", () => {
   }
 })
 
+test("each yourAccount key of the table has the text of the table", () => {
+  const rows = wordsTable(FEATURE).filter(([key]) => key.startsWith("yourAccount."))
+  assert.ok(rows.length >= 20, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key of the table is both a text and the parent of other keys", () => {
   const keys = wordsTable(FEATURE).map(([key]) => key)
   for (const key of keys) {
@@ -47,6 +55,32 @@ test("no key of the table is both a text and the parent of other keys", () => {
 
 test("the empty page of the accounts is gone", () => {
   assert.equal(english("emptyPage.accounts"), undefined)
+})
+
+test("the empty page of Your account is gone", () => {
+  assert.equal(english("emptyPage.account"), undefined)
+})
+
+// The keys that the password part of Your account names in its source.
+test("Your account uses the keys of the table", () => {
+  const source = ["components/accounts/your-account.tsx", "components/accounts/own-password.tsx"]
+    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .join("\n")
+  const used = [
+    "yourAccount.title",
+    "yourAccount.who",
+    "yourAccount.password",
+    "yourAccount.current",
+    "yourAccount.new",
+    "yourAccount.newHelp",
+    "yourAccount.again",
+    "yourAccount.endsSessions",
+    "yourAccount.change",
+    "yourAccount.changed",
+  ]
+  for (const key of used) {
+    assert.ok(source.includes(`"${key}"`), `Your account does not use ${key}`)
+  }
 })
 
 // The keys that the page and its dialogs name in their source.

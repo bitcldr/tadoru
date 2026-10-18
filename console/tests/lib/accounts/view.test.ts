@@ -2,12 +2,14 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { AccountChangeRow, AccountRow } from "../../../lib/api/accounts.ts"
+import type { Problem } from "../../../lib/api/problem.ts"
 import type { TokenRow } from "../../../lib/api/tokens.ts"
 import {
   accountChange,
   accountRows,
   historyRows,
   newAccountBody,
+  ownPasswordPlace,
   ownTokens,
   passwordProblem,
   roleChoices,
@@ -269,4 +271,23 @@ test("accountChange sends an empty shown name to clear it", () => {
 test("accountChange gives null when nothing changed", () => {
   assert.equal(accountChange(account(), { name: "bob", role: "operator", display: "Bob Smith" }), null)
   assert.equal(accountChange(account({ display: undefined }), { name: "bob", role: "operator", display: "" }), null)
+})
+
+function problem(status: number, type: string): Problem {
+  return { type, title: "Refused", status, detail: "The server words." }
+}
+
+test("ownPasswordPlace puts a 401 under the current password", () => {
+  assert.equal(ownPasswordPlace(problem(401, "/problems/unauthenticated")), "current")
+})
+
+test("ownPasswordPlace puts a 422 under the new password", () => {
+  assert.equal(ownPasswordPlace(problem(422, "/problems/weak-password")), "new")
+})
+
+test("ownPasswordPlace gives a toast for every other problem", () => {
+  assert.equal(ownPasswordPlace(problem(429, "/problems/too-many-attempts")), "toast")
+  assert.equal(ownPasswordPlace(problem(503, "/problems/busy")), "toast")
+  assert.equal(ownPasswordPlace(problem(403, "/problems/forgery-token")), "toast")
+  assert.equal(ownPasswordPlace(problem(0, "console/network")), "toast")
 })

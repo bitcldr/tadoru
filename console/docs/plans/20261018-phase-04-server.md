@@ -1266,19 +1266,21 @@ task 17 is ADR-026.
 - Modify: `tests/lib/accounts/words.test.ts`
 - Create: `manual/your-account.md`
 - Modify: `manual/README.md`, `manual/logging-in.md`
+- ➕ Modify: `components/accounts/fields.tsx` (a field error can be the words of the server)
+- ➕ Modify: `lib/accounts/view.ts` and `tests/lib/accounts/view.test.ts` (`ownPasswordPlace`)
 
-- [ ] build the draft design of Your account in `05-accounts.md` (decision 1).
-- [ ] write the header with the name and the role, and the password form with its three fields.
-- [ ] put a 401 under "Current password" and a 422 under "New password". Show the `failed` toast
+- [x] build the draft design of Your account in `05-accounts.md` (decision 1).
+- [x] write the header with the name and the role, and the password form with its three fields.
+- [x] put a 401 under "Current password" and a 422 under "New password". Show the `failed` toast
       for a 429 and a 503.
-- [ ] after a 204, show the toast and end the session in the store with the reason `logout`.
+- [x] after a 204, show the toast and end the session in the store with the reason `logout`.
       Check by hand that the login page opens with no `next`.
-- [ ] add the strings, remove `emptyPage.account`, and extend the words test. Write
+- [x] add the strings, remove `emptyPage.account`, and extend the words test. Write
       `manual/your-account.md`, add it to `manual/README.md`, and add the password to
       `manual/logging-in.md`.
-- [ ] in `manual/your-account.md`, say that an expired session also shows its words under
+- [x] in `manual/your-account.md`, say that an expired session also shows its words under
       "Current password". The next page then asks the user to log in again.
-- [ ] run all five checks, which must pass before task 23.
+- [x] run all five checks, which must pass before task 23.
 
 ### Task 23: Your account: the tokens (draft design)
 

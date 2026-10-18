@@ -172,7 +172,8 @@ script.
 - "Change password" checks with `passwordProblem` that the new password holds at least 12
   characters and that the two match. Then it sends `setPassword` with `current`.
 - A 401 puts the words of the server under "Current password". A 422 puts them under "New
-  password". A 429 and a 503 show the `failed` toast.
+  password". A 429 and a 503 show the `failed` toast. `ownPasswordPlace(problem)` in
+  `lib/accounts/view.ts` holds this rule: "current", "new" or "toast" for every other problem.
 - A session that truly expired also answers 401 `unauthenticated` here. The console does not tell
   the two apart by the words of `detail`, because those words can change. So the words of the
   server show under "Current password", and the next read ends the session.
@@ -285,7 +286,7 @@ script.
 - [x] Build the Accounts page with the accounts table, "New account", "Edit", "Set password" and
       "Remove". Write the words test and `manual/accounts.md` (task 20).
 - [x] Add the tokens table and the history table to the Accounts page (task 21).
-- [ ] Build Your account with the password form. Write `manual/your-account.md`, and add the
+- [x] Build Your account with the password form. Write `manual/your-account.md`, and add the
       password to `manual/logging-in.md` (task 22).
 - [ ] Add the tokens of the user, "New token" and "Revoke" to Your account (task 23).
 - [ ] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
@@ -303,6 +304,8 @@ script.
   and "Command line", and the word of the server for an unknown action. `tokenRows` names the
   account or keeps the id. `ownTokens` keeps only the tokens of the user. `passwordProblem` of a
   short password, two passwords that differ, and a good pair. Each time inside `withZone`.
+  `ownPasswordPlace` puts a 401 under the current password, a 422 under the new password, and
+  every other problem in a toast.
 - `tests/lib/accounts/make.test.ts`: `makeAccount` sends the password with no `current` after the
   account exists, sends no password after a refusal, and names an account with no password.
 - `tests/lib/accounts/words.test.ts`: holds `common.json` to the table above. Task 20 holds the

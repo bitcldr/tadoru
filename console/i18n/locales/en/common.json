@@ -696,6 +696,28 @@
     "revokeAction": "Revoke token",
     "revoked": "Revoked the token {{id}}"
   },
+  "yourAccount": {
+    "title": "Your account",
+    "who": "{{name}}, {{role}}",
+    "password": "Password",
+    "current": "Current password",
+    "new": "New password",
+    "newHelp": "At least 12 characters.",
+    "again": "New password again",
+    "endsSessions": "Changing it ends every session of this account.",
+    "change": "Change password",
+    "changed": "Password changed. Log in with your new password.",
+    "tokens": "Your tokens",
+    "noTokens": "No tokens yet. A token lets a script use the API as you.",
+    "newToken": "New token",
+    "tokenLabel": "Label",
+    "tokenLabelHelp": "Optional. At most 200 characters.",
+    "makeToken": "Make token",
+    "tokenOnce": "Copy this token now. The server shows it only once.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "close": "Close"
+  },
   "revisions": {
     "title": "History",
     "intro": "Every change of the settings files, newest first. The newest 200.",
@@ -727,8 +749,7 @@
     "notInList": "Revision {{revision}} is not in the newest 200"
   },
   "emptyPage": {
-    "title": "This page is not ready yet",
-    "account": "It will show your password and your tokens."
+    "title": "This page is not ready yet"
   },
   "role": {
     "admin": "Administrator",

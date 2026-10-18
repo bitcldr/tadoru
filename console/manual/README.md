@@ -29,6 +29,8 @@ and what an error means. It assumes that you have a Tadoru server with its conso
   draft.
 - [The Accounts](accounts.md): every account of the server, its role and its password, and how an
   administrator makes, changes and removes accounts. This page is a first draft.
+- [Your Account](your-account.md): your name and role, and how you change your own password. This
+  page is a first draft.
 - [Running the Console from Its Source](local-development.md): run the console on your computer
   with `pnpm dev` against a local Tadoru, with `socat` to reach the socket of the server.
 
