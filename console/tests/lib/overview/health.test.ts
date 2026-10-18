@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
 import type { Switch } from "../../../lib/blocking/switch.ts"
-import { healthLevel, healthProblems, lineProblems } from "../../../lib/overview/health.ts"
+import { healthLevel, healthProblems, lineProblems, needsClock } from "../../../lib/overview/health.ts"
 import { withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
@@ -144,9 +144,49 @@ test("lineProblems uses blocking_disabled while the provider has no Switch", () 
 })
 
 test("lineProblems drops a timed off once the clock passes its end", () => {
-  const off: Switch = { kind: "off", until: NOW + 5000 }
-  assert.equal(lineProblems({ health: BASE, at: NOW }, NOW + 4000, off).length, 1)
-  assert.deepEqual(lineProblems({ health: BASE, at: NOW }, NOW + 5000, off), [])
+  withZone("America/New_York", () => {
+    // 21:00:05 UTC is 17:00:05 in New York.
+    const off: Switch = { kind: "off", until: NOW + 5000 }
+    assert.deepEqual(lineProblems({ health: BASE, at: NOW }, NOW + 4000, off), [
+      { key: "overview.health.blockingTill", level: "degraded", values: { time: "17:00" } },
+    ])
+    assert.deepEqual(lineProblems({ health: BASE, at: NOW }, NOW + 5000, off), [])
+  })
+})
+
+// The end of a timed off in blocking_disabled counts from the time of the
+// read, not from the clock at the render. So the problem goes at its end
+// while the provider has no Switch.
+test("lineProblems drops the timed off of blocking_disabled at its end", () => {
+  withZone("America/New_York", () => {
+    const read = { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: 5 } }, at: NOW }
+    assert.deepEqual(lineProblems(read, NOW + 4000, null), [
+      { key: "overview.health.blockingTill", level: "degraded", values: { time: "17:00" } },
+    ])
+    assert.deepEqual(lineProblems(read, NOW + 5000, null), [])
+  })
+})
+
+test("needsClock is true while the line shows a timed off", () => {
+  const read = (state: Record<string, unknown> | undefined) => ({
+    health: { ...BASE, blocking_disabled: state as Health["blocking_disabled"] },
+    at: NOW,
+  })
+  assert.equal(needsClock(read(undefined), { kind: "off", until: NOW + 5000 }), true)
+  assert.equal(needsClock(null, { kind: "off", until: NOW + 5000 }), true)
+  assert.equal(needsClock(read(undefined), { kind: "off", until: null }), false)
+  assert.equal(needsClock(read(undefined), { kind: "on" }), false)
+  // The Switch of the provider comes first.
+  assert.equal(needsClock(read({ state: "off", remaining_seconds: 60 }), { kind: "on" }), false)
+  // With no Switch, blocking_disabled stands in.
+  assert.equal(needsClock(read({ state: "off", remaining_seconds: 60 }), null), true)
+  assert.equal(needsClock(read({ state: "off", remaining_seconds: null }), null), false)
+  assert.equal(needsClock(read(undefined), null), false)
+  assert.equal(needsClock(null, null), false)
+})
+
+test("a timed off with 0 seconds left gives no problem", () => {
+  assert.deepEqual(healthProblems({ ...BASE, blocking_disabled: { state: "off", remaining_seconds: 0 } }, NOW), [])
 })
 
 test("lineProblems takes the later of the clock and the time of the read", () => {

@@ -41,9 +41,12 @@ The blocking switch is at the right end of the top bar on every page. It shows w
 blocks names now:
 
 - "Blocking on", with a green shield: the server blocks names.
-- "Blocking off", with a yellow shield: the server blocks nothing. If the off has an end, the switch
-  counts down, such as "4:32 left", and shows the time at which blocking turns on again, such as
-  "Turns on at 21:40".
+- "Blocking off", with a yellow-brown shield: the server blocks nothing. If the off has an end, the
+  switch counts down, such as "4:32 left", and shows the time at which blocking turns on again, such
+  as "Turns on at 21:40".
+- "Blocking" and another word, with a yellow-brown shield and "Turn on": a newer server sent a
+  state that this console does not know.
+- A gray bar: the console did not read the state yet.
 
 To turn blocking off, you must be an operator or an administrator:
 
@@ -61,10 +64,14 @@ A viewer sees the state and the countdown, but no menu and no "Turn on" button.
 A restart of the server turns blocking on, also after "Turn off until you turn it on". If you want
 blocking to stay off, look at the switch after a restart.
 
-The switch reads the state from the server every 15 seconds. So a change from another browser, or
-from the command line of the server, shows within 15 seconds. If the console cannot read the state,
-the switch shows "Blocking state unknown". Put the pointer on it to see the problem. The console
-tries again by itself.
+The switch reads the state from the server every 15 seconds while the tab is on the screen. So a
+change from another browser, or from the command line of the server, shows within 15 seconds. If
+the first read fails, the switch shows "Blocking state unknown". If a later read fails, the switch
+keeps the last state, with a gray warning icon before it, because the state can be old. Put the
+pointer on the text or the icon to see the problem. The console tries again by itself.
+
+After you change the state with the keyboard, the focus moves to the new button: "Turn on" after a
+choice, and "Blocking on" after "Turn on".
 
 On a narrow screen, such as a phone, the words "Blocking on" and "Blocking off" are hidden, and the
 shield shows the state. The countdown and "Turn on" stay. To see the time at which blocking turns
