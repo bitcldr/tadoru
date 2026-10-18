@@ -372,6 +372,22 @@ server stopped. While the server runs, each is refused with the way out of the j
 freeze or a thaw of a running server comes with the routes `POST /api/zones/{id}/freeze` and `POST
 /api/zones/{id}/thaw`, and the drain of the queue with them, in the task of the routes.
 
+### The warning of a serial that stays, as built
+
+A command that changes files as a person does, a file, a setting or a batch of them, warns of each
+zone with no update policy whose records changed while its serial did not move forward
+(`ConfigManager::unmoved_serials`): `the records of the zone changed and its serial did not move
+forward, so a secondary keeps the old records`, at `warn`, with the zone, the serial and the serial
+before. Not forward is RFC 1982: the same serial, a lower one, and a step of 2^31 or more all warn,
+because a secondary reads none of them as newer. The records compare as the checkpoint compares
+them, the records turned off and the ANAME sets included, so a change of the layout or the comments
+alone gives no warning. Only a zone whose files changed is compared, and its files alone are read
+from the running generation (`ConfigManager::zone_files_in`), so a large configuration costs no
+second read of the whole set. The edit is taken. The warning is logged after the flip of the generation,
+so an edit that a later check refuses, such as the preflight, logs none. A zone new to the revision,
+a change of `zone.toml` alone, and a zone with an update policy give no warning. A checkpoint, a
+thaw, a rollback and an adoption are no hand edit.
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
@@ -418,7 +434,7 @@ update between the two.
       too, because `journal::marks` moves the marks of the journal forward over them. On a frozen
       zone, `ReplaceFile`, `CreateFile` and `DeleteFile` of a file of the zone write the
       configuration root and make no generation, and the thaw imports them.
-- [ ] The warning for a static zone whose records changed without its serial.
+- [x] The warning for a static zone whose records changed without its serial.
 - [ ] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
       The route of the freeze first waits until the queue of updates is empty, at most for the
       deadline of an update, and the command line uses the routes while the server runs.

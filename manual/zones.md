@@ -167,8 +167,12 @@ order. Nothing transfers a zone in this build, so the refresh, the retry and the
 no behavior. The minimum is one of the two numbers that set how long a resolver remembers that
 a name is not there. The other is the lifetime of the SOA record itself.
 
-The serial travels to clients, inside the SOA of every negative answer. Nothing here compares it
-with anything, so raising it is for your own record of the zone.
+The serial travels to clients, inside the SOA of every negative answer. A secondary server takes a
+new copy of a zone only where the serial is ahead of the one it holds, so raise it each time you
+change the records. Where an edit of a zone without an update rule changes the records and the
+serial does not move forward, the server takes the edit and logs a warning that names the zone:
+`the records of the zone changed and its serial did not move forward`. A change of the layout or
+the comments alone needs no new serial.
 
 A TXT string holds 255 bytes at most. Write more than one string on the line for a longer
 value. Quotes hold a string with a space, a `;`, a `(` or a `)` in it, and an empty string needs
@@ -736,8 +740,9 @@ messages.
 - No aging of records. A record that an update added stays until another update removes it.
 - No command turns a record off or on. Edit the `;off` line in the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
-- Nothing compares the serial. This server moves it on each dynamic update, and sends it in a
-  negative answer, and no other behavior depends on the number.
+- Nothing transfers a zone, so no answer depends on the serial. This server moves it on each
+  dynamic update, sends it in a negative answer, and warns where an edit changes the records and
+  keeps the serial.
 
 ## Checking a zone
 
