@@ -1,0 +1,13 @@
+{
+  "app": {
+    "name": "Tadoru"
+  },
+  "login": {
+    "title": "Log in to Tadoru",
+    "pending": "The login form arrives with the session work."
+  },
+  "dashboard": {
+    "title": "Overview",
+    "pending": "The pages of the console are not designed yet."
+  }
+}
