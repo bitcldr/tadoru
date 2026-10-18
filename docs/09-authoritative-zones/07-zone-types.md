@@ -175,9 +175,9 @@ extended error 22 (No Reachable Authority), even after a zone of this server on 
 of a zone of this server stand as its answer. An alias is followed only where the type asked does
 not match it, so a question for ANY or CNAME gets the alias itself (RFC 1034 section 4.3.2). The AA
 bit stays clear for a name under a stub, whoever answers the target. The chain at which a stub walk
-stopped is no answer to the question, so the cache does not take it as one. Until the route is in
-the cache key, the route of a stub caches only the names under its apex, and every other route
-caches no name of a stub. A forward caches as `12-reverse-forwarding.md` records. A stub with its
+stopped is no answer to the question, so the cache does not take it as one. The route of a stub is
+in the cache key. The route of a stub still caches only the names under its apex, and every other
+route caches no name of a stub. A forward caches as `12-reverse-forwarding.md` records. A stub with its
 protection on reads an alias from the stub into a zone of this server as an alias from outside, and
 one with its protection off lets it pass (below).
 
@@ -223,11 +223,26 @@ route key of ADR-049, applied to delegations.
 
 The answers follow the same rule. The cache key of an answer under a stub carries the route of the
 stub. So does the key of every alias that its chase stores. A lookup under the stub reads entries
-of its route alone, and the public route never reads them. Today the key is the name, the class and
-the generation, and `12-reverse-forwarding.md` records that an answer can cross routes under a
-suffix. A stub cannot accept that, because the private and the public answers for one name differ by
+of its route alone, and the public route never reads them. The key of a forward holds no route of
+its own, and `12-reverse-forwarding.md` records that an answer can cross routes under a suffix. A stub cannot accept that, because the private and the public answers for one name differ by
 design. The cache snapshot of `06-advanced-cache/03-persistent-cache.md` has no field for a route,
 so it leaves the entries of a stub route out. They come back after a restart through the walk.
+
+As built, `CacheKey` holds the apex of the stub whose route answered, and `None` for every other
+route. A write names its part of the cache, a `tadoru_core::Partition`: the generation, and the apex
+where a stub answered. `Forwarder::partition` gives the part of each route, and every read and write
+of the route uses it. `resolver::assemble` reads a whole chain in the part of the route of the
+question. So a cached public alias is not joined with the set that a stub put in the cache for its
+target. A flush reaches every part, and the cuts that the walk of each stub learned
+(`Policy::delegation_stores`). Each stub walk carries the flushes of the service, so a referral in
+flight across a flush writes no cut back.
+
+The scoped store of tailored answers takes no answer that holds a set of a name of another route.
+`Policy::caches_at` keeps such a set out of the plain cache in the same way. The address in that
+answer still goes to the client, because an answer of the ordinary route that leads into a protected
+stub reads as the outside (below, "Rebinding"). The browse of the cache API reads the shared part
+alone. It lists no entry of a stub, and its counts of names leave them out. Its bytes stay those of
+the whole cache, which the memory bound holds.
 
 The spans of aggressive NSEC (ADR-049) are keyed by zone and `Via`, and `Via` has two variants today:
 `Upstream` and `Forward(suffix)`. A stub gets a third, `Via::Stub(apex)`. Without it, a span that the
@@ -477,11 +492,14 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       kept.
 - [x] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
-- [ ] The route of the stub in the cache key of its answers and of its chased aliases, and the cache
-      snapshot leaving the entries of a stub route out. Two tests in `tests::stub_route` of
-      `crates/pipeline/src/lib.rs` wait for it, ignored until it lands:
-      `a_tailored_answer_keeps_no_set_of_a_stub` and
-      `a_cached_public_alias_is_not_joined_with_a_set_of_a_stub`. The task takes off their `#[ignore]`.
+- [x] The route of the stub in the cache key of its answers and of its chased aliases, and the cache
+      snapshot leaving the entries of a stub route out (`tadoru_core::Partition`,
+      `Forwarder::partition`). `a_cached_public_alias_is_not_joined_with_a_set_of_a_stub` and
+      `a_tailored_answer_into_a_stub_is_not_stored` hold it. The second takes the place of
+      `a_tailored_answer_keeps_no_set_of_a_stub`, because the outside reading of an ordinary answer
+      into a protected stub serves its address (below, "Rebinding").
+- [ ] The browse of the cache API reads the part of the stub of each name, so it lists the entries
+      and the cuts of a stub.
 - [ ] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
 - [ ] Each stub in `AnswerIdentity`, so a change of its `rebind_protection` or `dnssec` moves the
       cache generation, and the snapshot form moves. Its `rebind_protection` also joins the rule of
