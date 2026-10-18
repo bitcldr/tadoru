@@ -855,7 +855,13 @@ mod tests {
         // The thaw lets the removal in.
         let origin = ChangeOrigin::Filesystem;
         manager
-            .thaw(&example_test(), id("thaw"), origin, 330)
+            .thaw(
+                &example_test(),
+                id("thaw"),
+                origin,
+                330,
+                crate::ThawSerial::AsWritten,
+            )
             .unwrap();
         let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 340);
         assert_eq!(outcome, AcmeOutcome::Applied);

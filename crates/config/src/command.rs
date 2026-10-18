@@ -253,9 +253,9 @@ pub use freeze::Freeze;
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
-pub use thaw::Thaw;
 #[cfg(any(test, feature = "test-support"))]
 pub use thaw::fail_next_thaw_append_for_tests;
+pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 
 /// The one writer of every config file.

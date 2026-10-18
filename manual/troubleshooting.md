@@ -392,7 +392,9 @@ that the configuration does not hold, with the reason after `takes no freeze:`. 
 answers as before, answers REFUSED to an update, and takes no checkpoint until its thaw. `tadoru
 zone thaw` refuses the same zones, with the reason after `takes no thaw:`, and a zone that is not
 frozen. It refuses an edit whose records changed at the serial of the freeze, and names both
-serials: raise the serial in the SOA record, then thaw again. A thaw whose generation is active and
+serials: raise the serial in the SOA record, then thaw again, or thaw with `--serial-bump`, which
+raises it for you. `--serial-bump` refuses a `records.zone` whose text cannot take the new serial,
+such as one that an `$INCLUDE` line splits, and the zone stays frozen: raise that serial by hand. A thaw whose generation is active and
 whose transaction could not be written stops the zone with `the thaw could not be appended, and the
 next start appends it`, and the server takes no other change of the configuration until it is
 restarted.

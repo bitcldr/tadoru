@@ -603,7 +603,13 @@ mod tests {
         );
         assert_eq!(values(&live), 1);
         manager
-            .thaw(&zone, CommandId::new("thaw").unwrap(), origin, 310)
+            .thaw(
+                &zone,
+                CommandId::new("thaw").unwrap(),
+                origin,
+                310,
+                config::ThawSerial::AsWritten,
+            )
             .unwrap();
         assert_eq!(sweep(&store, &sinks).await, 0);
         assert_eq!(values(&live), 0);

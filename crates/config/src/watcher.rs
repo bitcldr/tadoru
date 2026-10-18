@@ -1748,6 +1748,7 @@ mod tests {
                     user: "test".into(),
                 },
                 300,
+                crate::ThawSerial::AsWritten,
             )
             .unwrap();
         assert_eq!(manager.files_held(&home_arpa()), Held::Free);

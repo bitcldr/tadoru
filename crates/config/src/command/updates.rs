@@ -7888,7 +7888,13 @@ mod tests {
         )
         .unwrap();
         let super::super::Thaw::Made(applied) = manager
-            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
             .unwrap()
         else {
             panic!("the thaw is made");
@@ -7945,7 +7951,13 @@ mod tests {
         let journal_bytes = std::fs::read(journal(&dir)).unwrap();
         let revision = manager.generations.current().unwrap();
         let error = manager
-            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
             .expect_err("the serial did not move");
         let text = error.to_string();
         assert!(text.contains("takes no thaw"), "{text}");
@@ -7965,7 +7977,13 @@ mod tests {
         let text = std::fs::read_to_string(root_records(&dir)).unwrap();
         std::fs::write(root_records(&dir), format!("; laid out by hand\n{text}")).unwrap();
         manager
-            .thaw(&example_test(), id("thaw-2"), operator(), 410)
+            .thaw(
+                &example_test(),
+                id("thaw-2"),
+                operator(),
+                410,
+                crate::ThawSerial::AsWritten,
+            )
             .expect("no change needs no new serial");
         assert_eq!(example_served(&live).frozen(), None);
     }
@@ -7982,7 +8000,13 @@ mod tests {
         .unwrap();
         super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
         let super::super::Thaw::Unfinished { applied, why } = manager
-            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
             .unwrap()
         else {
             panic!("the thaw waits for the start");
@@ -7995,11 +8019,113 @@ mod tests {
         assert!(example_served(&live).stopped().is_some());
     }
 
-    /// An edit that adds an ANAME alone changes the records of the zone, so a thaw at the serial of
-    /// the freeze is refused, and the zone stays frozen.
+    /// `--serial-bump` thaws an edit whose serial did not move: the SOA line takes the next serial
+    /// by the scheme of the zone, and the rest of the text stays as written. An edit whose serial
+    /// is ahead already, and an edit that changes no record, keep the serial as written.
+    #[test]
+    fn a_serial_bump_moves_only_the_serial_of_the_file() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        let edit = records_at(frozen.serial, "; kept by hand\nnew IN A 192.0.2.9\n");
+        std::fs::write(root_records(&dir), &edit).unwrap();
+        let super::super::Thaw::Made(applied) = manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        let next = frozen.serial + 1;
+        assert_eq!(example_served(&live).soa().serial, next);
+        assert!(holds_new(&live));
+        let written = std::fs::read_to_string(
+            manager
+                .generations
+                .directory(applied.revision)
+                .join("zones/example-test/records.zone"),
+        )
+        .unwrap();
+        assert_eq!(
+            written,
+            edit.replace(&format!("( {} ", frozen.serial), &format!("( {next} ")),
+            "only the serial moves"
+        );
+        // The config root holds the moved serial too, so the next pass of the watcher reads no
+        // edit that puts the old serial back.
+        assert_eq!(
+            std::fs::read_to_string(root_records(&dir)).unwrap(),
+            written
+        );
+
+        // A serial ahead already stays as written.
+        let (dir, manager, live, frozen) = frozen_serving();
+        let ahead = frozen.serial + 5;
+        std::fs::write(
+            root_records(&dir),
+            records_at(ahead, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap();
+        assert_eq!(example_served(&live).soa().serial, ahead);
+
+        // No change of the records needs no new serial.
+        let (dir, manager, live, frozen) = frozen_serving();
+        let text = std::fs::read_to_string(root_records(&dir)).unwrap();
+        std::fs::write(root_records(&dir), format!("; laid out by hand\n{text}")).unwrap();
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap();
+        assert_eq!(example_served(&live).soa().serial, frozen.serial);
+
+        // A serial written below the freeze moves to the serial after the freeze, not after the
+        // one written.
+        let (dir, manager, live, frozen) = frozen_serving();
+        let below = frozen.serial - 1;
+        std::fs::write(
+            root_records(&dir),
+            records_at(below, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap();
+        assert_eq!(example_served(&live).soa().serial, frozen.serial + 1);
+        let text = std::fs::read_to_string(root_records(&dir)).unwrap();
+        assert!(
+            text.contains(&format!("( {} ", frozen.serial + 1)),
+            "{text}"
+        );
+    }
+
+    /// An edit that adds an ANAME alone changes the records of the zone: at the serial of the
+    /// freeze it is refused, and `--serial-bump` moves the serial and serves the ANAME.
     #[test]
     fn an_aname_alone_is_a_change_of_the_records() {
-        let (dir, manager, live, _frozen) = frozen_serving();
+        let (dir, manager, live, frozen) = frozen_serving();
         let text = std::fs::read_to_string(root_records(&dir)).unwrap();
         std::fs::write(
             root_records(&dir),
@@ -8007,10 +8133,140 @@ mod tests {
         )
         .unwrap();
         let error = manager
-            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
             .expect_err("an ANAME is a change");
         assert!(error.to_string().contains("serial did not move"), "{error}");
         assert!(example_served(&live).frozen().is_some());
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-2"),
+                operator(),
+                410,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap();
+        let served = example_served(&live);
+        assert_eq!(served.soa().serial, frozen.serial + 1);
+        assert_eq!(served.anames().len(), 1);
+        assert_eq!(served.frozen(), None);
+    }
+
+    /// `--serial-bump` moves the serial by the scheme of `[zones]` of the running revision, at the
+    /// time of the thaw, and by the `serial` of the edited `zone.toml` where it names one.
+    #[test]
+    fn a_serial_bump_follows_the_scheme_of_the_zone() {
+        let frozen_under = |table: &str| {
+            let (dir, manager, live) = serving();
+            scheme(&manager, "table", table, 140);
+            update_n(&manager, 0, 200);
+            manager
+                .freeze(&example_test(), id("freeze-1"), operator(), 300)
+                .unwrap();
+            let serial = example_served(&live).soa().serial;
+            let edit = records_at(serial, "new IN A 192.0.2.9\n");
+            std::fs::write(root_records(&dir), edit).unwrap();
+            (dir, manager, live, serial)
+        };
+        let bump = |manager: &ConfigManager| {
+            manager
+                .thaw(
+                    &example_test(),
+                    id("thaw-1"),
+                    operator(),
+                    NOON,
+                    crate::ThawSerial::Bump,
+                )
+                .unwrap();
+        };
+        // `date` in `[zones]`: the day of the thaw, 2026-10-16.
+        let (_dir, manager, live, _) = frozen_under("date");
+        bump(&manager);
+        assert_eq!(example_served(&live).soa().serial, 2_026_101_600);
+
+        // A live set that has published nothing holds no `[zones]` of the revision, so the
+        // revision is read.
+        let (_dir, manager, _live, _) = frozen_under("date");
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+        bump(&manager);
+        assert_eq!(example_served(&live).soa().serial, 2_026_101_600);
+
+        // `increment` in the edited `zone.toml` wins over `date` in `[zones]`.
+        let (dir, manager, live, serial) = frozen_under("date");
+        std::fs::write(
+            dir.path().join("config/zones/example-test/zone.toml"),
+            ZONE_META.replacen(
+                "kind = \"primary\"\n",
+                "kind = \"primary\"\nserial = \"increment\"\n",
+                1,
+            ),
+        )
+        .unwrap();
+        bump(&manager);
+        assert_eq!(example_served(&live).soa().serial, serial.wrapping_add(1));
+    }
+
+    /// A serial bump of a `records.zone` that `$INCLUDE` splits is refused, and the zone stays
+    /// frozen: the text alone holds no whole zone to rewrite.
+    #[test]
+    fn a_serial_bump_of_a_split_file_is_refused() {
+        let (dir, manager, live) = serving();
+        let file = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/inc-test/{name}")),
+            content: content.into(),
+        };
+        let records = |serial: u32| {
+            format!(
+                "$TTL 300\n\
+                 @  IN SOA ns.inc.test. admin.inc.test. ( {serial} 3600 600 604800 300 )\n\
+                 @  IN NS  ns.inc.test.\n\
+                 $INCLUDE extra.zone\n"
+            )
+        };
+        generation(
+            &manager,
+            "add-inc",
+            Payload::Batch(vec![
+                file("zone.toml", "name = \"inc.test\"\nkind = \"primary\"\n"),
+                file("records.zone", &records(1)),
+                file("extra.zone", "ns IN A 192.0.2.1\n"),
+            ]),
+            150,
+        );
+        let inc = zone::ZoneId::new("inc-test").unwrap();
+        manager
+            .freeze(&inc, id("freeze-inc"), operator(), 200)
+            .unwrap();
+        std::fs::write(
+            dir.path().join("config/zones/inc-test/extra.zone"),
+            "ns IN A 192.0.2.1\nadded IN A 192.0.2.7\n",
+        )
+        .unwrap();
+        let error = manager
+            .thaw(
+                &inc,
+                id("thaw-inc"),
+                operator(),
+                300,
+                crate::ThawSerial::Bump,
+            )
+            .expect_err("a split file takes no bump");
+        assert!(error.to_string().contains("$INCLUDE"), "{error}");
+        let served = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &inc)
+            .unwrap()
+            .clone();
+        assert!(served.frozen().is_some());
     }
 
     /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
@@ -8020,7 +8276,13 @@ mod tests {
     fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
         let (_dir, manager, _live) = serving();
         let error = manager
-            .thaw(&example_test(), id("thaw-1"), operator(), 300)
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                300,
+                crate::ThawSerial::AsWritten,
+            )
             .expect_err("not frozen");
         assert!(error.to_string().contains("is not frozen"), "{error}");
 
@@ -8046,7 +8308,13 @@ mod tests {
             }
             let revision = manager.generations.current().unwrap();
             let error = manager
-                .thaw(&example_test(), id("thaw-1"), operator(), 400)
+                .thaw(
+                    &example_test(),
+                    id("thaw-1"),
+                    operator(),
+                    400,
+                    crate::ThawSerial::AsWritten,
+                )
                 .expect_err(says);
             assert!(error.to_string().contains(says), "{says}: {error}");
             assert_eq!(manager.generations.current().unwrap(), revision, "{says}");
@@ -8059,7 +8327,13 @@ mod tests {
         )
         .unwrap();
         let error = manager
-            .thaw(&example_test(), id("freeze-1"), operator(), 400)
+            .thaw(
+                &example_test(),
+                id("freeze-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
             .expect_err("a repeated id");
         assert!(error.to_string().contains("recorded before"), "{error}");
 
@@ -8067,7 +8341,13 @@ mod tests {
         // did not settle, and an unfinished command that a start settles first.
         let refuses = |manager: &ConfigManager, says: &str| {
             let error = manager
-                .thaw(&example_test(), id("thaw-9"), operator(), 400)
+                .thaw(
+                    &example_test(),
+                    id("thaw-9"),
+                    operator(),
+                    400,
+                    crate::ThawSerial::AsWritten,
+                )
                 .expect_err(says);
             assert!(error.to_string().contains(says), "{says}: {error}");
         };
@@ -8170,7 +8450,13 @@ mod tests {
         )
         .unwrap();
         manager
-            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
             .unwrap();
         let served = example_served(&live);
         assert_eq!(served.apex().to_string(), "other.test.");
@@ -8216,7 +8502,15 @@ mod tests {
             "ns IN A 192.0.2.1\nadded IN A 192.0.2.7\n",
         )
         .unwrap();
-        manager.thaw(&inc, id("thaw-inc"), operator(), 300).unwrap();
+        manager
+            .thaw(
+                &inc,
+                id("thaw-inc"),
+                operator(),
+                300,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap();
         let served = live
             .load()
             .zones
@@ -8243,7 +8537,13 @@ mod tests {
         )
         .unwrap();
         let super::super::Thaw::Made(thawed) = manager
-            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
             .unwrap()
         else {
             panic!("the thaw is made");
@@ -8328,7 +8628,13 @@ mod tests {
             .expect_err("a thaw waits");
         assert!(error.to_string().contains("waits for the start"), "{error}");
         let error = manager
-            .thaw(&example_test(), id("thaw-2"), operator(), 520)
+            .thaw(
+                &example_test(),
+                id("thaw-2"),
+                operator(),
+                520,
+                crate::ThawSerial::AsWritten,
+            )
             .expect_err("a thaw waits");
         assert!(error.to_string().contains("waits for the start"), "{error}");
         drop(manager);
