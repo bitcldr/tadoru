@@ -222,13 +222,13 @@
 - Create: `tests/lib/feedback/problem-message.test.ts`
 - Modify: `components/ui/` (only through `shadcn add alert-dialog skeleton`)
 
-- [ ] write tests with a stub `t`: a problem gives its `title` and `detail` as they are, and a
+- [x] write tests with a stub `t`: a problem gives its `title` and `detail` as they are, and a
       problem without a title gives the message for its status
-- [ ] write `problemMessage`, and the `saved`, `failed` and `info` toasts over Sonner
-- [ ] write the question before an action, which names what the action removes, and the
+- [x] write `problemMessage`, and the `saved`, `failed` and `info` toasts over Sonner
+- [x] write the question before an action, which names what the action removes, and the
       loading, empty and error states
-- [ ] add the strings to `i18n/locales/en/common.json`
-- [ ] run tests, which must pass before task 8
+- [x] add the strings to `i18n/locales/en/common.json`
+- [x] run tests, which must pass before task 8
 
 ### Task 8: The navigation data
 

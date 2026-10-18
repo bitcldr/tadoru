@@ -26,6 +26,11 @@ the JSON files of i18next.
 - If the problem has a `title`, the message is the `title` and the `detail` as they are. The
   console does not invent a message where the server gave one.
 - If the problem has no `title`, the message is the text for its HTTP status.
+- If the body was not a problem document, the type is `about:blank` and the `title` is only the
+  status text of HTTP. The message is then the text for its HTTP status too.
+- The console makes two problems of its own: `console/network` and `console/unknown-role`. Each
+  one has its own text, and keeps its `detail`.
+- The helper gives `{ title, detail? }`, so a toast or a state can show the two parts apart.
 
 ### The toasts
 
@@ -39,6 +44,7 @@ the JSON files of i18next.
 
 `components/feedback/ask.tsx` wraps the shadcn `alert-dialog`. The question names what the
 action removes, such as "Flush 4 120 entries from the cache?". The button says what it does.
+The question opens with the focus on Cancel.
 
 ### The states
 
@@ -50,30 +56,31 @@ action removes, such as "Flush 4 120 entries from the cache?". The button says w
 
 ### Words on the screen
 
-| Key                    | Text                                            |
-| ---------------------- | ----------------------------------------------- |
-| `feedback.cancel`      | Cancel                                          |
-| `feedback.tryAgain`    | Try again                                       |
-| `feedback.loading`     | Loading                                         |
-| `problem.status.400`   | The server cannot read this request.            |
-| `problem.status.401`   | Your session ended. Log in again.               |
-| `problem.status.403`   | Your role cannot do this.                       |
-| `problem.status.404`   | The server cannot find this.                    |
-| `problem.status.409`   | Another change came first. Read the page again. |
-| `problem.status.429`   | Too many attempts. Wait, then try again.        |
-| `problem.status.500`   | The server failed. Try again later.             |
-| `problem.status.503`   | The server is busy. Try again soon.             |
-| `problem.status.other` | The server answered with status {{status}}.     |
-| `problem.network`      | The console cannot reach the server.            |
+| Key                    | Text                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `feedback.cancel`      | Cancel                                                                       |
+| `feedback.tryAgain`    | Try again                                                                    |
+| `feedback.loading`     | Loading                                                                      |
+| `problem.status.400`   | The server cannot read this request.                                         |
+| `problem.status.401`   | Your session ended. Log in again.                                            |
+| `problem.status.403`   | Your role cannot do this.                                                    |
+| `problem.status.404`   | The server cannot find this.                                                 |
+| `problem.status.409`   | Another change came first. Read the page again.                              |
+| `problem.status.429`   | Too many attempts. Wait, then try again.                                     |
+| `problem.status.500`   | The server failed. Try again later.                                          |
+| `problem.status.503`   | The server is busy. Try again soon.                                          |
+| `problem.status.other` | The server answered with status {{status}}.                                  |
+| `problem.network`      | The console cannot reach the server.                                         |
+| `problem.unknownRole`  | The server named a role that this console does not know. Update the console. |
 
 ## Tasks
 
-- [ ] Add the shadcn `alert-dialog` and `skeleton` primitives with the shadcn CLI.
-- [ ] Write `problemMessage`.
-- [ ] Write the `saved`, `failed` and `info` toasts over Sonner.
-- [ ] Write the question before an action.
-- [ ] Write the loading, empty and error states.
-- [ ] Add the strings to `i18n/locales/en/common.json`.
+- [x] Add the shadcn `alert-dialog` and `skeleton` primitives with the shadcn CLI.
+- [x] Write `problemMessage`.
+- [x] Write the `saved`, `failed` and `info` toasts over Sonner.
+- [x] Write the question before an action.
+- [x] Write the loading, empty and error states.
+- [x] Add the strings to `i18n/locales/en/common.json`.
 
 ## Testing
 
