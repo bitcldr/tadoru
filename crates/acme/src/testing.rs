@@ -323,6 +323,9 @@ pub(crate) fn fixture() -> Fixture {
         remove_tls_alpn01: Arc::new(move |name: &str| {
             removes.lock().unwrap().push((name.to_owned(), false));
         }),
+        place_dns01: Arc::new(|_name: &str, _value: &str| {
+            Err(String::from("a test serves no zone"))
+        }),
         submit_dns01: Arc::new(|_request| {
             Box::pin(async {
                 config::command::acme::AcmeOutcome::RefusedFinal(String::from(
