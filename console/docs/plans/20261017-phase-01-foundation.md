@@ -77,8 +77,9 @@
 
 ## Technical Details
 
-- `Problem`: `{ type, title, status, detail?, instance?, setting?, line? }`. A body that is not
-  `application/problem+json` becomes a problem with the type `about:blank` and the HTTP status.
+- `Problem`: `{ type, title, status, detail?, instance?, setting?, line?, file?, current_revision? }`.
+  A body that is not `application/problem+json` becomes a problem with the type `about:blank` and
+  the HTTP status.
 - `request(method, path, options)`: options are `body`, `ifMatch`, `idempotencyKey`, `accept`. It
   answers `{ ok: true, data, etag } | { ok: false, problem }`. Every read sends
   `Accept: application/json`. If the store holds a token, every change sends it in `x-csrf-token`.
@@ -175,15 +176,15 @@
 - Create: `tests/lib/api/contract.test.ts`
 - Create: `tests/lib/api/capabilities.test.ts`
 
-- [ ] save the schema of a running server to `tests/fixtures/openapi.json`, and make sure that
+- [x] save the schema of a running server to `tests/fixtures/openapi.json`, and make sure that
       its paths start with `/api`
-- [ ] run `TADORU_OPENAPI=tests/fixtures/openapi.json pnpm api:types` and keep the output
-- [ ] write tests: a matching `info.version` passes, a different one and a missing one each give a
+- [x] run `TADORU_OPENAPI=tests/fixtures/openapi.json pnpm api:types` and keep the output
+- [x] write tests: a matching `info.version` passes, a different one and a missing one each give a
       mismatch with both values
-- [ ] write tests: `hasRoute` and `hasField` answer true for a route and a field of the fixture,
+- [x] write tests: `hasRoute` and `hasField` answer true for a route and a field of the fixture,
       and false for `/api/stats/top-blocked` and a field that is not there
-- [ ] write `readOpenApi`, `readContract` and the two helpers
-- [ ] run tests, which must pass before task 6
+- [x] write `readOpenApi`, `readContract` and the two helpers
+- [x] run tests, which must pass before task 6
 
 ### Task 6: The session routes and the providers
 

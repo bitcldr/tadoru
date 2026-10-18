@@ -26,12 +26,16 @@ Every other route goes through `request`, and its feature file names it.
 
 ### The problem type
 
-`Problem` is `{ type, title, status, detail?, instance?, setting?, line? }`. A problem document
-(RFC 9457, [Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457)) becomes a
-`Problem` as it is, with `setting` and `line` kept. A body that is not
-`application/problem+json` becomes a problem with the type `about:blank` and the HTTP status. An
-empty body and broken JSON do the same. `toProblem(response)` in `lib/api/problem.ts` does this
-work.
+`Problem` is `{ type, title, status, detail?, instance?, setting?, line?, file?, current_revision? }`.
+A problem document (RFC 9457,
+[Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457)) becomes a `Problem` as it
+is, with `setting`, `line`, `file` and `current_revision` kept. A field that is `null` is dropped.
+A body that is not `application/problem+json` becomes a problem with the type `about:blank` and
+the HTTP status. An empty body and broken JSON do the same. `toProblem(response)` in
+`lib/api/problem.ts` does this work.
+
+The type is written by hand, not taken from `schema.d.ts`. The generated type needs `detail`, and a
+body that is not a problem document has none.
 
 ### The request function
 
@@ -86,9 +90,9 @@ The client shows nothing on the screen. The contract line of `01-shell.md` shows
 
 - [x] Write `toProblem(response)` in `lib/api/problem.ts`.
 - [x] Write `request` and `setUnauthorizedHandler` in `lib/api/client.ts`.
-- [ ] Save the schema of a running server to `tests/fixtures/openapi.json`.
-- [ ] Generate `lib/api/schema.d.ts` from the fixture.
-- [ ] Write `readOpenApi`, `readContract`, `hasRoute` and `hasField`.
+- [x] Save the schema of a running server to `tests/fixtures/openapi.json`.
+- [x] Generate `lib/api/schema.d.ts` from the fixture.
+- [x] Write `readOpenApi`, `readContract`, `hasRoute` and `hasField`.
 - [ ] Write the `ApiProvider`, which reads the schema once.
 
 ## Testing

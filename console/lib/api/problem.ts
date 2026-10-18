@@ -1,6 +1,7 @@
-// One failure of the API, as RFC 9457 describes it. The generated schema
-// types do not exist yet, so this type follows the Problem schema of the
-// server by hand.
+// One failure of the API, as RFC 9457 describes it. This type follows the
+// Problem schema of the server by hand, and does not use the generated type.
+// The generated type needs a detail, and a body that is not a problem
+// document has none.
 export type Problem = {
   type: string
   title: string
@@ -9,6 +10,8 @@ export type Problem = {
   instance?: string
   setting?: string
   line?: number
+  file?: string
+  current_revision?: number
 }
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
@@ -45,5 +48,7 @@ function readProblem(value: unknown): Problem | undefined {
   if (typeof fields.instance === "string") problem.instance = fields.instance
   if (typeof fields.setting === "string") problem.setting = fields.setting
   if (typeof fields.line === "number") problem.line = fields.line
+  if (typeof fields.file === "string") problem.file = fields.file
+  if (typeof fields.current_revision === "number") problem.current_revision = fields.current_revision
   return problem
 }

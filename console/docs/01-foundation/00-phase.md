@@ -10,7 +10,7 @@ release of the console is a zip file that the server can embed.
 - [ ] The shell works: the sidebar with the groups of the page map, the top bar, the theme, and the menu on a
       narrow screen.
 - [ ] Setup and login work against a running server, and a 401 opens the login page.
-- [ ] The API client sends every request through one function, with the types generated from the
+- [x] The API client sends every request through one function, with the types generated from the
       OpenAPI document.
 - [ ] The console reads the contract number of the API at start, and shows a mismatch.
 - [ ] The build writes the SHA-256 of each inline script, and the pages load under the content

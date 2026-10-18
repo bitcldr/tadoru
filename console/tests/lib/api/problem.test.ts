@@ -30,6 +30,22 @@ test("a problem document with a charset in its content type is still read", asyn
   assert.deepEqual(await toProblem(response), document)
 })
 
+test("a conflict keeps file and current_revision, and a null field is dropped", async () => {
+  const document = {
+    type: "config/conflict",
+    title: "The configuration changed",
+    status: 409,
+    detail: "Revision 4 is running now",
+    file: "server.toml",
+    current_revision: 4,
+    setting: null,
+  }
+  const problem = await toProblem(answer(JSON.stringify(document), 409, PROBLEM_JSON))
+  const expected = { ...document } as Partial<typeof document>
+  delete expected.setting
+  assert.deepEqual(problem, expected)
+})
+
 test("fields that are not part of a problem are dropped", async () => {
   const document = { type: "x", title: "X", status: 400, extra: true, line: "twelve" }
   const problem = await toProblem(answer(JSON.stringify(document), 400, PROBLEM_JSON))
