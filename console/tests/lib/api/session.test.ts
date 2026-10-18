@@ -1,26 +1,11 @@
 import assert from "node:assert/strict"
-import { readdirSync, readFileSync } from "node:fs"
-import { join, relative } from "node:path"
 import { afterEach, test } from "node:test"
 
-import { logIn, logOut, setUp, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/session.ts"
+import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import { logIn, logOut, setUp } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
-
-type Call = { url: string; init: RequestInit }
-
-// A stub of fetch that keeps each call and gives back one answer.
-function stubFetch(answer: () => Response) {
-  const calls: Call[] = []
-  const send = async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    calls.push({ url: String(input), init })
-    return answer()
-  }
-  return { calls, send: send as typeof fetch }
-}
-
-function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
-}
+import { type Call, json, stubFetch } from "../../helpers.ts"
 
 function problem(status: number, title: string, detail: string) {
   return new Response(JSON.stringify({ type: `/problems/${status}`, title, status, detail }), {
@@ -38,7 +23,7 @@ const ADMIN = { id: "b470dfe3a6d01b92", user: "alice", role: "admin" as const }
 
 afterEach(() => {
   session.clear()
-  session.setLoggingOut(false)
+  setUnauthorizedHandler(null)
 })
 
 test("logIn sends POST /api/session with the user and the password", async () => {
@@ -53,33 +38,7 @@ test("logIn fills the store with the identity and the token of the answer", asyn
   const { send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1" }))
   const result = await logIn({ user: "alice", password: "a long enough passphrase" }, send)
   assert.deepEqual(result, { ok: true, data: ADMIN, etag: undefined })
-  assert.deepEqual(session.get(), { identity: ADMIN, csrf: "token-1" })
-  assert.equal(session.isLoggingOut(), false)
-})
-
-test("logOut says that the user logs out while the request runs", async () => {
-  session.set({ identity: ADMIN, csrf: "token-1" })
-  let during = false
-  const send = (async () => {
-    during = session.isLoggingOut()
-    return new Response(null, { status: 204 })
-  }) as typeof fetch
-  await logOut(send)
-  assert.equal(during, true)
-  assert.equal(session.isLoggingOut(), true)
-  session.set({ identity: ADMIN })
-  assert.equal(session.isLoggingOut(), false, "a new session sets it back")
-})
-
-// The session ended on the server before: the user is logged out all the
-// same, so the console shows no failure.
-test("logOut takes a 401 as done, and clears the store", async () => {
-  session.set({ identity: ADMIN, csrf: "token-1" })
-  const { send } = stubFetch(() => problem(401, "Not logged in", "no session"))
-  const result = await logOut(send)
-  assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
-  assert.equal(session.get(), null)
-  assert.equal(session.isLoggingOut(), true)
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: ADMIN, csrf: "token-1" } })
 })
 
 test("logIn answers the problem of the server and leaves the store empty", async () => {
@@ -170,22 +129,19 @@ test("logOut answers the problem of the server on a refusal, and keeps the store
     assert.equal(result.problem.status, 403)
     assert.equal(result.problem.title, "Forgery token")
   }
-  assert.deepEqual(session.get(), { identity: ADMIN, csrf: "token-1" })
-  assert.equal(session.isLoggingOut(), false)
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: ADMIN, csrf: "token-1" } })
 })
 
-test("logOut says that the user logs out while the request runs", async () => {
+test("logOut marks the logout while the request runs, and ends with the reason logout", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
-  let during = false
+  let during: session.SessionState | undefined
   const send = (async () => {
-    during = session.isLoggingOut()
+    during = session.state()
     return new Response(null, { status: 204 })
   }) as typeof fetch
   await logOut(send)
-  assert.equal(during, true)
-  assert.equal(session.isLoggingOut(), true)
-  session.set({ identity: ADMIN })
-  assert.equal(session.isLoggingOut(), false, "a new session sets it back")
+  assert.equal(during?.kind, "leaving")
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
 })
 
 // The session ended on the server before: the user is logged out all the
@@ -195,38 +151,26 @@ test("logOut takes a 401 as done, and clears the store", async () => {
   const { send } = stubFetch(() => problem(401, "Not logged in", "no session"))
   const result = await logOut(send)
   assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
-  assert.equal(session.get(), null)
-  assert.equal(session.isLoggingOut(), true)
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
 })
 
-// Folders that hold no source code of the console.
-const SKIPPED = new Set(["node_modules", ".git", ".next", "out", "dist", "tests", "docs", "manual", "public"])
-const ROOT = join(import.meta.dirname, "..", "..", "..")
+// The session context registers store.clear as the 401 handler. The handler
+// runs before logOut sees the answer, and the reason must still be logout,
+// so the login page opens with no next.
+test("a 401 to the logout through the handler of the session context ends with the reason logout", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { send } = stubFetch(() => problem(401, "Not logged in", "no session"))
+  await logOut(send)
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})
 
-function sourceFiles(folder: string): string[] {
-  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(folder, entry.name)
-    if (entry.isDirectory()) return SKIPPED.has(entry.name) ? [] : sourceFiles(path)
-    return /\.(ts|tsx|mts|js|mjs)$/.test(entry.name) ? [path] : []
-  })
-}
-
-// ADR-003: the session lives in memory only. The scan covers the same tree
-// as the scan for fetch, because the session also reaches contexts/ and
-// components/. The words can stand in a comment, so the check looks for code
-// that reads them as names.
-test("no code of the console uses localStorage, sessionStorage or indexedDB", () => {
-  const files = sourceFiles(ROOT).filter((path) => !path.endsWith(".d.ts"))
-  assert.ok(files.length > 0, "the scan found no source files")
-  const users = files.filter((path) => {
-    const code = readFileSync(path, "utf8")
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("//"))
-      .join("\n")
-    return /\b(localStorage|sessionStorage|indexedDB)\b/.test(code)
-  })
-  assert.deepEqual(
-    users.map((path) => relative(ROOT, path)),
-    [],
-  )
+// Any other 401 means that the session expired, so the login page keeps the
+// current page in next.
+test("a 401 to another request through the handler ends with the reason expired", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { send } = stubFetch(() => problem(401, "Not logged in", "no session"))
+  await request("GET", "/api/health", {}, send)
+  assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
 })

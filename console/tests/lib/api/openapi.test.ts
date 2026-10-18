@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/client.ts"
 import { readOpenApi } from "../../../lib/api/openapi.ts"
+import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 
 test("readOpenApi reads GET /api/openapi.json and gives the schema", async () => {
   const calls: { url: string; method: string | undefined }[] = []

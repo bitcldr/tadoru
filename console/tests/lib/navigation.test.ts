@@ -2,7 +2,14 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { canOpen, findPage, isCurrentPage, navigation, visibleNavigation } from "../../lib/navigation.ts"
+import {
+  canOpen,
+  findPage,
+  isCurrentPage,
+  navigation,
+  type NavigationGroup,
+  visibleNavigation,
+} from "../../lib/navigation.ts"
 import type { Role } from "../../lib/session/store.ts"
 
 const ROLES: Role[] = ["admin", "operator", "viewer"]
@@ -37,7 +44,7 @@ function english(key: string): string | undefined {
   return messages()[section]?.[name]
 }
 
-function flatten(groups: typeof navigation): Row[] {
+function flatten(groups: readonly NavigationGroup[]): Row[] {
   return groups.flatMap((group) =>
     group.items.map((item) => ({
       group: english(group.label) ?? group.label,

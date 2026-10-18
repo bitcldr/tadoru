@@ -4,9 +4,10 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 
-import { type FieldSpec, SessionForm } from "@/components/session/session-form"
+import { type FieldSpec, SessionForm } from "@/components/session/form"
 import { setUp } from "@/lib/api/session"
 import { saved } from "@/lib/feedback/toast"
+import { LOGIN_PATH } from "@/lib/navigation"
 
 const FIELDS: readonly FieldSpec<"token" | "user" | "password">[] = [
   { name: "token", label: "setup.token", help: "setup.tokenHelp", autoComplete: "off" },
@@ -35,10 +36,10 @@ export default function SetupPage() {
         send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
         onDone={() => {
           saved(t("setup.done"))
-          router.replace("/login/")
+          router.replace(LOGIN_PATH)
         }}
       />
-      <Link href="/login/" className="text-sm underline underline-offset-4">
+      <Link href={LOGIN_PATH} className="text-sm underline underline-offset-4">
         {t("setup.loginLink")}
       </Link>
     </main>

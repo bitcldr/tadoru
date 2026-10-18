@@ -1,34 +1,12 @@
 import assert from "node:assert/strict"
-import { readdirSync, readFileSync } from "node:fs"
-import { join, relative, sep } from "node:path"
+import { readFileSync } from "node:fs"
+import { relative, sep } from "node:path"
 import { afterEach, test } from "node:test"
 
-import {
-  BAD_BODY_PROBLEM_TYPE,
-  NETWORK_PROBLEM_TYPE,
-  request,
-  setUnauthorizedHandler,
-} from "../../../lib/api/client.ts"
+import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-
-type Call = { url: string; init: RequestInit }
-
-// A stub of fetch that keeps each call and gives back one answer.
-function stubFetch(answer: () => Response) {
-  const calls: Call[] = []
-  const send = async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    calls.push({ url: String(input), init })
-    return answer()
-  }
-  return { calls, send: send as typeof fetch }
-}
-
-function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json", ...headers },
-  })
-}
+import { type Call, json, ROOT, sourceFiles, stubFetch } from "../../helpers.ts"
 
 function headersOf(call: Call | undefined): Headers {
   assert.ok(call, "fetch was not called")
@@ -194,24 +172,12 @@ test("a success whose body stops in the middle answers a problem and does not th
   assert.equal(result.problem.detail, "connection reset")
 })
 
-// Folders that hold no source code of the console, or that may call fetch.
-const SKIPPED = new Set(["node_modules", ".git", ".next", "out", "dist", "tests", "docs", "manual", "public"])
-const ROOT = join(import.meta.dirname, "..", "..", "..")
-
-function sourceFiles(folder: string): string[] {
-  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(folder, entry.name)
-    if (entry.isDirectory()) return SKIPPED.has(entry.name) ? [] : sourceFiles(path)
-    return /\.(ts|tsx|mts|js|mjs)$/.test(entry.name) ? [path] : []
-  })
-}
-
 // The scan finds a call by its name. It cannot find fetch that a variable
 // holds under another name, so a review still checks for that.
 const NETWORK_CALLS = /\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\b|\bEventSource\b|\bWebSocket\b/
 
 test("no file outside lib/api/ calls fetch or another network API", () => {
-  const files = sourceFiles(ROOT).filter((path) => !relative(ROOT, path).startsWith(`lib${sep}api${sep}`))
+  const files = sourceFiles().filter((path) => !relative(ROOT, path).startsWith(`lib${sep}api${sep}`))
   assert.ok(files.length > 0, "the scan found no source files")
   const callers = files.filter((path) => NETWORK_CALLS.test(readFileSync(path, "utf8")))
   assert.deepEqual(

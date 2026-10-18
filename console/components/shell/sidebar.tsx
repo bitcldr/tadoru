@@ -30,15 +30,16 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Identity } from "@/lib/session/store"
-import { isCurrentPage, visibleNavigation } from "@/lib/navigation"
 
 import { LogoMark } from "./logo"
 import { UserMenu } from "./user-menu"
 
 // The icon of each page, by path. Icons stay out of lib/navigation.ts, so
-// the tests of the navigation do not load React.
-const ICONS: Record<string, RemixiconComponentType> = {
+// the tests of the navigation do not load React. The type needs one icon for
+// each page of the navigation.
+const ICONS: Record<PagePath, RemixiconComponentType> = {
   "/": RiDashboardLine,
   "/queries/": RiFileList3Line,
   "/cache/": RiDatabase2Line,
@@ -98,7 +99,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
                           <Link href={item.path} aria-current={current ? "page" : undefined} onClick={closeOnMobile} />
                         }
                       >
-                        {Icon ? <Icon aria-hidden="true" /> : null}
+                        <Icon aria-hidden="true" />
                         <span>{t(item.label)}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>

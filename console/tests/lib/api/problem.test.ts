@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { toProblem } from "../../../lib/api/problem.ts"
+import {
+  BAD_BODY_PROBLEM_TYPE,
+  consoleProblem,
+  NETWORK_PROBLEM_TYPE,
+  toProblem,
+  UNKNOWN_ROLE_PROBLEM_TYPE,
+} from "../../../lib/api/problem.ts"
 
 const PROBLEM_JSON = "application/problem+json"
 
@@ -92,4 +98,19 @@ test("a problem document whose status is not a number gives about:blank", async 
   const body = JSON.stringify({ type: "x", title: "X", status: "400" })
   const problem = await toProblem(answer(body, 400, PROBLEM_JSON, "Bad Request"))
   assert.deepEqual(problem, { type: "about:blank", title: "Bad Request", status: 400 })
+})
+
+test("consoleProblem gives each problem of the console its title and the status 0", () => {
+  assert.deepEqual(consoleProblem(NETWORK_PROBLEM_TYPE, "offline"), {
+    type: "console/network",
+    title: "Network failure",
+    status: 0,
+    detail: "offline",
+  })
+  assert.equal(consoleProblem(BAD_BODY_PROBLEM_TYPE, "bad JSON").title, "Unreadable answer")
+  assert.equal(consoleProblem(UNKNOWN_ROLE_PROBLEM_TYPE, "owner").title, "Unknown role")
+  for (const type of [NETWORK_PROBLEM_TYPE, BAD_BODY_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE] as const) {
+    assert.ok(type.startsWith("console/"), type)
+    assert.equal(consoleProblem(type, "").status, 0, type)
+  }
 })

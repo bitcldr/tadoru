@@ -5,19 +5,26 @@
 
 import type { Role } from "./session/store.ts"
 
-export type NavigationItem = {
+// The paths of the pages that are not in the sidebar, and of Accounts,
+// which the Accounts page checks.
+export const LOGIN_PATH = "/login/"
+export const SETUP_PATH = "/setup/"
+export const ACCOUNT_PATH = "/account/"
+export const ACCOUNTS_PATH = "/settings/accounts/"
+
+export type NavigationItem<Path extends string = string> = {
   label: string
-  path: string
+  path: Path
   // The roles that see the item. An item without roles is for every role.
   roles?: readonly Role[]
 }
 
-export type NavigationGroup = {
+export type NavigationGroup<Path extends string = string> = {
   label: string
-  items: readonly NavigationItem[]
+  items: readonly NavigationItem<Path>[]
 }
 
-export const navigation: readonly NavigationGroup[] = [
+export const navigation = [
   {
     label: "nav.monitor",
     items: [
@@ -38,11 +45,17 @@ export const navigation: readonly NavigationGroup[] = [
     items: [
       { label: "nav.dns", path: "/settings/dns/" },
       { label: "nav.node", path: "/settings/node/" },
-      { label: "nav.accounts", path: "/settings/accounts/", roles: ["admin"] },
+      { label: "nav.accounts", path: ACCOUNTS_PATH, roles: ["admin"] },
       { label: "nav.history", path: "/settings/history/" },
     ],
   },
-]
+] as const satisfies readonly NavigationGroup[]
+
+// The path of each page of the sidebar. A record keyed by it, such as the
+// icons of the sidebar, needs one entry for each page.
+export type PagePath = (typeof navigation)[number]["items"][number]["path"]
+
+const groups: readonly NavigationGroup<PagePath>[] = navigation
 
 // An item without roles is for every role.
 function allowed(item: NavigationItem, role: Role): boolean {
@@ -51,8 +64,13 @@ function allowed(item: NavigationItem, role: Role): boolean {
 
 // Gives the groups and items that the role can see. A group with no item
 // left is removed. Tests give their own groups.
-export function visibleNavigation(role: Role, groups: readonly NavigationGroup[] = navigation): NavigationGroup[] {
-  return groups
+export function visibleNavigation(role: Role): NavigationGroup<PagePath>[]
+export function visibleNavigation<Path extends string>(
+  role: Role,
+  from: readonly NavigationGroup<Path>[],
+): NavigationGroup<Path>[]
+export function visibleNavigation(role: Role, from: readonly NavigationGroup[] = groups): NavigationGroup[] {
+  return from
     .map((group) => ({ label: group.label, items: group.items.filter((item) => allowed(item, role)) }))
     .filter((group) => group.items.length > 0)
 }
@@ -61,7 +79,7 @@ export function visibleNavigation(role: Role, groups: readonly NavigationGroup[]
 // last slash. A path that is not in navigation, such as Your account, is
 // open to every role.
 export function canOpen(role: Role, path: string): boolean {
-  const item = navigation.flatMap((group) => group.items).find((entry) => isCurrentPage(entry.path, path))
+  const item = groups.flatMap((group) => group.items).find((entry) => isCurrentPage(entry.path, path))
   return !item || allowed(item, role)
 }
 
@@ -75,7 +93,7 @@ export function isCurrentPage(itemPath: string, pathname: string): boolean {
 // Finds the group and item of the page at the path, for the breadcrumb of
 // the top bar. It answers null for a path that is not in navigation.
 export function findPage(pathname: string): { group: NavigationGroup; item: NavigationItem } | null {
-  for (const group of navigation) {
+  for (const group of groups) {
     const item = group.items.find((entry) => isCurrentPage(entry.path, pathname))
     if (item) return { group, item }
   }

@@ -1,6 +1,6 @@
 // The one function that calls the server. Only lib/api/ calls fetch.
 import * as session from "../session/store.ts"
-import { type Problem, toProblem } from "./problem.ts"
+import { BAD_BODY_PROBLEM_TYPE, consoleProblem, NETWORK_PROBLEM_TYPE, type Problem, toProblem } from "./problem.ts"
 
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
 
@@ -12,16 +12,6 @@ export type RequestOptions = {
 }
 
 export type Result<T> = { ok: true; data: T; etag: string | undefined } | { ok: false; problem: Problem }
-
-// The type of the problem when the console cannot reach the server. The
-// server never sends this type, so the feedback helpers can name the cause.
-export const NETWORK_PROBLEM_TYPE = "console/network"
-
-// The type of the problem when the server answers a success, but the
-// console cannot read its body: the JSON is broken, or the connection drops
-// in the middle of the body. Like the network problem, it has the status 0,
-// so no caller takes it for a success.
-export const BAD_BODY_PROBLEM_TYPE = "console/bad-body"
 
 type UnauthorizedHandler = () => void
 
@@ -59,7 +49,7 @@ export async function request<T = unknown>(
     response = await send(path, { method, headers, body, credentials: "same-origin" })
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    return { ok: false, problem: { type: NETWORK_PROBLEM_TYPE, title: "Network failure", status: 0, detail } }
+    return { ok: false, problem: consoleProblem(NETWORK_PROBLEM_TYPE, detail) }
   }
 
   if (!response.ok) {
@@ -72,7 +62,7 @@ export async function request<T = unknown>(
     data = (await readBody(response)) as T
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    return { ok: false, problem: { type: BAD_BODY_PROBLEM_TYPE, title: "Unreadable answer", status: 0, detail } }
+    return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, detail) }
   }
   return { ok: true, data, etag: response.headers.get("etag") ?? undefined }
 }

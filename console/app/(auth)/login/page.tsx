@@ -6,8 +6,9 @@ import { Suspense } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Loading } from "@/components/feedback/states"
-import { type FieldSpec, SessionForm } from "@/components/session/session-form"
+import { type FieldSpec, SessionForm } from "@/components/session/form"
 import { logIn } from "@/lib/api/session"
+import { SETUP_PATH } from "@/lib/navigation"
 import { nextPath } from "@/lib/session/next-path"
 
 const FIELDS: readonly FieldSpec<"user" | "password">[] = [
@@ -27,7 +28,7 @@ export default function LoginPage() {
       <Suspense fallback={<Loading rows={3} className="h-10" />}>
         <LoginForm />
       </Suspense>
-      <Link href="/setup/" className="text-sm underline underline-offset-4">
+      <Link href={SETUP_PATH} className="text-sm underline underline-offset-4">
         {t("login.setupLink")}
       </Link>
     </main>

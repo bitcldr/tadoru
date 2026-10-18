@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE } from "../../../lib/api/client.ts"
-import type { Problem } from "../../../lib/api/problem.ts"
-import { UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/session.ts"
+import {
+  BAD_BODY_PROBLEM_TYPE,
+  NETWORK_PROBLEM_TYPE,
+  type Problem,
+  UNKNOWN_ROLE_PROBLEM_TYPE,
+} from "../../../lib/api/problem.ts"
 import { problemMessage } from "../../../lib/feedback/problem-message.ts"
 
 // A stub of the i18next function. It gives the key, and the status when the

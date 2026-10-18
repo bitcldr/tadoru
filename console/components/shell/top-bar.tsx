@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { useSidebar } from "@/components/ui/sidebar"
-import { findPage, isCurrentPage } from "@/lib/navigation"
+import { ACCOUNT_PATH, findPage, isCurrentPage } from "@/lib/navigation"
 
 // The bar at the top of each page. It holds the button that shows or hides
 // the sidebar, and the group and name of the current page. The blocking
@@ -42,7 +42,7 @@ export function TopBar() {
                 <BreadcrumbPage>{t(page.item.label)}</BreadcrumbPage>
               </BreadcrumbItem>
             </>
-          ) : isCurrentPage("/account/", pathname) ? (
+          ) : isCurrentPage(ACCOUNT_PATH, pathname) ? (
             <BreadcrumbItem>
               <BreadcrumbPage>{t("page.account")}</BreadcrumbPage>
             </BreadcrumbItem>
