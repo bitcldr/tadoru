@@ -1,0 +1,4 @@
+pnpm-lock.yaml
+lib/api/schema.d.ts
+.next/
+out/

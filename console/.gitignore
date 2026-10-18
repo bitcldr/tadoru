@@ -1,0 +1,42 @@
+# Agent steering stays local to each checkout.
+/AGENTS.md
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
+/.remember/
+
+# Dependencies
+/node_modules
+/.pnpm-store
+package-lock.json
+yarn.lock
+
+# Next.js
+/.next/
+/out/
+next-env.d.ts
+*.tsbuildinfo
+
+# Release output
+/dist/
+*.zip
+
+# Tests
+/coverage
+
+# Environment
+.env*
+!.env.example
+
+# Editors and the operating system
+.DS_Store
+/.vscode/
+/.idea/
+/.zed/
+
+# Logs
+npm-debug.log*
+pnpm-debug.log*
+
+# Local tool versions
+mise.local.toml

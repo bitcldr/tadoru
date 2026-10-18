@@ -1,0 +1,82 @@
+# TypeScript Style
+
+Rules for the code. Read this page before you add a component, a hook or a function to the API
+client. Prettier formats the code, and ESLint and `tsc` check it. This page covers what the tools
+do not.
+
+## Principles
+
+- Write the smallest change that solves the problem. Reuse a component or a helper before you
+  write a new one, and remove dead code as you go.
+- One job per function and per component. No abstraction before a second real use. Prefer the
+  plain solution to the clever one.
+- Data flows through props and hooks that a reader can follow. No module-level singleton holds
+  state, except the API client.
+- Before you build a feature, read two or three features like it, and follow their patterns, their
+  libraries and their tests.
+- When two approaches both work, choose in this order: the one easier to test, easier to read,
+  closer to the code that exists, simpler, and easier to undo.
+- A `TODO` comment names its issue: `// TODO(#12): ...`. Review refuses a `TODO` without an issue.
+
+## Names
+
+- A file name is kebab-case. A component is PascalCase.
+- A file does not repeat the name of its folder: `components/devices/table.tsx`, not
+  `components/devices/devices-table.tsx`.
+- A folder of one domain has a plural name: `devices/`, `blocklists/`, `accounts/`.
+- Forms follow one pattern per domain: `new-form.tsx`, `edit-form.tsx`, and `form.tsx` for the
+  shared fields.
+- Use the word of the interface in code too. If the screen says "device", the code says `device`,
+  even where the API says `client`. The API client is the only place that maps the two words.
+- Match the names already there before you add one. If a new name needs an exception, rename the
+  set.
+
+## Components
+
+- Functional components only. Share logic through hooks.
+- Never edit a file in `components/ui/`. The shadcn CLI owns it. Wrap a primitive outside that
+  folder to change it.
+- Every table uses TanStack Table. A long table also uses TanStack Virtual.
+- A component that shows server data handles its loading state, its empty state and its error
+  state.
+- Every string that a user reads comes from i18next. Review refuses a bare string in JSX.
+- Use the feedback helpers in `lib/feedback/` for toasts and for questions before an action.
+
+## Types
+
+- The response and request types come from `lib/api/schema.d.ts`, which `pnpm api:types` generates
+  from the OpenAPI document of the server. Never write such a type by hand, and never edit the
+  generated file.
+- No `any`. Use `unknown`, and narrow it.
+- Model a state as a union with a tag, not as several flags that can disagree:
+  `{ kind: "loading" } | { kind: "error"; problem: Problem } | { kind: "ready"; data: T }`.
+- A value with a unit carries the unit in its name: `ttlSeconds`, `latencyMicroseconds`. The API
+  uses seconds in some routes and milliseconds in others, and the client converts once.
+
+## The API client
+
+- Only `lib/api/` calls `fetch`.
+- One function per route, named after what it does: `readHealth`, `rollBack`, `flushCache`.
+- Every read sends `Accept: application/json`.
+- Every change with the cookie sends `x-csrf-token`. A configuration change sends `If-Match` with
+  the revision it read.
+- A failure becomes one `Problem` type. Branch on its `type`, never on its text.
+
+## Errors
+
+- Fail where the fault is, with a message that says what failed. Never swallow an error.
+- Show the `title` and the `detail` of a problem document. Do not invent a message where the server
+  gave one.
+
+## Tests
+
+- Tests live in `tests/`, in the shape of the source, and end in `.test.ts`.
+- They use `node:test` and `node:assert/strict`. There is no test framework.
+- Test behavior, not implementation. Mock the network at the API client.
+- A test must be able to fail. Run it once against code that is wrong, and see it fail.
+- Every behavior change comes with a test. A fixed bug comes with the test that found it.
+
+## Dependencies
+
+Add a dependency only with a reason in the pull request. Prefer what the stack of ADR-001 already
+has.

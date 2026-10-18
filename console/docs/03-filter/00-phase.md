@@ -1,0 +1,17 @@
+# Phase 03: Filter
+
+## Goal
+
+The user sees each blocklist and each device, and acts on what the server allows today.
+
+## Exit criteria
+
+- [ ] The blocklists page shows each source and its state, refreshes one, and accepts held content.
+- [ ] The user can turn blocking off for a time, and sees the time at which it turns on again.
+- [ ] The devices page shows each device, its name and its group.
+
+## Features
+
+1. `01-blocking-switch.md` - the switch in the top bar, with its durations and its countdown.
+2. `02-blocklists.md` - sources, refresh one or all, accept.
+3. `03-devices.md` - devices and groups, read-only until the server writes `clients.toml`.

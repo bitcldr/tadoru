@@ -1,0 +1,83 @@
+# Design System
+
+Design for the question the user came with first, and for looks second. Read this page before you
+change a page, a form, a table, a dialog or a color. The tokens live in `app/globals.css`.
+
+## The idea
+
+辿る (tadoru) means to follow a path, step by step. Recursive resolution is such a path: the root,
+the top-level domain, the authoritative server, the answer. The one bold element of the console is
+that path. Where the console shows one answer in detail, it draws the chain as a horizontal line of
+stops: the device, the policy that applied, the cache or each server asked, and the answer. A
+blocked query stops at the rule that blocked it. Every other surface stays quiet.
+
+## Color
+
+Japanese indigo dye (ai-iro) is the base. Three state colors carry meaning only.
+
+| Token     | Light     | Dark      | Use                                       |
+| --------- | --------- | --------- | ----------------------------------------- |
+| `paper`   | `#F4F6F8` | `#0E1520` | The page background                       |
+| `surface` | `#FFFFFF` | `#151E2B` | Cards, tables, the sidebar                |
+| `ink`     | `#1A2533` | `#DCE3EB` | Text                                      |
+| `ai`      | `#2D4A78` | `#8FA9D6` | Primary actions, the selected item, links |
+| `pine`    | `#2E7A57` | `#6FC29A` | Answered, secure, healthy                 |
+| `ochre`   | `#A86F12` | `#E0B055` | Stale, waiting, degraded                  |
+| `crimson` | `#B0263B` | `#F07A8A` | Blocked, failed, refused                  |
+
+A state color marks its state and nothing else. It is never decoration. A state also has a word or
+an icon, because a color alone fails a reader who cannot see it. Surfaces step from `paper` by
+lightness, not by a new hue.
+
+## Type
+
+Atkinson Hyperlegible Next for the interface. Atkinson Hyperlegible Mono for domain names, IP
+addresses, record data and TOML. In a domain name, `l`, `1` and `I` must never look alike, and
+neither must `0` and `O`. This family was drawn for that. The fonts are files in the build.
+
+- Body text is 15 to 16 px. Lines stay under 80 characters.
+- Every number uses tabular figures, so columns line up.
+- One weight for headings (600) and one for body text (400).
+
+## Layout
+
+- A sidebar with the groups and their pages, always visible on a wide screen. On a narrow
+  screen, it collapses into a menu.
+- A top bar with the blocking switch, the node selector and the user menu (ADR-012).
+- Content is left-aligned. Tables are the main surface. A row is 36 to 40 px high.
+- The overview opens with one health line, then cards of numbers (ADR-014). The cards differ by
+  content. They do not share one shadow, and they carry no gradient.
+- A form is one column. Each field shows its name, its help text and its error, in that order.
+
+## Motion
+
+Motion answers what the user did: a menu opens, a row expands, a change is saved. Pages do not
+animate in. Every animation stops under `prefers-reduced-motion`.
+
+## Words
+
+- Sentence case everywhere. No labels in capital letters, and no small label above every heading.
+- Name things as the user knows them: "Blocklists", not "blocking sources".
+- A button says what it does: "Save changes", "Refresh list", "Turn blocking off for 10 minutes".
+  The toast uses the same verb: "Changes saved".
+- An error says what happened and what to do. It does not apologize.
+- An empty page says what goes there, and offers the action that adds it.
+- A question before a destructive action names what it removes.
+
+## What to avoid
+
+These are the marks of a generated design:
+
+- A cream background with a terracotta accent, or a near-black background with an acid-green
+  accent.
+- Identical rounded cards with one shadow, and gradients as decoration.
+- Strings joined with middle dots, a `→` after link text, and numbered markers on content that is
+  not a sequence.
+- An entrance animation on every section.
+
+## The quality floor
+
+- Every page works at 360 px wide.
+- Every control has a visible keyboard focus.
+- Text meets WCAG 2.1 AA contrast in both themes.
+- Every page has a loading state, an empty state and an error state.

@@ -1,0 +1,242 @@
+# Page Map
+
+The maintainer approved this map on 2026-10-17 (ADR-012).
+
+Paths end in `/`, because the export uses `trailingSlash`. A page about one object reads the object
+from the query string (ADR-001).
+
+## The sidebar
+
+| Group    | Page       | Path                  | What the API allows today                                    |
+| -------- | ---------- | --------------------- | ------------------------------------------------------------ |
+| Monitor  | Overview   | `/`                   | Health, hourly statistics, top lists                         |
+| Monitor  | Query log  | `/queries/`           | Read, filter by time and device, clear names or addresses    |
+| Monitor  | Cache      | `/cache/`             | Browse and flush                                             |
+| Filter   | Blocklists | `/blocklists/`        | Read sources, refresh one or all, accept held content        |
+| Filter   | Devices    | `/devices/`           | Read devices, names and groups                               |
+| Settings | DNS        | `/settings/dns/`      | `server.toml`, shared by every node: resolver, cache, DNSSEC |
+| Settings | This node  | `/settings/node/`     | `node.toml` of this node: listeners, TLS, logging, privacy   |
+| Settings | Accounts   | `/settings/accounts/` | Accounts, roles, tokens and their history (administrator)    |
+| Settings | History    | `/settings/history/`  | Every revision of the settings, and the rollback             |
+
+A user who is not an administrator does not see Accounts.
+
+## The top bar
+
+- The blocking switch. It shows whether blocking is on. One click turns it off for a time that the
+  user picks: 5 minutes, 30 minutes, 1 hour, or until turned on. While it is off, it counts down,
+  and one click turns it on again.
+- The node selector. It is hidden on a server that reports one node (ADR-005).
+- The user menu: Your account (`/account/`, your password and your tokens), the theme, and Log out.
+
+## The overview
+
+Read on 2026-10-17 against `crates/api/src/routes.rs` of the server. The time range is a control
+above the page: 24 hours by default, then 7 days and 30 days. The server counts whole hours, so
+each point of a chart is one hour.
+
+```
++--------------------------------------------------------------------------+
+| [All systems normal]     or     [2 problems: certificate ends in 6 days] |
++--------------------------------------------------------------------------+
+| Queries      | Blocked            | Answered from cache | Rules on lists |
+| 48 210       | 8 690  (18.0 %)    | 61 %                | 412 930        |
++--------------------------------------------------------------------------+
+| Queries per hour, by answer               [24 h | 7 d | 30 d]            |
+|  stacked bars: cache / resolved / blocked / failed                       |
++--------------------------------------------------------------------------+
+| Active devices per hour (its own chart, same time axis)                  |
++--------------------------------------------------------------------------+
+| Top names        | Top blocked names     | Top devices                   |
++--------------------------------------------------------------------------+
+| How answered (donut) | Record types (donut) | Transports (donut)          |
++--------------------------------------------------------------------------+
+```
+
+### The health line
+
+One line above the cards. It says "All systems normal", or it names each problem with a link to
+the page that fixes it. It comes from `/api/health`. This keeps ADR-006: the first glance answers
+"is it healthy". (ADR-014)
+
+### The cards
+
+| Card                | Source today                          | Note                                     |
+| ------------------- | ------------------------------------- | ---------------------------------------- |
+| Queries             | Sum of `queries` of the hours         | Ready                                    |
+| Blocked             | Sum of `blocked`, and the share       | One card holds the count and the percent |
+| Answered from cache | `cached` over `queries`               | Ready. Replaces a separate percent card  |
+| Rules on lists      | Sum of `serving.rules` of each source | Ready. A rule in two lists counts twice  |
+
+The fifth card is the time of the slowest answers (`p95_us`), because slow DNS is what a person
+notices first.
+
+### The charts
+
+- Queries per hour, as stacked bars by how each was answered. One axis.
+- Active devices per hour is a second chart with the same time axis. It cannot share the first
+  chart, because two scales on one chart mislead (a dual axis). The server has no count of devices
+  per hour yet.
+
+### The tables
+
+Top names and top devices come from `/api/stats/top`. Top blocked names needs a server change
+(D7).
+
+### The donuts
+
+Each donut shows at most six parts, with the number and the percent of each in its legend.
+
+| Donut        | Parts                                                       | Source today                                               |
+| ------------ | ----------------------------------------------------------- | ---------------------------------------------------------- |
+| How answered | Authoritative, resolved, forwarded, cached, blocked, failed | Cached, blocked and failed only. The rest needs the server |
+| Record types | A, AAAA, HTTPS, PTR, TXT, Other                             | Needs the server (D9)                                      |
+| Transports   | UDP, TCP, DoT, DoH, DoQ                                     | Needs the server                                           |
+
+Transports is better than UDP and TCP alone: with the encrypted listeners, it shows which devices
+use private DNS.
+
+A panel that waits for the server keeps its place and says "Arrives with a later Tadoru release"
+(ADR-013).
+
+## The query log
+
+Read on 2026-10-17 against `GET /api/queries` of the server. A row has the time, the device, its
+name and group, the question and its type. It also has the response code, the count of records,
+the time taken, the source of the answer and the policy. A blocked query adds the rule, the list
+and the alias chain.
+
+```
++----------------------------------------------------------------------------+
+| [Last hour v] [Device: any v] [Name...] [Type v] [Result v]    (Paused) ⟳  |
++----------------------------------------------------------------------------+
+| 3 new queries. Show them                                                   |
++----------------------------------------------------------------------------+
+| Time      Device          Name                     Type  Result     Time   |
+| 21:40:12  laptop          github.com               A     Cached     0.1 ms |
+| 21:40:11  tv (10.0.0.7)   ads.example.net          AAAA  Blocked    0.2 ms |
+| 21:40:09  phone           home.arpa                A     Local      0.1 ms |
+| ...                                                                        |
+|                         [Load older queries]                               |
++----------------------------------------------------------------------------+
+```
+
+### The table
+
+- Columns: time, device (its name, and the address on hover), name, type, result, time taken.
+  Names and addresses use the mono face.
+- The result is a word and a color: Answered, Cached, Local, Blocked, Failed. A failed row names
+  its response code, such as SERVFAIL.
+- The table is virtual, so ten thousand rows scroll as fast as ten.
+- "Load older queries" reads the next page. The server pages by time today, and it can skip rows
+  inside one millisecond (D5).
+- A row that a privacy setting cleared says "Hidden by privacy settings" in place of the name or
+  the device.
+- When the server dropped rows in the time range, a line above the table says how many.
+
+### The filters
+
+The server filters by time and by device today. The name, type and result filters wait for the
+server (D4). Each one keeps its place in the bar and says "Arrives with a later Tadoru release"
+(ADR-015). The console does not filter the loaded rows in the browser. Such a filter covers only
+the rows on the page. Its answer looks complete, but it is not.
+
+### New rows
+
+Polling adds new rows at the top only while the user is at the top. Further down, a line says "3
+new queries. Show them", and the table does not move under the reader.
+
+### The path of one answer
+
+A click on a row opens a panel at the side. The panel draws the path that the query took through
+Tadoru, as a line of stops:
+
+```
+laptop ── group: kids ── blocking applied ── blocked by ads.example.net in StevenBlack ── NXDOMAIN, 0.2 ms
+```
+
+- Device: the name, the address, and the proxy that relayed it.
+- Group and policy: the group that applied, and whether blocking ran.
+- Decision: the rule, its list and the alias chain for a block, or the cache, the local zone, or
+  the upstream for an answer.
+- Answer: the response code, the count of records, the time taken, and the extended errors.
+
+The log does not record the servers that recursion asked, so the path ends at "resolved". A trace
+from the root down is a later server feature. Under the path, the panel offers "Show queries of
+this device". "Allow this name" and "Block this name" wait for the server to write
+`blocking.toml` (ADR-007).
+
+### On a phone
+
+Each row becomes two lines: the name and the result on top, and the device, the type and the time
+below. The panel of the path opens as a full screen.
+
+## Outside the shell
+
+- Setup (`/setup/`): the first administrator.
+- Log in (`/login/`).
+
+## Not in the map yet
+
+The server cannot read these yet, so they are not in the navigation (ADR-007):
+
+- Rules: `[[block]]`, `[[allow]]` and `[[regex]]`, in the Filter group.
+- Zones and DHCP, in a Serve group. They arrive with phases 09 and 13 of the server.
+- The cluster page, which arrives with phase 12 of the server.
+- A Tools group with "Search lists": which list or rule blocks a name for a device. It waits for a
+  server route.
+
+Forwarders are `[[forward]]` tables, and `PATCH` refuses them today. So the DNS page shows them
+read-only (ADR-008).
+
+## The settings forms
+
+Read on 2026-10-17 against `09-http-api.md` and `07-hot-reload.md` of phase 03 of the
+server. A read answers with the revision in `ETag`. A `PATCH` sends the changed fields with
+`If-Match`. A stale revision answers 409 with the current revision. A refused value answers a
+problem document that names the setting.
+
+```
++----------------------------------------------------------------------------+
+| DNS                                  server.toml, shared by every node     |
+| Revision 41, saved by dana at 21:02                                        |
++----------------------------------------------------------------------------+
+| Cache                                                                      |
+|   Largest entry count     [ 100000 ]                                       |
+|   Help text, then the default: 50000                                       |
+| Resolver                                                                   |
+|   ...                                                                      |
++----------------------------------------------------------------------------+
+| 2 changes                       [Discard]  [Review and save]               |
++----------------------------------------------------------------------------+
+```
+
+### The page
+
+- The header names the file, says whether every node shares it, and gives the revision that the
+  form shows.
+- One column, with one section for each table of the file. A short list of section links stays at
+  the side on a wide screen.
+- A changed field has a mark at its edge. The save bar appears at the bottom with the count of
+  changes, and it stays until the user saves or discards.
+- Leaving the page with changes asks first.
+
+### Review and save
+
+Every save goes through a review list (ADR-016).
+
+"Review and save" opens a list of each change: the setting, the old value and the new value. One
+setting that applies only after a restart says so here. Today these are the address of the
+metrics endpoint and the UDP worker count. "Save changes" sends one `PATCH` with an
+`Idempotency-Key`. The toast says "Changes saved as revision 42", and links to it in History.
+
+### When the server refuses
+
+- A refused value: the problem document names the setting, so the error appears under that field,
+  and the form keeps every value the user typed.
+- Another change came first (409): the console reads the file again and compares it with the copy
+  it first read. If the other change touched other settings, the form loads the new revision and
+  keeps the edits of the user. If it touched the same setting, that field shows both values, and
+  the user picks one before saving again.
+- No answer after 20 seconds: the console sends the same request again with the same key, and the
+  server gives the first outcome. It never saves twice.

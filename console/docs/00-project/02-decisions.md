@@ -1,0 +1,196 @@
+# Decision Log
+
+Append-only. Newest at the bottom. Each entry gives the context, the decision and the consequences.
+To change a decision, append a new entry that supersedes it, and name the old entry in its title.
+The entries below were made on 2026-10-17 with the maintainer, before the first line of a page.
+
+## ADR-001: Next.js 16 as a static export, with shadcn/ui on Base UI
+
+- **Context:** The console is a set of files that Tadoru embeds and serves. RustFS builds its
+  console the same way, with Next.js and shadcn/ui, and that console works.
+- **Decision:** Next.js 16 with the App Router and `output: "export"`, React 19, TypeScript 6 in
+  strict mode, Tailwind CSS 4, and shadcn/ui on Base UI with the `nova` preset. Remix Icon,
+  `next-themes`, TanStack Table and Virtual, Recharts, Sonner, i18next and `date-fns`. pnpm, and
+  Node 24 or later. Tests use the test runner of Node.
+- **Consequences:** No feature that needs a Node server: no route handlers, no server actions, no
+  middleware, no dynamic route segment. The AWS SDK of RustFS and its request signing are not
+  needed. One date library, not two.
+
+## ADR-002: The console is served at `/`, with no base path
+
+- **Context:** RustFS serves its console under a prefix that an operator sets, and it rewrites the
+  bytes of each asset in memory to change the prefix. A relative base path avoids the rewrite, but
+  it breaks a deep link under history routing: `./assets/app.js` on `/zones/edit/` loads from
+  `/zones/edit/assets/app.js`.
+- **Decision:** The console has a listener of its own, so it takes `/` with absolute paths. There
+  is no prefix setting. A reverse proxy that wants a sub-path rewrites paths itself.
+- **Consequences:** The server serves the files as they are. A path with a file extension and no
+  file answers 404. Every other unknown path answers `index.html`.
+
+## ADR-003: The session is a cookie that the server keeps
+
+- **Context:** RustFS keeps an access key, a secret and a session token in `localStorage`, and
+  signs each request in the browser. A script that runs in the page can read them. Tadoru already
+  has sessions: an `HttpOnly` cookie, a forgery token and a failed-attempt limit.
+- **Decision:** The console logs in with `POST /api/session` and uses the cookie `tadoru_session`.
+  The forgery token stays in memory and goes in `x-csrf-token` on each change. Nothing secret goes
+  to web storage.
+- **Consequences:** A reload loses the forgery token until the server adds `GET /api/session`. Until
+  then, a reload opens the login page. The console sends `Accept: application/json` on every read,
+  because `text/plain` in `Accept` makes some routes answer TOML.
+
+## ADR-004: Two listeners, and the console build is pinned
+
+- **Context:** RustFS serves its API on one port and its console on a second port. The second port
+  serves the API routes too, so the browser calls the API on its own origin. A switch turns the
+  console off. Its release takes the "latest" console, so one commit of the server can ship two
+  different consoles.
+- **Decision:** The server gets `api_listen` for the API and `console_listen` for the console with
+  the API routes. An empty `console_listen` serves nothing. This repository publishes each release
+  as a zip file with its SHA-256. The server repository records the version and the digest, and a
+  commit there changes them.
+- **Consequences:** The decision on the server side is an ADR in the server repository, and it wins
+  where the two disagree. The console checks the contract number of the API (`info.version`) at
+  start, and shows a mismatch rather than failing on a route.
+
+## ADR-005: A cluster is one console, and the server forwards per-node requests
+
+- **Context:** The reference server lets a user log in to one node and manage the cluster from there. A
+  node selector makes that node forward a request to another node, and the dashboard can add up
+  every node. Tadoru keeps sessions on the node that issued them.
+- **Decision:** The same model. A per-node page has a node selector. The request names the node, and
+  the logged-in node forwards it as the logged-in account. The overview has a cluster choice.
+- **Consequences:** The browser holds one session and talks to one origin. The forwarding routes,
+  and the identity of each node, are work for the server.
+
+## ADR-006: The first screen answers "is it healthy", and pages group by task (groups superseded by ADR-012)
+
+- **Context:** A homelab operator opens the console most often to see that DNS works.
+- **Decision:** The overview opens with the health of the server, then the query rate and the
+  blocked share. The navigation has four groups: Monitor, Filter, Serve and Server.
+- **Consequences:** The page map in `05-page-map.md` follows these groups.
+
+## ADR-007: A page without its write route is read-only
+
+- **Context:** The server cannot yet write blocklist rules, devices, groups or zones.
+- **Decision:** A page shows what the API can read, and adds edit controls in the release that adds
+  the route. No disabled button stands in for a missing route. A page that the API cannot read at
+  all is not in the navigation.
+- **Consequences:** Each missing route is a request to the server, in
+  `99-reference/server-requests.md`.
+
+## ADR-008: Configuration is edited in forms only
+
+- **Context:** The server accepts a `PATCH` with the changed fields as JSON, and a `PUT` with the
+  whole TOML text.
+- **Decision:** Forms only, with `PATCH`. No TOML editor.
+- **Consequences:** A setting that `PATCH` refuses cannot be edited. Today that is every array of
+  tables, such as `[[forward]]`, and a reset to the default. Both are server requests. A form needs
+  defaults, limits and choices from the OpenAPI document, which is a server request too.
+
+## ADR-009: Data polls while the tab is visible
+
+- **Context:** The server has no stream. Its statistics count whole hours, and the query log is
+  read page by page.
+- **Decision:** The overview and the query log read again every 15 seconds while the tab is visible,
+  and stop while it is hidden. The user can pause polling. The page shows the time of the last
+  read.
+- **Consequences:** A number of the last minutes waits for a server decision on live numbers.
+
+## ADR-010: A sidebar shell, and status cards on the overview
+
+- **Context:** Three layouts were drawn: an icon rail with a health strip, a sidebar with status
+  cards, and tabs in the top bar.
+- **Decision:** A sidebar with the group headings and the page names always visible, and a top bar
+  with the node selector and the user. The overview opens with a row of status cards: DNS, blocking,
+  upstreams, the certificate and the revision.
+- **Consequences:** On a narrow screen, the sidebar collapses into a menu. The design system in
+  `03-design-system.md` sets the cards apart by their content, not by one shadow on each.
+
+## ADR-011: Two documentation trees, in plain English
+
+- **Context:** The server repository splits its design from its manual, and writes both in plain
+  English with the `simple-english` skill.
+- **Decision:** `docs/` is the design, for whoever changes the code. `manual/` is for whoever uses
+  the console. The two trees do not link to each other. Every page, comment, commit message and
+  reply to the maintainer follows `04-doc-style.md`.
+- **Consequences:** A manual page says what to click and what happens. Design history stays in
+  `docs/`.
+
+## ADR-012: Settings is one section, and the blocking switch is in the top bar (supersedes part of ADR-006)
+
+- **Context:** ADR-006 put the pages in four groups: Monitor, Filter, Serve and Server. The draft map
+  then had a Resolution page for `server.toml`, and three Server pages: Settings, Revisions and
+  Accounts. The maintainer asked why Resolution exists, and whether the other three belong to
+  Settings. A common blocker has one Settings section for DNS, DHCP, privacy, its password and its backup.
+  It also keeps the switch that turns blocking off within one click of every page.
+- **Decision:**
+  1. The sidebar has three groups: Monitor, Filter and Settings. Serve returns with zones and DHCP.
+  2. Settings has four pages. DNS edits `server.toml`, which every node shares. This node edits the
+     `node.toml` of one node. Accounts is for administrators. History lists the revisions and
+     rolls back.
+  3. The switch that turns blocking off and on is in the top bar, on every page.
+  4. The console has no switch between basic and expert settings. Its users are experts, and the
+     design must make every setting clear without hiding any.
+- **Consequences:**
+  - The two settings pages say which file they change and whether every node shares it. That
+    difference matters in a cluster, and the page names carry it.
+  - A save links to its revision in History, so the undo is one click away.
+  - The first screen still answers "is it healthy". That part of ADR-006 stands.
+
+## ADR-013: The overview shows a panel that waits for the server, and says so (supersedes part of ADR-007)
+
+- **Context:** The maintainer chose the panels of the overview: cards, a chart of queries, a chart
+  of device activity, three top lists and three donuts. The API of today fills the cards, the
+  chart of queries, the top names and the top devices. Top blocked names, device activity, record
+  types, transports, and part of "How answered" need server changes. ADR-007 hides what the server
+  cannot do, and that leaves holes in the one page that shows the shape of the console.
+- **Decision:**
+  1. On the overview, a panel that the server cannot fill keeps its place. It shows its title and
+     one line: "Arrives with a later Tadoru release."
+  2. The console decides from the OpenAPI document of the server, not from its own version. A
+     panel fills itself in the release of the server that adds its route or its field.
+  3. A panel that the server fills only in part shows the parts it has, and names the parts that
+     wait.
+  4. The rest of ADR-007 stands. Other pages still hide what the server cannot do, and no edit
+     control stands in for a missing route.
+- **Consequences:** The console needs one helper that answers "does the server have this route or
+  field" from the OpenAPI document. A test holds each waiting panel to that answer.
+
+## ADR-014: A health line replaces the status cards of the overview (supersedes part of ADR-010)
+
+- **Context:** ADR-010 opened the overview with five status cards. The maintainer then chose cards
+  of numbers: queries, blocked, and more. A card for each healthy part is noise on a normal day.
+- **Decision:** One line above the cards says "All systems normal", or names each problem with a
+  link to the page that fixes it. It reads `/api/health`.
+- **Consequences:** The first glance still answers "is it healthy" (ADR-006). The cards hold
+  numbers: queries, blocked with its share, answered from cache, rules on lists, and the time of
+  the slowest answers.
+
+## ADR-015: The query log shows its waiting filters (extends ADR-013)
+
+- **Context:** The server filters the query log by time and by device only (D4). The maintainer
+  approved a filter bar with name, type and result too. A filter in the browser covers only the
+  1,000 rows on the page. Its answer looks complete, but it is not.
+- **Decision:**
+  1. The name, type and result filters keep their place in the bar. Each one says "Arrives with a
+     later Tadoru release", as a panel of the overview does (ADR-013).
+  2. The console never filters the loaded rows in the browser.
+  3. Each filter turns on in the release of the server that adds it to the OpenAPI document.
+- **Consequences:** ADR-013 now covers the overview and the filters of the query log. Every other
+  page still hides what the server cannot do (ADR-007).
+
+## ADR-016: Every save of the settings goes through a review list
+
+- **Context:** One wrong DNS setting can stop name lookups for the whole network. Two settings
+  apply only after a restart: the address of the metrics endpoint and the UDP worker count. A
+  `PATCH` with a stale `If-Match` answers 409 with the current revision.
+- **Decision:**
+  1. "Review and save" opens a list of each change, with the old value and the new value. It names
+     each setting that applies only after a restart. "Save changes" sends one `PATCH`.
+  2. On a 409, the console reads the file again and keeps the edits of the user on top of the new
+     revision. Where both changed one setting, the field shows both values, and the user picks one.
+  3. A save with no answer is sent again with the same `Idempotency-Key`.
+- **Consequences:** A save takes one more click. The console keeps the copy of the file that it
+  first read, to compare it with the new revision. The list of restart settings is in the console
+  until the schema carries it, which is a server request.
