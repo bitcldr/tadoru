@@ -199,9 +199,7 @@ impl StubRule {
         &self.apex
     }
 
-    /// Whether the answers under the stub are validated, and the note where they are not. The
-    /// pipeline reads it once the validation of a stub lands, a task of its own
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// Whether the answers under the stub are validated, and the note where they are not.
     #[must_use]
     pub fn dnssec(&self) -> &Dnssec {
         &self.dnssec
