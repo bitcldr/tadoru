@@ -1,0 +1,123 @@
+# The Shell
+
+## What
+
+The shell is the frame around every page of the console. It has a sidebar with the groups of the
+page map and a top bar with the user menu. A line at the top names a contract mismatch. This feature
+also adds an empty page for each path of the map, so a user can move between them.
+
+## Why
+
+Without the shell, a user cannot move between pages, change the theme or log out. Every later
+phase puts its pages inside this frame.
+
+## Routes
+
+The shell calls no route of its own. It reads two things that other features supply:
+
+- The session context of `03-session.md`. It gives the identity and the role of the user.
+- The schema that the `ApiProvider` of `02-api-client.md` reads from `GET /api/openapi.json`. The
+  contract line compares its `info.version` with the supported contract.
+
+## Design
+
+### The navigation
+
+The navigation is data in `lib/navigation.ts`, so a test can hold it to the sidebar of
+`docs/00-project/05-page-map.md`. `navigation` lists the groups and their pages.
+`visibleNavigation(role)` removes Accounts for a user who is not an administrator. Each path ends
+in `/`, because the export uses `trailingSlash`.
+
+| Group    | Page       | Path                  |
+| -------- | ---------- | --------------------- |
+| Monitor  | Overview   | `/`                   |
+| Monitor  | Query log  | `/queries/`           |
+| Monitor  | Cache      | `/cache/`             |
+| Filter   | Blocklists | `/blocklists/`        |
+| Filter   | Devices    | `/devices/`           |
+| Settings | DNS        | `/settings/dns/`      |
+| Settings | This node  | `/settings/node/`     |
+| Settings | Accounts   | `/settings/accounts/` |
+| Settings | History    | `/settings/history/`  |
+
+Your account (`/account/`) is in the user menu, not in the sidebar.
+
+### The layout
+
+- `app/(dashboard)/layout.tsx` holds the sidebar and the top bar around each page.
+- If the visitor has no session, the layout opens `/login/`. A reload clears the session, because
+  the server has no `GET /api/session` yet (E3 in `docs/99-reference/server-requests.md`).
+- The sidebar is the shadcn `sidebar` primitive. It marks the current page. On a narrow screen, it
+  opens as a `sheet` from a menu button in the top bar.
+- The top bar holds the user menu, a shadcn `dropdown-menu` with three items: Your account, the
+  theme, and Log out. The blocking switch arrives in phase 03. The node selector arrives in phase 05.
+- The contract line is at the top of every page. It shows only on a mismatch, and it names both
+  contract numbers.
+
+### The empty pages
+
+Each path of the map has a `page.tsx` under `app/(dashboard)/`. Each page shows its title and an
+empty state that says what goes there. Accounts tells a user who is not an administrator that the
+page is closed to them.
+
+### The content security policy
+
+The server sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. The
+sidebar sets inline style attributes, and Sonner adds a `<style>` element. Both can break the
+policy. `scripts/serve-csp.ts` is a small `node:http` server that serves `out/` with the policy,
+so a person can read each violation in the browser console. If a style breaks the policy, the
+maintainer picks the fix, and the answer is an ADR (ADR stands for architecture decision record).
+
+### The states
+
+The pages of this phase show no server data, so each one has only its empty state. The layout
+shows nothing while it opens `/login/` for a visitor without a session.
+
+### Words on the screen
+
+| Key                    | Text                                                                                    |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| `nav.monitor`          | Monitor                                                                                 |
+| `nav.filter`           | Filter                                                                                  |
+| `nav.settings`         | Settings                                                                                |
+| `nav.overview`         | Overview                                                                                |
+| `nav.queries`          | Query log                                                                               |
+| `nav.cache`            | Cache                                                                                   |
+| `nav.blocklists`       | Blocklists                                                                              |
+| `nav.devices`          | Devices                                                                                 |
+| `nav.dns`              | DNS                                                                                     |
+| `nav.node`             | This node                                                                               |
+| `nav.accounts`         | Accounts                                                                                |
+| `nav.history`          | History                                                                                 |
+| `shell.openMenu`       | Open the menu                                                                           |
+| `userMenu.account`     | Your account                                                                            |
+| `userMenu.theme`       | Theme                                                                                   |
+| `userMenu.themeLight`  | Light                                                                                   |
+| `userMenu.themeDark`   | Dark                                                                                    |
+| `userMenu.themeSystem` | System                                                                                  |
+| `userMenu.logOut`      | Log out                                                                                 |
+| `contract.mismatch`    | This console supports API contract {{supported}}. The server sends contract {{actual}}. |
+| `contract.missing`     | This console supports API contract {{supported}}. The server sends no contract number.  |
+| `accounts.adminOnly`   | Only an administrator can see this page                                                 |
+
+## Tasks
+
+- [ ] Write `navigation` and `visibleNavigation(role)` in `lib/navigation.ts`.
+- [ ] Add the shadcn `sidebar`, `dropdown-menu` and `sheet` primitives with the shadcn CLI.
+- [ ] Write the sidebar from `visibleNavigation`, with the current page marked.
+- [ ] Write the top bar and the user menu.
+- [ ] Write the contract line, shown only on a mismatch.
+- [ ] Make the layout open `/login/` for a visitor without a session.
+- [ ] Write `scripts/serve-csp.ts`, and list each violation of the policy.
+- [ ] Write the empty page of each path, with its title and its empty state.
+- [ ] Make Accounts say "Only an administrator can see this page" to a user who is not an
+      administrator.
+
+## Testing
+
+- `tests/lib/navigation.test.ts`: the groups and paths match the sidebar of the page map, and each
+  path ends in `/`. Accounts is in the list for `admin` and not for another role. Each path of the
+  navigation has a `page.tsx` under `app/(dashboard)/`.
+- After `pnpm build`, each path is a folder with `index.html` in `out/`.
+- By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
+  The sidebar opens as a sheet on a narrow screen.

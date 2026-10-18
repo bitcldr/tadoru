@@ -116,9 +116,9 @@
 - Create: `docs/01-foundation/04-feedback.md`
 - Create: `docs/01-foundation/05-release.md`
 
-- [ ] write each file from the template, with the routes, the states and the words of this plan
-- [ ] run the plain-English lint on each file and fix every hit
-- [ ] run `pnpm format:check`
+- [x] write each file from the template, with the routes, the states and the words of this plan
+- [x] run the plain-English lint on each file and fix every hit
+- [x] run `pnpm format:check`
 
 ### Task 2: The problem type
 

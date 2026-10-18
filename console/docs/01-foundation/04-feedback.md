@@ -1,0 +1,83 @@
+# Feedback
+
+## What
+
+The feedback helpers tell the user what happened. They are the toasts, the message of a problem,
+the question before an action, and the loading, empty and error states of a page.
+
+## Why
+
+Without one set of helpers, each page says success and failure in its own words. A user then
+cannot learn where to look, and a page can hide the words of the server behind a message of its
+own.
+
+## Routes
+
+The helpers call no route. They show the `Problem` that `02-api-client.md` gives.
+
+## Design
+
+### The message of a problem
+
+`problemMessage(problem, t)` in `lib/feedback/problem-message.ts` turns a `Problem` into words.
+It takes the i18next function `t` as a parameter, so a test passes a stub, and Node never loads
+the JSON files of i18next.
+
+- If the problem has a `title`, the message is the `title` and the `detail` as they are. The
+  console does not invent a message where the server gave one.
+- If the problem has no `title`, the message is the text for its HTTP status.
+
+### The toasts
+
+`lib/feedback/toast.ts` has three toasts over Sonner:
+
+- `saved(message)`: the change worked. It uses the verb of the button, such as "Changes saved".
+- `failed(problem, t)`: the change failed. It shows `problemMessage`.
+- `info(message)`: a fact that needs no action.
+
+### The question before an action
+
+`components/feedback/ask.tsx` wraps the shadcn `alert-dialog`. The question names what the
+action removes, such as "Flush 4 120 entries from the cache?". The button says what it does.
+
+### The states
+
+`components/feedback/states.tsx` has three states for a page or a panel:
+
+- Loading: the shadcn `skeleton` in the shape of the content.
+- Empty: what goes there, and the action that adds it.
+- Error: what happened and what to do, from `problemMessage`, with a button that tries again.
+
+### Words on the screen
+
+| Key                    | Text                                            |
+| ---------------------- | ----------------------------------------------- |
+| `feedback.cancel`      | Cancel                                          |
+| `feedback.tryAgain`    | Try again                                       |
+| `feedback.loading`     | Loading                                         |
+| `problem.status.400`   | The server cannot read this request.            |
+| `problem.status.401`   | Your session ended. Log in again.               |
+| `problem.status.403`   | Your role cannot do this.                       |
+| `problem.status.404`   | The server cannot find this.                    |
+| `problem.status.409`   | Another change came first. Read the page again. |
+| `problem.status.429`   | Too many attempts. Wait, then try again.        |
+| `problem.status.500`   | The server failed. Try again later.             |
+| `problem.status.503`   | The server is busy. Try again soon.             |
+| `problem.status.other` | The server answered with status {{status}}.     |
+| `problem.network`      | The console cannot reach the server.            |
+
+## Tasks
+
+- [ ] Add the shadcn `alert-dialog` and `skeleton` primitives with the shadcn CLI.
+- [ ] Write `problemMessage`.
+- [ ] Write the `saved`, `failed` and `info` toasts over Sonner.
+- [ ] Write the question before an action.
+- [ ] Write the loading, empty and error states.
+- [ ] Add the strings to `i18n/locales/en/common.json`.
+
+## Testing
+
+- `tests/lib/feedback/problem-message.test.ts`, with a stub `t`: a problem gives its `title` and
+  `detail` as they are. A problem without a title gives the message for its status.
+- By hand: each toast, the question and each state, at 360 px and wide, in both themes, and with
+  the keyboard only. The question opens with the focus on Cancel.

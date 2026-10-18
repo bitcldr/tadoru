@@ -1,0 +1,83 @@
+# The Release
+
+## What
+
+A release of the console is a zip file of `out/` and its SHA-256. The build also writes the
+SHA-256 of each inline script, so the server can allow those scripts in its content security
+policy. A workflow publishes the zip file and its SHA-256 for each version tag.
+
+## Why
+
+The server embeds one pinned build of the console (ADR-004). Without a zip file that is the same
+on each build, the server cannot pin a digest. Without the hashes of the inline scripts, the pages
+do not run under the policy of the server.
+
+## Routes
+
+The release calls no route. The server reads two of its outputs:
+
+- `out/csp-hashes.json`, to add the hashes to `script-src`. The server does not do this yet. It
+  is a server request in `docs/99-reference/server-requests.md`.
+- The SHA-256 of the zip file, to pin the build (A1, A2).
+
+## Design
+
+### The hashes of the inline scripts
+
+A Next.js export puts inline scripts in each page. `scripts/csp-hashes.ts` reads every `.html`
+file in `out/`, and writes `out/csp-hashes.json`:
+
+```json
+{ "script-src": ["'sha256-...'"] }
+```
+
+The list holds the hash of every inline script of every page, sorted and with no duplicates. A
+script with `src` gives no hash. `pnpm build` runs the script after `next build`.
+`scripts/serve-csp.ts` of `01-shell.md` sends the hashes with the policy, so a person can make
+sure that the browser console shows no violation.
+
+### The zip file
+
+`scripts/release.ts` zips `out/` into `dist/`:
+
+- `dist/tadoru-console-<version>.zip`, where the version comes from `package.json`.
+- `dist/tadoru-console-<version>.zip.sha256`, in the format of `sha256sum`.
+
+The script uses `node:zlib` (`deflateRawSync` and `crc32`), so it needs no new dependency. Every
+entry has the time 1980-01-01 00:00, and the entries are sorted by path. Two runs over one folder
+give one digest.
+
+`next.config.ts` sets `generateBuildId` to the git commit, because the default build ID is random
+and changes the files of each build.
+
+### The workflow
+
+`.github/workflows/release.yml` runs on a tag `v*`:
+
+1. Refuse a tag that differs from the version in `package.json`.
+2. Run the checks.
+3. Build two times, and compare the digests.
+4. Publish the zip file and its SHA-256.
+
+### States and words
+
+The release shows nothing on the screen.
+
+## Tasks
+
+- [ ] Write `scripts/csp-hashes.ts`, and run it after `next build`.
+- [ ] Make `scripts/serve-csp.ts` send the hashes.
+- [ ] Write `scripts/release.ts`.
+- [ ] Set `generateBuildId` from the git commit.
+- [ ] Write the release workflow.
+
+## Testing
+
+- `tests/scripts/csp-hashes.test.ts`, over two small HTML files in `tests/fixtures/pages/`: each
+  inline script gives its hash, a script with `src` gives none, and the list is sorted and has no
+  duplicates.
+- `tests/scripts/release.test.ts`: two runs over one folder give one digest. The `.sha256` file has
+  the format of `sha256sum`. A test reads the central directory of the zip back. It finds each file
+  with its size and its CRC (cyclic redundancy check, a checksum of the file).
+- By hand: serve `out/` with the policy and the hashes, and make sure that the browser console
+  shows no violation.

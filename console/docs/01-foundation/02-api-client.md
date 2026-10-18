@@ -1,0 +1,108 @@
+# The API Client
+
+## What
+
+The API client is the only code in the console that calls `fetch`. One `request` function adds
+the headers, reads the problem document of a failure, and calls one handler on a 401. The client
+also holds the types that `pnpm api:types` generates from the OpenAPI document, the contract
+check, and the capability helper.
+
+## Why
+
+Without one client, each page adds its own headers and reads errors in its own way. A forgotten
+forgery token or a lost problem document is then a defect on one page only, and it is hard to
+find. The contract check tells the user that the console and the server do not match. The user then
+knows the cause before a page fails.
+
+## Routes
+
+| Route                   | Role | What the console does with the answer                                                                                      |
+| ----------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/openapi.json` | Open | Reads it once at start. Compares `info.version` with the supported contract, and gives the schema to the capability helper |
+
+Every other route goes through `request`, and its feature file names it.
+
+## Design
+
+### The problem type
+
+`Problem` is `{ type, title, status, detail?, instance?, setting?, line? }`. A problem document
+(RFC 9457, [Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457)) becomes a
+`Problem` as it is, with `setting` and `line` kept. A body that is not
+`application/problem+json` becomes a problem with the type `about:blank` and the HTTP status. An
+empty body and broken JSON do the same. `toProblem(response)` in `lib/api/problem.ts` does this
+work.
+
+### The request function
+
+`request(method, path, options)` is in `lib/api/client.ts`. The options are `body`, `ifMatch`,
+`idempotencyKey` and `accept`. It answers `{ ok: true, data, etag } | { ok: false, problem }`.
+
+- Every read sends `Accept: application/json`, and no forgery token.
+- If the session store holds a token, every change sends it in `x-csrf-token`.
+- If the caller gives them, a change sends `If-Match` and `Idempotency-Key`.
+- The `ETag` of an answer comes back as `etag`.
+- A 401 runs the handler that `setUnauthorizedHandler(fn)` registered, one time, and answers the
+  problem. `lib/api/` cannot import `next/navigation`, so the session context registers the
+  handler.
+- A network failure answers a problem with a type of its own.
+- In tests, the client takes `fetch` as a parameter.
+
+A key generator for `Idempotency-Key` waits for its first user in phase 04.
+
+### The contract and the capabilities
+
+- `SUPPORTED_CONTRACT` is the string `"1"` in `lib/api/contract.ts`, because the server sends
+  `info.version` as a string.
+- `readContract(spec)` answers a match, or a mismatch with both values. A missing
+  `info.version` is a mismatch too.
+- `hasRoute(spec, method, path)` and `hasField(spec, schemaName, field)` in
+  `lib/api/capabilities.ts` read the schema. A page uses them to show a panel that waits for the
+  server (ADR-013, ADR-015).
+- `readOpenApi()` in `lib/api/openapi.ts` reads `GET /api/openapi.json`.
+- `ApiProvider` in `contexts/api.tsx` calls `readOpenApi()` once at start, and gives the schema
+  through a context.
+
+### Generated types
+
+`lib/api/schema.d.ts` comes from `TADORU_OPENAPI=tests/fixtures/openapi.json pnpm api:types`.
+Nobody edits it by hand. `tests/fixtures/openapi.json` is the schema of a running server, and its
+paths start with `/api`.
+
+### Rules for the code
+
+- No file outside `lib/api/` calls `fetch`.
+- Code in `lib/` uses no `enum` and no parameter property, because the type stripping of Node
+  cannot run them.
+- Tests import the source with relative paths that end in `.ts`, because `node --test` does not
+  know the `@/` alias.
+
+### States and words
+
+The client shows nothing on the screen. The contract line of `01-shell.md` shows a mismatch, and
+`04-feedback.md` turns a `Problem` into words.
+
+## Tasks
+
+- [ ] Write `toProblem(response)` in `lib/api/problem.ts`.
+- [ ] Write `request` and `setUnauthorizedHandler` in `lib/api/client.ts`.
+- [ ] Save the schema of a running server to `tests/fixtures/openapi.json`.
+- [ ] Generate `lib/api/schema.d.ts` from the fixture.
+- [ ] Write `readOpenApi`, `readContract`, `hasRoute` and `hasField`.
+- [ ] Write the `ApiProvider`, which reads the schema once.
+
+## Testing
+
+- `tests/lib/api/problem.test.ts`: a problem document is read as it is, with `setting` and
+  `line` kept. A body that is not a problem document, an empty body and broken JSON each give a
+  problem with the HTTP status.
+- `tests/lib/api/client.test.ts`: a read sends `Accept: application/json` and no forgery token. A
+  change sends `x-csrf-token` from the store. If the caller gives them, a change also sends
+  `If-Match` and `Idempotency-Key`. The `ETag` comes back as `etag`. A 401 runs the handler one time and answers the
+  problem. A cleared handler does not run. A network failure answers a problem with its own type.
+  No file outside `lib/api/` calls `fetch`.
+- `tests/lib/api/contract.test.ts`: a matching `info.version` passes. A different one and a
+  missing one each give a mismatch with both values.
+- `tests/lib/api/capabilities.test.ts`: `hasRoute` and `hasField` answer true for a route and a
+  field of the fixture. They answer false for `/api/stats/top-blocked` and for a field that is not
+  there.
