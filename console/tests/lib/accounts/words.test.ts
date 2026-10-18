@@ -1,0 +1,130 @@
+// Holds the words of the Accounts page to the table "Words on the screen" of
+// docs/04-server/05-accounts.md. Each key of the table that starts with
+// "accounts." has its text in common.json, and each key that the helpers of
+// lib/accounts/ can give has a text. The tokens and Your account add their
+// keys in later tasks.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+
+import type { AccountChangeRow, AccountRow } from "../../../lib/api/accounts.ts"
+import { accountRows, historyRows, passwordProblem, rolePhrase } from "../../../lib/accounts/view.ts"
+import type { Phrase } from "../../../lib/phrase.ts"
+import { english, wordsTable } from "../../helpers.ts"
+
+const FEATURE = "docs/04-server/05-accounts.md"
+
+function accountRowsOfTable(): [string, string][] {
+  return wordsTable(FEATURE).filter(([key]) => key.startsWith("accounts."))
+}
+
+test("each accounts key of the table has the text of the table", () => {
+  const rows = accountRowsOfTable()
+  assert.ok(rows.length >= 50, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+test("no key of the table is both a text and the parent of other keys", () => {
+  const keys = wordsTable(FEATURE).map(([key]) => key)
+  for (const key of keys) {
+    assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
+  }
+})
+
+test("the empty page of the accounts is gone", () => {
+  assert.equal(english("emptyPage.accounts"), undefined)
+})
+
+// The keys that the page and its dialogs name in their source.
+test("the page and its dialogs use the keys of the table", () => {
+  const source = [
+    "components/accounts/page.tsx",
+    "components/accounts/table.tsx",
+    "components/accounts/new-form.tsx",
+    "components/accounts/edit-form.tsx",
+    "components/accounts/password-form.tsx",
+  ]
+    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .join("\n")
+  const used = [
+    "accounts.title",
+    "accounts.readAgain",
+    "accounts.new",
+    "accounts.name",
+    "accounts.nameHelp",
+    "accounts.display",
+    "accounts.displayHelp",
+    "accounts.role",
+    "accounts.password",
+    "accounts.passwordLine",
+    "accounts.changed",
+    "accounts.yourAccount",
+    "accounts.actions",
+    "accounts.edit",
+    "accounts.setPassword",
+    "accounts.remove",
+    "accounts.newPassword",
+    "accounts.passwordAgain",
+    "accounts.sessionsEnd",
+    "accounts.create",
+    "accounts.saveEdit",
+    "accounts.created",
+    "accounts.noPassword",
+    "accounts.edited",
+    "accounts.passwordDone",
+    "accounts.removeTitle",
+    "accounts.removeDescription",
+    "accounts.removeAction",
+    "accounts.removed",
+  ]
+  for (const key of used) {
+    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
+  }
+})
+
+function account(parts: Partial<AccountRow>): AccountRow {
+  return { id: "1", name: "bob", role: "operator", can_log_in: true, created_at: 1, updated_at: 1, ...parts }
+}
+
+function change(action: string, detail?: string, actor = "2"): AccountChangeRow {
+  return { at: 1, actor, actor_name: "dana", action, account: "1", name: "bob", ...(detail ? { detail } : {}) }
+}
+
+test("each key that the helpers give has a text", () => {
+  const rows = accountRows(
+    [
+      account({ id: "1" }),
+      account({ id: "2", name: "dana", role: "admin", can_log_in: false }),
+      account({ id: "3", name: "eve", role: "auditor" }),
+    ],
+    "2",
+  )
+  const history = historyRows([
+    change("create", "viewer", "setup"),
+    change("rename", "robert", "cli"),
+    change("role", "admin"),
+    change("display"),
+    change("password"),
+    change("delete"),
+    change("token", "a dashboard"),
+    change("token"),
+    change("revoke-token"),
+    change("something-new"),
+  ])
+  const phrases: Phrase[] = [
+    ...rows.flatMap((row) => [row.role, row.password, ...(typeof row.label === "string" ? [] : [row.label])]),
+    ...history.flatMap((row) => [
+      row.what,
+      ...(row.what.role ? [row.what.role] : []),
+      ...(typeof row.who === "string" ? [] : [row.who]),
+    ]),
+    rolePhrase("viewer"),
+    passwordProblem("short", "short") as Phrase,
+    passwordProblem("a long password", "another long one") as Phrase,
+  ]
+  for (const phrase of phrases) {
+    assert.equal(typeof english(phrase.key), "string", phrase.key)
+  }
+})

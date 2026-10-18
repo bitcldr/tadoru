@@ -626,7 +626,62 @@
     "account": "Your account"
   },
   "accounts": {
-    "adminOnly": "Only an administrator can see this page"
+    "title": "Accounts",
+    "adminOnly": "Only an administrator can see this page",
+    "readAgain": "Read again",
+    "new": "New account",
+    "name": "Name",
+    "nameHelp": "Lower case letters, digits, -, _ and ., at most 64 characters.",
+    "display": "Shown as",
+    "displayHelp": "At most 128 characters.",
+    "role": "Role",
+    "roleOther": "{{role}}",
+    "password": "Password",
+    "passwordSet": "Set",
+    "passwordNone": "None",
+    "passwordLine": "Password: {{state}}",
+    "changed": "Changed",
+    "you": "{{name}} (you)",
+    "yourAccount": "Your account",
+    "actions": "Actions for {{name}}",
+    "edit": "Edit",
+    "setPassword": "Set password",
+    "remove": "Remove",
+    "newPassword": "Password",
+    "passwordAgain": "Password again",
+    "sessionsEnd": "Every session of this account ends.",
+    "create": "Make account",
+    "saveEdit": "Save",
+    "created": "Made the account {{name}}",
+    "noPassword": "{{name}} exists, but has no password yet",
+    "edited": "Changed the account {{name}}",
+    "passwordDone": "Set the password of {{name}}",
+    "removeTitle": "Remove the account {{name}}?",
+    "removeDescription": "Its tokens and its sessions end too.",
+    "removeAction": "Remove account",
+    "removed": "Removed the account {{name}}",
+    "tooShort": "At least 12 characters",
+    "noMatch": "The two passwords do not match",
+    "history": "History",
+    "historyWhen": "When",
+    "historyWho": "Who",
+    "historyWhat": "What",
+    "actor": {
+      "setup": "Setup",
+      "cli": "Command line"
+    },
+    "action": {
+      "create": "Made the account {{name}}, as {{role}}",
+      "rename": "Renamed {{name}} to {{detail}}",
+      "role": "Changed the role of {{name}} to {{role}}",
+      "display": "Changed the shown name of {{name}}",
+      "password": "Set the password of {{name}}",
+      "delete": "Removed the account {{name}}",
+      "token": "Made a token for {{name}}: {{detail}}",
+      "tokenNoLabel": "Made a token for {{name}}",
+      "revokeToken": "Revoked a token of {{name}}",
+      "other": "{{action}}: {{name}}"
+    }
   },
   "revisions": {
     "title": "History",
@@ -660,7 +715,6 @@
   },
   "emptyPage": {
     "title": "This page is not ready yet",
-    "accounts": "It will show the accounts, their roles, their tokens and their history.",
     "account": "It will show your password and your tokens."
   },
   "role": {

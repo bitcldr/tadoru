@@ -4,10 +4,13 @@ import { test } from "node:test"
 import type { AccountChangeRow, AccountRow } from "../../../lib/api/accounts.ts"
 import type { TokenRow } from "../../../lib/api/tokens.ts"
 import {
+  accountChange,
   accountRows,
   historyRows,
+  newAccountBody,
   ownTokens,
   passwordProblem,
+  roleChoices,
   rolePhrase,
   tokenRows,
 } from "../../../lib/accounts/view.ts"
@@ -231,4 +234,39 @@ test("passwordProblem gives nothing for a good pair", () => {
     assert.equal(passwordProblem("correct horse battery", "correct horse battery"), null)
     assert.equal(passwordProblem("abcdefghijk😀", "abcdefghijk😀"), null)
   })
+})
+
+test("roleChoices gives the three roles, and keeps a role of the server that the console does not know", () => {
+  assert.deepEqual(roleChoices(), ["admin", "operator", "viewer"])
+  assert.deepEqual(roleChoices("operator"), ["admin", "operator", "viewer"])
+  assert.deepEqual(roleChoices("auditor"), ["admin", "operator", "viewer", "auditor"])
+})
+
+test("newAccountBody leaves out an empty shown name", () => {
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "" }), { name: "bob", role: "viewer" })
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "Bob Smith" }), {
+    name: "bob",
+    role: "viewer",
+    display: "Bob Smith",
+  })
+})
+
+test("accountChange gives only the changed fields", () => {
+  const before = account()
+  assert.deepEqual(accountChange(before, { name: "robert", role: "operator", display: "Bob Smith" }), {
+    name: "robert",
+  })
+  assert.deepEqual(accountChange(before, { name: "bob", role: "viewer", display: "Robert" }), {
+    role: "viewer",
+    display: "Robert",
+  })
+})
+
+test("accountChange sends an empty shown name to clear it", () => {
+  assert.deepEqual(accountChange(account(), { name: "bob", role: "operator", display: "" }), { display: "" })
+})
+
+test("accountChange gives null when nothing changed", () => {
+  assert.equal(accountChange(account(), { name: "bob", role: "operator", display: "Bob Smith" }), null)
+  assert.equal(accountChange(account({ display: undefined }), { name: "bob", role: "operator", display: "" }), null)
 })
