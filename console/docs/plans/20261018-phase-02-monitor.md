@@ -497,12 +497,12 @@ small, so a change after the review is cheap.
 - Create: `tests/lib/api/stats.test.ts`
 - Create: `tests/lib/api/blocklists.test.ts`
 
-- [ ] write tests: each function calls its method and path with the query string, and gives the
+- [x] write tests: each function calls its method and path with the query string, and gives the
       data of the answer
-- [ ] write tests: `readTop` sends `names` as `domains` and `devices` as `clients`, sends the
+- [x] write tests: `readTop` sends `names` as `domains` and `devices` as `clients`, sends the
       `limit` it gets, and a 503 gives its problem
-- [ ] write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, typed from `schema.d.ts`
-- [ ] run all five checks, which must pass before task 6
+- [x] write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, typed from `schema.d.ts`
+- [x] run all five checks, which must pass before task 6
 
 ### Task 6: The reads of the query log and the devices
 
