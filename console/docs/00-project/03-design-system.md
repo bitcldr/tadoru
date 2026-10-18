@@ -28,6 +28,13 @@ A state color marks its state and nothing else. It is never decoration. A state 
 an icon, because a color alone fails a reader who cannot see it. Surfaces step from the background
 by lightness, not by a new hue.
 
+The error state of the console uses `crimson`. The shadcn token `destructive` stays only inside the
+shadcn parts: a field with an error, and the button of an action that removes. The console does
+not edit those parts, so `destructive` keeps its shadcn value.
+
+The token `brand` (`#E0452B`, the same in both themes) is the red dot of the Tadoru mark. Nothing
+else uses it.
+
 ## Type
 
 Atkinson Hyperlegible Next for the interface. Atkinson Hyperlegible Mono for domain names, IP
