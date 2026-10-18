@@ -934,6 +934,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     reload.renewal.spawn(
         runtime.handle(),
         &listeners,
+        &manager,
         Arc::clone(&live),
         Arc::clone(&clock),
         reload.trust.roots(),
