@@ -48,8 +48,8 @@ pub enum AcmeOutcome {
     /// No answer settled the change, or the ledger could not be read. An add can come again with
     /// the same id, and a removal with a new one.
     Unsettled(String),
-    /// The server cannot apply the change now. It wrote nothing, and a removal can come again
-    /// later.
+    /// The zone is frozen, stopped or turned off, or the server cannot apply the change now. It
+    /// wrote nothing, and a removal can come again later.
     RefusedRetry(String),
     /// The change can never apply: the zone is not held, the owner is not placed there, the add
     /// does not prove the removal, or the TXT set refuses the record. It wrote nothing.
@@ -372,7 +372,9 @@ impl ConfigManager {
             Ok(UpdateDone::Unchanged) if removal => AcmeOutcome::Gone,
             Ok(UpdateDone::Unchanged) => AcmeOutcome::Applied,
             Err(UpdateFailed::Refused { reason, .. }) => AcmeOutcome::RefusedFinal(reason),
-            Err(UpdateFailed::Failed { reason }) => AcmeOutcome::RefusedRetry(reason),
+            Err(UpdateFailed::Waits { reason } | UpdateFailed::Failed { reason }) => {
+                AcmeOutcome::RefusedRetry(reason)
+            }
             Err(
                 unsettled @ (UpdateFailed::Unsettled { .. }
                 | UpdateFailed::Command(_)
@@ -654,6 +656,69 @@ mod tests {
             matches!(raced, Err(UpdateFailed::Refused { .. })),
             "{raced:?}"
         );
+    }
+
+    /// A zone that is frozen or turned off refuses a change for now, and a removal keeps its add
+    /// held until the thaw lets it in. A zone that is gone refuses a removal for good, and its add goes with it.
+    #[test]
+    fn a_change_is_refused_for_now_or_for_good() {
+        let (_dir, manager, live) = serving();
+        let add = added(&manager, &live, VALUE);
+        let origin = ChangeOrigin::Filesystem;
+        manager
+            .freeze(&example_test(), id("freeze"), origin, 300)
+            .unwrap();
+        let record = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
+        for record in [record, removal(VALUE, &add)] {
+            let tried = acme_id();
+            for at in [310, 320] {
+                let outcome = manager.submit_acme_record(record.clone(), tried.clone(), at);
+                let AcmeOutcome::RefusedRetry(reason) = outcome else {
+                    panic!("{at}: a frozen zone refuses for now: {outcome:?}");
+                };
+                assert!(reason.contains("frozen"), "{reason}");
+            }
+        }
+        assert!(held(&manager, &add));
+        // The thaw lets the removal in.
+        let origin = ChangeOrigin::Filesystem;
+        manager
+            .thaw(&example_test(), id("thaw"), origin, 330)
+            .unwrap();
+        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 340);
+        assert_eq!(outcome, AcmeOutcome::Applied);
+        assert!(!held(&manager, &add));
+
+        let (_dir, manager, live) = serving();
+        let add = added(&manager, &live, VALUE);
+        let off = "name = \"example.test\"\nkind = \"primary\"\nenabled = false\n";
+        let zone_toml = "zones/example-test/zone.toml";
+        let replace = Payload::ReplaceFile {
+            path: std::path::PathBuf::from(zone_toml),
+            content: off.into(),
+        };
+        change(&manager, "turn-off", replace);
+        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+        let AcmeOutcome::RefusedRetry(reason) = outcome else {
+            panic!("a zone turned off refuses for now: {outcome:?}");
+        };
+        assert!(reason.contains("turned off"), "{reason}");
+        assert!(held(&manager, &add));
+
+        let delete = |path: &str| Payload::DeleteFile {
+            path: std::path::PathBuf::from(path),
+        };
+        let gone = Payload::Batch(vec![
+            delete(zone_toml),
+            delete("zones/example-test/records.zone"),
+        ]);
+        change(&manager, "delete-zone", gone);
+        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 320);
+        let AcmeOutcome::RefusedFinal(reason) = outcome else {
+            panic!("a zone that is gone refuses for good: {outcome:?}");
+        };
+        assert!(reason.contains("not one this server holds"), "{reason}");
+        assert!(!held(&manager, &add));
     }
 
     /// An add whose outcome the ledger does not take is served, and the ledger takes its place

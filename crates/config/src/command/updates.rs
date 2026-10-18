@@ -43,6 +43,11 @@ pub enum UpdateFailed {
     /// trust, a clock before 1970. The row says `failed`, and the answer is SERVFAIL.
     #[error("{reason}")]
     Failed { reason: String },
+    /// The record of an ACME challenge is refused for now, and wrote nothing: its zone is turned
+    /// off, stopped or frozen, and a later removal can apply (ADR-082). An update from a client
+    /// never meets it. The row says `failed` with REFUSED.
+    #[error("{reason}")]
+    Waits { reason: String },
     /// The append failed, and the disk can hold the transaction whole or not at all. The row
     /// stays at `received` for the recovery by the command id at the next start, the answer is
     /// SERVFAIL, and the zone takes no further update in this process. A publish that did not
@@ -94,21 +99,32 @@ impl UpdateFailed {
     pub fn rcode(&self) -> Rcode {
         match self {
             Self::Refused { rcode, .. } => *rcode,
+            Self::Waits { .. } => Rcode::REFUSED,
             Self::Failed { .. } | Self::Unsettled { .. } | Self::Command(_) | Self::Abandoned => {
                 Rcode::SERVFAIL
             }
         }
     }
 
-    /// The `problem` of the row: the code first, so a retry reads it back.
+    /// The `problem` of the row: the code first, so a retry reads it back. A refusal for now says
+    /// so after the code, so a retry reads it back as one.
     fn problem(&self) -> String {
-        format!("rcode {}: {self}", self.rcode().value())
+        let kind = match self {
+            Self::Waits { .. } => " for now",
+            _ => "",
+        };
+        format!("rcode {}{kind}: {self}", self.rcode().value())
     }
 
     /// The failure a `problem` row records, read back for a retry.
     fn from_problem(problem: &str) -> Option<Self> {
         let rest = problem.strip_prefix("rcode ")?;
         let (code, reason) = rest.split_once(": ")?;
+        if let Some(code) = code.strip_suffix(" for now") {
+            return (code == Rcode::REFUSED.value().to_string()).then(|| Self::Waits {
+                reason: reason.to_owned(),
+            });
+        }
         let rcode = Rcode::new(code.parse().ok()?)?;
         Some(match rcode {
             Rcode::SERVFAIL => Self::failed(reason),
@@ -1004,19 +1020,19 @@ impl ConfigManager {
             {
                 return answer_of_recorded(recorded, &summary, &command);
             }
-            let rcode = match writer {
-                Writer::Client(update, sender, _) => unserved_rcode(
-                    &published.zones,
-                    update,
-                    sender,
-                    published.server.zone_defaults().query_from(),
+            let reason = format!("zone {id} is turned off, and takes no update");
+            return Err(match writer {
+                Writer::Client(update, sender, _) => UpdateFailed::refused(
+                    unserved_rcode(
+                        &published.zones,
+                        update,
+                        sender,
+                        published.server.zone_defaults().query_from(),
+                    ),
+                    reason,
                 ),
-                Writer::Acme(_) => Rcode::REFUSED,
-            };
-            return Err(UpdateFailed::refused(
-                rcode,
-                format!("zone {id} is turned off, and takes no update"),
-            ));
+                Writer::Acme(_) => UpdateFailed::Waits { reason },
+            });
         }
         // A missing journal that is not lost is made again before the row (ADR-079), so a remake
         // that fails writes no row.
@@ -1055,11 +1071,15 @@ impl ConfigManager {
         }
 
         let outcome = self.apply_update(&applying, &command, id, writer, held, (now, serial_now));
-        if let Err(failure @ (UpdateFailed::Refused { .. } | UpdateFailed::Failed { .. })) =
-            &outcome
+        if let Err(
+            failure @ (UpdateFailed::Refused { .. }
+            | UpdateFailed::Failed { .. }
+            | UpdateFailed::Waits { .. }),
+        ) = &outcome
         {
             // Each of these comes before the append, so the command wrote nothing. An add of a
-            // challenge lets itself go in the commit of its outcome (ADR-082).
+            // challenge lets itself go, and a removal refused for good, which its add proves, lets
+            // the add go, in the commit of its outcome (ADR-082).
             let problem = failure.problem();
             let removal = |record: &super::acme::AcmeRecord| {
                 matches!(record.change(), super::acme::AcmeChange::Remove { .. })
@@ -1067,6 +1087,13 @@ impl ConfigManager {
             match writer {
                 Writer::Acme(record) if !removal(record) => {
                     self.control.fail_unwritten(&command.id, &problem, now)
+                }
+                Writer::Acme(record)
+                    if matches!(failure, UpdateFailed::Refused { .. })
+                        && super::acme::proves(record, &self.control)
+                            .map_err(super::CommandError::from)? =>
+                {
+                    self.control.fail_releasing(&command.id, &problem, now)
                 }
                 _ => self
                     .control
@@ -1160,21 +1187,25 @@ impl ConfigManager {
         // to be behind its journal. Review found an update accepted onto the files of a stopped
         // zone once its journal was moved aside.
         if let Some(reason) = before.stopped() {
-            return Err(UpdateFailed::failed(format!(
-                "zone {id} is stopped, and takes no update in this process: {reason}"
-            )));
+            let reason =
+                format!("zone {id} is stopped, and takes no update in this process: {reason}");
+            return Err(match writer {
+                Writer::Client(..) => UpdateFailed::failed(reason),
+                Writer::Acme(_) => UpdateFailed::Waits { reason },
+            });
         }
         // A frozen zone takes no change that does not come from its files, so an edit by hand
         // waits for its thaw (`06-freeze-thaw.md`).
         if let Some(frozen) = before.frozen() {
-            return Err(UpdateFailed::refused(
-                Rcode::REFUSED,
-                format!(
-                    "zone {id} is frozen since the freeze at serial {}, and takes no update until \
-                     its thaw",
-                    frozen.serial
-                ),
-            ));
+            let reason = format!(
+                "zone {id} is frozen since the freeze at serial {}, and takes no update until its \
+                 thaw",
+                frozen.serial
+            );
+            return Err(match writer {
+                Writer::Client(..) => UpdateFailed::refused(Rcode::REFUSED, reason),
+                Writer::Acme(_) => UpdateFailed::Waits { reason },
+            });
         }
         // After the stop, so a zone that a generation stopped says why.
         if matches!(self.head(id), Some(Head::Unsettled { .. })) {

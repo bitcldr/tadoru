@@ -265,7 +265,7 @@ does is a broken delegation, and the authority's failure says so.
 - [ ] `ChangeOrigin::Acme { zone }`, the opaque `Payload::AcmeRecord` and its one entry point
       `ConfigManager::submit_acme_record` (ADR-082), with the refusal of the payload at every other
       entry point, and the closure from the task of `acme` to the binary.
-- [ ] The row of an add kept in the ledger until a removal of it settles, past a prune.
+- [x] The row of an add kept in the ledger until a removal of it settles, past a prune.
 - [ ] The rule of the 60-second lifetime of a TXT set at the owner, in `cross_file::acme_dns01`
       and at the add.
 - [ ] The refusal of dns-01 in the preflight of a node that is not the primary of its cluster.
