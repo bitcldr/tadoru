@@ -6,7 +6,7 @@ import { type KeyboardEvent, type RefObject, useMemo, useRef, useState } from "r
 import { useTranslation } from "react-i18next"
 
 import { PathPanel } from "@/components/queries/path-panel"
-import { useDomHeight } from "@/hooks/use-dom-size"
+import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime, formatDuration } from "@/lib/format"
