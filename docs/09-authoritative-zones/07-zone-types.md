@@ -249,16 +249,26 @@ The spans of aggressive NSEC (ADR-049) are keyed by zone and `Via`. `Via` has th
 for `local.` answers NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local`. That name sits under a stub of
 an Active Directory domain, and its domain controllers never hear the question.
 
-As built, `Forwarder::via` gives `Via::Stub` for the walk of a stub, so a stub and a forward at one
-apex keep two zones of spans. The read of the spans also stops at the apex of the stub, which its
-walk holds as a cut. A reload that gives a stub a new chain store drops its spans
-(`Cache::forget_spans`).
+As built, `Forwarder::via` gives `Via::Stub(apex, epoch)` for the walk of a stub, so a stub and a
+forward at one apex keep two zones of spans. The read of the spans also stops at the apex of the
+stub, which its walk holds as a cut.
 
-The cache moves its generation where a forward changes `rebind_protection` or `dnssec`
+The part of the cache of a stub and its spans carry the trust epoch of the stub. The epoch moves
+where the stub gets a new chain store. That is a reload that renews its chain, or a change of the
+route above its apex between a zone of this server, a route with nobody to ask and a route with a
+chain store. An answer or a span proved under an old epoch is never read under the new one, even one
+that lands after the reload. Such entries stay until their lifetime ends or the cache evicts them. A
+builder keeps the epochs, and two starts with the same servers in another order are one start.
+
+The cache moves its generation where a forward or a stub changes `rebind_protection` or `dnssec`
 (`Policy::cache_generation_after`, through `AnswerIdentity` in `crates/pipeline/src/identity.rs`).
-`AnswerIdentity` skips the zones today, so a stub falls outside it. It gains each stub: the apex, the
-primaries or the static servers, `rebind_protection` and the `dnssec` word, sorted. The snapshot form
-moves with it.
+As built, `AnswerIdentity` holds each stub that is on: the apex, the static servers with their
+addresses or the primaries of a learned stub, `rebind_protection` and the `dnssec` word, sorted by
+apex. A stub with no rule counts with the defaults of a `[[forward]]`. Another server, another rule,
+or a stub turned on or off moves the generation. So no answer, tailored answer, stale entry, failure
+hold or span of the stub as it was answers for it as it is. The snapshot form moved to 5, so the
+first start of this build refuses a snapshot of form 4 once. Only the walk from the root writes the
+store of tailored answers, so a stub route stores none.
 
 A server in forward mode has no walk from the root. It builds the walk for the stub zones alone,
 `pipeline::WalkBase::Stubs`, with the client, the bounds and the family of the walk from the root,
@@ -494,7 +504,8 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       stays until it ends. Review of the stub `dnssec` found the first try unsafe.
 - [ ] A validating `[[forward]]` gets a new chain store where the route above its suffix changes at a
       reload, as a stub does (`renew_stub_chains`). Review of the stub `dnssec` found the old links
-      kept.
+      kept. The part of the cache and the spans of the forward then need a trust epoch too, as a
+      stub has, or old answers and spans answer after the renewal.
 - [x] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
 - [x] The route of the stub in the cache key of its answers and of its chased aliases, and the cache
@@ -506,12 +517,13 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] The browse of the cache API reads the part of the stub of each name, so it lists the entries
       and the cuts of a stub.
 - [x] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
-- [ ] Each stub in `AnswerIdentity`, so a change of its `rebind_protection` or `dnssec` moves the
-      cache generation, and the snapshot form moves. Its `rebind_protection` also joins the rule of
-      `dropped_after` in the pipeline, so a change drops the flattened sets of ANAME owners
-      (`03-aname.md`). Two tests in `tests::stub_route` of `crates/pipeline/src/lib.rs` wait for
-      it, ignored until it lands: `a_stub_that_turns_protected_or_off_keeps_no_private_answer` and
-      `turning_on_the_protection_of_a_stub_drops_the_flattened_sets`.
+- [x] Each stub in `AnswerIdentity`, so a change of its servers, its `rebind_protection` or its
+      `dnssec`, or a stub turned on or off, moves the cache generation, and the snapshot form moves
+      to 5. Its `rebind_protection` also joins the rule of `dropped_after` in the pipeline, so a
+      change drops the flattened sets of ANAME owners (`03-aname.md`). A trust epoch per stub keeps
+      the answers and spans of an old chain store unread (`Partition::at_epoch`, `Via::Stub`).
+      `a_stub_that_turns_protected_or_off_keeps_no_private_answer` and
+      `turning_on_the_protection_of_a_stub_drops_the_flattened_sets` hold it.
 - [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
 - [x] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [ ] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache

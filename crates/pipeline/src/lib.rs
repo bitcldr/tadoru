@@ -3486,7 +3486,11 @@ impl DnsService {
             // each epoch at 0 over the shared cache.
             stubs: build_stub_routes(&settings, Some(&running), forwarder.as_ref(), &self.flushes),
             forwarder,
-            by_suffix: build_suffix_forwarders(&settings, None),
+            // The forwards of the policy in force, as a reload keeps them, so a stub under a
+            // validating forward that stays the same keeps its chain store and its epoch. Review
+            // found a builder giving each forward a new chain store, which moved the epoch of the
+            // stub and left its answers unread.
+            by_suffix: build_suffix_forwarders(&settings, Some(&running)),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             names_epoch,
             settings,
@@ -6522,13 +6526,13 @@ impl DnsService {
         // to the plain cache below whatever its scope.
         // A chain whose alias was tailored and whose target is denied stores the alias as tailored
         // and the denial as general. Found by review.
-        // Only the walk from the root tells a server where a client is, so only its answers are
-        // tailored. A scope in the reply of any other route was not asked for, and the answer goes
-        // to the plain cache, in the part of its route. Review found the scoped store open to the
-        // route of a stub, whose key holds no route and no epoch.
+        // The route of a stub stores no tailored answer: the scoped store keys no route and no
+        // trust epoch, so an answer there would leave the part of the stub. The walk of a stub
+        // sends no option, so a scope in its reply was not asked for either, and the answer goes to
+        // the plain cache, in the part of the stub. Review found the scoped store open to it.
         let tailored = request
             .client_subnet
-            .filter(|_| matches!(forwarder.walk, Some(RouteWalk::Root(_))))
+            .filter(|_| !matches!(forwarder.walk, Some(RouteWalk::Stub(_))))
             .and_then(|option| {
                 let most = policy.settings.subnets.bits_for(option.address())?;
                 scoped::stored_under(option.address(), option.source(), answer.scope, most)
@@ -28818,7 +28822,10 @@ mod tests {
 
         /// The service of the tailoring tests: the referring root, a zone that echoes SCOPE
         /// `scope`, and the outbound direction on at 24 and 56 bits, with `trusted` honoured.
-        async fn tailoring_service(scope: u8, trusted: &str) -> (DnsService, Arc<AtomicUsize>) {
+        pub(super) async fn tailoring_service(
+            scope: u8,
+            trusted: &str,
+        ) -> (DnsService, Arc<AtomicUsize>) {
             tailoring_service_with(scope, trusted, false).await
         }
 
@@ -34525,8 +34532,9 @@ mod tests {
 
             /// A reload that gives a stub a new chain store leaves the spans of the stub unread,
             /// because they rest on the links of the old store: the trust epoch of the stub moves.
-            /// Here a zone of this server comes to hold a cut over the stub, so the stub reads Insecure: the next name in the gap goes to the
-            /// stub and carries no AD. Review found the old Secure span answering.
+            /// Here a zone of this server comes to hold a cut over the stub, so the stub reads
+            /// Insecure: the next name in the gap goes to the stub and carries no AD. Review found
+            /// the old Secure span answering.
             #[tokio::test]
             async fn a_new_chain_of_a_stub_drops_its_spans() {
                 let root = Signed::around_now(".");
@@ -34582,10 +34590,11 @@ mod tests {
                 );
             }
 
-            /// A denial that the old chain store of a stub proves after a reload gave the stub a new
-            /// store is read under the old trust epoch alone. Its spans and its answer land after
-            /// the reload, and the next name in the gap still goes to the stub and reads Insecure,
-            /// with AD clear. Review found the proof landing after the drop of the spans (CK2-002).
+            /// A denial that the old chain store of a stub proves after a reload gave the stub a
+            /// new store is read under the old trust epoch alone. Its spans and its answer land
+            /// after the reload, and the next name in the gap still goes to the stub and reads
+            /// Insecure, with AD clear. Review found the proof landing after the drop of the spans
+            /// (CK2-002).
             #[tokio::test]
             async fn a_proof_that_lands_after_a_new_chain_answers_nothing() {
                 let root = Signed::around_now(".");
@@ -34723,10 +34732,10 @@ mod tests {
             }
 
             /// The route of a stub stores no tailored answer, even where a server of the stub gives
-            /// a scope nobody asked for: only the walk from the root tells a server where a client
-            /// is. The answer goes to the part of the stub, and after a new chain store it is read
-            /// under the new trust epoch alone (ID1-001). The walk of a stub sends no option, so the
-            /// guard holds where that rule would be broken too.
+            /// a scope nobody asked for. The answer goes to the part of the stub, and after a new
+            /// chain store it is read under the new trust epoch alone (ID1-001). The route sends no
+            /// option to a stub, so the next test reaches the guard with a request that carries
+            /// one.
             #[tokio::test]
             async fn a_stub_route_stores_no_tailored_answer() {
                 let (_, _, dc, service) = corp_test(|settings| Settings {
@@ -34750,6 +34759,66 @@ mod tests {
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 2);
             }
 
+            /// The guard itself: a request on the route of a stub that carries a subnet, as no
+            /// route sends it today, stores no tailored answer. The same request on a walk from
+            /// the root does, as the control (ID2-002).
+            #[tokio::test]
+            async fn a_stub_route_stores_no_tailored_answer_for_a_request_with_a_subnet() {
+                let (_, _, dc, service) = corp_test(|settings| Settings {
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
+                        false,
+                        Vec::new(),
+                    ),
+                    ..settings
+                })
+                .await;
+                dc.scoped.store(true, Ordering::SeqCst);
+                let policy = service.policy.load_full();
+                // DO and CD set, as the route sets them where it validates.
+                let with_subnet = |text: &str| resolver::Request {
+                    dnssec_ok: true,
+                    checking_disabled: true,
+                    client_subnet: Some(dns_proto::ClientSubnet::new(
+                        "93.184.216.0".parse().expect("an address"),
+                        24,
+                    )),
+                    ..resolver::Request::new(Question {
+                        name: name(text),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    })
+                };
+                let stub = policy.stubs[0].forwarder.clone().expect("a route");
+                let request = with_subnet("www.corp.test");
+                let fetched = service
+                    .fetch(
+                        &stub,
+                        &request,
+                        false,
+                        Arc::clone(&policy),
+                        Trigger::Background,
+                    )
+                    .await;
+                assert!(!fetched.failed, "the stub answered");
+                assert!(service.scoped.is_empty(), "a tailored answer of a stub");
+                let (control, _) =
+                    super::super::recursing::tailoring_service(24, "10.0.0.0/8").await;
+                let policy = control.policy.load_full();
+                let root = policy.forwarder.clone().expect("a route");
+                let request = with_subnet("www.example.test");
+                control
+                    .fetch(
+                        &root,
+                        &request,
+                        false,
+                        Arc::clone(&policy),
+                        Trigger::Background,
+                    )
+                    .await;
+                assert!(!control.scoped.is_empty(), "the control stored nothing");
+            }
+
             /// A builder keeps the trust epoch of each stub, so after a reload that moved it the
             /// answers of the old epoch stay unread (ID1-002).
             #[tokio::test]
@@ -34764,6 +34833,66 @@ mod tests {
                 let message = answer_from(&service, &www).await;
                 assert!(!message.flags.authentic_data(), "the old epoch was read");
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 2);
+            }
+
+            /// A builder keeps the chain store of a validating `[[forward]]` over a stub, so the
+            /// stub keeps its trust epoch and its answers: the next question is read from the cache
+            /// (ID2-001).
+            #[tokio::test]
+            async fn a_builder_keeps_the_epoch_of_a_stub_under_a_forward() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp.test", &[&dc])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let forward = tadoru_core::Forward::new(
+                    name("test"),
+                    tadoru_core::Forwarder::Plain(public.serve().await),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Validate,
+                    true,
+                );
+                let settings = Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward]),
+                    ..settings
+                };
+                let service = DnsService::new().built_with(settings);
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                answer_from(&service, &www).await;
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
+                let epoch = epoch_of(&service);
+                let service = service.with_deadline(Duration::from_secs(5));
+                assert_eq!(epoch_of(&service), epoch, "the builder moved the epoch");
+                answer_from(&service, &www).await;
+                assert_eq!(
+                    dc.heard("www.corp.test", RecordType::A),
+                    1,
+                    "the cache was not read"
+                );
+            }
+
+            /// A builder that puts a zone of this server above a stub, with a cut at it, gives the
+            /// stub a new chain store and moves its trust epoch, as a reload does: the DS question
+            /// at its apex went to the ordinary route, and now this server answers it (ID2-003).
+            #[tokio::test]
+            async fn a_builder_that_changes_the_route_above_a_stub_moves_its_epoch() {
+                let (_, _, _, service) = corp_test(|settings| settings).await;
+                let first = epoch_of(&service);
+                let zones = with_test_zone(service.settings(), true).zones;
+                let built = service.clone().with_zones(zones);
+                assert_eq!(
+                    epoch_of(&built),
+                    first + 1,
+                    "the builder kept the old store"
+                );
+                assert_eq!(epoch_of(&service), first, "the clone changed");
             }
 
             /// A change between a zone of this server above a stub and a route with nobody to ask
