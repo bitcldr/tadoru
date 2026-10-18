@@ -182,6 +182,21 @@
       "zones": "Zone defaults"
     }
   },
+  "settingsTabs": {
+    "server": {
+      "resolving": "Resolving",
+      "cacheAndDnssec": "Cache and DNSSEC",
+      "safety": "Safety",
+      "privacy": "Privacy",
+      "zones": "Zones"
+    },
+    "node": {
+      "listening": "Listening",
+      "encryption": "Encryption",
+      "loggingAndClock": "Logging and clock",
+      "diskAndApi": "Disk and API"
+    }
+  },
   "settingsFields": {
     "server": {
       "resolution": {
