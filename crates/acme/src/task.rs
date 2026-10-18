@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use crate::client::Client;
 use crate::jws::base64url;
 use crate::order::{Method, Plan, Problem, Request};
-use crate::run::{Outcome, Run, RunError, Sinks};
+use crate::run::{Limits, Outcome, Run, RunError, Sinks};
 use crate::store::{Renewal, Store, Stored, Window};
 
 /// The longest sleep. The task wakes at least this often, whatever it planned.
@@ -42,6 +42,9 @@ const MAX_DELAY: Duration = Duration::from_secs(60 * 60);
 
 /// How often the task reads the clock gate again while the clock is not trusted.
 const CLOCK_POLL: Duration = Duration::from_secs(60);
+
+/// How often the task tries the lines of `challenges.toml` again while lines stay (ADR-082).
+pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// What the task orders: the plan of the running source, and the source generation that the binary
 /// read together with it.
@@ -205,6 +208,11 @@ pub struct State {
     /// Whether the last turn planned an attempt, rather than waiting for the clock or for an ACME
     /// source.
     planning: bool,
+    /// When the lines of `challenges.toml` are tried again, where lines stayed. `None` sweeps at
+    /// the next turn, as at the first turn after a start.
+    sweep_at: Option<i64>,
+    /// The adds whose kept line was warned of already, so a repeat logs at debug.
+    warned: std::collections::HashSet<String>,
 }
 
 /// The renewal task of one node.
@@ -238,14 +246,80 @@ impl Task {
     /// One wake: read the facts, act on [`next`], and return the time to wake again, in seconds
     /// since 1970. At most [`WAKE`] from now.
     pub async fn turn(&self, state: &mut State) -> i64 {
+        self.turn_limited(state, Limits::default()).await
+    }
+
+    /// [`Task::turn`] within `limits`, which a test makes short.
+    pub(crate) async fn turn_limited(&self, state: &mut State, limits: Limits) -> i64 {
         let now = unix(&(self.wall)());
-        let wake = self.act(state).await;
+        // Before the order of this turn, and never during it, so the sweep never takes a line of
+        // the order that runs.
+        let swept = self.sweep(state, limits.removal).await;
+        let wake = self.act(state, limits).await;
         (self.report)(Event::NextAttempt(state.planning.then_some(wake)));
+        let wake = match swept {
+            // The sweep before the order found work left, and its own time holds: a time set here
+            // would put off a sweep that waits only for the clock.
+            Some(at) => wake.min(at),
+            // An order of this turn can leave a line that it could not remove, or a file that does
+            // not read, which the next sweep tries in 10 minutes.
+            None if !self.store.challenges().is_ok_and(|lines| lines.is_empty()) => {
+                let at = unix(&(self.wall)()).saturating_add(secs(SWEEP_EVERY));
+                state.sweep_at = Some(at);
+                wake.min(at)
+            }
+            None => wake,
+        };
         wake.min(now.saturating_add(secs(WAKE)))
     }
 
+    /// Try every line of `challenges.toml` where its time came, and give the time to try again
+    /// while lines stay, or `None` where none stays. It waits for the clock gate, as an order
+    /// does, because a removal moves the serial of a zone by the clock.
+    async fn sweep(&self, state: &mut State, limit: Duration) -> Option<i64> {
+        let wall = (self.wall)();
+        let now = unix(&wall);
+        match self.store.challenges() {
+            Ok(lines) if lines.is_empty() => {
+                state.sweep_at = None;
+                return None;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the lines of the DNS-01 records cannot be read");
+                let at = now.saturating_add(secs(SWEEP_EVERY));
+                state.sweep_at = Some(at);
+                return Some(at);
+            }
+        }
+        // The clock first, so a time of the sweep that a wrong clock gave holds nothing.
+        let clock = self
+            .gate
+            .clock(wall, tokio::time::Instant::now().into_std());
+        if !matches!(clock, Clock::Synchronized | Clock::Assumed) {
+            return Some(now.saturating_add(secs(CLOCK_POLL)));
+        }
+        if let Some(at) = state.sweep_at.filter(|at| now < *at) {
+            return Some(at);
+        }
+        let run = Run {
+            client: &self.client,
+            store: &self.store,
+            sinks: &self.sinks,
+        };
+        let kept = match run.sweep_dns01_limited(limit, &mut state.warned).await {
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::warn!(%error, "the lines of the DNS-01 records cannot be read");
+                1
+            }
+        };
+        state.sweep_at = (kept > 0).then(|| now.saturating_add(secs(SWEEP_EVERY)));
+        state.sweep_at
+    }
+
     /// The body of [`Task::turn`], without the bound.
-    async fn act(&self, state: &mut State) -> i64 {
+    async fn act(&self, state: &mut State, limits: Limits) -> i64 {
         let wall = (self.wall)();
         let now = unix(&wall);
         let Some(target) = (self.source)() else {
@@ -258,8 +332,11 @@ impl Task {
             if state.plan.is_some() {
                 (self.report)(Event::PlanChanged);
             }
+            // The sweep belongs to the lines, not to the plan, so it keeps its time.
             *state = State {
                 plan: Some(target.plan.clone()),
+                sweep_at: state.sweep_at,
+                warned: std::mem::take(&mut state.warned),
                 ..State::default()
             };
         }
@@ -335,7 +412,7 @@ impl Task {
                     replaces,
                     ..target.plan
                 };
-                self.order(state, target.generation, plan, current.as_ref())
+                self.order(state, target.generation, plan, current.as_ref(), limits)
                     .await
             }
         }
@@ -348,6 +425,7 @@ impl Task {
         generation: u64,
         plan: Plan,
         current: Option<&Stored>,
+        limits: Limits,
     ) -> i64 {
         let directory = plan.directory.clone();
         let run = Run {
@@ -355,7 +433,9 @@ impl Task {
             store: &self.store,
             sinks: &self.sinks,
         };
-        let outcome = run.order(generation, plan).await;
+        let outcome = run
+            .order_limited(generation, plan, limits, &mut state.warned)
+            .await;
         let now = unix(&(self.wall)());
         match outcome {
             Ok(Outcome::Served { serial }) => {
@@ -641,7 +721,9 @@ mod tests {
     use crate::order::ChallengeKind;
     use crate::store::OrderRecord;
     use crate::testing::{Authority, Fixture, answers, canned, decode, fixture, hook, plan};
+    use config::command::acme::AcmeOutcome;
     use serde_json::{Value, json};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::Instant;
 
@@ -1191,5 +1273,187 @@ mod tests {
             task.store.current().unwrap().is_some(),
             "the released task did not order"
         );
+    }
+
+    /// A task with the applier of [`crate::testing::Dns01Fake`], with the wall clock at `wall`.
+    /// With `ordering`, its source plans a DNS-01 order of `example.net` and its wildcard against
+    /// `authority`. Without, it plans nothing, so a turn sweeps alone.
+    fn dns01_task(
+        authority: &Authority,
+        dir: &std::path::Path,
+        wall: &Arc<AtomicI64>,
+        ordering: bool,
+    ) -> (Task, Arc<Mutex<crate::testing::Dns01Fake>>) {
+        let (base, _) = task(authority, dir, wall);
+        let (fixture, fake) = crate::testing::dns01_fixture(dir);
+        let mut planned = plan(authority, ChallengeKind::Dns01);
+        planned.names = vec!["example.net".to_owned(), "*.example.net".to_owned()];
+        let task = Task {
+            sinks: fixture.sinks.clone(),
+            source: Arc::new(move || {
+                ordering.then(|| Target {
+                    generation: 1,
+                    plan: planned.clone(),
+                })
+            }),
+            ..base
+        };
+        (task, fake)
+    }
+
+    /// A line that an order left, as a stop after its add leaves it.
+    fn left_line(store: &Store, add: &str, value: &str) -> crate::store::ChallengeLine {
+        let line = crate::store::ChallengeLine {
+            name: Some(String::from("example.net")),
+            zone: String::from("example-net"),
+            owner: String::from("_acme-challenge.example.net."),
+            value: value.to_owned(),
+            placement: None,
+            add: add.to_owned(),
+            removal: None,
+        };
+        store.push_challenge(line.clone()).unwrap();
+        line
+    }
+
+    /// The kind of each request of the fake, and the add a removal names.
+    fn requests(fake: &Mutex<crate::testing::Dns01Fake>) -> Vec<(String, String)> {
+        use crate::run::Dns01Change;
+        fake.lock()
+            .unwrap()
+            .requests
+            .iter()
+            .map(|(request, _)| match &request.change {
+                Dns01Change::Add { .. } => ("add".to_owned(), request.id.as_str().to_owned()),
+                Dns01Change::Remove { add, .. } => ("remove".to_owned(), add.as_str().to_owned()),
+            })
+            .collect()
+    }
+
+    /// The first turn after a start removes the record of each line that a stopped order left, and
+    /// its line. With no line left, the task plans no sweep.
+    #[tokio::test]
+    async fn a_start_sweeps_the_lines_that_an_order_left() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, false);
+        let store = Store::new(dir.path());
+        let line = left_line(&store, "acme:left", "left-value");
+        fake.lock()
+            .unwrap()
+            .records
+            .push((line.owner.clone(), line.value.clone()));
+        let mut state = State::default();
+        assert_eq!(task.turn(&mut state).await, now + secs(WAKE));
+        assert_eq!(
+            requests(&fake),
+            [("remove".to_owned(), "acme:left".to_owned())]
+        );
+        assert!(fake.lock().unwrap().records.is_empty());
+        assert!(store.challenges().unwrap().is_empty());
+        assert_eq!(task.turn(&mut state).await, now + secs(WAKE));
+        assert_eq!(requests(&fake).len(), 1, "no line, no sweep");
+    }
+
+    /// A line whose removal is refused for now stays, and the task wakes 10 minutes later to try it
+    /// again with a new id, not before. A final refusal lets its line go at once.
+    #[tokio::test]
+    async fn a_kept_line_is_tried_again_every_ten_minutes() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, false);
+        let store = Store::new(dir.path());
+        left_line(&store, "acme:frozen", "frozen-value");
+        left_line(&store, "acme:deleted", "deleted-value");
+        fake.lock().unwrap().script.extend([
+            AcmeOutcome::RefusedRetry(String::from("zone example-net is frozen")),
+            AcmeOutcome::RefusedFinal(String::from(
+                "zone example-net is not one this server holds",
+            )),
+        ]);
+        let mut state = State::default();
+        let again = now + secs(SWEEP_EVERY);
+        assert_eq!(task.turn(&mut state).await, again);
+        let left = store.challenges().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].add, "acme:frozen");
+        let first = left[0].removal.clone().unwrap();
+
+        wall.store(now + 300, Ordering::SeqCst);
+        assert_eq!(task.turn(&mut state).await, again);
+        assert_eq!(requests(&fake).len(), 2, "not before its time");
+
+        wall.store(again, Ordering::SeqCst);
+        assert_eq!(task.turn(&mut state).await, again + secs(WAKE));
+        let ids: Vec<String> = fake.lock().unwrap().requests[2..]
+            .iter()
+            .map(|(request, _)| request.id.as_str().to_owned())
+            .collect();
+        assert_eq!(ids.len(), 1);
+        assert_ne!(ids[0], first, "a new id for the next try");
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// The sweep waits for the clock gate, as an order does: it removes nothing while the clock is
+    /// not trusted, and looks again in a minute.
+    #[tokio::test]
+    async fn the_sweep_waits_for_a_trusted_clock() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let before = JANUARY - 365 * DAY;
+        let wall = Arc::new(AtomicI64::new(before));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, false);
+        let store = Store::new(dir.path());
+        left_line(&store, "acme:left", "left-value");
+        let mut state = State::default();
+        assert_eq!(task.turn(&mut state).await, before + 60);
+        assert!(requests(&fake).is_empty(), "a sweep before the clock");
+        wall.store(JANUARY + DAY, Ordering::SeqCst);
+        task.turn(&mut state).await;
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// The sweep runs before the order of its turn, and never during it: it takes the line that a
+    /// stopped order left, and then the order adds its two records, which both stand at the first
+    /// check, and removes them itself after.
+    #[tokio::test]
+    async fn the_sweep_never_takes_a_line_of_the_order_that_runs() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = crate::testing::dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+        let store = Store::new(dir.path());
+        left_line(&store, "acme:left", "left-value");
+        let at_check = Arc::new(Mutex::new(None));
+        let (seen, standing) = (Arc::clone(&at_check), Arc::clone(&fake));
+        let answers = Arc::clone(&authority.answers);
+        *authority.on_request.lock().unwrap() = Some(Box::new(move |request| {
+            if request.path == "/chall/1" {
+                *seen.lock().unwrap() = Some(standing.lock().unwrap().records.len());
+            }
+            if request.path.ends_with("/finalize") {
+                let chain = crate::testing::issue(request, &["example.net", "*.example.net"]);
+                if let Some(last) = answers.lock().unwrap().last_mut() {
+                    last.body = chain;
+                }
+            }
+        }));
+        task.turn(&mut State::default()).await;
+        assert!(task.store.current().unwrap().is_some(), "the order served");
+        assert_eq!(
+            *at_check.lock().unwrap(),
+            Some(2),
+            "both records at the check"
+        );
+        let kinds: Vec<String> = requests(&fake).into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(kinds, ["remove", "add", "add", "remove", "remove"]);
+        assert_eq!(requests(&fake)[0].1, "acme:left");
+        assert!(store.challenges().unwrap().is_empty());
     }
 }

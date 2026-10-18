@@ -521,6 +521,42 @@ impl Run<'_> {
         self.remove_lines(&mine, warned).await;
     }
 
+    /// Remove every line of `challenges.toml`, whatever became of its order: the lines that a stop
+    /// or a crash left, and the lines whose removal was refused for now. It gives how many lines
+    /// stay. The task runs it at its first turn and again every [`crate::task::SWEEP_EVERY`] while
+    /// lines stay, before the order of its turn and never during it. It ends within
+    /// [`DNS01_REMOVAL_LIMIT`], as step 5 does: a removal that has not settled by then keeps its
+    /// line for the next sweep.
+    pub async fn sweep_dns01(
+        &self,
+        warned: &mut std::collections::HashSet<String>,
+    ) -> Result<usize, StoreError> {
+        self.sweep_dns01_limited(DNS01_REMOVAL_LIMIT, warned).await
+    }
+
+    /// [`Run::sweep_dns01`] within `limit`, which a test makes short.
+    pub(crate) async fn sweep_dns01_limited(
+        &self,
+        limit: Duration,
+        warned: &mut std::collections::HashSet<String>,
+    ) -> Result<usize, StoreError> {
+        let lines = self.store.challenges()?;
+        if lines.is_empty() {
+            return Ok(0);
+        }
+        match tokio::time::timeout(limit, self.remove_lines(&lines, warned)).await {
+            Ok(kept) => Ok(kept),
+            Err(_) => {
+                tracing::warn!(
+                    limit = limit.as_secs(),
+                    "the sweep of the DNS-01 records took too long, and the lines left in \
+                     pki/acme/challenges.toml wait for the next sweep"
+                );
+                Ok(self.store.challenges()?.len())
+            }
+        }
+    }
+
     /// Remove the record of each of `lines`, in rounds: every line is tried once before the pause
     /// of a retry, and then the lines that did not settle are tried again, [`DNS01_TRIES`] rounds
     /// in all. Each try writes a new removal id into its line first, and a line that is gone gets
