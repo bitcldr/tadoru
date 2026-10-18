@@ -1,0 +1,67 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { toProblem } from "../../../lib/api/problem.ts"
+
+const PROBLEM_JSON = "application/problem+json"
+
+function answer(body: string | null, status: number, contentType?: string, statusText = "") {
+  const headers = contentType ? { "content-type": contentType } : undefined
+  return new Response(body, { status, statusText, headers })
+}
+
+test("a problem document is read as it is, with setting and line kept", async () => {
+  const document = {
+    type: "config/invalid",
+    title: "The configuration is not valid",
+    status: 422,
+    detail: "server.toml, setting max_retries: 20 is outside 0 to 10",
+    instance: "/api/config",
+    setting: "max_retries",
+    line: 12,
+  }
+  const problem = await toProblem(answer(JSON.stringify(document), 422, PROBLEM_JSON))
+  assert.deepEqual(problem, document)
+})
+
+test("a problem document with a charset in its content type is still read", async () => {
+  const document = { type: "auth/forbidden", title: "Forbidden", status: 403, detail: "No token" }
+  const response = answer(JSON.stringify(document), 403, `${PROBLEM_JSON}; charset=utf-8`)
+  assert.deepEqual(await toProblem(response), document)
+})
+
+test("fields that are not part of a problem are dropped", async () => {
+  const document = { type: "x", title: "X", status: 400, extra: true, line: "twelve" }
+  const problem = await toProblem(answer(JSON.stringify(document), 400, PROBLEM_JSON))
+  assert.deepEqual(problem, { type: "x", title: "X", status: 400 })
+})
+
+test("a JSON body that is not a problem document gives about:blank with the HTTP status", async () => {
+  const response = answer(JSON.stringify({ error: "no" }), 500, "application/json", "Internal Server Error")
+  assert.deepEqual(await toProblem(response), {
+    type: "about:blank",
+    title: "Internal Server Error",
+    status: 500,
+  })
+})
+
+test("a text body gives about:blank with the HTTP status", async () => {
+  const problem = await toProblem(answer("Payload Too Large", 413, "text/plain"))
+  assert.deepEqual(problem, { type: "about:blank", title: "", status: 413 })
+})
+
+test("an empty body gives about:blank with the HTTP status", async () => {
+  const problem = await toProblem(answer(null, 408, undefined, "Request Timeout"))
+  assert.deepEqual(problem, { type: "about:blank", title: "Request Timeout", status: 408 })
+})
+
+test("broken JSON with the problem content type gives about:blank with the HTTP status", async () => {
+  const problem = await toProblem(answer("{ not json", 502, PROBLEM_JSON))
+  assert.deepEqual(problem, { type: "about:blank", title: "", status: 502 })
+})
+
+test("a problem document without its required fields gives about:blank", async () => {
+  const body = JSON.stringify({ title: "No type", status: 400 })
+  const problem = await toProblem(answer(body, 400, PROBLEM_JSON))
+  assert.deepEqual(problem, { type: "about:blank", title: "", status: 400 })
+})

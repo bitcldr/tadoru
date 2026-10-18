@@ -127,11 +127,11 @@
 - Create: `lib/api/problem.ts`
 - Create: `tests/lib/api/problem.test.ts`
 
-- [ ] write tests: a problem document is read as is, with `setting` and `line` kept
-- [ ] write tests: a body that is not a problem document, an empty body and broken JSON each give
+- [x] write tests: a problem document is read as is, with `setting` and `line` kept
+- [x] write tests: a body that is not a problem document, an empty body and broken JSON each give
       a problem with the HTTP status
-- [ ] write `toProblem(response)` in `lib/api/problem.ts`
-- [ ] run tests, which must pass before task 3
+- [x] write `toProblem(response)` in `lib/api/problem.ts`
+- [x] run tests, which must pass before task 3
 
 ### Task 3: The session store
 
