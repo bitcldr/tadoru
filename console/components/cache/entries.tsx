@@ -1,0 +1,204 @@
+"use client"
+
+import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
+import { useMemo } from "react"
+import { useTranslation } from "react-i18next"
+
+import { Empty } from "@/components/feedback/states"
+import type { CacheView } from "@/lib/api/cache"
+import type { components } from "@/lib/api/schema"
+import { entryWhat, validationOf, type ValidationWord } from "@/lib/cache/view"
+
+type CacheEntry = components["schemas"]["CacheEntry"]
+type ValidationState = components["schemas"]["ValidationState"]
+
+const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
+  pine: "text-pine",
+  crimson: "text-crimson",
+}
+
+const features = tableFeatures({})
+const helper = createColumnHelper<typeof features, CacheEntry>()
+
+// What the cache holds at the name: a denial of the whole name, the entries
+// of each type, the answers for client networks and the zone cut. The page
+// shows only the parts that the answer holds.
+export function Entries({ view }: { view: CacheView }) {
+  const { t } = useTranslation()
+  const { entries, tailored, delegation, does_not_exist: denial, denied_by: deniedBy } = view
+  const nothing = entries.length === 0 && tailored.length === 0 && !delegation && !denial && !deniedBy
+  return (
+    <section className="flex flex-col gap-4">
+      <h2 className="font-mono text-lg font-semibold break-all">{view.name}</h2>
+      {deniedBy ? <p className="text-sm">{t("cache.deniedBy", { name: deniedBy })}</p> : null}
+      {denial ? (
+        <div className="flex flex-col gap-1 rounded-lg border p-4 text-sm">
+          <p className="font-medium">{t("cache.doesNotExist")}</p>
+          <p className="flex flex-wrap gap-x-4">
+            <Ttl ttl={denial.ttl} stale={denial.stale} />
+            <Validation state={denial.validation} />
+          </p>
+          <p className="text-muted-foreground font-mono break-all">{denial.soa}</p>
+        </div>
+      ) : null}
+      {entries.length > 0 ? <EntryTable entries={entries} label={view.name} /> : null}
+      {tailored.length > 0 ? <Tailored view={view} /> : null}
+      {delegation ? <Delegation delegation={delegation} /> : null}
+      {nothing ? <Empty title={t("cache.empty")} /> : null}
+    </section>
+  )
+}
+
+// The time to live in seconds, and "Stale" in ochre for a value past it.
+function Ttl({ ttl, stale }: { ttl: number; stale: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <span className="tabular-nums">
+      {t("cache.seconds", { ttl })}
+      {stale ? <span className="text-ochre ml-2 font-medium">{t("cache.stale")}</span> : null}
+    </span>
+  )
+}
+
+// The DNSSEC word: Secure in pine, Bogus in crimson, the others plain.
+function Validation({ state }: { state: ValidationState }) {
+  const { t } = useTranslation()
+  const word = validationOf(state)
+  return <span className={word.color ? VALIDATION_CLASS[word.color] : undefined}>{t(word.key, word.values)}</span>
+}
+
+// The records of an entry, one master file line each, in the mono face. An
+// entry with no records shows the SOA that came with the denial.
+function RecordLines({ entry }: { entry: CacheEntry }) {
+  const lines = entry.kind === "records" ? (entry.records ?? []) : entry.soa ? [entry.soa] : []
+  return (
+    <div className={`font-mono break-all ${entry.kind === "records" ? "" : "text-muted-foreground"}`}>
+      {lines.map((line, index) => (
+        <div key={index}>{line}</div>
+      ))}
+    </div>
+  )
+}
+
+function EntryTable({ entries, label }: { entries: CacheEntry[]; label: string }) {
+  const { t } = useTranslation()
+  const columns = useMemo(
+    () =>
+      helper.columns([
+        helper.accessor("type", { header: t("cache.type"), cell: (info) => info.getValue() }),
+        helper.display({
+          id: "what",
+          header: t("cache.what"),
+          cell: ({ row }) => {
+            const what = entryWhat(row.original.kind)
+            return t(what.key, what.values)
+          },
+        }),
+        helper.display({
+          id: "ttl",
+          header: t("cache.ttl"),
+          cell: ({ row }) => <Ttl ttl={row.original.ttl} stale={row.original.stale} />,
+        }),
+        helper.display({
+          id: "dnssec",
+          header: t("cache.dnssec"),
+          cell: ({ row }) => <Validation state={row.original.validation} />,
+        }),
+        helper.display({
+          id: "records",
+          header: t("cache.records"),
+          cell: ({ row }) => <RecordLines entry={row.original} />,
+        }),
+      ]),
+    [t],
+  )
+  // The server sends one entry per type, so the type names the row.
+  const table = useTable({ features, columns, data: entries, getRowId: (entry) => entry.type })
+  return (
+    <div className="overflow-x-auto rounded-lg border">
+      <table className="w-full min-w-2xl text-sm" aria-label={label}>
+        <thead className="text-muted-foreground text-left">
+          {table.getHeaderGroups().map((group) => (
+            <tr key={group.id} className="h-10 border-b">
+              {group.headers.map((header) => (
+                <th key={header.id} scope="col" className="px-3 font-medium whitespace-nowrap">
+                  <table.FlexRender header={header} />
+                </th>
+              ))}
+            </tr>
+          ))}
+        </thead>
+        <tbody>
+          {table.getRowModel().rows.map((row) => (
+            <tr key={row.id} className="border-b align-top last:border-b-0">
+              {row.getAllCells().map((cell) => (
+                <td
+                  key={cell.id}
+                  className={`px-3 py-2.5 ${cell.column.id === "records" ? "w-full" : "whitespace-nowrap"} ${cell.column.id === "type" ? "font-mono" : ""}`}
+                >
+                  <table.FlexRender cell={cell} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+// The answers that the server keeps for one client network each. The
+// network is absent when the privacy settings keep no client address.
+function Tailored({ view }: { view: CacheView }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="font-medium">{t("cache.tailored")}</h3>
+      <ul className="flex flex-col divide-y rounded-lg border text-sm">
+        {view.tailored.map((answer, index) => (
+          <li key={index} className="flex flex-col gap-1 px-3 py-2.5">
+            <p className="flex flex-wrap gap-x-4">
+              <span>
+                <span className="text-muted-foreground mr-2">{t("cache.network")}</span>
+                {answer.network ? (
+                  <span className="font-mono">{answer.network}</span>
+                ) : (
+                  <span className="text-muted-foreground">{t("cache.hidden")}</span>
+                )}
+              </span>
+              <span className="font-mono">{answer.type}</span>
+              <span className="tabular-nums">{t("cache.seconds", { ttl: answer.ttl })}</span>
+            </p>
+            <div className="font-mono break-all">
+              {answer.records.map((line, lineIndex) => (
+                <div key={lineIndex}>{line}</div>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+// The zone cut at the name: the servers of the zone and their addresses.
+function Delegation({ delegation }: { delegation: NonNullable<CacheView["delegation"]> }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="flex flex-wrap items-baseline gap-x-4 font-medium">
+        {t("cache.delegation")}
+        <span className="text-sm font-normal tabular-nums">{t("cache.seconds", { ttl: delegation.ttl })}</span>
+      </h3>
+      {delegation.failing ? <p className="text-crimson text-sm font-medium">{t("cache.failing")}</p> : null}
+      <ul aria-label={t("cache.servers")} className="flex flex-col divide-y rounded-lg border text-sm">
+        {delegation.servers.map((server) => (
+          <li key={server.name} className="flex flex-wrap gap-x-4 px-3 py-2.5 font-mono">
+            <span>{server.name}</span>
+            <span className="text-muted-foreground break-all">{server.addresses.join(" ")}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}

@@ -2,7 +2,19 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { CacheView, FlushCounts } from "../../../lib/api/cache.ts"
-import { crumbsOf, entryWhat, flushQuestion, flushSummary, toAsciiName, validationOf } from "../../../lib/cache/view.ts"
+import type { Problem } from "../../../lib/api/problem.ts"
+import {
+  appendBelow,
+  cacheHref,
+  childName,
+  crumbsOf,
+  entryWhat,
+  flushQuestion,
+  flushSummary,
+  isBusy,
+  toAsciiName,
+  validationOf,
+} from "../../../lib/cache/view.ts"
 
 const INVALID = { ok: false, error: { key: "cache.nameInvalid", values: {} } }
 
@@ -163,4 +175,44 @@ test("flushSummary leaves out the parts of 0", () => {
     { key: "cache.flushedPart.delegations", values: { count: 1 } },
   ])
   assert.deepEqual(flushSummary(counts({})), [])
+})
+
+test("cacheHref opens the root with no query string, and a name with one", () => {
+  assert.equal(cacheHref("."), "/cache/")
+  assert.equal(cacheHref("example.com."), "/cache/?name=example.com.")
+  assert.equal(cacheHref("_dns.resolver.arpa"), "/cache/?name=_dns.resolver.arpa")
+})
+
+test("childName puts a label in front of its name", () => {
+  assert.equal(childName(".", "com"), "com.")
+  assert.equal(childName("example.com.", "www"), "www.example.com.")
+  assert.equal(childName("example.com", "www"), "www.example.com")
+})
+
+test("appendBelow adds the next page of labels, and takes its more", () => {
+  const first = { ...view(10), below: [{ label: "a", names: 1 }], more: "a" }
+  const next = { ...view(12), below: [{ label: "b", names: 2 }], more: null }
+  const joined = appendBelow(first, next)
+  assert.deepEqual(joined.below, [
+    { label: "a", names: 1 },
+    { label: "b", names: 2 },
+  ])
+  assert.equal(joined.more, null)
+  assert.equal(joined.totals.answers.names, 10)
+})
+
+test("appendBelow keeps the view when the next page is of another name", () => {
+  const first = { ...view(10), below: [{ label: "a", names: 1 }], more: "a" }
+  const other = { ...view(10), name: "other.example.", below: [{ label: "b", names: 2 }], more: null }
+  assert.equal(appendBelow(first, other), first)
+})
+
+function problem(status: number): Problem {
+  return { type: "about:blank", title: "", status }
+}
+
+test("isBusy is true for a 429 only", () => {
+  assert.equal(isBusy(problem(429)), true)
+  assert.equal(isBusy(problem(500)), false)
+  assert.equal(isBusy(problem(503)), false)
 })

@@ -21,6 +21,20 @@ export function formatShare(part: number, whole: number, lang: string): string {
   }).format(part / whole)
 }
 
+const BYTE_UNITS = [
+  { unit: "gigabyte", size: 1e9 },
+  { unit: "megabyte", size: 1e6 },
+  { unit: "kilobyte", size: 1e3 },
+] as const
+
+// A size in bytes, in kB, MB or GB with one decimal at most: "3.2 MB". A size
+// below 1 MB is in kB, so a small size gives "0 kB" and never a long count of
+// bytes.
+export function formatBytes(bytes: number, lang: string): string {
+  const { unit, size } = BYTE_UNITS.find((each) => bytes >= each.size) ?? BYTE_UNITS[2]
+  return new Intl.NumberFormat(lang, { style: "unit", unit, maximumFractionDigits: 1 }).format(bytes / size)
+}
+
 // A time in microseconds: "0.1 ms" below 1 ms, "14 ms" below 1 second, and
 // "1.2 s" from 1 second. The choice follows the rounded value, so 999.6 ms
 // gives "1.0 s" and not "1,000 ms".

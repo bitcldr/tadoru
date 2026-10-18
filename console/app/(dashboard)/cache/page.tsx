@@ -1,5 +1,5 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { CacheBrowser } from "@/components/cache/page"
 
 export default function CachePage() {
-  return <EmptyPage title="nav.cache" description="emptyPage.cache" />
+  return <CacheBrowser />
 }

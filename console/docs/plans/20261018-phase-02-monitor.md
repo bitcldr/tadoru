@@ -829,17 +829,17 @@ small, so a change after the review is cheap.
 - Create: `manual/cache.md`
 - Modify: `manual/README.md`
 
-- [ ] build the draft design of `04-cache.md`. The maintainer has not approved it yet, and the
+- [x] build the draft design of `04-cache.md`. The maintainer has not approved it yet, and the
       work goes on (Decision 1)
-- [ ] write the page with `?name=` inside `<Suspense>`, the name field, the breadcrumb, the
+- [x] write the page with `?name=` inside `<Suspense>`, the name field, the breadcrumb, the
       totals line and "Read again"
-- [ ] write the entries table with TanStack Table, and the sections of the denial, the client
+- [x] write the entries table with TanStack Table, and the sections of the denial, the client
       networks and the zone cut
-- [ ] write "Below this name" with "Show more", and the line for hidden names
-- [ ] write the loading, empty and error states. A 429 says that another browse runs
-- [ ] write `manual/cache.md`: how to look up a name, and what each error means. Add it to
+- [x] write "Below this name" with "Show more", and the line for hidden names
+- [x] write the loading, empty and error states. A 429 says that another browse runs
+- [x] write `manual/cache.md`: how to look up a name, and what each error means. Add it to
       `manual/README.md`
-- [ ] run all five checks, which must pass before task 23
+- [x] run all five checks, which must pass before task 23
 
 ### Task 23: Flush the cache
 
