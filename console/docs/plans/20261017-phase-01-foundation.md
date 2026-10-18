@@ -92,8 +92,9 @@
   Node never loads the JSON files of i18next.
 - Code in `lib/` uses no `enum` and no parameter property, because the type stripping of Node
   cannot run them.
-- `out/csp-hashes.json`: `{ "script-src": ["'sha256-...'", ...] }`, the set of every inline
-  script of every page, sorted.
+- `out/csp-hashes.json`: `{ "script-src": ["'sha256-...'", ...], "style-src": [...] }`. The
+  first list is the set of every inline script of every page, sorted. The second holds the hash of
+  the CSS text of Sonner (ADR-017).
 - `next.config.ts` sets `generateBuildId` to the git commit, because the default build ID is
   random and changes the files of each build.
 - The zip is written with `node:zlib` (`deflateRawSync` and `crc32`), so it needs no new
@@ -334,20 +335,22 @@
 - Modify: `package.json` (`build` runs the script after `next build`)
 - Modify: `scripts/serve-csp.ts` (it sends the hashes)
 
-- [ ] write tests: each inline script of the fixtures gives its hash, a script with `src` gives
+- [x] write tests: each inline script of the fixtures gives its hash, a script with `src` gives
       none, and the list is sorted and has no duplicates
-- [ ] write the script, which reads every `.html` file in `out/` and writes `out/csp-hashes.json`
-- [ ] ➕ make the script find the CSS text of Sonner and write its SHA-256 under `"style-src"` in
+- [x] write the script, which reads every `.html` file in `out/` and writes `out/csp-hashes.json`
+- [x] ➕ make the script find the CSS text of Sonner and write its SHA-256 under `"style-src"` in
       `out/csp-hashes.json` (ADR-017). Sonner calls `__insertCSS("...")` in
       `node_modules/sonner/dist/index.mjs`, which adds a `<style>` element with that text. Hash
       the exact text that it adds.
-- [ ] ➕ write a test in `tests/scripts/csp-hashes.test.ts` for the hash of Sonner. If the
+- [x] ➕ write a test in `tests/scripts/csp-hashes.test.ts` for the hash of Sonner. If the
       hash no longer matches the CSS text of the installed Sonner, the test fails.
-- [ ] ➕ make `scripts/serve-csp.ts` send the `style-src` hashes too, beside the `script-src`
+- [x] ➕ make `scripts/serve-csp.ts` send the `style-src` hashes too, beside the `script-src`
       hashes
-- [ ] serve `out/` with the policy and the hashes, and make sure that the browser console shows no
-      violation
-- [ ] run tests, which must pass before task 13
+- [x] serve `out/` with the policy and the hashes, and make sure that the browser console shows no
+      violation (served with `scripts/serve-csp.ts`; the header holds both lists. A static check
+      found the hash of each of the 60 inline scripts of the 15 pages, and no `<style>` element or
+      `style` attribute. The check in a browser is left for later - no browser here)
+- [x] run tests, which must pass before task 13
 
 ### Task 13: The release
 

@@ -28,13 +28,15 @@ A Next.js export puts inline scripts in each page. `scripts/csp-hashes.ts` reads
 file in `out/`, and writes `out/csp-hashes.json`:
 
 ```json
-{ "script-src": ["'sha256-...'"] }
+{ "script-src": ["'sha256-...'"], "style-src": ["'sha256-...'"] }
 ```
 
-The list holds the hash of every inline script of every page, sorted and with no duplicates. A
-script with `src` gives no hash. `pnpm build` runs the script after `next build`.
-`scripts/serve-csp.ts` of `01-shell.md` sends the hashes with the policy, so a person can make
-sure that the browser console shows no violation.
+The `script-src` list holds the hash of every inline script of every page, sorted and with no
+duplicates. A script with `src` gives no hash. The `style-src` list holds the hash of the CSS text
+that Sonner adds in a `<style>` element (ADR-017). The script reads that text from the
+`__insertCSS("...")` call in `node_modules/sonner/dist/index.mjs`. `pnpm build` runs the script
+after `next build`. `scripts/serve-csp.ts` of `01-shell.md` sends both lists with the policy, so a
+person can make sure that the browser console shows no violation.
 
 ### The zip file
 
@@ -65,8 +67,8 @@ The release shows nothing on the screen.
 
 ## Tasks
 
-- [ ] Write `scripts/csp-hashes.ts`, and run it after `next build`.
-- [ ] Make `scripts/serve-csp.ts` send the hashes.
+- [x] Write `scripts/csp-hashes.ts`, and run it after `next build`.
+- [x] Make `scripts/serve-csp.ts` send the hashes.
 - [ ] Write `scripts/release.ts`.
 - [ ] Set `generateBuildId` from the git commit.
 - [ ] Write the release workflow.
@@ -75,7 +77,8 @@ The release shows nothing on the screen.
 
 - `tests/scripts/csp-hashes.test.ts`, over two small HTML files in `tests/fixtures/pages/`: each
   inline script gives its hash, a script with `src` gives none, and the list is sorted and has no
-  duplicates.
+  duplicates. A test holds the hash of the CSS text of the installed Sonner. If an upgrade of
+  Sonner changes that text, the test fails.
 - `tests/scripts/release.test.ts`: two runs over one folder give one digest. The `.sha256` file has
   the format of `sha256sum`. A test reads the central directory of the zip back. It finds each file
   with its size and its CRC (cyclic redundancy check, a checksum of the file).
