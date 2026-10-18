@@ -137,7 +137,7 @@ unencrypted.
 | `pki/acme/certificates/<serial>-<digest>/chain.pem` | One issued chain, leaf first | No | The listeners keep serving what they loaded. A restart cannot serve it, and the task orders a new one where it was current | No, but 0600 |
 | `pki/acme/certificates/<serial>-<digest>/key.pem` | The key of that certificate, PKCS #8 PEM | No | As for its chain | Yes |
 | `pki/acme/certificates/<serial>-<digest>/order.toml` | The names, the directory, the order URL, and the renewal information state | No | As for its chain | No, but 0600 |
-| `pki/acme/challenges.toml`       | The DNS-01 challenge records that a zone still holds, until each removal commits | No | A record stays in its zone until an operator deletes it | No, but 0600 |
+| `pki/acme/challenges.toml`       | The DNS-01 challenge records that a zone holds or may hold, from before each add until its removal settles | No | A record stays in its zone until an operator deletes it | No, but 0600 |
 | `pki/acme/current`               | Which certificate directory serves                                 | No                                          | The listeners keep serving what they loaded. A restart serves nothing and orders at once, which spends one of the limits of the authority | No, but 0600 |
 | `cluster/node-key.pem`           | This node's identity                                              | No                                          | The node joins the cluster again as a new member              | Yes    |
 

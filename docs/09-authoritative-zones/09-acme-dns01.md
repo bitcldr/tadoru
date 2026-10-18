@@ -198,6 +198,27 @@ start tries every line of `challenges.toml`, whatever became of the order. A rem
 is not held, or that its add does not prove, is final. The line then goes, with one line in the
 log.
 
+As built, `Run` takes the publish step of the order machine. For each challenge it asks the binary
+for the placement (`Sinks::place_dns01`). It writes and syncs the line with the name, the zone, the
+owner, the value, the digest of the placement and a new add id, and then it sends the add. The
+digest of the placement is the SHA-256, in hex, of the name of `acme_names`, the id of the zone and
+the owner in lower case, each with its length first. The add carries the zone and the owner of its
+line. The binary answers a known id from its row first, and it refuses an add for good where the
+name now places elsewhere.
+
+A command that does not settle is sent 3 times in all, 1 second apart: the add with its one id, and
+a removal with a new id for each try. A refused add drops its line and fails the order with the
+reason. An add that did not settle keeps its line, and so does an add refused after a try that did
+not settle. Each try runs as a task of its own, and the removals wait for every try that still runs.
+After the order, whatever its result and after its timeout too, the record of each add that went to
+the applier is removed, within a deadline of 60 seconds of its own. Every line gets one try before
+any pause.
+
+An applied, gone or final removal drops the line, and one refused for now, or never settled, keeps
+it. A removal whose add is held but not yet activated does not settle, so its line stays.
+`make_dir` syncs the parent of each directory on the way to `challenges.toml`, at each call. The file
+is written atomically, with a strict sync of its directory.
+
 A backup holds `challenges.toml` with the rest of `pki/`, and the ledger, and no journal. At its
 end, `tadoru restore` gives each row of an add that no line names a line, so the task removes its
 record. It drops a line whose add the restored ledger does not hold, and lists that record as a
@@ -322,7 +343,7 @@ does is a broken delegation, and the authority's failure says so.
 - [x] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
       of candidate records, with `manual/backup.md`.
 - [x] The CNAME of `_acme-challenge` into another zone of this server.
-- [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for
+- [x] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for
       that file in `docs/00-project/05-storage-layout.md`. The add and the removal of the record
       each move the serial by the scheme of the zone (`08-zone-defaults.md`). An order whose record
       falls in a frozen zone fails and names the freeze (`06-freeze-thaw.md`).
