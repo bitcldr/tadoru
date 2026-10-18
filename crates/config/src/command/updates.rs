@@ -340,8 +340,23 @@ fn refused_by_policy(
             transport,
             ..
         } => policy_refusal(applying, zone, update, (*sender, *transport), table).is_some(),
+        // No policy reads the record of a challenge, and its own check runs under the lock.
+        Payload::AcmeRecord(_) => false,
         _ => true,
     }
+}
+
+/// Who writes a change of records: a client with its update, which the policy of the zone holds,
+/// or the server for an ACME challenge, which its placement or its add holds (ADR-082). The update
+/// of a challenge is built under the lock, at the apex of the zone served then.
+#[derive(Clone, Copy)]
+enum Writer<'a> {
+    Client(
+        &'a dns_proto::Update<'static>,
+        std::net::IpAddr,
+        tadoru_core::Transport,
+    ),
+    Acme(&'a super::acme::AcmeRecord),
 }
 
 /// What a scan of the journals of the zones found for the commands that wait at `received`.
@@ -889,20 +904,41 @@ impl ConfigManager {
         wanted: &dyn Fn() -> bool,
         serial_now: &dyn Fn() -> i64,
     ) -> Result<UpdateDone, UpdateFailed> {
+        // The record of a challenge has an entry point of its own (ADR-082).
+        if matches!(command.payload, Payload::AcmeRecord(_)) {
+            return Err(UpdateFailed::failed(
+                "the record of an ACME challenge goes through submit_acme_record",
+            ));
+        }
+        self.submit_change(command, now, wanted, serial_now)
+    }
+
+    /// The journal change of an update or of the record of a challenge, which
+    /// [`ConfigManager::submit_update_while`] and [`ConfigManager::submit_acme_record`] share.
+    pub(super) fn submit_change(
+        &self,
+        command: Command,
+        now: i64,
+        wanted: &dyn Fn() -> bool,
+        serial_now: &dyn Fn() -> i64,
+    ) -> Result<UpdateDone, UpdateFailed> {
         let applying = self.hold_applying().map_err(super::CommandError::from)?;
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
         }
-        let Payload::ZoneUpdate {
-            zone: id,
-            update,
-            sender,
-            transport,
-        } = &command.payload
-        else {
-            return Err(UpdateFailed::failed(
-                "submit_update takes a ZoneUpdate and no other payload",
-            ));
+        let (id, writer) = match &command.payload {
+            Payload::ZoneUpdate {
+                zone,
+                update,
+                sender,
+                transport,
+            } => (zone, Writer::Client(update, *sender, *transport)),
+            Payload::AcmeRecord(record) => (record.zone(), Writer::Acme(record)),
+            _ => {
+                return Err(UpdateFailed::failed(
+                    "submit_update takes a ZoneUpdate and no other payload",
+                ));
+            }
         };
         let summary = super::summarize(&command.payload);
         // A zone turned off answers no name, and the query path sends it no update. A new one that
@@ -924,13 +960,17 @@ impl ConfigManager {
             {
                 return answer_of_recorded(recorded, &summary, &command);
             }
-            return Err(UpdateFailed::refused(
-                unserved_rcode(
+            let rcode = match writer {
+                Writer::Client(update, sender, _) => unserved_rcode(
                     &published.zones,
                     update,
-                    *sender,
+                    sender,
                     published.server.zone_defaults().query_from(),
                 ),
+                Writer::Acme(_) => Rcode::REFUSED,
+            };
+            return Err(UpdateFailed::refused(
+                rcode,
                 format!("zone {id} is turned off, and takes no update"),
             ));
         }
@@ -946,36 +986,49 @@ impl ConfigManager {
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
         }
-        match self
-            .control
-            .record_without_revision(&command.id, &command.origin, &summary, &[id.as_str()], now)
-            .map_err(super::CommandError::from)?
-        {
+        let recorded = match writer {
+            Writer::Client(..) => self.control.record_without_revision(
+                &command.id,
+                &command.origin,
+                &summary,
+                &[id.as_str()],
+                now,
+            ),
+            Writer::Acme(record) => self.control.record_acme(
+                &command.id,
+                &command.origin,
+                &summary,
+                id.as_str(),
+                &record.entry(),
+                now,
+            ),
+        };
+        match recorded.map_err(super::CommandError::from)? {
             Outcome::Recorded(()) => {}
             Outcome::AlreadyRecorded(recorded) => {
                 return answer_of_recorded(recorded, &summary, &command);
             }
         }
 
-        let outcome = self.apply_update(
-            &applying,
-            &command,
-            (id, update),
-            (*sender, *transport),
-            held,
-            (now, serial_now),
-        );
+        let outcome = self.apply_update(&applying, &command, id, writer, held, (now, serial_now));
         if let Err(failure @ (UpdateFailed::Refused { .. } | UpdateFailed::Failed { .. })) =
             &outcome
         {
-            self.control
-                .set_state(
-                    &command.id,
-                    CommandState::Failed,
-                    Some(&failure.problem()),
-                    now,
-                )
-                .map_err(super::CommandError::from)?;
+            // Each of these comes before the append, so the command wrote nothing. An add of a
+            // challenge lets itself go in the commit of its outcome (ADR-082).
+            let problem = failure.problem();
+            let removal = |record: &super::acme::AcmeRecord| {
+                matches!(record.change(), super::acme::AcmeChange::Remove { .. })
+            };
+            match writer {
+                Writer::Acme(record) if !removal(record) => {
+                    self.control.fail_unwritten(&command.id, &problem, now)
+                }
+                _ => self
+                    .control
+                    .set_state(&command.id, CommandState::Failed, Some(&problem), now),
+            }
+            .map_err(super::CommandError::from)?;
         }
         outcome
     }
@@ -986,8 +1039,8 @@ impl ConfigManager {
         &self,
         applying: &Applying<'_>,
         command: &Command,
-        (id, update): (&zone::ZoneId, &dns_proto::Update<'static>),
-        (sender, transport): (std::net::IpAddr, tadoru_core::Transport),
+        id: &zone::ZoneId,
+        writer: Writer<'_>,
         held: Held,
         (now, serial_now): (i64, &dyn Fn() -> i64),
     ) -> Result<UpdateDone, UpdateFailed> {
@@ -1017,26 +1070,47 @@ impl ConfigManager {
             .iter()
             .find(|held| held.origin() == Origin::Operator && held.id() == id)
         else {
-            return Err(UpdateFailed::refused(
-                unserved_rcode(
+            let rcode = match writer {
+                Writer::Client(update, sender, _) => unserved_rcode(
                     &published.zones,
                     update,
                     sender,
                     published.server.zone_defaults().query_from(),
                 ),
+                Writer::Acme(_) => Rcode::REFUSED,
+            };
+            return Err(UpdateFailed::refused(
+                rcode,
                 format!("zone {id} is not one this server holds"),
             ));
         };
+        let built;
+        let update = match writer {
+            Writer::Client(update, ..) => update,
+            Writer::Acme(record) => {
+                built = record
+                    .update(before.apex())
+                    .map_err(|reason| UpdateFailed::refused(Rcode::REFUSED, reason))?;
+                &built
+            }
+        };
         // The policy again, under the lock, on the zone served now: a generation can narrow or
         // remove a rule while the update waits in the queue. Before the stop, in the order of the
-        // query path, so a refusal stays the refusal it is for the zone served.
-        if let Some(reason) = policy_refusal(
-            applying,
-            before,
-            update,
-            (sender, transport),
-            published.server.zone_defaults().query_from(),
-        ) {
+        // query path, so a refusal stays the refusal it is for the zone served. The record of a
+        // challenge takes the check of its placement or of its add instead (ADR-082).
+        let refusal = match writer {
+            Writer::Client(_, sender, transport) => policy_refusal(
+                applying,
+                before,
+                update,
+                (sender, transport),
+                published.server.zone_defaults().query_from(),
+            ),
+            Writer::Acme(record) => {
+                super::acme::refusal(record, &published).map_err(super::CommandError::from)?
+            }
+        };
+        if let Some(reason) = refusal {
             return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
         }
         // A stopped zone takes no update, whatever its journal looks like now: its files are known
