@@ -33298,6 +33298,418 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 0);
         }
 
+        /// The DNSSEC of the route of a stub (`09-authoritative-zones/07-zone-types.md`).
+        mod dnssec {
+            use super::*;
+            use resolver::testing::Signed;
+
+            type Table =
+                std::collections::HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>;
+
+            type Heard = Vec<(Name<'static>, RecordType, bool, bool)>;
+
+            /// One test server: the sets it answers by the name and the type asked, or the alias at
+            /// the name, with AA set, NXDOMAIN for every other question, and every question it heard with the DO and CD
+            /// bits of its query. A signature goes with DO set alone, as a server sends it (RFC
+            /// 4035 section 3.1.1). A silent server hears and answers nothing. The walk of a stub
+            /// reaches it at `192.0.2.<last>`.
+            #[derive(Clone)]
+            struct Served {
+                last: u8,
+                table: Arc<std::sync::Mutex<Table>>,
+                heard: Arc<std::sync::Mutex<Heard>>,
+                silent: Arc<std::sync::atomic::AtomicBool>,
+            }
+
+            impl Served {
+                fn at(last: u8) -> Self {
+                    Self {
+                        last,
+                        table: Arc::default(),
+                        heard: Arc::default(),
+                        silent: Arc::default(),
+                    }
+                }
+
+                fn ip(&self) -> std::net::Ipv4Addr {
+                    std::net::Ipv4Addr::new(192, 0, 2, self.last)
+                }
+
+                /// Answer `records` for the name and the type of the set among them.
+                fn put(&self, records: Vec<Record<'static>>) {
+                    let set = records
+                        .iter()
+                        .find(|record| record.record_type() != RecordType::RRSIG)
+                        .expect("a set");
+                    let key = (set.name.clone().into_owned(), set.record_type());
+                    self.table.lock().unwrap().insert(key, records);
+                }
+
+                /// Answer the keys and the SOA of `zone`, and the addresses of `www` and `ftp` in
+                /// it, each set signed.
+                fn put_zone(&self, zone: &Signed) {
+                    self.put(zone.key_set());
+                    self.put(zone.sign(vec![soa_at(&zone.apex)]));
+                    for host in ["www", "ftp"] {
+                        self.put(zone.sign(vec![host_in(host, &zone.apex)]));
+                    }
+                }
+
+                /// How many questions for `owner` of `qtype` it heard.
+                fn heard(&self, owner: &str, qtype: RecordType) -> usize {
+                    let owner = name(owner);
+                    let heard = self.heard.lock().unwrap();
+                    heard
+                        .iter()
+                        .filter(|(name, asked, ..)| *name == owner && *asked == qtype)
+                        .count()
+                }
+
+                /// How many questions for a name at or below `apex` it heard.
+                fn heard_under(&self, apex: &str) -> usize {
+                    let apex = name(apex);
+                    let heard = self.heard.lock().unwrap();
+                    heard
+                        .iter()
+                        .filter(|(name, ..)| name.is_subdomain_of(&apex))
+                        .count()
+                }
+
+                /// The DO and CD bits of each query it heard.
+                fn bits(&self) -> Vec<(bool, bool)> {
+                    let heard = self.heard.lock().unwrap();
+                    heard
+                        .iter()
+                        .map(|(.., dnssec_ok, cd)| (*dnssec_ok, *cd))
+                        .collect()
+                }
+
+                /// Serve on loopback, and give the address.
+                async fn serve(&self) -> SocketAddr {
+                    let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+                    let local = socket.local_addr().unwrap();
+                    let served = self.clone();
+                    tokio::spawn(async move {
+                        let mut buffer = vec![0u8; 4096];
+                        while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                            let query = Message::parse(&buffer[..len]).unwrap();
+                            if let Some(out) = served.reply(&query) {
+                                let _ = socket.send_to(&out, from).await;
+                            }
+                        }
+                    });
+                    local
+                }
+
+                fn reply(&self, query: &Message<'_>) -> Option<Vec<u8>> {
+                    let question = query.questions[0].clone().into_owned();
+                    let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                    self.heard.lock().unwrap().push((
+                        question.name.clone(),
+                        question.qtype,
+                        dnssec_ok,
+                        query.flags.checking_disabled(),
+                    ));
+                    if self.silent.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    let mut reply = Message::response_to(query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    // An alias at the name answers every other type, as a server gives it.
+                    let table = self.table.lock().unwrap();
+                    let found = table
+                        .get(&(question.name.clone(), question.qtype))
+                        .or_else(|| table.get(&(question.name, RecordType::CNAME)));
+                    match found {
+                        Some(records) => {
+                            reply.answers = records
+                                .iter()
+                                .filter(|record| {
+                                    dnssec_ok || record.record_type() != RecordType::RRSIG
+                                })
+                                .cloned()
+                                .collect();
+                        }
+                        None => reply.set_rcode(Rcode::NXDOMAIN),
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    Some(out)
+                }
+            }
+
+            fn soa_at(apex: &Name<'_>) -> Record<'static> {
+                Record::new(
+                    apex.clone().into_owned(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Soa(dns_proto::Soa {
+                        mname: name(&format!("ns0.{apex}")),
+                        rname: name(&format!("admin.{apex}")),
+                        serial: 1,
+                        refresh: 3600,
+                        retry: 600,
+                        expire: 604_800,
+                        minimum: 300,
+                    }),
+                )
+            }
+
+            const GOOD: std::net::Ipv4Addr = std::net::Ipv4Addr::new(203, 0, 113, 80);
+            const BAD: std::net::Ipv4Addr = std::net::Ipv4Addr::new(203, 0, 113, 81);
+
+            /// The address of `host` in the zone at `apex`.
+            fn host_in(host: &str, apex: &Name<'_>) -> Record<'static> {
+                record(&format!("{host}.{apex}"), RData::A(GOOD))
+            }
+
+            /// The same records, with the first set changed after its signature was made.
+            fn tampered(mut records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+                let set = records
+                    .iter_mut()
+                    .find(|record| record.record_type() != RecordType::RRSIG)
+                    .expect("a set");
+                set.rdata = match &set.rdata {
+                    RData::A(_) => RData::A(BAD),
+                    RData::Cname(_) => RData::Cname(name("www.elsewhere")),
+                    RData::Soa(soa) => RData::Soa(dns_proto::Soa {
+                        serial: soa.serial + 1,
+                        ..soa.clone()
+                    }),
+                    other => panic!("no change for {other:?}"),
+                };
+                records
+            }
+
+            /// A signed zone at `apex`, delegated with a DS record in `parent`, which `above`
+            /// serves, and served by `servers`.
+            fn delegated(
+                parent: &Signed,
+                above: &Served,
+                apex: &str,
+                servers: &[&Served],
+            ) -> Signed {
+                let zone = Signed::around_now(apex);
+                above.put(parent.sign(vec![zone.ds()]));
+                for server in servers {
+                    server.put_zone(&zone);
+                }
+                zone
+            }
+
+            /// The settings of a server that validates with `root` as its anchor and forwards to
+            /// `public`, with a stub at each apex of `stubs` whose servers are `ns<i>.<apex>`, under
+            /// `rules` and with `zones`. `public` answers the keys of the root.
+            async fn signed_settings(
+                root: &Signed,
+                public: &Served,
+                stubs: &[(&str, &[&Served])],
+                rules: Vec<tadoru_core::StubRule>,
+                zones: Arc<zone::Zones>,
+            ) -> Settings {
+                public.put(root.key_set());
+                let upstream = public.serve().await;
+                let mut base = resolver::Iteration::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                    Arc::new(resolver::Delegations::default()),
+                    resolver::Limits::default(),
+                )
+                .with_hints(Vec::new());
+                let mut written = Vec::new();
+                for (apex, servers) in stubs {
+                    let mut text = String::new();
+                    for (at, server) in servers.iter().enumerate() {
+                        let address = server.serve().await;
+                        base = base.with_route(std::net::IpAddr::V4(server.ip()), address);
+                        text.push_str(&format!(
+                            "{apex}. 300 IN NS ns{at}.{apex}.\nns{at}.{apex}. 300 IN A {}\n",
+                            server.ip()
+                        ));
+                    }
+                    let servers = zone::StubServers::read(&name(apex), &text).expect("a stub");
+                    written.push(
+                        zone::StubZone::new(
+                            zone::ZoneId::new(&apex.replace('.', "-")).expect("an id"),
+                            name(apex),
+                            true,
+                            zone::StubSource::Static(servers),
+                        )
+                        .expect("a stub zone"),
+                    );
+                }
+                let stubs = zone::Stubs::new(written, &zones).expect("a set of stubs");
+                Settings {
+                    forwarding: Forwarding::to(vec![Upstream::udp([upstream])]),
+                    dnssec: Some(validating(root.anchor())),
+                    stub_rules: rules,
+                    walk: Some(WalkBase::Stubs(base)),
+                    stubs: Arc::new(stubs),
+                    zones,
+                    ..settings()
+                }
+            }
+
+            /// A signed root on `public`, a signed `corp` on `dc`, and the settings of a stub
+            /// there, under `rules`.
+            async fn one_stub(
+                rules: Vec<tadoru_core::StubRule>,
+            ) -> (Signed, Served, Served, Settings) {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp", &[&dc]);
+                let settings =
+                    signed_settings(&root, &public, &[("corp", &[&dc])], rules, Arc::default())
+                        .await;
+                (corp, public, dc, settings)
+            }
+
+            fn insecure(apex: &str) -> tadoru_core::StubRule {
+                tadoru_core::StubRule::new(
+                    name(apex),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    true,
+                )
+            }
+
+            /// The question `www.corp A` with DO set where `dnssec_ok` and CD set where
+            /// `checking_disabled`.
+            fn www_corp(dnssec_ok: bool, checking_disabled: bool) -> Vec<u8> {
+                let mut query = match dnssec_ok {
+                    true => query_with_dnssec_ok(b"\x03www\x04corp\x00", RecordType::A),
+                    false => query_for(b"\x03www\x04corp\x00", RecordType::A),
+                };
+                if checking_disabled {
+                    query[3] |= 0x10;
+                }
+                query
+            }
+
+            fn signed(message: &Message<'_>) -> bool {
+                message
+                    .answers
+                    .iter()
+                    .any(|record| record.record_type() == RecordType::RRSIG)
+            }
+
+            /// A stub that validates checks its answers by the chain of trust: the DS record from
+            /// the route above its apex, its keys from its own servers. A signed answer carries AD,
+            /// and one whose signature does not hold answers SERVFAIL, to a client with DO and to
+            /// one without. The walk asks with DO and CD whatever the client set, and a client
+            /// with CD gets the data that failed.
+            #[tokio::test]
+            async fn a_stub_that_validates_checks_the_chain_of_trust() {
+                let (corp, public, dc, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings.clone());
+                let message = answer_from(&service, &www_corp(true, false)).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert!(message.flags.authentic_data(), "AD");
+                assert!(signed(&message));
+                assert_eq!(public.heard("corp", RecordType::DS), 1, "the DS from above");
+                assert_eq!(public.heard_under("www.corp"), 0);
+                let message =
+                    answer_from(&service, &query_for(b"\x03ftp\x04corp\x00", RecordType::A)).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert!(!signed(&message));
+                assert!(
+                    dc.bits().iter().all(|&bits| bits == (true, true)),
+                    "{:?}",
+                    dc.bits()
+                );
+
+                dc.put(tampered(corp.sign(vec![host_in("www", &corp.apex)])));
+                for (dnssec_ok, checking_disabled, rcode) in [
+                    (true, false, Rcode::SERVFAIL),
+                    (false, false, Rcode::SERVFAIL),
+                    (true, true, Rcode::NOERROR),
+                ] {
+                    let service = DnsService::new().built_with(settings.clone());
+                    let message =
+                        answer_from(&service, &www_corp(dnssec_ok, checking_disabled)).await;
+                    assert_eq!(message.rcode(), rcode, "{dnssec_ok} {checking_disabled}");
+                    if checking_disabled {
+                        assert!(private_in(&message, BAD), "the data that failed");
+                    }
+                }
+            }
+
+            /// A stub that is `insecure` checks no chain, and sends the DO and CD bits of the client
+            /// as they are, as an `insecure` forward does: a client with DO gets the signatures, a
+            /// signature that does not hold passes, and nothing carries AD (ADR-051). Review found
+            /// the bits cleared.
+            #[tokio::test]
+            async fn an_insecure_stub_checks_no_chain() {
+                let (corp, public, dc, settings) = one_stub(vec![insecure("corp")]).await;
+                dc.put(tampered(corp.sign(vec![host_in("www", &corp.apex)])));
+                for (dnssec_ok, checking_disabled) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    dc.heard.lock().unwrap().clear();
+                    let service = DnsService::new().built_with(settings.clone());
+                    let message =
+                        answer_from(&service, &www_corp(dnssec_ok, checking_disabled)).await;
+                    let case = format!("{dnssec_ok} {checking_disabled}");
+                    assert_eq!(message.rcode(), Rcode::NOERROR, "{case}");
+                    assert!(!message.flags.authentic_data(), "{case}");
+                    assert_eq!(signed(&message), dnssec_ok, "{case}");
+                    assert!(
+                        dc.bits()
+                            .iter()
+                            .all(|&bits| bits == (dnssec_ok, checking_disabled)),
+                        "{case}: {:?}",
+                        dc.bits()
+                    );
+                }
+                assert_eq!(public.heard_under("corp"), 0, "a chain question went out");
+            }
+
+            /// A stub at a cut of a zone of this server reads Insecure: the unsigned zone above
+            /// takes the place of a signed parent, as for a forward there. The client with DO gets
+            /// the signatures, and AD stays clear. Review found it `unchecked`.
+            #[tokio::test]
+            async fn a_stub_below_a_cut_reads_insecure() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let lab = delegated(&root, &public, "lab.example.test", &[&dc]);
+                dc.put(tampered(lab.sign(vec![host_in("www", &lab.apex)])));
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("lab.example.test", &[&dc])],
+                    Vec::new(),
+                    cut_zone(""),
+                )
+                .await;
+                let dir = tempfile::tempdir().expect("a directory");
+                let telemetry = query_log(dir.path());
+                let service = DnsService::new()
+                    .built_with(settings)
+                    .with_query_log(telemetry.log.clone());
+                let query =
+                    query_with_dnssec_ok(b"\x03www\x03lab\x07example\x04test\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert!(!message.flags.authentic_data());
+                assert!(signed(&message));
+                assert_eq!(public.heard_under("example.test"), 0);
+                let rows = wait_for_rows(&telemetry.store, 1);
+                assert_eq!(rows[0].dnssec.as_deref(), Some("insecure"));
+            }
+
+            /// The DS question at the apex of a stub goes to the route above, which holds the DS set
+            /// of the cut (RFC 4035 section 5), and the servers of the stub hear nothing.
+            #[tokio::test]
+            async fn the_ds_question_at_the_apex_of_a_stub_goes_above() {
+                let (_, public, dc, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings);
+                let message =
+                    answer_from(&service, &query_for(b"\x04corp\x00", RecordType::DS)).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert_eq!(types(&message), [RecordType::DS]);
+                assert_eq!(public.heard("corp", RecordType::DS), 1);
+                assert_eq!(dc.heard_under("corp"), 0);
+            }
+        }
+
         /// A stub inside a forward takes the names below its apex, and the forward the rest.
         #[tokio::test]
         async fn a_stub_inside_a_forward_takes_its_names() {
