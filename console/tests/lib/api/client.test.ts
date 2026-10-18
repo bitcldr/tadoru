@@ -1,0 +1,174 @@
+import assert from "node:assert/strict"
+import { readdirSync, readFileSync } from "node:fs"
+import { join, relative, sep } from "node:path"
+import { afterEach, test } from "node:test"
+
+import { NETWORK_PROBLEM_TYPE, request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import * as session from "../../../lib/session/store.ts"
+
+type Call = { url: string; init: RequestInit }
+
+// A stub of fetch that keeps each call and gives back one answer.
+function stubFetch(answer: () => Response) {
+  const calls: Call[] = []
+  const send = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    calls.push({ url: String(input), init })
+    return answer()
+  }
+  return { calls, send: send as typeof fetch }
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  })
+}
+
+function headersOf(call: Call | undefined): Headers {
+  assert.ok(call, "fetch was not called")
+  return new Headers(call.init.headers)
+}
+
+const ADMIN = { id: "1", user: "ada", role: "admin" as const }
+
+afterEach(() => {
+  session.clear()
+  setUnauthorizedHandler(null)
+})
+
+test("a read sends Accept: application/json and no forgery token", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json({ status: "ok" }))
+  const result = await request("GET", "/api/health", {}, send)
+  assert.deepEqual(result, { ok: true, data: { status: "ok" }, etag: undefined })
+  assert.equal(calls[0]?.url, "/api/health")
+  assert.equal(calls[0]?.init.method, "GET")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("accept"), "application/json")
+  assert.equal(headers.has("x-csrf-token"), false)
+})
+
+test("the accept option takes the place of application/json", async () => {
+  const { calls, send } = stubFetch(() => new Response("a = 1", { headers: { "content-type": "text/plain" } }))
+  const result = await request("GET", "/api/config", { accept: "text/plain" }, send)
+  assert.deepEqual(result, { ok: true, data: "a = 1", etag: undefined })
+  assert.equal(headersOf(calls[0]).get("accept"), "text/plain")
+})
+
+test("a change sends x-csrf-token from the store, and the body as JSON", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
+  const result = await request("POST", "/api/cache/flush", { body: { all: true } }, send)
+  assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("content-type"), "application/json")
+  assert.equal(calls[0]?.init.body, JSON.stringify({ all: true }))
+})
+
+test("a change without a token in the store sends no x-csrf-token", async () => {
+  const { calls, send } = stubFetch(() => json({}))
+  await request("POST", "/api/session", { body: { user: "ada", password: "x" } }, send)
+  assert.equal(headersOf(calls[0]).has("x-csrf-token"), false)
+})
+
+test("a change sends If-Match and Idempotency-Key if the caller gives them", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json({}))
+  await request("PATCH", "/api/config", { body: {}, ifMatch: '"rev-7"', idempotencyKey: "key-1" }, send)
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("if-match"), '"rev-7"')
+  assert.equal(headers.get("idempotency-key"), "key-1")
+})
+
+test("a change without them sends no If-Match and no Idempotency-Key", async () => {
+  const { calls, send } = stubFetch(() => json({}))
+  await request("DELETE", "/api/session", {}, send)
+  const headers = headersOf(calls[0])
+  assert.equal(headers.has("if-match"), false)
+  assert.equal(headers.has("idempotency-key"), false)
+  assert.equal(headers.has("content-type"), false)
+})
+
+test("the ETag of an answer comes back as etag", async () => {
+  const { send } = stubFetch(() => json({ a: 1 }, 200, { etag: '"rev-8"' }))
+  const result = await request("GET", "/api/config", {}, send)
+  assert.deepEqual(result, { ok: true, data: { a: 1 }, etag: '"rev-8"' })
+})
+
+test("a failure answers the problem document of the server", async () => {
+  const document = { type: "auth/forbidden", title: "Forbidden", status: 403 }
+  const { send } = stubFetch(
+    () =>
+      new Response(JSON.stringify(document), { status: 403, headers: { "content-type": "application/problem+json" } }),
+  )
+  assert.deepEqual(await request("GET", "/api/accounts", {}, send), { ok: false, problem: document })
+})
+
+test("a 401 runs the registered handler once and answers the problem", async () => {
+  let runs = 0
+  setUnauthorizedHandler(() => {
+    runs += 1
+  })
+  const { send } = stubFetch(() => new Response(null, { status: 401, statusText: "Unauthorized" }))
+  const result = await request("GET", "/api/stats", {}, send)
+  assert.equal(runs, 1)
+  assert.deepEqual(result, { ok: false, problem: { type: "about:blank", title: "Unauthorized", status: 401 } })
+})
+
+test("a cleared handler does not run", async () => {
+  let runs = 0
+  setUnauthorizedHandler(() => {
+    runs += 1
+  })
+  setUnauthorizedHandler(null)
+  const { send } = stubFetch(() => new Response(null, { status: 401 }))
+  const result = await request("GET", "/api/stats", {}, send)
+  assert.equal(runs, 0)
+  assert.equal(result.ok, false)
+})
+
+test("a status other than 401 does not run the handler", async () => {
+  let runs = 0
+  setUnauthorizedHandler(() => {
+    runs += 1
+  })
+  const { send } = stubFetch(() => new Response(null, { status: 403 }))
+  await request("GET", "/api/accounts", {}, send)
+  assert.equal(runs, 0)
+})
+
+test("a network failure answers a problem with its own type", async () => {
+  const send = (async () => {
+    throw new TypeError("Failed to fetch")
+  }) as typeof fetch
+  const result = await request("GET", "/api/health", {}, send)
+  assert.equal(result.ok, false)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+  assert.equal(result.problem.status, 0)
+  assert.equal(result.problem.detail, "Failed to fetch")
+})
+
+// Folders that hold no source code of the console, or that may call fetch.
+const SKIPPED = new Set(["node_modules", ".git", ".next", "out", "dist", "tests", "docs", "manual", "public"])
+const ROOT = join(import.meta.dirname, "..", "..", "..")
+
+function sourceFiles(folder: string): string[] {
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(folder, entry.name)
+    if (entry.isDirectory()) return SKIPPED.has(entry.name) ? [] : sourceFiles(path)
+    return /\.(ts|tsx|mts|js|mjs)$/.test(entry.name) ? [path] : []
+  })
+}
+
+test("no file outside lib/api/ calls fetch", () => {
+  const files = sourceFiles(ROOT).filter((path) => !relative(ROOT, path).startsWith(`lib${sep}api${sep}`))
+  assert.ok(files.length > 0, "the scan found no source files")
+  const callers = files.filter((path) => /\bfetch\s*\(/.test(readFileSync(path, "utf8")))
+  assert.deepEqual(
+    callers.map((path) => relative(ROOT, path)),
+    [],
+  )
+})
