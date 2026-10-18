@@ -96,7 +96,7 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
       setHealth((panel) =>
         nextPanel(
           panel,
-          mapOutcome(healthResult, (health) => ({ health, at: now })),
+          mapOutcome(healthResult, (health) => ({ health, readAt: now })),
         ),
       )
       setHours((panel) => nextPanel(panel, hoursResult))
