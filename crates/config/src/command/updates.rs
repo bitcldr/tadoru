@@ -933,7 +933,17 @@ impl ConfigManager {
                 sender,
                 transport,
             } => (zone, Writer::Client(update, *sender, *transport)),
-            Payload::AcmeRecord(record) => (record.zone(), Writer::Acme(record)),
+            Payload::AcmeRecord(record) => {
+                // Under the lock, before every path that answers from an existing row: an id of
+                // the record of a challenge names one record, so a row of it with another entry,
+                // or with none, is another command, for good (ADR-082).
+                if let Some(reason) = super::acme::taken(record, &command.id, &self.control)
+                    .map_err(super::CommandError::from)?
+                {
+                    return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
+                }
+                (record.zone(), Writer::Acme(record))
+            }
             _ => {
                 return Err(UpdateFailed::failed(
                     "submit_update takes a ZoneUpdate and no other payload",
@@ -1106,9 +1116,8 @@ impl ConfigManager {
                 (sender, transport),
                 published.server.zone_defaults().query_from(),
             ),
-            Writer::Acme(record) => {
-                super::acme::refusal(record, &published).map_err(super::CommandError::from)?
-            }
+            Writer::Acme(record) => super::acme::refusal(record, &published, &self.control)
+                .map_err(super::CommandError::from)?,
         };
         if let Some(reason) = refusal {
             return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
