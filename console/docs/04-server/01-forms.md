@@ -86,21 +86,24 @@ it. The choices below go past the page map, and the maintainer reviews them:
   changes.
 - The merge after a conflict follows a table of four rows. "Read again" with edits runs it too.
 - The header says "Running revision", with who made it and the summary of the server.
+- The sections are in tabs that group related sections (ADR-024). The maintainer asked for the
+  tabs on 2026-10-18.
 
 ```
 +----------------------------------------------------------------------------+
 | DNS                                  server.toml, shared by every node     |
 | Running revision 41, by dana: set max_retries to 4 in...      [Read again] |
-+-------------------------------------------------+--------------------------+
-| Resolution                                      | Resolution               |
-|   Resolution mode           [Forward v]         | Forwarding by name       |
-|   Help text.                                    | Cache                    |
-|   Default: forward.                             | DNSSEC                   |
-| | Retries after a failure   [ 4 ]               | ...                      |
-| | From 0 to 10. Default: 2.                     |                          |
-| Cache                                           |                          |
-|   ...                                           |                          |
-+-------------------------------------------------+--------------------------+
++----------------------------------------------------------------------------+
+| [Resolving /] [Cache and DNSSEC] [Safety] [Privacy] [Zones]                |
+| Resolution                                                                 |
+|   Resolution mode           [Forward v]                                    |
+|   Help text.                                                               |
+|   Default: forward.                                                        |
+| | Retries after a failure   [ 4 ]                                          |
+| | From 0 to 10. Default: 2.                                                |
+| Upstreams                                                                  |
+|   ...                                                                      |
++----------------------------------------------------------------------------+
 | 2 changes                              [Discard]  [Review and save]        |
 +----------------------------------------------------------------------------+
 ```
@@ -225,8 +228,8 @@ An entry is data:
   "running revision", not "saved". The summary of the server names the file of that revision.
 - The who follows `origin`: "by dana" for `api`, "edited in the file on the server" for
   `filesystem`, "from the cluster" for `cluster`, and the word of the server otherwise.
-- The form is one column. Each section has a heading and an id. From the `lg` width, the list of
-  section links stays at the side. On a narrow screen, the list is not shown.
+- The form is one column under the tabs. Each section has a heading and an id. "The tabs" below
+  gives the rules of the tabs.
 - Each field shows its label, its input, its help, the line of its limits and its error, in that
   order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
   and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
@@ -237,7 +240,7 @@ An entry is data:
 - A `table` field shows its entries in a small read-only table. A line under it says "Edit these
   in server.toml on the server. The console cannot change them yet." `PATCH` refuses an array of
   tables (C3, ADR-008).
-- If the answer holds a setting that the table does not know, it shows in a last section, "Other
+- If the answer holds a setting that the table does not know, it shows in a last tab, "Other
   settings". The section is read-only, with the name and the value as JSON text in the mono face.
 - The save bar sticks to the bottom while the draft has changes. It says "2 changes", and offers
   "Discard" and "Review and save". "Discard" asks first with `Ask`: "Discard 2 changes?"
@@ -251,6 +254,39 @@ An entry is data:
 - The loading state is gray rows in the shape of the sections. A failed first read shows
   `Failure` with "Try again".
 - No form polls (ADR-009). Each reads on open, on "Read again", and after each save.
+
+### The tabs
+
+The maintainer asked for the tabs on 2026-10-18 (ADR-024). They replace the list of section links
+at the side.
+
+- `TABS` in `lib/settings/fields.ts` holds the tabs of each file: the id, the key of the label and
+  the sections. Each section of `SECTIONS` sits in one tab, in the order of the page.
+  `02-dns.md` and `03-this-node.md` give the groups.
+- `lib/settings/tabs.ts` holds the rules. `tabsOf` gives the tabs of a file, with "Other
+  settings" last when the answer has such settings. `tabOf` gives the tab of a setting.
+  `tabMarks` gives the mark of each tab from the draft. `parseTab` reads `?tab=`.
+- The form uses the `tabs` primitive of shadcn. Inside a tab, each section keeps its heading.
+- The form keeps one draft for all its tabs. The save bar counts the changes of every tab, and
+  "Review and save" lists them all.
+- A tab that holds a change, a field error or a conflict shows a mark after its label. The mark
+  is an icon in a color, and the icon has words for a screen reader. One tab shows one mark:
+  - An error: a field that does not parse, or the field that the server refused. A warning icon
+    in `crimson`, with "Has an error".
+  - A conflict: a setting that waits for a pick. A question icon in `ochre`, with "Has a
+    conflict".
+  - A change: an edit of the draft. A pencil icon in `primary`, with "Has changes".
+- After a save, a field that the server refused opens its tab and takes the focus. After a
+  merge, the first setting in conflict does the same.
+- The active tab is `?tab=<id>` in the address, such as `?tab=privacy`. The form reads it inside
+  a `Suspense` boundary, as the static export needs. An id that no tab has, or no parameter,
+  gives the first tab. A click on a tab replaces the address with `window.history.replaceState`,
+  so "Back" leaves the page and does not go through the tabs.
+- The list of tabs has the name "Groups of settings". The arrow keys move between the tabs, as
+  the primitive does it. Enter or Space opens the tab that has the focus. Each tab has a visible
+  focus ring.
+- On a phone, the list of tabs scrolls sideways inside its own box. The page does not scroll
+  sideways.
 
 ### The leave guard
 
@@ -335,8 +371,8 @@ The rule of the key:
 What the form shows:
 
 - `refused`: the `detail` of the server goes under its field, and the form keeps every value. The
-  page scrolls to the first field with an error. A problem with no field, such as
-  `already-refused`, shows above the first section, with the words of the server.
+  form opens the tab of that field and focuses it. A problem with no field, such as
+  `already-refused`, shows above the tabs, with the words of the server.
 - `unknown`: the `failed` toast with the words of the server, and a line above the form: "The
   server did not say whether it saved your changes. Save them again to ask. The same changes
   cannot apply twice." The form keeps the edits and the key.
@@ -379,7 +415,10 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.header.byFile`            | Running revision {{revision}}, edited in the file on the server: {{summary}}                                       |
 | `settings.header.byCluster`         | Running revision {{revision}}, from the cluster: {{summary}}                                                       |
 | `settings.header.byOther`           | Running revision {{revision}}, {{origin}}: {{summary}}                                                             |
-| `settings.sectionLinks`             | On this page                                                                                                       |
+| `settings.tabs`                     | Groups of settings                                                                                                 |
+| `settings.tabMark.changed`          | Has changes                                                                                                        |
+| `settings.tabMark.error`            | Has an error                                                                                                       |
+| `settings.tabMark.conflict`         | Has a conflict                                                                                                     |
 | `settings.notSet`                   | Not set                                                                                                            |
 | `settings.changed`                  | Changed                                                                                                            |
 | `settings.on`                       | On                                                                                                                 |
@@ -459,6 +498,8 @@ These are the words of the frame of the form. The words of each page, section an
       bar, with the words of the frame (task 12).
 - [x] Write the review dialog and the save, with the outcomes, the key on the draft and the
       toasts. Write the words test of the frame (task 14).
+- [x] Group the sections into tabs, with `TABS`, the rules of `lib/settings/tabs.ts` and their
+      tests. Write ADR-024 (task 14a).
 - [ ] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
 - [ ] Give the header the who and the summary of the running revision (task 18).
 - [ ] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
@@ -491,9 +532,21 @@ These are the words of the frame of the form. The words of each page, section an
 - `tests/lib/settings/save.test.ts` and `key.test.ts`: each outcome, the resends with the same
   key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
   `pending`, with the same body and with another body. The key across two saves.
+- `tests/lib/settings/tabs.test.ts`: each section of `SECTIONS` sits in one tab, in the order of
+  the page. Each tab has a label with English text. The groups match the request of the
+  maintainer. `tabsOf` adds "Other settings" last only when needed. `tabOf` of a setting on each
+  tab, and of a key that no field holds. `tabMarks` gives no mark, a change, and an error before
+  a conflict before a change. `parseTab` of a known id, no id, an unknown id and `other`.
 - `tests/lib/feedback/toast.test.ts`: `saved` with an action and with none.
 - `tests/lib/settings/words.test.ts`: holds `common.json` to the table above.
   `tests/lib/plurals.test.ts` checks each text with a count for its `_one` form.
-- By hand: two tabs. A change of another setting keeps the edits, and a change of the same
+- By hand: two browser tabs. A change of another setting keeps the edits, and a change of the same
   setting shows both values. "Read again" with edits. The leave guard on a link, on "Log out"
   and on a reload. The form at 360 px and wide, in both themes, and with the keyboard only.
+- Task 14a tested the tabs of the DNS page in headless Chrome against a scratch Tadoru, at
+  1280 px and 360 px in both themes. A change on one tab marks that tab and counts in the save
+  bar. A change on a second tab keeps the first, and the review lists both. A value that does not
+  parse marks its tab with the error icon. A value that the server refused, saved from another
+  tab, opens its tab and focuses the field. `?tab=privacy` opens Privacy, and an unknown id opens
+  Resolving. The arrow keys move the focus between the tabs, with a visible ring. At 360 px the
+  list of tabs scrolls in its box, and the page does not scroll sideways. No CSP violation showed.

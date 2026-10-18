@@ -230,7 +230,7 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
   ask before they leave such a page, and the browser asks before a reload or a close.
 - The History page reads `GET /api/revisions`. Its rules are in `lib/revisions/view.ts`. The
   running revision is the newest `activated` row, and a rollback sends it in `If-Match`
-  (ADR-024, task 17).
+  (ADR-025, task 17).
 - The Accounts page reads the accounts, the tokens and the account history. Your account reads
   the tokens of the user. Their rules are in `lib/accounts/view.ts`.
 - No page of this phase polls. Each reads on open, on "Read again", and after each change.
@@ -348,8 +348,8 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Listeners           | `listen`, `udp_workers`, `outbound_addresses`, `exclude_ports`                                                                                                                                                         |
 | Who can ask         | `allow_recursion`, `encrypted_allow_recursion`, `rate_bypass`, `proxy_protocol_from`, `ecs_trust`                                                                                                                      |
-| Encrypted DNS       | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
 | Behind a proxy      | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                          |
+| Encrypted DNS       | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
 | Certificates (ACME) | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                           |
 | Logging and metrics | `log_level`, `log_format`, `metrics_listen`                                                                                                                                                                            |
 | Clock               | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                  |
@@ -426,8 +426,8 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
   shows the summary of the server. So the reader sees which file that revision changed.
 - The who of the header follows `origin`: "by dana" for `api`, "edited in the file on the server"
   for `filesystem`, "from the cluster" for `cluster`, and the word of the server otherwise.
-- One column. Each section has a heading and an id, and the list of section links stays at the
-  side from the `lg` width. On a narrow screen, the list is not shown.
+- One column under the tabs (ADR-024, task 14a). Each section has a heading and an id. The tabs
+  replace the list of section links at the side.
 - Each field shows its label, its input, its help, the line of its limits and its error, in that
   order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
   and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
@@ -570,7 +570,7 @@ it as a draft for the review of the maintainer.
   and `received` are "Interrupted" in `ochre`. Another state shows the word of the server in
   `ochre`.
 - `runningRevision(revisions)` gives the newest `activated` row. Its state says "Running"
-  (ADR-024).
+  (ADR-025).
 - A `failed` row shows its `problem` under it, in the words of the server.
 - `canRollBack(row, revisions, role)` is true for an `operator` or an `admin`, and for one of the
   10 newest `activated` rows below the running revision. The server keeps only those 10
@@ -1016,6 +1016,45 @@ This design is a draft in `05-accounts.md` too.
       error means, and why a second save after no answer is safe.
 - [x] run all five checks, which must pass before task 15.
 
+### Task 14a: Tabs on the settings pages
+
+➕ The maintainer asked for this task on 2026-10-18: the settings pages are long, so the form
+groups related sections into tabs. It takes ADR-024, so the ADR of the rollback in task 17 is
+ADR-025.
+
+**Files:**
+
+- Modify: `lib/settings/fields.ts`
+- Create: `lib/settings/tabs.ts`
+- Create: `tests/lib/settings/tabs.test.ts`
+- Modify: `tests/lib/settings/fields.test.ts`
+- Create: `components/ui/tabs.tsx` (shadcn CLI)
+- Modify: `components/settings/form.tsx`
+- Modify: `i18n/locales/en/common.json`
+- Modify: `docs/00-project/02-decisions.md`
+- Modify: `docs/00-project/05-page-map.md`
+- Modify: `docs/04-server/01-forms.md`
+- Modify: `docs/04-server/02-dns.md`
+- Modify: `docs/04-server/03-this-node.md`
+- Modify: `docs/04-server/04-history.md`
+- Modify: `manual/settings.md`
+
+- [x] write the tests first: each section of `SECTIONS` sits in one tab, in the order of the page,
+      and each tab id has a label key with English text. Test `tabOf`, `tabMarks`, `tabsOf` and
+      `parseTab`.
+- [x] add the tab data: `TABS` in `lib/settings/fields.ts`, five tabs for `server.toml` and four
+      for `node.toml`. Move "Behind a proxy" before "Encrypted DNS", so each tab holds its
+      sections in the order of the page. Write the rules in `lib/settings/tabs.ts`.
+- [x] add the `tabs` primitive with the shadcn CLI, and change the form: the tabs in place of the
+      section links, one draft for all tabs, the mark of each tab, the tab of a refused field or a
+      conflict opens and its field takes the focus, `?tab=` inside `Suspense`, and "Other
+      settings" as a last tab only when needed.
+- [x] append ADR-024: the tabs supersede the section links at the side of the settings forms
+      design.
+- [x] update `05-page-map.md`, `01-forms.md`, `02-dns.md`, `03-this-node.md` and
+      `manual/settings.md`, and add the strings to `common.json`.
+- [x] run all five checks, which must pass before task 15.
+
 ### Task 15: The conflict in the form
 
 **Files:**
@@ -1076,7 +1115,7 @@ This design is a draft in `05-accounts.md` too.
 - [ ] write tests: the header line of a form for each origin, such as "Running revision 43, by
       dana: set max_retries to 4 in server.toml", and the line with no row.
 - [ ] write the helpers. Each one that gives text gives a `Phrase`.
-- [ ] append ADR-024: the running revision is the newest `activated` row. A rollback sends it in
+- [ ] append ADR-025: the running revision is the newest `activated` row. A rollback sends it in
       `If-Match`. Only the 10 newest `activated` rows below it offer "Roll back to this", and a
       422 of the server stays the fallback.
 - [ ] run all five checks, which must pass before task 18.
@@ -1348,7 +1387,7 @@ This design is a draft in `05-accounts.md` too.
 22. The running revision is the newest `activated` row of the History answer. A rollback sends it
     in `If-Match`. So the user rolls back from the list that they see. A newer change then gets
     a 409. A read of `/api/health` was rejected, because it races with the list. Task 17 writes
-    ADR-024.
+    ADR-025.
 23. "Roll back to this" shows only on the 10 newest `activated` rows below the running one. The
     server keeps only 10 generations, and no route says which (C8). If the server no longer keeps
     a row, it answers 422 with its words, and that stays the fallback. Task 26 asks the server for
@@ -1384,7 +1423,8 @@ This design is a draft in `05-accounts.md` too.
     `TADORU_API_URL` on the command line. Before the first save, it reads `/api/health` through
     the bridge and checks the port 5399. So a save never reaches the server of the maintainer.
 34. Each ADR and each manual page goes into the commit of its change. ADR-022 is in task 5,
-    ADR-023 in task 10, and ADR-024 in task 17. `manual/settings.md` starts in task 13.
+    ADR-023 in task 10, ADR-024 in task 14a, and ADR-025 in task 17. `manual/settings.md` starts
+    in task 13.
 35. Each test of a clock text runs inside `withZone("America/New_York", ...)`, because
     `test:run` sets `TZ=UTC`.
 

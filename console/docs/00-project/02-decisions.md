@@ -416,3 +416,33 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     in the meantime, the new one meets a 409 `stale-revision`, and the merge shows it.
   - The rows that a privacy setting leaves in the log show no `info` toast after a replayed
     success. The History page still shows the revision.
+
+## ADR-024: The settings pages group their sections into tabs
+
+- **Context:** The approved design of the settings forms in `05-page-map.md` is one column with a
+  list of section links at the side. The DNS page has 54 settings in ten sections, and the page is
+  long. On 2026-10-18, the maintainer asked for tabs that group the related sections.
+- **Decision:** This decision supersedes the part "one column, with a list of section links at
+  the side" of the settings forms design. The rest of that design stays.
+  1. Each settings page shows its sections in tabs. `TABS` in `lib/settings/fields.ts` holds the
+     groups of each file: the id of the tab, the key of its label, and its sections in the order
+     of the page.
+  2. The DNS page has five tabs: Resolving, Cache and DNSSEC, Safety, Privacy and Zones. The This
+     node page has four tabs: Listening, Encryption, Logging and clock, and Disk and API. "Other
+     settings" is a last tab, only when the answer has a setting that the table does not know.
+  3. Inside a tab, each section keeps its heading. The section links go.
+  4. The form keeps one draft for all its tabs. The save bar counts the changes of every tab, and
+     "Review and save" lists them all.
+  5. A tab that holds a change, a field error or a conflict shows a mark: an icon in a color, with
+     words for a screen reader. An error comes first, then a conflict, then a change.
+  6. A field that the server refused, or the first setting in conflict, opens its tab and takes the
+     focus.
+  7. The active tab is `?tab=<id>` in the address. An id that no tab has gives the first tab. A
+     click on a tab replaces the address, so "Back" leaves the page.
+- **Consequences:**
+  - A change on a hidden tab stays visible through the mark of its tab and the count of the save
+    bar.
+  - A link can open a page on one tab, for example `/settings/dns/?tab=privacy`.
+  - On a phone, the list of tabs scrolls sideways inside its own box.
+  - The order of the sections of `node.toml` changes: "Behind a proxy" moves before "Encrypted
+    DNS", so that each tab holds its sections in the order of the page.

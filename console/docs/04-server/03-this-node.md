@@ -41,12 +41,29 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Listeners           | `listen`, `udp_workers`, `outbound_addresses`, `exclude_ports`                                                                                                                                                         |
 | Who can ask         | `allow_recursion`, `encrypted_allow_recursion`, `rate_bypass`, `proxy_protocol_from`, `ecs_trust`                                                                                                                      |
-| Encrypted DNS       | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
 | Behind a proxy      | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                          |
+| Encrypted DNS       | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
 | Certificates (ACME) | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                           |
 | Logging and metrics | `log_level`, `log_format`, `metrics_listen`                                                                                                                                                                            |
 | Clock               | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                  |
 | Disk and API        | `cache_snapshot_minutes`, `api_listen` (read-only)                                                                                                                                                                     |
+
+The sections are in the order of the page. "Behind a proxy" comes before "Encrypted DNS", so
+that each tab holds its sections in that order (ADR-024).
+
+### The tabs
+
+The maintainer asked for these tabs on 2026-10-18 (ADR-024). `01-forms.md` gives the rules of the
+tabs. Task 16 builds the page, and the page only passes its file to the form.
+
+| Tab               | Sections                               |
+| ----------------- | -------------------------------------- |
+| Listening         | Listeners, Who can ask, Behind a proxy |
+| Encryption        | Encrypted DNS, Certificates (ACME)     |
+| Logging and clock | Logging and metrics, Clock             |
+| Disk and API      | Disk and API                           |
+
+### Notes on the settings
 
 - ACME (Automatic Certificate Management Environment, [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555))
   is the protocol that gets a TLS certificate with no manual step.
@@ -62,18 +79,22 @@ The label and the help of each field are not in this table. Each field has
 `settingsFields.node.<key>.label` and `settingsFields.node.<key>.help`. The words test makes sure
 that each field has both keys, and that neither is empty.
 
-| Key                                | Text                   |
-| ---------------------------------- | ---------------------- |
-| `settings.node.title`              | This node              |
-| `settings.node.file`               | node.toml of this node |
-| `settingsSections.node.listeners`  | Listeners              |
-| `settingsSections.node.whoCanAsk`  | Who can ask            |
-| `settingsSections.node.encrypted`  | Encrypted DNS          |
-| `settingsSections.node.proxy`      | Behind a proxy         |
-| `settingsSections.node.acme`       | Certificates (ACME)    |
-| `settingsSections.node.logging`    | Logging and metrics    |
-| `settingsSections.node.clock`      | Clock                  |
-| `settingsSections.node.diskAndApi` | Disk and API           |
+| Key                                 | Text                   |
+| ----------------------------------- | ---------------------- |
+| `settings.node.title`               | This node              |
+| `settings.node.file`                | node.toml of this node |
+| `settingsSections.node.listeners`   | Listeners              |
+| `settingsSections.node.whoCanAsk`   | Who can ask            |
+| `settingsSections.node.proxy`       | Behind a proxy         |
+| `settingsSections.node.encrypted`   | Encrypted DNS          |
+| `settingsSections.node.acme`        | Certificates (ACME)    |
+| `settingsSections.node.logging`     | Logging and metrics    |
+| `settingsSections.node.clock`       | Clock                  |
+| `settingsSections.node.diskAndApi`  | Disk and API           |
+| `settingsTabs.node.listening`       | Listening              |
+| `settingsTabs.node.encryption`      | Encryption             |
+| `settingsTabs.node.loggingAndClock` | Logging and clock      |
+| `settingsTabs.node.diskAndApi`      | Disk and API           |
 
 ## Tasks
 

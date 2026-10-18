@@ -64,6 +64,19 @@ section of its own.
   these in server.toml on the server. The console cannot change them yet."
 - `cache_bytes` and `delegation_bytes` show the size in words, such as "64 MiB".
 
+### The tabs
+
+The maintainer asked for these tabs on 2026-10-18 (ADR-024). `01-forms.md` gives the rules of the
+tabs.
+
+| Tab              | Sections                                  |
+| ---------------- | ----------------------------------------- |
+| Resolving        | Resolution, Upstreams, Forwarding by name |
+| Cache and DNSSEC | Cache, DNSSEC, Client subnet              |
+| Safety           | Rebinding protection, Rate limits         |
+| Privacy          | Query log and privacy                     |
+| Zones            | Zone defaults                             |
+
 ### The privacy settings
 
 The three privacy settings are on this page, because `server.toml` holds them: `store_names`,
@@ -98,12 +111,18 @@ keys, and that neither is empty.
 | `settingsSections.server.rateLimits` | Rate limits                       |
 | `settingsSections.server.privacy`    | Query log and privacy             |
 | `settingsSections.server.zones`      | Zone defaults                     |
+| `settingsTabs.server.resolving`      | Resolving                         |
+| `settingsTabs.server.cacheAndDnssec` | Cache and DNSSEC                  |
+| `settingsTabs.server.safety`         | Safety                            |
+| `settingsTabs.server.privacy`        | Privacy                           |
+| `settingsTabs.server.zones`          | Zones                             |
 
 ## Tasks
 
 - [x] Build the DNS page with `useSettingsForm("server")`. Add the label and the help of each
       field and the names of the sections, and remove `emptyPage.dns`. Write the words test and
       `manual/settings.md` (task 13).
+- [x] Group the sections into five tabs (task 14a).
 - [ ] Check the page in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 

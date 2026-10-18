@@ -1,7 +1,8 @@
 "use client"
 
-import { useRouter } from "next/navigation"
-import { useEffect } from "react"
+import { RiErrorWarningFill, RiPencilFill, RiQuestionFill, type RemixiconComponentType } from "@remixicon/react"
+import { useRouter, useSearchParams } from "next/navigation"
+import { Suspense, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading } from "@/components/feedback/states"
@@ -9,12 +10,14 @@ import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { type Refusal, useSettingsForm } from "@/hooks/use-settings-form"
 import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import { type Changes, type Draft, revisionOf } from "@/lib/settings/draft"
-import { fieldsOf, SECTIONS, type SettingsFile } from "@/lib/settings/fields"
+import { fieldsOf, type SettingsFile } from "@/lib/settings/fields"
 import { historyHref, otherSettings } from "@/lib/settings/form"
+import { OTHER_TAB, parseTab, type TabMark, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
 import { inputOf, type Input } from "@/lib/settings/values"
 import { canWrite } from "@/lib/session/store"
 
@@ -25,7 +28,8 @@ const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node" }
 const REFUSAL_ID = "settings-refusal"
 
 // A settings form: the header with the running revision and "Read again",
-// the sections with their links at the side, and the save bar. The DNS page
+// the tabs with their sections, and the save bar. The form keeps one draft
+// for all its tabs (ADR-024). The DNS page
 // and the This node page are this form with another file. The design is in
 // docs/04-server/01-forms.md, under "The form". A viewer sees each value as
 // text, with no input and no save bar (ADR-007).
@@ -35,19 +39,18 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const router = useRouter()
   const form = useSettingsForm(file)
   const { panel, reading, readAgain, draft, changes, count, edit, discard } = form
-  const { saving, save, refusal, unknown } = form
+  const { conflicts, saving, save, refusal, unknown } = form
   const writer = session !== null && canWrite(session.identity.role)
   const revision = revisionOf(draft?.etag)
 
-  // The page scrolls to the refused field, or to the line above the form.
+  // A refusal with no field scrolls to the line above the form. The tabs
+  // open the tab of a refused field and focus it.
   useEffect(() => {
-    if (refusal === null) return
-    const target = document.getElementById(
-      refusal.field === null ? REFUSAL_ID : settingId({ file, key: refusal.field }),
-    )
+    if (refusal === null || refusal.field !== null) return
+    const target = document.getElementById(REFUSAL_ID)
     target?.scrollIntoView({ block: "center" })
     target?.focus({ preventScroll: true })
-  }, [refusal, file])
+  }, [refusal])
 
   const onSave = () =>
     save((saved) => ({
@@ -65,22 +68,30 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
       )
   } else {
     body = (
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_14rem]">
-        <div className="flex max-w-3xl min-w-0 flex-col gap-10">
-          {panel.problem ? (
-            <p role="alert" className="text-crimson text-sm font-medium">
-              {problemMessage(panel.problem, t).title}
-            </p>
-          ) : null}
-          {unknown ? (
-            <p role="alert" className="text-crimson text-sm font-medium">
-              {t("settings.unknown")}
-            </p>
-          ) : null}
-          {refusal !== null && refusal.field === null ? <RefusalLine refusal={refusal} /> : null}
-          <Sections file={file} draft={draft} changes={changes} refusal={refusal} writer={writer} onInput={edit} />
-        </div>
-        <SectionLinks file={file} other={otherSettings(draft.base, file).length > 0} />
+      <div className="flex max-w-3xl min-w-0 flex-col gap-6">
+        {panel.problem ? (
+          <p role="alert" className="text-crimson text-sm font-medium">
+            {problemMessage(panel.problem, t).title}
+          </p>
+        ) : null}
+        {unknown ? (
+          <p role="alert" className="text-crimson text-sm font-medium">
+            {t("settings.unknown")}
+          </p>
+        ) : null}
+        {refusal !== null && refusal.field === null ? <RefusalLine refusal={refusal} /> : null}
+        {/* The static export needs a Suspense boundary around useSearchParams. */}
+        <Suspense fallback={<Loading rows={8} className="h-16 max-w-3xl" />}>
+          <FormTabs
+            file={file}
+            draft={draft}
+            changes={changes}
+            conflicts={conflicts}
+            refusal={refusal}
+            writer={writer}
+            onInput={edit}
+          />
+        </Suspense>
       </div>
     )
   }
@@ -122,61 +133,137 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   )
 }
 
-type SectionsProps = {
+type FormTabsProps = {
   file: SettingsFile
   draft: Draft
   changes: Changes
+  conflicts: string[]
   refusal: Refusal | null
   writer: boolean
   onInput: (key: string, input: Input) => void
 }
 
-// The sections of the file in the order of the page, then "Other settings"
-// for the settings of the answer that the table does not know.
-function Sections({ file, draft, changes, refusal, writer, onInput }: SectionsProps) {
+const MARKS: Record<TabMark, { icon: RemixiconComponentType; color: string }> = {
+  error: { icon: RiErrorWarningFill, color: "text-crimson" },
+  conflict: { icon: RiQuestionFill, color: "text-ochre" },
+  changed: { icon: RiPencilFill, color: "text-primary" },
+}
+
+// The tabs of the file, each with its sections, then "Other settings" for
+// the settings of the answer that the table does not know. The active tab
+// is ?tab= in the address. A field that the server refused, or the first
+// setting in conflict, opens its tab and takes the focus.
+function FormTabs({ file, draft, changes, conflicts, refusal, writer, onInput }: FormTabsProps) {
   const { t } = useTranslation()
-  const fields = fieldsOf(file)
   const others = otherSettings(draft.base, file)
+  const tabs = tabsOf(file, others.length > 0)
+  const active = parseTab(file, useSearchParams().get("tab"), others.length > 0)
+  const errors = Object.keys(changes.errors)
+  if (refusal?.field) errors.push(refusal.field)
+  const marks = tabMarks(file, draft, { errors, conflicts })
+
+  // The key of the setting that takes the focus once its tab shows.
+  const target = useRef<string | null>(null)
+  useEffect(() => {
+    if (refusal?.field) target.current = refusal.field
+  }, [refusal])
+  useEffect(() => {
+    const [first] = conflicts
+    if (first !== undefined) target.current = first
+  }, [conflicts])
+  useEffect(() => {
+    const key = target.current
+    if (key === null) return
+    const tab = tabOf(file, key)
+    if (tab !== null && tab !== active) {
+      openTab(tab)
+      return
+    }
+    target.current = null
+    const field = document.getElementById(settingId({ file, key }))
+    field?.scrollIntoView({ block: "center" })
+    field?.focus({ preventScroll: true })
+  }, [refusal, conflicts, active, file])
+
   return (
-    <>
-      {SECTIONS[file].map((section) => (
-        <Section key={section} id={section} title={t(`settingsSections.${file}.${section}`)}>
-          {fields
-            .filter((field) => field.section === section)
-            .map((field) => {
-              const value = draft.base[field.key]
-              const edited = draft.edits[field.key]
-              const changed = edited !== undefined
-              return (
-                <Setting
-                  key={field.key}
-                  field={field}
-                  value={value}
-                  input={edited ?? inputOf(field, value)}
-                  changed={changed}
-                  error={changes.errors[field.key]}
-                  refusal={refusal?.field === field.key ? refusalText(refusal, t) : undefined}
-                  writer={writer}
-                  onInput={onInput}
-                />
-              )
-            })}
-        </Section>
+    <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
+      {/* On a phone the list scrolls sideways in its own box. */}
+      <div className="-m-1 overflow-x-auto p-1">
+        <TabsList aria-label={t("settings.tabs")}>
+          {tabs.map((tab) => (
+            <TabsTrigger key={tab.id} value={tab.id} className="flex-none px-2.5">
+              {t(tab.label)}
+              <Mark mark={marks[tab.id]} />
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </div>
+      {tabs.map((tab) => (
+        <TabsContent key={tab.id} value={tab.id} className="flex flex-col gap-10">
+          {tab.id === OTHER_TAB ? (
+            <OtherSettings others={others} />
+          ) : (
+            tab.sections.map((section) => (
+              <Section key={section} id={section} title={t(`settingsSections.${file}.${section}`)}>
+                {fieldsOf(file)
+                  .filter((field) => field.section === section)
+                  .map((field) => {
+                    const value = draft.base[field.key]
+                    const edited = draft.edits[field.key]
+                    return (
+                      <Setting
+                        key={field.key}
+                        field={field}
+                        value={value}
+                        input={edited ?? inputOf(field, value)}
+                        changed={edited !== undefined}
+                        error={changes.errors[field.key]}
+                        refusal={refusal?.field === field.key ? refusalText(refusal, t) : undefined}
+                        writer={writer}
+                        onInput={onInput}
+                      />
+                    )
+                  })}
+              </Section>
+            ))
+          )}
+        </TabsContent>
       ))}
-      {others.length > 0 ? (
-        <Section id="other" title={t("settings.otherSettings")}>
-          <p className="text-muted-foreground text-sm">{t("settings.otherHelp")}</p>
-          <dl className="flex flex-col gap-3">
-            {others.map(({ key, value }) => (
-              <div key={key} className="flex flex-col gap-0.5">
-                <dt className="font-mono text-sm font-medium">{key}</dt>
-                <dd className="text-muted-foreground font-mono text-sm break-all">{JSON.stringify(value)}</dd>
-              </div>
-            ))}
-          </dl>
-        </Section>
-      ) : null}
-    </>
+    </Tabs>
+  )
+}
+
+// The tab goes into the address with replaceState, which Next.js keeps in
+// step with useSearchParams. Back then leaves the page, and does not walk
+// through the tabs.
+function openTab(id: string) {
+  window.history.replaceState(null, "", `?tab=${id}`)
+}
+
+// The mark of a tab: an icon in its color, with its words for a screen
+// reader. A color alone fails a reader who cannot see it.
+function Mark({ mark }: { mark: TabMark | undefined }) {
+  const { t } = useTranslation()
+  if (mark === undefined) return null
+  const { icon: Icon, color } = MARKS[mark]
+  return <Icon role="img" aria-label={t(`settings.tabMark.${mark}`)} className={`size-3.5 ${color}`} />
+}
+
+// The settings of the answer that the table does not know, read-only.
+function OtherSettings({ others }: { others: { key: string; value: unknown }[] }) {
+  const { t } = useTranslation()
+  return (
+    <Section id="other" title={t("settings.otherSettings")}>
+      <p className="text-muted-foreground text-sm">{t("settings.otherHelp")}</p>
+      <dl className="flex flex-col gap-3">
+        {others.map(({ key, value }) => (
+          <div key={key} className="flex flex-col gap-0.5">
+            <dt className="font-mono text-sm font-medium">{key}</dt>
+            <dd className="text-muted-foreground font-mono text-sm break-all">{JSON.stringify(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </Section>
   )
 }
 
@@ -207,31 +294,5 @@ function Section({ id, title, children }: { id: string; title: string; children:
       </h2>
       {children}
     </section>
-  )
-}
-
-// The list of section links. It stays at the side from the lg width, and a
-// narrow screen does not show it.
-function SectionLinks({ file, other }: { file: SettingsFile; other: boolean }) {
-  const { t } = useTranslation()
-  const links = SECTIONS[file].map((section) => ({ id: section, title: t(`settingsSections.${file}.${section}`) }))
-  if (other) links.push({ id: "other", title: t("settings.otherSettings") })
-  return (
-    <nav aria-labelledby={`section-links-${file}`} className="hidden lg:block">
-      <div className="sticky top-4 flex flex-col gap-2 text-sm">
-        <p id={`section-links-${file}`} className="text-muted-foreground font-medium">
-          {t("settings.sectionLinks")}
-        </p>
-        <ul className="flex flex-col gap-1">
-          {links.map((link) => (
-            <li key={link.id}>
-              <a href={`#section-${link.id}`} className="hover:text-primary hover:underline">
-                {link.title}
-              </a>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </nav>
   )
 }

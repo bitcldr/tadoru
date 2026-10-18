@@ -204,6 +204,7 @@ problem document that names the setting.
 | DNS                                  server.toml, shared by every node     |
 | Revision 41, saved by dana at 21:02                                        |
 +----------------------------------------------------------------------------+
+| [Resolving] [Cache and DNSSEC *] [Safety] [Privacy] [Zones]                |
 | Cache                                                                      |
 |   Largest entry count     [ 100000 ]                                       |
 |   Help text, then the default: 50000                                       |
@@ -218,8 +219,9 @@ problem document that names the setting.
 
 - The header names the file, says whether every node shares it, and gives the revision that the
   form shows.
-- One column, with one section for each table of the file. A short list of section links stays at
-  the side on a wide screen.
+- The maintainer changed this part on 2026-10-18 (ADR-024). The sections are in tabs, and each
+  tab groups related sections. Inside a tab, each section keeps its heading. A tab with a change,
+  an error or a conflict shows a mark. The address keeps the active tab, such as `?tab=privacy`.
 - A changed field has a mark at its edge. The save bar appears at the bottom with the count of
   changes, and it stays until the user saves or discards.
 - Leaving the page with changes asks first.
