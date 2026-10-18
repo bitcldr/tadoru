@@ -732,15 +732,15 @@ small, so a change after the review is cheap.
 - Create: `lib/queries/path.ts`
 - Create: `tests/lib/queries/path.test.ts`
 
-- [ ] write tests: a blocked row gives the rule, the list, the origin and the alias chain
-- [ ] write tests: a cached, a forwarded, a recursed and a local row each give their decision.
+- [x] write tests: a blocked row gives the rule, the list, the origin and the alias chain
+- [x] write tests: a cached, a forwarded, a recursed and a local row each give their decision.
       A recursed row ends at "resolved"
-- [ ] write tests: a row with `upstream` names it in the decision, and a row without it does not
-- [ ] write tests: the group comes from `block_group`, or from the devices, and a relayed query
+- [x] write tests: a row with `upstream` names it in the decision, and a row without it does not
+- [x] write tests: the group comes from `block_group`, or from the devices, and a relayed query
       names its proxy
-- [ ] write `pathOf`, with the names of the extended DNS errors that the log keeps. Each stop is
+- [x] write `pathOf`, with the names of the extended DNS errors that the log keeps. Each stop is
       `{ key, values }`
-- [ ] run all five checks, which must pass before task 18
+- [x] run all five checks, which must pass before task 18
 
 ### Task 18: The query log page and its filters
 

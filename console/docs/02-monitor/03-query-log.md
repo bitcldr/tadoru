@@ -134,8 +134,11 @@ table that matches wins:
 
 ### The path of one answer
 
-`pathOf(row, devices)` in `lib/queries/path.ts` gives four stops: the device, the group and
-policy, the decision, and the answer. Each stop is `{ key, values }`.
+`pathOf(row, devices, lang)` in `lib/queries/path.ts` gives four stops: the device, the group
+and policy, the decision, and the answer. Each stop is `{ key, values, details }`. The `details`
+are the lines under the stop, and each line is `{ key, values }`. A part that the log does not hold
+gives no line. `devices` is `null` if the read of `GET /api/clients` failed. `lang` gives the form
+of the time taken.
 
 - The group comes from `block_group`. Without it, the group comes from the device name in
   `GET /api/clients`.
@@ -144,7 +147,10 @@ policy, the decision, and the answer. Each stop is `{ key, values }`.
 - A cached, forwarded, recursed or local row gives its decision. A recursed row ends at
   "resolved". If the row has `upstream`, the decision names it.
 - The answer gives the response code, the count of records, the time taken, and the names of the
-  extended DNS errors that the log keeps.
+  extended DNS errors that the log keeps. The names come from the IANA registry, codes 0 to 35,
+  and are the same in every language. A later code gives its number only.
+- A policy or an origin that the console does not know gives its own word in `values`.
+- A dynamic update has no policy. Its group stop gives the group alone.
 
 `components/queries/path-panel.tsx` opens at the side on a click or on Enter. It draws the stops
 as a line, with names and addresses in the mono face. Escape closes it. On a phone, it opens as a
@@ -159,36 +165,71 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 
 ### Words on the screen
 
-| Key                       | Text                                                     |
-| ------------------------- | -------------------------------------------------------- |
-| `queries.range.1h`        | Last hour                                                |
-| `queries.range.24h`       | Last 24 hours                                            |
-| `queries.range.7d`        | Last 7 days                                              |
-| `queries.range.all`       | Everything                                               |
-| `queries.device`          | Device                                                   |
-| `queries.deviceAny`       | Any device                                               |
-| `queries.deviceInvalid`   | Type one IPv4 or IPv6 address.                           |
-| `queries.name`            | Name                                                     |
-| `queries.type`            | Type                                                     |
-| `queries.result`          | Result                                                   |
-| `queries.time`            | Time                                                     |
-| `queries.elapsed`         | Time taken                                               |
-| `queries.waiting`         | Arrives with a later Tadoru release                      |
-| `queries.hidden`          | Hidden by privacy settings                               |
-| `queries.dropped`         | The server dropped {{count}} queries in this time range. |
-| `queries.newRows`         | {{count}} new queries. Show them                         |
-| `queries.newRowsFull`     | More than 1,000 new queries. Show the newest             |
-| `queries.older`           | Load older queries                                       |
-| `queries.empty`           | No queries in this time range.                           |
-| `queries.result.answered` | Answered                                                 |
-| `queries.result.cached`   | Cached                                                   |
-| `queries.result.local`    | Local                                                    |
-| `queries.result.blocked`  | Blocked                                                  |
-| `queries.result.failed`   | Failed: {{code}}                                         |
-| `queries.result.stale`    | Stale                                                    |
-| `queries.result.update`   | Update                                                   |
-| `queries.path.title`      | Path of this answer                                      |
-| `queries.path.byDevice`   | Show queries of this device                              |
+| Key                                 | Text                                                     |
+| ----------------------------------- | -------------------------------------------------------- |
+| `queries.range.1h`                  | Last hour                                                |
+| `queries.range.24h`                 | Last 24 hours                                            |
+| `queries.range.7d`                  | Last 7 days                                              |
+| `queries.range.all`                 | Everything                                               |
+| `queries.device`                    | Device                                                   |
+| `queries.deviceAny`                 | Any device                                               |
+| `queries.deviceInvalid`             | Type one IPv4 or IPv6 address.                           |
+| `queries.name`                      | Name                                                     |
+| `queries.type`                      | Type                                                     |
+| `queries.result`                    | Result                                                   |
+| `queries.time`                      | Time                                                     |
+| `queries.elapsed`                   | Time taken                                               |
+| `queries.waiting`                   | Arrives with a later Tadoru release                      |
+| `queries.hidden`                    | Hidden by privacy settings                               |
+| `queries.dropped`                   | The server dropped {{count}} queries in this time range. |
+| `queries.newRows`                   | {{count}} new queries. Show them                         |
+| `queries.newRowsFull`               | More than 1,000 new queries. Show the newest             |
+| `queries.older`                     | Load older queries                                       |
+| `queries.empty`                     | No queries in this time range.                           |
+| `queries.result.answered`           | Answered                                                 |
+| `queries.result.cached`             | Cached                                                   |
+| `queries.result.local`              | Local                                                    |
+| `queries.result.blocked`            | Blocked                                                  |
+| `queries.result.failed`             | Failed: {{code}}                                         |
+| `queries.result.stale`              | Stale                                                    |
+| `queries.result.update`             | Update                                                   |
+| `queries.path.title`                | Path of this answer                                      |
+| `queries.path.byDevice`             | Show queries of this device                              |
+| `queries.path.device.named`         | {{device}} ({{address}})                                 |
+| `queries.path.device.name`          | {{device}}                                               |
+| `queries.path.device.address`       | {{address}}                                              |
+| `queries.path.via`                  | Relayed by {{via}}                                       |
+| `queries.path.group.applied`        | Group {{group}}. Blocking ran                            |
+| `queries.path.group.bypassed`       | Group {{group}}. The device skips blocking               |
+| `queries.path.group.disabled`       | Group {{group}}. Blocking was off                        |
+| `queries.path.group.group-off`      | Group {{group}}. The group blocks nothing                |
+| `queries.path.group.other`          | Group {{group}}. Policy {{policy}}                       |
+| `queries.path.group.update`         | Group {{group}}                                          |
+| `queries.path.groupUnknown.*`       | The same texts with no group                             |
+| `queries.path.decision.blocked`     | Blocked                                                  |
+| `queries.path.decision.cache`       | Answered from the cache                                  |
+| `queries.path.decision.stale`       | Answered from the cache, past its time to live           |
+| `queries.path.decision.forwarded`   | Forwarded to an upstream server                          |
+| `queries.path.decision.recursed`    | Resolved                                                 |
+| `queries.path.decision.local`       | Answered from a local zone                               |
+| `queries.path.decision.synthesized` | Made by this server                                      |
+| `queries.path.decision.update`      | Dynamic update                                           |
+| `queries.path.decision.other`       | Source {{source}}                                        |
+| `queries.path.upstream`             | Upstream {{upstream}}                                    |
+| `queries.path.origin.source`        | A rule on a list                                         |
+| `queries.path.origin.baseline`      | A rule of `blocking.toml`                                |
+| `queries.path.origin.group`         | A rule of the group                                      |
+| `queries.path.origin.regex`         | A pattern rule                                           |
+| `queries.path.origin.canary`        | The Firefox canary name                                  |
+| `queries.path.origin.private-relay` | A Private Relay name                                     |
+| `queries.path.origin.other`         | Origin {{origin}}                                        |
+| `queries.path.rule`                 | Rule {{rule}}                                            |
+| `queries.path.list`                 | List {{list}}                                            |
+| `queries.path.blockName`            | Matched name {{name}}                                    |
+| `queries.path.chain`                | Alias chain {{chain}}                                    |
+| `queries.path.answer`               | {{code}}, {{count}} records, in {{elapsed}}              |
+| `queries.path.extendedError`        | Extended error {{code}}: {{name}}                        |
+| `queries.path.extendedErrorUnknown` | Extended error {{code}}                                  |
 
 ## Tasks
 
@@ -197,7 +238,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 - [x] Write `resultOf`, `typeName`, `rcodeName` and the device label, with their tests.
 - [x] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging
       rule with its overlap of one millisecond.
-- [ ] Write `pathOf`, with its tests.
+- [x] Write `pathOf`, with its tests.
 - [ ] Write the page and its filters. Write `manual/query-log.md`.
 - [ ] Write the virtual table, "Load older queries" and the line of new rows.
 - [ ] Write the path panel and the layout on a phone.
