@@ -619,15 +619,15 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `lib/devices/view.ts`
 - Create: `tests/lib/devices/view.test.ts`
 
-- [ ] write tests: `deviceRows` keeps the order of the server and puts `default` last as "Every
+- [x] write tests: `deviceRows` keeps the order of the server and puts `default` last as "Every
       other device"
-- [ ] write tests: `groupRows` gives the count of devices, blocking on and off, all lists and
+- [x] write tests: `groupRows` gives the count of devices, blocking on and off, all lists and
       named lists, and the own rules
-- [ ] write tests: the answer of each `mode`, with the addresses for `address`, and "Default" with
+- [x] write tests: the answer of each `mode`, with the addresses for `address`, and "Default" with
       no `mode`. The "Also" line names only the parts that a group sets
-- [ ] write tests: `isUnnamed` for a policy with only `default`, and with a named device
-- [ ] write the helpers. Each one that gives text gives a `Phrase`
-- [ ] run all five checks, which must pass before task 12
+- [x] write tests: `isUnnamed` for a policy with only `default`, and with a named device
+- [x] write the helpers. Each one that gives text gives a `Phrase`
+- [x] run all five checks, which must pass before task 12
 
 ### Task 12: The blocklists page (draft design)
 

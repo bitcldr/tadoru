@@ -127,7 +127,7 @@ text is a `Phrase`.
 
 ## Tasks
 
-- [ ] Write `deviceRows`, `groupRows` and `isUnnamed`, with their tests.
+- [x] Write `deviceRows`, `groupRows` and `isUnnamed`, with their tests.
 - [ ] Build the page with "Read again", the two tables, and the loading, empty and error states.
       Write `manual/devices.md`.
 
