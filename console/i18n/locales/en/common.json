@@ -159,7 +159,23 @@
       "blocked": "Blocked",
       "failed": "Failed"
     },
+    "top": {
+      "names": "Top names",
+      "blocked": "Top blocked names",
+      "devices": "Top devices",
+      "name": "Name",
+      "device": "Device",
+      "queries": "Queries",
+      "blockedShare": "Blocked"
+    },
+    "donut": {
+      "answered": "How answered",
+      "other": "Other",
+      "waitingParts": "Authoritative, resolved and forwarded arrive with a later Tadoru release."
+    },
     "devices": "Active devices per hour",
+    "qtypes": "Record types",
+    "transports": "Transports",
     "waiting": "Arrives with a later Tadoru release"
   }
 }

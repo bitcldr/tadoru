@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Rank } from "../../../lib/api/stats.ts"
-import { topRows } from "../../../lib/overview/top.ts"
+import { deviceHref, topRows } from "../../../lib/overview/top.ts"
 
 function rank(key: string, queries: number, blocked = 0): Rank {
   return { key, queries, blocked }
@@ -37,4 +37,12 @@ test("each row gives its queries and the blocked share", () => {
 test("no ranks give no rows", () => {
   assert.deepEqual(topRows([], 10), [])
   assert.deepEqual(topRows([rank("other", 4)], 10), [])
+})
+
+test("deviceHref opens the query log of one device", () => {
+  assert.equal(deviceHref("192.168.1.20"), "/queries/?device=192.168.1.20")
+})
+
+test("deviceHref encodes the colons of an IPv6 address", () => {
+  assert.equal(deviceHref("fd00::1"), "/queries/?device=fd00%3A%3A1")
 })

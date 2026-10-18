@@ -6,14 +6,18 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 // The parts of the page that are built: the range control, the health line,
-// the cards, the chart and the waiting panel.
+// the cards, the chart, the top lists, the donuts and the waiting panels.
 const BUILT = [
   "overview.range.",
   "overview.health.",
   "overview.cards.",
   "overview.chart.",
   "overview.series.",
+  "overview.top.",
+  "overview.donut.",
   "overview.devices",
+  "overview.qtypes",
+  "overview.transports",
   "overview.waiting",
 ]
 
@@ -43,7 +47,7 @@ function english(key: string): unknown {
 
 test("each key of the built parts has the text of the table", () => {
   const rows = tableRows().filter(([key]) => BUILT.some((prefix) => key.startsWith(prefix)))
-  assert.ok(rows.length >= 25, `the table gave only ${rows.length} rows`)
+  assert.ok(rows.length >= 40, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
   }

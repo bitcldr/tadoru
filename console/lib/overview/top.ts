@@ -22,3 +22,9 @@ export function topRows(ranks: readonly Rank[], limit: number): TopRow[] {
       blockedShare: queries === 0 ? 0 : blocked / queries,
     }))
 }
+
+// The query log of one device. The query log reads `?device=` (docs/02-monitor/
+// 03-query-log.md), and the colons of an IPv6 address are encoded.
+export function deviceHref(address: string): string {
+  return `/queries/?device=${encodeURIComponent(address)}`
+}
