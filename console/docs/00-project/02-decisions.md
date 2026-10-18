@@ -301,3 +301,29 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The state of the switch is never more than about 15 seconds old while the tab is visible.
   - The overview reads the state twice in each cycle: once in `/api/health`, and once in the
     switch poll. The console does not compare the times of the two reads.
+
+## ADR-021: "Refresh all" is a sequence of refreshes in the console
+
+- **Context:** An `operator` or an `admin` can refresh one blocklist with
+  `POST /api/blocking/sources/{id}/refresh`, and accept a refused copy with
+  `POST /api/blocking/sources/{id}/accept`. The server has no route that refreshes every source in
+  one request. It runs one pass at a time, so a second refresh during a pass gets a 409 of type
+  `/problems/pass-running`. A pass that takes longer than 20 seconds gives a 202, and goes on.
+- **Decision:**
+  1. "Refresh all" sends one refresh after the other, in the order of the page. It never sends two
+     at once. The rule is `refreshAll` in `lib/blocklists/refresh-all.ts`. The page gives it the
+     refresh function, an abort signal and a progress callback.
+  2. The run stops at the first failure, and names the source and the problem. A 409 from a pass
+     that the timer of the server started stops it too. The console does not try the source again.
+  3. A 202 stops the run, because the next refresh would get a 409 while that pass goes on.
+  4. An aborted signal stops the run before the next source. Leaving the page aborts it, and then
+     no toast shows.
+  5. At the end, one toast gives the count: "3 lists refreshed", or "2 of 3 lists refreshed.
+     far-away stopped the run." Then the page reads the list again.
+  6. "Accept this copy" asks first with `Ask`, because the accept skips four gates of the server
+     for that one copy.
+- **Consequences:**
+  - A run of many lists takes as long as all their passes, one after the other.
+  - A pass of the timer of the server can stop a run. The user then presses "Refresh all" again.
+  - A route of the server that refreshes every source (in `docs/99-reference/server-requests.md`)
+    would end this sequence, and then this ADR is superseded.

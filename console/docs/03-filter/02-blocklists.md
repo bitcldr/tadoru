@@ -160,15 +160,19 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 
 ### Refresh all
 
-- `refreshAll(ids, refresh, signal)` in `lib/blocklists/refresh-all.ts` sends `refresh(id)` for
-  each id, in the order of the page, one after the other. The server runs one pass at a time, so
-  two refreshes at once give a 409. It takes `refresh` as a parameter, so a test gives a stub.
-- It gives `{ done: SourceReport[]; stopped?: { id; problem } | { id; running: true } }`:
+- `refreshAll(ids, refresh, { signal, onProgress })` in `lib/blocklists/refresh-all.ts` sends
+  `refresh(id)` for each id, in the order of the page, one after the other. The server runs one
+  pass at a time, so two refreshes at once give a 409. It takes `refresh` as a parameter, so a test
+  gives a stub. `onProgress(current, total)` runs before each refresh.
+- It gives `{ done: SourceReport[]; stopped?: RefreshStop }`:
   - Each 200 adds its report to `done`, and the next id goes.
-  - The first failure stops the run, and `stopped` names the id and the problem. A 409
+  - The first failure stops the run with `{ kind: "problem", id, problem }`. A 409
     `pass-running` from the timer of the server stops it too.
-  - A 202 stops the run with `running: true`. The next refresh gets a 409 while that pass goes on.
-  - An aborted `signal` stops the run before the next id. Leaving the page aborts it.
+  - A 202 stops the run with `{ kind: "running", id }`. The next refresh gets a 409 while that
+    pass goes on.
+  - An aborted `signal` stops the run before the next id, with `{ kind: "aborted" }`. Leaving the
+    page aborts it.
+- `refreshAllSummary(outcome, count)` gives the toast at the end. An aborted run gives no toast.
 - The button shows "Refreshing 2 of 3" while the run goes on. While it runs, the "Refresh" and
   "Accept this copy" of each row wait for it.
 - At the end, one toast: "3 lists refreshed", or "2 of 3 lists refreshed. far-away stopped the
@@ -245,7 +249,7 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 
 - [x] Write `refreshBlocklist`, `acceptBlocklist` and `PassAnswer`, with their tests.
 - [x] Write the helpers of `lib/blocklists/view.ts`, with their tests.
-- [ ] Write `refreshAll` and its summary, with their tests. Write ADR-021.
+- [x] Write `refreshAll` and its summary, with their tests. Write ADR-021.
 - [ ] Build the page with the header line, the table, the lines under each row and "Details".
       Write `manual/blocklists.md`.
 - [ ] Write "Refresh", "Refresh all" and "Accept this copy", with their toasts and errors.

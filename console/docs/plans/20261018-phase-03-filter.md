@@ -601,16 +601,16 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `tests/lib/blocklists/refresh-all.test.ts`
 - Modify: `docs/00-project/02-decisions.md`
 
-- [ ] write tests: three ids that each answer 200 give three reports, in order, one after the
+- [x] write tests: three ids that each answer 200 give three reports, in order, one after the
       other, and never two at once
-- [ ] write tests: a 409 on the second id stops the run and names it. A 202 stops it with
+- [x] write tests: a 409 on the second id stops the run and names it. A 202 stops it with
       `running`
-- [ ] write tests: an aborted signal stops the run before the next id, and the summary `Phrase`
+- [x] write tests: an aborted signal stops the run before the next id, and the summary `Phrase`
       of each outcome
-- [ ] write `refreshAll` and its summary
-- [ ] append ADR-021: "Refresh all" is a sequence of refreshes in the console, which stops at the
+- [x] write `refreshAll` and its summary
+- [x] append ADR-021: "Refresh all" is a sequence of refreshes in the console, which stops at the
       first failure. An accept asks first, because it skips four gates of the server
-- [ ] run all five checks, which must pass before task 11
+- [x] run all five checks, which must pass before task 11
 
 ### Task 11: The helpers of the devices page
 
