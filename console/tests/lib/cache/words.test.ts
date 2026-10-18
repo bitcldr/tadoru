@@ -3,38 +3,16 @@
 // common.json, and each key that the helpers of lib/cache/view.ts can give
 // has a text.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { CacheView } from "../../../lib/api/cache.ts"
 import { entryWhat, flushQuestion, flushSummary, toAsciiName, validationOf } from "../../../lib/cache/view.ts"
+import { english, wordsTable } from "../../helpers.ts"
 
-function tableRows(): [string, string][] {
-  const text = readFileSync(new URL("../../../docs/02-monitor/04-cache.md", import.meta.url), "utf8")
-  const section = text.split("### Words on the screen")[1]?.split("\n## ")[0] ?? ""
-  return section
-    .split("\n")
-    .filter((line) => line.startsWith("|"))
-    .slice(2)
-    .map((line) => {
-      const [key = "", english = ""] = line
-        .split("|")
-        .slice(1, 3)
-        .map((cell) => cell.trim().replaceAll("`", ""))
-      return [key, english]
-    })
-}
-
-// The text of a key such as "cache.validation.secure".
-function english(key: string): unknown {
-  const messages: unknown = JSON.parse(
-    readFileSync(new URL("../../../i18n/locales/en/common.json", import.meta.url), "utf8"),
-  )
-  return key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], messages)
-}
+const FEATURE = "docs/02-monitor/04-cache.md"
 
 test("each key of the table has the text of the table", () => {
-  const rows = tableRows()
+  const rows = wordsTable(FEATURE)
   assert.ok(rows.length >= 50, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -42,7 +20,7 @@ test("each key of the table has the text of the table", () => {
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = tableRows().map(([key]) => key)
+  const keys = wordsTable(FEATURE).map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
@@ -51,7 +29,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
 // A text with a count has a form for one, such as "1 name", in the key that
 // ends in "_one". The form for one says the same with no plural.
 test("each text with a count has a form for one", () => {
-  for (const [key, text] of tableRows()) {
+  for (const [key, text] of wordsTable(FEATURE)) {
     if (!text.includes("{{count")) continue
     const one = english(`${key}_one`)
     assert.equal(typeof one, "string", `${key}_one`)
