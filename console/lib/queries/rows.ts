@@ -112,7 +112,7 @@ export function present(text: string | null | undefined): text is string {
 }
 
 // The name that the server gives a device that `clients.toml` does not name.
-const DEFAULT_DEVICE = "default"
+export const DEFAULT_DEVICE = "default"
 
 // The name of the device of a row, or null for a device with no name of its
 // own.
