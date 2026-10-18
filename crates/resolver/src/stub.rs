@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
+use dns_proto::{Class, Message, Name, RData, Record, RecordType, Ttl};
 use tadoru_core::RecordSet;
 use tokio::time::Instant;
 
@@ -401,6 +401,22 @@ impl StubWalk {
         // server that does not know EDNS.
         self.seed();
         self.iteration.resolve(request, deadline).await
+    }
+
+    /// The reply of each server of the zone that holds `name` to the SOA question at `name`, with
+    /// DO and CD set, judged by nobody, for the probe of a negative trust anchor under the stub. The
+    /// route judges each reply by the chain of trust, as it judges a walk
+    /// (`07-dnssec-validation/04-trust-anchors.md`). Empty for a name outside the stub.
+    pub async fn probe(
+        &self,
+        name: &Name<'static>,
+        deadline: Instant,
+    ) -> Vec<Option<Message<'static>>> {
+        if !name.is_subdomain_of(&self.start.apex) {
+            return Vec::new();
+        }
+        self.seed();
+        self.iteration.probe_replies(name, deadline).await
     }
 
     /// Put the start in the store where it is gone. A bound walk writes nothing at the apex, so the
