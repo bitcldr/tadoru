@@ -73,8 +73,12 @@ The design stays small, so a change after the review is cheap.
   - `_dns.resolver.arpa`, with its label that starts with `_`.
   - A trailing dot, which stays.
   - The root `.`, which stays the root.
-  - A last label of digits only, such as `example.123`. `URL` parses that host as IPv4. The
-    helper refuses it or keeps it as typed, and the test pins the choice.
+  - A last label of digits only, such as `example.123`. `URL` parses that host as IPv4, and can
+    change it: `0x7f.1` becomes `127.0.0.1`. So the helper refuses a last label of digits only,
+    or of `0x` and hex digits.
+- The helper also refuses a name that `URL` would cut or decode, such as one with a path, a port
+  or a `%`. It refuses an empty label, a label of more than 63 octets, and a name of more than
+  253 octets.
 - `crumbsOf(name)` gives the labels from the root down, each with its own name, for the links of
   the breadcrumb.
 
@@ -102,45 +106,58 @@ The design stays small, so a change after the review is cheap.
 - `flushQuestion(target, view)` gives `{ key, values }` for the question and the button. `Ask`
   asks it before the flush.
 - `flushSummary(counts)` gives a list of `{ key, values }` for the toast. A part of 0 is left out.
+  Each part has a `count`, so its text has a form for one, such as "1 zone cut".
 - After a flush, the page reads the name again.
 - A 429, a 500 of type `snapshot-not-removed` and a 503 each give the `failed` toast with the
   words of the server.
 
 ### Words on the screen
 
-| Key                  | Text                                                     |
-| -------------------- | -------------------------------------------------------- |
-| `cache.title`        | Cache                                                    |
-| `cache.totals`       | {{count}} names                                          |
-| `cache.lookUp`       | Look up a name                                           |
-| `cache.lookUpButton` | Look up                                                  |
-| `cache.nameInvalid`  | Type a valid domain name.                                |
-| `cache.readAgain`    | Read again                                               |
-| `cache.type`         | Type                                                     |
-| `cache.what`         | What                                                     |
-| `cache.ttl`          | TTL                                                      |
-| `cache.dnssec`       | DNSSEC                                                   |
-| `cache.records`      | Records                                                  |
-| `cache.noRecords`    | No records                                               |
-| `cache.failed`       | Failed                                                   |
-| `cache.stale`        | Stale                                                    |
-| `cache.below`        | Below this name                                          |
-| `cache.belowCount`   | {{count}} names                                          |
-| `cache.more`         | Show more                                                |
-| `cache.hidden`       | Hidden by privacy settings                               |
-| `cache.busy`         | Another browse of the cache runs. Wait, then read again. |
-| `cache.flushName`    | Flush this name                                          |
-| `cache.flushBelow`   | Flush with below                                         |
-| `cache.flushAll`     | Flush all                                                |
-| `cache.askName`      | Flush {{name}} from the cache?                           |
-| `cache.askBelow`     | Flush {{name}} and every name below it from the cache?   |
-| `cache.askAll`       | Flush the whole cache? It holds {{count}} names.         |
-| `cache.flushed`      | Cache flushed: {{parts}}                                 |
+| Key                              | Text                                                     |
+| -------------------------------- | -------------------------------------------------------- |
+| `cache.title`                    | Cache                                                    |
+| `cache.totals`                   | {{count}} names                                          |
+| `cache.lookUp`                   | Look up a name                                           |
+| `cache.lookUpButton`             | Look up                                                  |
+| `cache.nameInvalid`              | Type a valid domain name.                                |
+| `cache.readAgain`                | Read again                                               |
+| `cache.type`                     | Type                                                     |
+| `cache.what`                     | What                                                     |
+| `cache.ttl`                      | TTL                                                      |
+| `cache.dnssec`                   | DNSSEC                                                   |
+| `cache.records`                  | Records                                                  |
+| `cache.noRecords`                | No records                                               |
+| `cache.failed`                   | Failed                                                   |
+| `cache.kindOther`                | {{kind}}                                                 |
+| `cache.validation.unchecked`     | Unchecked                                                |
+| `cache.validation.secure`        | Secure                                                   |
+| `cache.validation.insecure`      | Insecure                                                 |
+| `cache.validation.bogus`         | Bogus                                                    |
+| `cache.validation.indeterminate` | Indeterminate                                            |
+| `cache.validation.other`         | {{state}}                                                |
+| `cache.stale`                    | Stale                                                    |
+| `cache.below`                    | Below this name                                          |
+| `cache.belowCount`               | {{count}} names                                          |
+| `cache.more`                     | Show more                                                |
+| `cache.hidden`                   | Hidden by privacy settings                               |
+| `cache.busy`                     | Another browse of the cache runs. Wait, then read again. |
+| `cache.flushName`                | Flush this name                                          |
+| `cache.flushBelow`               | Flush with below                                         |
+| `cache.flushAll`                 | Flush all                                                |
+| `cache.askName`                  | Flush {{name}} from the cache?                           |
+| `cache.askBelow`                 | Flush {{name}} and every name below it from the cache?   |
+| `cache.askAll`                   | Flush the whole cache? It holds {{count}} names.         |
+| `cache.flushed`                  | Cache flushed: {{parts}}                                 |
+| `cache.flushedPart.answers`      | {{count}} answers                                        |
+| `cache.flushedPart.tailored`     | {{count}} answers for client networks                    |
+| `cache.flushedPart.delegations`  | {{count}} zone cuts                                      |
+| `cache.flushedPart.links`        | {{count}} links of trust                                 |
+| `cache.flushedPart.spans`        | {{count}} zones with proven gaps                         |
 
 ## Tasks
 
 - [x] Write `browseCache` and `flushCache`, with their tests.
-- [ ] Write `toAsciiName`, `crumbsOf`, the keys of the entries, `flushQuestion` and
+- [x] Write `toAsciiName`, `crumbsOf`, the keys of the entries, `flushQuestion` and
       `flushSummary`, with their tests.
 - [ ] Build the page with the name field, the breadcrumb, the totals line, the entries and "Below
       this name". Write `manual/cache.md`.

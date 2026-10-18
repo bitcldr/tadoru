@@ -807,15 +807,15 @@ small, so a change after the review is cheap.
 - Create: `lib/cache/view.ts`
 - Create: `tests/lib/cache/view.test.ts`
 
-- [ ] write tests: `toAsciiName` gives the A-label of a Unicode name, keeps an ASCII name, and
+- [x] write tests: `toAsciiName` gives the A-label of a Unicode name, keeps an ASCII name, and
       refuses an empty name
-- [ ] write tests: `toAsciiName` with `_dns.resolver.arpa`, a trailing dot, the root `.`, and a
+- [x] write tests: `toAsciiName` with `_dns.resolver.arpa`, a trailing dot, the root `.`, and a
       last label of digits only
-- [ ] write tests: `crumbsOf` gives the labels from the root down
-- [ ] write tests: the keys of each entry kind and validation state, `flushQuestion` for each
+- [x] write tests: `crumbsOf` gives the labels from the root down
+- [x] write tests: the keys of each entry kind and validation state, `flushQuestion` for each
       target, and `flushSummary` without the parts of 0. Each gives `{ key, values }`
-- [ ] write the helpers
-- [ ] run all five checks, which must pass before task 22
+- [x] write the helpers
+- [x] run all five checks, which must pass before task 22
 
 ### Task 22: The cache page (draft design)
 
