@@ -105,11 +105,14 @@ pub type Dns01Submit =
 
 /// Where the record of a DNS-01 challenge goes: the id of the zone, and the owner in text, after
 /// the alias where there is one. With an alias, `alias` says where the authority reads it first.
+/// `negative_ttl` is how long a resolver can keep a denial of the record: the lower of the TTL of
+/// the SOA record of the zone and its MINIMUM field (RFC 2308 section 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dns01Placement {
     pub zone: String,
     pub owner: String,
     pub alias: Option<Dns01Alias>,
+    pub negative_ttl: Duration,
 }
 
 /// The CNAME at `_acme-challenge` of a name: the id of the zone that holds it, its owner, and its
@@ -248,6 +251,7 @@ impl Run<'_> {
             &mut std::collections::HashSet::new(),
         )
         .await
+        .outcome
     }
 
     /// [`Run::order`] within `limits`, which a test makes short, with `warned` as the adds whose
@@ -258,7 +262,7 @@ impl Run<'_> {
         plan: Plan,
         limits: Limits,
         warned: &mut std::collections::HashSet<String>,
-    ) -> Result<Outcome, RunError> {
+    ) -> Ordered {
         let submitted = std::sync::Mutex::new(Pending::default());
         let outcome = match tokio::time::timeout(
             limits.order,
@@ -269,7 +273,12 @@ impl Run<'_> {
             Ok(outcome) => outcome,
             Err(_) => Err(RunError::TimedOut),
         };
-        let Pending { adds, running } = submitted
+        let Pending {
+            adds,
+            running,
+            negative_ttl,
+            posted,
+        } = submitted
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A try of an add that the end of the order left running can still apply, so the removal
@@ -302,7 +311,12 @@ impl Run<'_> {
                  in pki/acme/challenges.toml name the records that may stand"
             );
         }
-        outcome
+        // Only a POST to a challenge lets the authority ask for a record. An order that failed
+        // before it left no denial in a cache.
+        Ordered {
+            outcome,
+            negative_ttl: negative_ttl.filter(|_| posted),
+        }
     }
 
     async fn order_within(
@@ -416,6 +430,8 @@ impl Run<'_> {
         let mut order = Order::new(plan.clone(), account_key, certificate_key);
         let mut step = order.start();
         loop {
+            // Whether this request is the POST to the challenge of a DNS-01 order.
+            let mut posting = false;
             let request = match step {
                 Step::Send(request) => request,
                 Step::Wait { until, then } => {
@@ -460,12 +476,26 @@ impl Run<'_> {
                 Step::Publish { challenges, then } => {
                     let published = self.publish_dns01(&challenges, submitted).await?;
                     self.wait_dns01(&published).await?;
+                    posting = true;
                     then
                 }
                 Step::Issued(issued) => return Ok(issued),
                 Step::Failed(problem) => return Err(RunError::Problem(problem)),
             };
-            let answer = self.client.send(&request).await?;
+            let answer = self.client.send(&request).await;
+            // A POST that may have left can have made the authority ask for the record.
+            if posting
+                && answer
+                    .as_ref()
+                    .err()
+                    .is_none_or(|error| !error.never_sent())
+            {
+                submitted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .posted = true;
+            }
+            let answer = answer?;
             step = order.step(&answer);
         }
     }
@@ -492,6 +522,15 @@ impl Run<'_> {
                 RunError::Challenge(format!("the record of {name} has no place: {why}"))
             })?;
             published.push((placed.clone(), value.clone()));
+            let pending = || {
+                submitted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
+            {
+                let mut pending = pending();
+                pending.negative_ttl = pending.negative_ttl.max(Some(placed.negative_ttl));
+            }
             let add = config::command::acme::acme_id();
             self.store.push_challenge(ChallengeLine {
                 name: Some(name.clone()),
@@ -514,11 +553,6 @@ impl Run<'_> {
                     zone: placed.zone,
                     owner: placed.owner,
                 },
-            };
-            let pending = || {
-                submitted
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
             };
             pending().adds.push(add.as_str().to_owned());
             let mut unsettled: Option<String> = None;
@@ -932,12 +966,23 @@ fn wait_failed(failing: &[(String, String, std::net::IpAddr, Expect, Probed)]) -
     RunError::Challenge(problem)
 }
 
-/// The DNS-01 adds of one order that went to the applier, and the tries of them that run as tasks
-/// of their own, which step 5 waits for.
+/// The DNS-01 adds of one order that went to the applier, the tries of them that run as tasks of
+/// their own, which step 5 waits for, the longest negative lifetime of the zones placed, and
+/// whether the POST to the challenge went.
 #[derive(Default)]
 struct Pending {
     adds: Vec<String>,
     running: Vec<tokio::task::JoinHandle<()>>,
+    negative_ttl: Option<Duration>,
+    posted: bool,
+}
+
+/// How an order ended, with the longest negative lifetime of the zones that its DNS-01 records
+/// were placed in. It is `None` where the order placed no record, or failed before the POST to
+/// its challenge.
+pub(crate) struct Ordered {
+    pub(crate) outcome: Result<Outcome, RunError>,
+    pub(crate) negative_ttl: Option<Duration>,
 }
 
 /// How one try of a removal ended.
@@ -1404,6 +1449,7 @@ mod tests {
                 &mut std::collections::HashSet::new(),
             )
             .await
+            .outcome
             .expect_err("the order timed out");
         assert_eq!(error, RunError::TimedOut);
         // Past the end of the stalled try, so a try that the order left behind has landed.
@@ -1478,6 +1524,7 @@ mod tests {
                 &mut warned,
             )
             .await
+            .outcome
             .expect_err("the order timed out");
         assert_eq!(error, RunError::TimedOut);
         let left = store.challenges().unwrap();
@@ -1565,6 +1612,7 @@ mod tests {
             &mut std::collections::HashSet::new(),
         )
         .await
+        .outcome
         .expect_err("the order timed out");
         assert!(fake.lock().unwrap().records.is_empty());
         assert!(store.challenges().unwrap().is_empty());
@@ -1732,6 +1780,7 @@ mod tests {
                     zone: String::from("example-net"),
                     owner: owner.clone(),
                     alias: alias.clone(),
+                    negative_ttl: Duration::from_secs(300),
                 };
                 (placed, (*value).to_owned())
             })
