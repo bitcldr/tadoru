@@ -22,7 +22,7 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { browseCache, type CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
-import { appendBelow, cacheHref, crumbsOf, isBusy, toAsciiName } from "@/lib/cache/view"
+import { appendBelow, cacheHref, crumbsOf, isBusy, retryAfterBusy, serverName, toAsciiName } from "@/lib/cache/view"
 import { failed } from "@/lib/feedback/toast"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
@@ -45,11 +45,14 @@ export function CacheBrowser() {
 }
 
 // Reads the name from the query string. A name that is not valid gets no
-// read: the field names the error. A new name mounts a new reader, so the
-// answer of the old name never fills the new one.
+// read: the field names the error. A link from a list of the server marks
+// its name with `server=1`, and the page reads it as the server wrote it. A
+// new name mounts a new reader, so the answer of the old name never fills the
+// new one.
 function NamedCache() {
-  const typed = useSearchParams().get("name")
-  const ascii = toAsciiName(typed ?? ".")
+  const params = useSearchParams()
+  const typed = params.get("name")
+  const ascii = params.get("server") === "1" && typed !== null ? serverName(typed) : toAsciiName(typed ?? ".")
   // The two keys differ, because siblings with one key break the list.
   return (
     <>
@@ -127,19 +130,33 @@ function CacheName({ name }: { name: string }) {
     return controller.signal
   }, [])
 
-  // "Read again" counts up, and each count reads the name once.
+  // "Read again" counts up, and each count reads the name once. A browse
+  // that the page stopped still runs on the server, so a 429 gets one more
+  // read after a second (retryAfterBusy).
   const [round, setRound] = useState(0)
   useEffect(() => {
     const signal = start()
-    void browseCache({ name }, signal).then((result) => {
-      if (signal.aborted) return
-      setReader((old) =>
-        result.ok
-          ? { view: result.data, problem: null, reading: null }
-          : { view: old.view, problem: result.problem, reading: null },
-      )
-    })
-    return () => flight.current?.abort()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const browse = (tries: number) => {
+      void browseCache({ name }, signal).then((result) => {
+        if (signal.aborted) return
+        const wait = result.ok ? null : retryAfterBusy(result.problem, tries)
+        if (wait !== null) {
+          timer = setTimeout(() => browse(tries + 1), wait)
+          return
+        }
+        setReader((old) =>
+          result.ok
+            ? { view: result.data, problem: null, reading: null }
+            : { view: old.view, problem: result.problem, reading: null },
+        )
+      })
+    }
+    browse(0)
+    return () => {
+      clearTimeout(timer)
+      flight.current?.abort()
+    }
   }, [name, round, start])
 
   const readAgain = () => {
@@ -193,7 +210,7 @@ function CacheName({ name }: { name: string }) {
           <Button variant="outline" size="sm" disabled={reading !== null} onClick={readAgain}>
             {t("cache.readAgain")}
           </Button>
-          {view ? <Flush view={view} onFlushed={readAgain} /> : null}
+          {view ? <Flush view={view} busy={reading !== null} onFlushed={readAgain} /> : null}
         </div>
       </div>
       {body}
@@ -220,7 +237,7 @@ function Crumbs({ name }: { name: string }) {
             {index === crumbs.length - 1 ? (
               <BreadcrumbPage>{crumb.label}</BreadcrumbPage>
             ) : (
-              <BreadcrumbLink render={<Link href={cacheHref(crumb.name)} />}>{crumb.label}</BreadcrumbLink>
+              <BreadcrumbLink render={<Link href={cacheHref(crumb.name, true)} />}>{crumb.label}</BreadcrumbLink>
             )}
           </BreadcrumbItem>
         ))}

@@ -64,6 +64,25 @@ export function toAsciiName(text: string): AsciiName {
   return { ok: true, name: dotted ? `${host}.` : host }
 }
 
+// Printable ASCII with no space: the bytes of a name in the presentation
+// form that the server writes.
+const PRESENTATION = /^[\x21-\x7e]+$/
+
+// A name that the server wrote, such as a label of "Below this name". The
+// server writes a byte that is not printable as an escape such as \032, and
+// a label can hold a character that toAsciiName refuses. Such a name goes to
+// the server as it is, with no URL API, so nothing changes it. A name of
+// printable ASCII with no empty label and at most 254 characters passes, the
+// root and a trailing dot included. The server checks the rest.
+export function serverName(text: string): AsciiName {
+  if (text === ROOT) return { ok: true, name: ROOT }
+  const bare = text.endsWith(".") ? text.slice(0, -1) : text
+  if (!PRESENTATION.test(text) || bare.length > MAX_NAME || bare.split(".").some((label) => label === "")) {
+    return INVALID
+  }
+  return { ok: true, name: text }
+}
+
 // The crumbs of a name from the root down. Each crumb opens its own name,
 // with a trailing dot, as the server writes names.
 export function crumbsOf(name: string): Crumb[] {
@@ -105,24 +124,19 @@ export function validationOf(state: ValidationState): ValidationWord {
   return { key: `cache.validation.${state}`, values: {}, color }
 }
 
-// The question that `Ask` asks before a flush, and the words of its button.
-// A flush of everything says how many names the cache holds.
-export function flushQuestion(target: FlushTarget, view: CacheView): { question: Phrase; button: Phrase } {
+// The question that `Ask` asks before a flush, and the key of its button,
+// which has the words of the button that opened the question. A flush of
+// everything says how many names the cache holds.
+export function flushQuestion(target: FlushTarget, view: CacheView): { question: Phrase; button: string } {
   switch (target.kind) {
     case "name":
-      return {
-        question: { key: "cache.askName", values: { name: target.name } },
-        button: { key: "cache.flushName", values: {} },
-      }
+      return { question: { key: "cache.askName", values: { name: target.name } }, button: "cache.flushName" }
     case "below":
-      return {
-        question: { key: "cache.askBelow", values: { name: target.name } },
-        button: { key: "cache.flushBelow", values: {} },
-      }
+      return { question: { key: "cache.askBelow", values: { name: target.name } }, button: "cache.flushBelow" }
     case "all":
       return {
         question: { key: "cache.askAll", values: { count: view.totals.answers.names } },
-        button: { key: "cache.flushAll", values: {} },
+        button: "cache.flushAll",
       }
   }
 }
@@ -155,8 +169,13 @@ export function canFlush(role: Role): boolean {
 }
 
 // The address of the cache page for a name. The root needs no query string.
-export function cacheHref(name: string): string {
-  return name === ROOT ? "/cache/" : `/cache/?${new URLSearchParams({ name }).toString()}`
+// `fromServer` says that the server wrote the name. If toAsciiName would
+// refuse it, `server=1` tells the page to read it with serverName.
+export function cacheHref(name: string, fromServer = false): string {
+  if (name === ROOT) return "/cache/"
+  const params = new URLSearchParams({ name })
+  if (fromServer && !toAsciiName(name).ok) params.set("server", "1")
+  return `/cache/?${params.toString()}`
 }
 
 // The name of a label below `parent`, as the list "Below this name" opens it.
@@ -171,7 +190,14 @@ export function appendBelow(view: CacheView, next: CacheView): CacheView {
   return { ...view, below: [...view.below, ...next.below], more: next.more ?? null, names_hidden: next.names_hidden }
 }
 
-// The server refuses a second browse while one runs, with a 429.
+// The server refuses a second browse or flush while one runs, with a 429.
 export function isBusy(problem: Problem): boolean {
   return problem.status === 429
+}
+
+// A browse that the page stopped still runs on the server, so the next
+// browse can get a 429. After the first 429 of a read, the page waits this
+// long and reads once more. A second 429 shows.
+export function retryAfterBusy(problem: Problem, tries: number): number | null {
+  return isBusy(problem) && tries === 0 ? 1000 : null
 }

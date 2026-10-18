@@ -14,6 +14,8 @@ import {
   flushSummary,
   flushedMessage,
   isBusy,
+  retryAfterBusy,
+  serverName,
   toAsciiName,
   validationOf,
 } from "../../../lib/cache/view.ts"
@@ -81,6 +83,30 @@ test("toAsciiName refuses an empty label and a label that is too long", () => {
   assert.deepEqual(toAsciiName(long), INVALID)
 })
 
+test("toAsciiName keeps a name of 253 octets and refuses one of 254", () => {
+  // Three labels of 63 and one of 61, with the dots: 3 * 64 + 61 = 253.
+  const longest = [...Array.from({ length: 3 }, () => "a".repeat(63)), "a".repeat(61)].join(".")
+  assert.equal(longest.length, 253)
+  assert.deepEqual(toAsciiName(longest), { ok: true, name: longest })
+  assert.deepEqual(toAsciiName(`${longest}.`), { ok: true, name: `${longest}.` })
+  assert.deepEqual(toAsciiName(`a${longest}`), INVALID)
+})
+
+// The server writes a label in the presentation form of DNS, where a byte
+// that is not printable is an escape such as \032. toAsciiName refuses such a
+// name, but a link from the list of the server still opens it.
+test("serverName keeps a name of the server as it is", () => {
+  assert.deepEqual(serverName("a\\032b.example."), { ok: true, name: "a\\032b.example." })
+  assert.deepEqual(serverName("50%.example."), { ok: true, name: "50%.example." })
+  assert.deepEqual(serverName("Example.COM."), { ok: true, name: "Example.COM." })
+})
+
+test("serverName refuses an empty name, a space, a byte that is not ASCII, and a name that is too long", () => {
+  for (const text of ["", "a b.example.", "bücher.example.", "a..b.", "\u0000.example.", `${"a".repeat(254)}.`]) {
+    assert.deepEqual(serverName(text), INVALID, text)
+  }
+})
+
 test("crumbsOf gives the labels from the root down, each with its own name", () => {
   assert.deepEqual(crumbsOf("www.example.com."), [
     { label: ".", name: "." },
@@ -142,18 +168,18 @@ function view(names: number): CacheView {
   }
 }
 
-test("flushQuestion gives the question and the button of each target", () => {
+test("flushQuestion gives the question and the key of the button of each target", () => {
   assert.deepEqual(flushQuestion({ kind: "name", name: "example.com." }, view(4_120)), {
     question: { key: "cache.askName", values: { name: "example.com." } },
-    button: { key: "cache.flushName", values: {} },
+    button: "cache.flushName",
   })
   assert.deepEqual(flushQuestion({ kind: "below", name: "example.com." }, view(4_120)), {
     question: { key: "cache.askBelow", values: { name: "example.com." } },
-    button: { key: "cache.flushBelow", values: {} },
+    button: "cache.flushBelow",
   })
   assert.deepEqual(flushQuestion({ kind: "all" }, view(4_120)), {
     question: { key: "cache.askAll", values: { count: 4_120 } },
-    button: { key: "cache.flushAll", values: {} },
+    button: "cache.flushAll",
   })
 })
 
@@ -185,6 +211,12 @@ test("cacheHref opens the root with no query string, and a name with one", () =>
   assert.equal(cacheHref("_dns.resolver.arpa"), "/cache/?name=_dns.resolver.arpa")
 })
 
+test("cacheHref marks a name of the server that the field would refuse", () => {
+  assert.equal(cacheHref("a\\032b.example.", true), "/cache/?name=a%5C032b.example.&server=1")
+  assert.equal(cacheHref("example.com.", true), "/cache/?name=example.com.")
+  assert.equal(cacheHref(".", true), "/cache/")
+})
+
 test("childName puts a label in front of its name", () => {
   assert.equal(childName(".", "com"), "com.")
   assert.equal(childName("example.com.", "www"), "www.example.com.")
@@ -203,6 +235,15 @@ test("appendBelow adds the next page of labels, and takes its more", () => {
   assert.equal(joined.totals.answers.names, 10)
 })
 
+test("appendBelow takes names_hidden from the next page, and a missing more as null", () => {
+  const first = { ...view(10), below: [{ label: "a", names: 1 }], more: "a", names_hidden: false }
+  const next = { ...view(10), below: [], names_hidden: true } as CacheView
+  delete (next as { more?: unknown }).more
+  const joined = appendBelow(first, next)
+  assert.equal(joined.names_hidden, true)
+  assert.equal(joined.more, null)
+})
+
 test("appendBelow keeps the view when the next page is of another name", () => {
   const first = { ...view(10), below: [{ label: "a", names: 1 }], more: "a" }
   const other = { ...view(10), name: "other.example.", below: [{ label: "b", names: 2 }], more: null }
@@ -217,6 +258,14 @@ test("isBusy is true for a 429 only", () => {
   assert.equal(isBusy(problem(429)), true)
   assert.equal(isBusy(problem(500)), false)
   assert.equal(isBusy(problem(503)), false)
+})
+
+// A stopped browse still runs on the server, so the next browse can get a
+// 429. The page waits one second and reads once more.
+test("retryAfterBusy waits one second after the first 429 only", () => {
+  assert.equal(retryAfterBusy(problem(429), 0), 1000)
+  assert.equal(retryAfterBusy(problem(429), 1), null)
+  assert.equal(retryAfterBusy(problem(500), 0), null)
 })
 
 test("canFlush is true for an operator and an admin, and false for a viewer", () => {
@@ -238,6 +287,16 @@ test("flushedMessage joins the parts of the flush in one line", () => {
       parts: 'cache.flushedPart.answers {"count":3} and cache.flushedPart.links {"count":2}',
     })}`,
   )
+})
+
+test("flushedMessage gives one part alone, and joins three parts in a list", () => {
+  assert.equal(
+    flushedMessage(counts({ spans: 1 }), stubT, "en"),
+    `cache.flushed ${JSON.stringify({ parts: 'cache.flushedPart.spans {"count":1}' })}`,
+  )
+  const three = flushedMessage(counts({ answers: 3, tailored: 1, links: 2 }), stubT, "en")
+  assert.ok(three.includes('cache.flushedPart.answers {\\"count\\":3}, cache.flushedPart.tailored'), three)
+  assert.ok(three.includes(", and cache.flushedPart.links"), three)
 })
 
 test("flushedMessage says that nothing was flushed when each part is 0", () => {

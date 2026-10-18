@@ -68,13 +68,14 @@ test("each key that the helpers give has a text", () => {
     ),
     ...(["name", "below", "all"] as const).flatMap((kind) => {
       const { question, button } = flushQuestion({ kind, name: "example.com." }, view)
-      return [question, button]
+      return [question, { key: button, values: {} }]
     }),
     ...flushSummary({ answers: 1, tailored: 1, delegations: 1, links: 1, spans: 1 }),
   ]
   phrases.push({ key: "cache.flushed", values: {} }, { key: "cache.flushedNone", values: {} })
   const invalid = toAsciiName("")
-  if (!invalid.ok) phrases.push(invalid.error)
+  assert.ok(!invalid.ok)
+  phrases.push(invalid.error)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }
