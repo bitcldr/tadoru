@@ -232,87 +232,111 @@ pub fn acme_dns01(
         ConfigError::invalid(&file, "acme_names", format!("{name:?} {why}"))
     };
     for name in acme.names() {
-        let base = name.strip_prefix("*.").unwrap_or(name);
-        let Some(owner) = dns_proto::Name::from_text(&format!("_acme-challenge.{base}")) else {
-            return Err(refuse(
-                name,
-                String::from(
-                    "is too long for the name of its record, _acme-challenge. and the name",
-                ),
-            ));
-        };
-        let zone = match answering(zones, &owner) {
-            Ok(zone) => zone,
-            Err(Unanswered::Nowhere) => {
-                return Err(refuse(
-                    name,
-                    format!(
-                        "has its record at {owner}, which is in no zone of this server. Add a \
-                         zone that holds it, or set another acme_challenge"
-                    ),
-                ));
-            }
-            Err(why) => return Err(refuse(name, why.said(&owner))),
-        };
-        let alias = takes(server, zones, zone, &owner).map_err(|why| {
-            refuse(
-                name,
-                format!(
-                    "has its record at {owner}, and the zone {} {why}",
-                    zone.id()
-                ),
-            )
-        })?;
-        let Some(target) = alias else {
-            continue;
-        };
-        let to = match answering(zones, target) {
-            Ok(to) => to,
-            Err(Unanswered::Nowhere) => {
-                return Err(refuse(
-                    name,
-                    format!(
-                        "has its record at {owner}, a CNAME to {target}, and no zone of this \
-                         server holds the target. The server writes the record at the target, so \
-                         a zone of yours must hold it"
-                    ),
-                ));
-            }
-            Err(why) => {
-                return Err(refuse(
-                    name,
-                    format!(
-                        "has its record at {owner}, a CNAME to {target}. The target {}",
-                        why.said(target)
-                    ),
-                ));
-            }
-        };
-        match takes(server, zones, to, target) {
-            Ok(None) => {}
-            Ok(Some(_)) => {
-                return Err(refuse(
-                    name,
-                    format!(
-                        "has its record at {owner}, a CNAME to {target}, and the zone {} holds a \
-                         CNAME at {target} as well. Point the alias at the name that takes the \
-                         record",
-                        to.id()
-                    ),
-                ));
-            }
-            Err(why) => {
-                return Err(refuse(
-                    name,
-                    format!(
-                        "has its record at {owner}, a CNAME to {target}, and the zone {} {why}",
-                        to.id()
-                    ),
-                ));
-            }
-        }
+        dns01_place(server, zones, name, Routes::Asked).map_err(|why| refuse(name, why))?;
     }
     Ok(())
+}
+
+/// The lifetime of the record of a dns-01 challenge, in seconds. A resolver of the authority holds a
+/// value no longer than this (ADR-082).
+pub const DNS01_LIFETIME: u32 = 60;
+
+/// Whether [`dns01_place`] reads the rule of the name servers as well. The preflight asks it, and
+/// the add of the applier, which the wait follows, does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Routes {
+    Asked,
+    NotAsked,
+}
+
+/// Where the record of dns-01 for `name` goes: the zone that takes it, and its owner, the target
+/// of a CNAME at `_acme-challenge.<name>` where there is one. Or why it cannot go anywhere, in the
+/// words that follow the quoted name. The preflight and the add of a record call this one function
+/// (ADR-082). The TXT set at the owner keeps one lifetime, so a set of another lifetime than
+/// [`DNS01_LIFETIME`] cannot take the record.
+pub fn dns01_place<'z>(
+    server: &Server,
+    zones: &'z Zones,
+    name: &str,
+    routes: Routes,
+) -> Result<(&'z zone::Zone, dns_proto::Name<'static>), String> {
+    let base = name.strip_prefix("*.").unwrap_or(name);
+    let Some(owner) = dns_proto::Name::from_text(&format!("_acme-challenge.{base}")) else {
+        return Err(String::from(
+            "is too long for the name of its record, _acme-challenge. and the name",
+        ));
+    };
+    let owner = owner.into_owned();
+    let zone = match answering(zones, &owner) {
+        Ok(zone) => zone,
+        Err(Unanswered::Nowhere) => {
+            return Err(format!(
+                "has its record at {owner}, which is in no zone of this server. Add a zone that \
+                 holds it, or set another acme_challenge"
+            ));
+        }
+        Err(why) => return Err(why.said(&owner)),
+    };
+    let alias = takes(server, zones, zone, &owner, routes).map_err(|why| {
+        format!(
+            "has its record at {owner}, and the zone {} {why}",
+            zone.id()
+        )
+    })?;
+    let Some(target) = alias else {
+        return kept_lifetime(zone, owner);
+    };
+    let to = match answering(zones, target) {
+        Ok(to) => to,
+        Err(Unanswered::Nowhere) => {
+            return Err(format!(
+                "has its record at {owner}, a CNAME to {target}, and no zone of this server holds \
+                 the target. The server writes the record at the target, so a zone of yours must \
+                 hold it"
+            ));
+        }
+        Err(why) => {
+            return Err(format!(
+                "has its record at {owner}, a CNAME to {target}. The target {}",
+                why.said(target)
+            ));
+        }
+    };
+    match takes(server, zones, to, target, routes) {
+        Ok(None) => kept_lifetime(to, target.clone().into_owned()),
+        Ok(Some(_)) => Err(format!(
+            "has its record at {owner}, a CNAME to {target}, and the zone {} holds a CNAME at \
+             {target} as well. Point the alias at the name that takes the record",
+            to.id()
+        )),
+        Err(why) => Err(format!(
+            "has its record at {owner}, a CNAME to {target}, and the zone {} {why}",
+            to.id()
+        )),
+    }
+}
+
+/// `zone` and `owner`, where the TXT set that `zone` holds at `owner` has the lifetime of the record
+/// of a challenge, or where it holds none. A set keeps one lifetime, so an add to a set of another
+/// would change every record of it (ADR-082). A wildcard does not count, because the record makes
+/// the owner a name of its own.
+fn kept_lifetime<'z>(
+    zone: &'z zone::Zone,
+    owner: dns_proto::Name<'static>,
+) -> Result<(&'z zone::Zone, dns_proto::Name<'static>), String> {
+    if let zone::Found::Data(set) = zone.look_up(&owner, dns_proto::RecordType::TXT)
+        && let Some(held) = set.iter().find(|held| held.ttl.seconds() != DNS01_LIFETIME)
+    {
+        return Err(format!(
+            "has its record at {owner}, where the TXT set of the zone {} has a lifetime of {} \
+             seconds. The record of a challenge has {DNS01_LIFETIME}, and a set keeps one \
+             lifetime, so give the set {DNS01_LIFETIME} seconds or point the challenge elsewhere \
+             with a CNAME",
+            zone.id(),
+            held.ttl.seconds()
+        ));
+    }
+    Ok((zone, owner))
 }
 
 /// Why no zone of an operator answers a name of dns-01 on the query path.
@@ -381,6 +405,7 @@ fn takes<'z>(
     zones: &Zones,
     zone: &'z zone::Zone,
     owner: &dns_proto::Name<'_>,
+    routes: Routes,
 ) -> Result<Option<&'z dns_proto::Name<'static>>, String> {
     use dns_proto::RecordType;
     if zone.split() {
@@ -461,7 +486,9 @@ fn takes<'z>(
             ));
         }
     }
-    if let Some(why) = unreachable_server(server, zones, zone) {
+    if routes == Routes::Asked
+        && let Some(why) = unreachable_server(server, zones, zone)
+    {
         return Err(why);
     }
     Ok(alias)
@@ -2394,13 +2421,14 @@ mod tests {
         );
     }
 
-    /// The owner holds TXT records alone. A TXT set takes one more, because the record is added to
-    /// it, and a TXT record turned off is of the same type. Another type is refused, turned off or
-    /// not, and so is an ANAME of the owner itself, at the owner and at the target of an alias.
+    /// The owner holds TXT records alone. A TXT set of 60 seconds takes one more, because the record
+    /// is added to it, and a TXT record turned off is of the same type. Another type is refused,
+    /// turned off or not, and so is an ANAME of the owner itself, at the owner and at the target of
+    /// an alias.
     #[test]
     fn dns01_refuses_an_owner_that_holds_another_type() {
         for lines in [
-            "_acme-challenge IN TXT \"old\"\n",
+            "_acme-challenge 60 IN TXT \"old\"\n",
             ";off _acme-challenge IN TXT \"old\"\n",
         ] {
             assert_eq!(
@@ -2452,6 +2480,48 @@ mod tests {
             Some("challenges-example-org"),
             "holds an ANAME at www.challenges.example.org.",
         );
+    }
+
+    /// A TXT set of another lifetime than 60 seconds is refused, at the owner and at the target of
+    /// its alias, because the set keeps one lifetime. A set of 60 seconds passes at both.
+    #[test]
+    fn dns01_refuses_a_txt_set_of_another_lifetime() {
+        let alias = "_acme-challenge.www IN CNAME www.challenges.example.org.\n";
+        for (ttl, refused) in [(60, false), (300, true)] {
+            let at_owner = format!("_acme-challenge {ttl} IN TXT \"old\"\n");
+            let at_target = format!("www {ttl} IN TXT \"old\"\n");
+            for (name, zones, owner, zone_id) in [
+                (
+                    "example.net",
+                    vec![listed_zone("example.net", &at_owner, None)],
+                    "_acme-challenge.example.net",
+                    "example-net",
+                ),
+                (
+                    "www.example.net",
+                    vec![
+                        listed_zone("example.net", alias, None),
+                        challenges(&at_target, None),
+                    ],
+                    "www.challenges.example.org",
+                    "challenges-example-org",
+                ),
+            ] {
+                if refused {
+                    dns01_refused(
+                        name,
+                        "",
+                        zones,
+                        owner,
+                        Some(zone_id),
+                        "has a lifetime of 300 seconds",
+                    );
+                } else {
+                    let quoted = format!("{name:?}");
+                    assert_eq!(dns01_refusal(&quoted, "", zones), None, "{name}");
+                }
+            }
+        }
     }
 
     /// A wildcard that answers the owner, or the target of its alias, is no reason to refuse: the

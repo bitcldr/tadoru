@@ -860,6 +860,7 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `is answered by the built-in zone`                 | Hold the record in another zone. A built-in zone, such as the one of `resolver.arpa`, answers that name ahead of yours |
 | `holds a record of type`                           | Move that record off the name of the challenge, or point the challenge elsewhere with a CNAME |
 | `holds an ANAME at`                                | Move the ANAME off the name of the challenge, or point the challenge elsewhere with a CNAME |
+| `has a lifetime of` ... `seconds`                  | Give each TXT record at the name of the challenge a lifetime of 60 seconds, or point the challenge elsewhere with a CNAME. A TXT set keeps one lifetime, and the record of the challenge has 60 |
 | `is turned off`                                    | Turn the zone on, or let another zone hold the record           |
 | `is split by $INCLUDE`                             | Put the records of the zone in `records.zone` alone, or give `_acme-challenge` a zone of its own |
 | `answers only the networks of its query_from`      | Write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone |
