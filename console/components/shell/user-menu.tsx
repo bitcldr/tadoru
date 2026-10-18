@@ -2,7 +2,6 @@
 
 import { RiExpandUpDownLine, RiLogoutBoxRLine, RiPaletteLine, RiUserLine } from "@remixicon/react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
 import { useTheme } from "next-themes"
 import { useTranslation } from "react-i18next"
 
@@ -22,6 +21,7 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
+import { ACCOUNT_PATH } from "@/lib/session/next-path"
 import type { Identity } from "@/lib/session/store"
 
 const THEMES = [
@@ -36,13 +36,13 @@ const THEMES = [
 export function UserMenu({ identity }: { identity: Identity }) {
   const { t } = useTranslation()
   const { isMobile } = useSidebar()
-  const router = useRouter()
   const { theme, setTheme } = useTheme()
 
+  // On success, the store is empty, and the dashboard layout opens the login
+  // page. A refusal keeps the session and shows the problem.
   async function onLogOut() {
     const answer = await logOut()
-    if (answer.ok) router.replace("/login/")
-    else failed(answer.problem, t)
+    if (!answer.ok) failed(answer.problem, t)
   }
 
   return (
@@ -60,7 +60,7 @@ export function UserMenu({ identity }: { identity: Identity }) {
             <RiExpandUpDownLine aria-hidden="true" className="ml-auto" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
-            <DropdownMenuItem render={<Link href="/account/" />}>
+            <DropdownMenuItem render={<Link href={ACCOUNT_PATH} />}>
               <RiUserLine aria-hidden="true" />
               {t("userMenu.account")}
             </DropdownMenuItem>

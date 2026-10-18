@@ -8,7 +8,8 @@ import type { components } from "./schema.d.ts"
 type Schemas = components["schemas"]
 
 // The type of the problem when the server names a role that the console
-// does not know. The server never sends this type.
+// does not know. The server never sends this type. The problem has the
+// status 0, so no caller takes it for a success.
 export const UNKNOWN_ROLE_PROBLEM_TYPE = "console/unknown-role"
 
 const ROLES: readonly string[] = ["admin", "operator", "viewer"] satisfies Role[]
@@ -38,10 +39,18 @@ export async function setUp(setup: Schemas["Setup"], send?: typeof fetch): Promi
 }
 
 // DELETE /api/session. The request function sends the forgery token. The
-// store is cleared only when the server ends the session.
+// store is cleared when the server ends the session, or answers 401 because
+// the session ended before. On any other refusal, the store stays. While the
+// request runs, the store says that the user logs out, so the dashboard
+// opens the login page with no next.
 export async function logOut(send?: typeof fetch): Promise<Result<undefined>> {
+  session.setLoggingOut(true)
   const answer = await request<undefined>("DELETE", "/api/session", {}, send)
-  if (answer.ok) session.clear()
+  if (answer.ok || answer.problem.status === 401) {
+    session.clear()
+    return { ok: true, data: undefined, etag: undefined }
+  }
+  session.setLoggingOut(false)
   return answer
 }
 
@@ -53,7 +62,7 @@ function toIdentity(answer: Schemas["Identity"]): Result<Identity> {
       problem: {
         type: UNKNOWN_ROLE_PROBLEM_TYPE,
         title: "Unknown role",
-        status: 200,
+        status: 0,
         detail: `the server named the role "${role}"`,
       },
     }
