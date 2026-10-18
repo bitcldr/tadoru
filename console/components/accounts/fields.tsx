@@ -20,8 +20,9 @@ type TextFieldProps = {
   type?: "text" | "password"
   autoComplete: string
   required?: boolean
-  // The problem of the check of the console, under the field.
-  error?: Phrase | null
+  // The problem of the field, under it: a check of the console, or the
+  // words of the server as they come.
+  error?: Phrase | string | null
 }
 
 // One field of an account dialog: the label, the input, the help and the
@@ -56,7 +57,9 @@ export function TextField({
         aria-describedby={describedBy || undefined}
       />
       {help ? <FieldDescription id={helpId}>{t(help)}</FieldDescription> : null}
-      {error ? <FieldError id={errorId}>{t(error.key, error.values)}</FieldError> : null}
+      {error ? (
+        <FieldError id={errorId}>{typeof error === "string" ? error : t(error.key, error.values)}</FieldError>
+      ) : null}
     </Field>
   )
 }

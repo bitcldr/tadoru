@@ -29,6 +29,16 @@ If the server has no account yet, make the first administrator first, as
 The server ends your session, and the console opens the "Log in to Tadoru" page. If the server
 cannot end the session, the console shows the problem in a message and you stay logged in.
 
+## Change your password
+
+1. At the bottom of the sidebar, click your user name.
+2. Click "Your account".
+3. Type your current password, then the new password two times, and click "Change password".
+
+The server then ends every session of your account, and the console opens the "Log in to Tadoru"
+page. Log in with the new password. [Your Account](your-account.md) tells each step and each
+error.
+
 ## When the session ends
 
 When the server no longer accepts your session, the console opens the "Log in to Tadoru" page. For

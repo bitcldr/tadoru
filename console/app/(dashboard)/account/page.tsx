@@ -1,5 +1,6 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { YourAccount } from "@/components/accounts/your-account"
 
+// Your account. Every role opens it.
 export default function AccountPage() {
-  return <EmptyPage title="page.account" description="emptyPage.account" />
+  return <YourAccount />
 }

@@ -4,6 +4,7 @@
 // this file gives keys of common.json and no English. The server gives each
 // time in seconds since the Unix epoch, and each account by its id.
 import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "../api/accounts.ts"
+import type { Problem } from "../api/problem.ts"
 import type { TokenRow } from "../api/tokens.ts"
 import { formatDayClock } from "../format.ts"
 import { SECOND_MS } from "../hours.ts"
@@ -161,4 +162,17 @@ export function passwordProblem(password: string, again: string): Phrase | null 
   if ([...password].length < PASSWORD_LENGTH) return { key: "accounts.tooShort", values: {} }
   if (password !== again) return { key: "accounts.noMatch", values: {} }
   return null
+}
+
+// Where Your account shows a refusal of the own password change. A 401 is a
+// wrong current password, or a session that ended: the console does not
+// tell the two apart by the words of the server, because those words can
+// change. A 422 is a new password that the server refuses. Every other
+// problem, such as a 429 or a 503, shows in the failed toast.
+export type OwnPasswordPlace = "current" | "new" | "toast"
+
+export function ownPasswordPlace(problem: Problem): OwnPasswordPlace {
+  if (problem.status === 401) return "current"
+  if (problem.status === 422) return "new"
+  return "toast"
 }
