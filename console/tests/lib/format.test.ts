@@ -12,8 +12,10 @@ import {
   formatHourOfDate,
   formatShare,
 } from "../../lib/format.ts"
+import { withZone } from "../helpers.ts"
 
-// 2026-10-18 21:40:12.345 UTC. `pnpm test:run` sets TZ=UTC.
+// 2026-10-18 21:40:12.345 UTC. A test of a time of day sets the zone UTC
+// itself.
 const AT = Date.UTC(2026, 9, 18, 21, 40, 12, 345)
 
 test("formatCount groups the thousands", () => {
@@ -52,16 +54,22 @@ test("formatDuration gives seconds with one decimal from 1 second", () => {
 })
 
 test("formatClock gives the time of day in the zone of the machine", () => {
-  assert.equal(formatClock(AT), "21:40:12")
+  withZone("UTC", () => {
+    assert.equal(formatClock(AT), "21:40:12")
+  })
 })
 
 test("formatDateTime gives the date and the time of day", () => {
-  assert.equal(formatDateTime(AT), "2026-10-18 21:40:12")
+  withZone("UTC", () => {
+    assert.equal(formatDateTime(AT), "2026-10-18 21:40:12")
+  })
 })
 
 test("formatHour gives the hour of the day, for the axis of a short range", () => {
-  assert.equal(formatHour(Date.UTC(2026, 9, 18, 21)), "21:00")
-  assert.equal(formatHour(Date.UTC(2026, 9, 18, 0)), "00:00")
+  withZone("UTC", () => {
+    assert.equal(formatHour(Date.UTC(2026, 9, 18, 21)), "21:00")
+    assert.equal(formatHour(Date.UTC(2026, 9, 18, 0)), "00:00")
+  })
 })
 
 test("formatDay gives the month and the day, for the axis of a long range", () => {
@@ -69,7 +77,9 @@ test("formatDay gives the month and the day, for the axis of a long range", () =
 })
 
 test("formatHourOfDate gives the date and the hour, for the tip of a bar", () => {
-  assert.equal(formatHourOfDate(Date.UTC(2026, 9, 18, 21)), "2026-10-18 21:00")
+  withZone("UTC", () => {
+    assert.equal(formatHourOfDate(Date.UTC(2026, 9, 18, 21)), "2026-10-18 21:00")
+  })
 })
 
 test("formatBytes gives kB, MB or GB, with one decimal at most", () => {
@@ -79,4 +89,11 @@ test("formatBytes gives kB, MB or GB, with one decimal at most", () => {
   assert.equal(formatBytes(1_500, "en"), "1.5 kB")
   assert.equal(formatBytes(3_200_000, "en"), "3.2 MB")
   assert.equal(formatBytes(2_000_000_000, "en"), "2 GB")
+})
+
+test("formatBytes picks the unit after the rounding, so it never says 1,000 kB", () => {
+  assert.equal(formatBytes(999_949, "en"), "999.9 kB")
+  assert.equal(formatBytes(999_950, "en"), "1 MB")
+  assert.equal(formatBytes(999_999_999, "en"), "1 GB")
+  assert.equal(formatBytes(1_000_000, "en"), "1 MB")
 })

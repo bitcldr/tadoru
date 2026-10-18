@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
 import { healthLevel, healthProblems } from "../../../lib/overview/health.ts"
+import { withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
@@ -45,8 +46,10 @@ test("blocklists that serve no rules are failing and link to the blocklists", ()
 })
 
 test("blocking off with a time gives the end time and no link", () => {
-  const problems = healthProblems({ ...BASE, blocking_disabled: { state: "off", remaining_seconds: 2400 } }, NOW)
-  assert.deepEqual(problems, [{ key: "overview.health.blockingTill", level: "degraded", values: { time: "21:40" } }])
+  withZone("UTC", () => {
+    const problems = healthProblems({ ...BASE, blocking_disabled: { state: "off", remaining_seconds: 2400 } }, NOW)
+    assert.deepEqual(problems, [{ key: "overview.health.blockingTill", level: "degraded", values: { time: "21:40" } }])
+  })
 })
 
 test("blocking off with remaining_seconds null gives no time", () => {

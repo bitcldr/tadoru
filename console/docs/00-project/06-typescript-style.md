@@ -107,6 +107,10 @@ do not.
   roles.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table
   of `05-page-map.md`, so a change to the page map fails the test until the code follows.
+- `pnpm test:run` sets `TZ=UTC`. A test that reads a time of day still sets its zone itself with
+  `withZone` of `tests/helpers.ts`, so it passes when a person runs the file alone.
+- A text with a count has a form for one, in the key that ends in `_one`.
+  `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
   `tests/lib/overview/`, `tests/lib/queries/` and `tests/lib/cache/` hold `common.json` to those
   tables. i18next cannot give one key a text and keys below it. So in the query log and the cache,

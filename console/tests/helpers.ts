@@ -81,3 +81,17 @@ export function withProbe(spec: OpenApiDocument, probe: Probe): OpenApiDocument 
   item[method] = operation
   return copy
 }
+
+// Runs fn with the zone of the machine set to zone, and puts the old zone
+// back after. A test that reads a time of day sets its zone itself, so it
+// passes when a person runs it alone, outside `pnpm test:run`.
+export function withZone<T>(zone: string, fn: () => T): T {
+  const old = process.env.TZ
+  process.env.TZ = zone
+  try {
+    return fn()
+  } finally {
+    if (old === undefined) delete process.env.TZ
+    else process.env.TZ = old
+  }
+}
