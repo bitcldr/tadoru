@@ -773,14 +773,15 @@ small, so a change after the review is cheap.
 - Modify: `i18n/locales/en/common.json`
 - Modify: `manual/query-log.md`
 
-- [ ] write the table with TanStack Table and TanStack Virtual, with 40 px rows. The spacer rows
+- [x] write the table with TanStack Table and TanStack Virtual, with 40 px rows. The spacer rows
       get their heights through `use-dom-size.ts`, with no `style` prop
-- [ ] write "Load older queries" with `olderPage`
-- [ ] write the new-rows line with `mergeNewRows`. The table does not move under a reader who is
+- [x] write "Load older queries" with `olderPage`
+- [x] write the new-rows line with `mergeNewRows`. The table does not move under a reader who is
       not at the top
-- [ ] load 10,000 rows from a stub and check that the scroll stays smooth
-- [ ] update `manual/query-log.md` with the table, the result words and the new-rows line
-- [ ] run all five checks, which must pass before task 20
+- [x] load 10,000 rows from a stub and check that the scroll stays smooth (headless Chrome, CDP
+      Fetch stub: a scroll of 400 px per frame, p95 16.7 ms, no long frame, under 80 rows in the DOM)
+- [x] update `manual/query-log.md` with the table, the result words and the new-rows line
+- [x] run all five checks, which must pass before task 20
 
 ### Task 20: The path panel and the phone layout
 

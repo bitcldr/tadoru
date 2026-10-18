@@ -92,14 +92,31 @@ table does not move under the reader. If a poll answers a full page, the line sa
 1,000 new queries. Show the newest". That link reads the first page again. At the top, a full page
 becomes the new first page. `showPending(state)` puts the waiting rows on top.
 
+`lib/queries/log.ts` holds the rows of the page and the three reads that change them:
+
+- `firstLog(answer)` gives the rows of a first page. A page that is not full has every row of the
+  range, so "Load older queries" goes away.
+- `newerQuery(state, filters, now)` gives the poll after the newest row, pending rows included.
+  With no row, the poll reads the first page again. `applyNewer` merges its answer.
+- `olderQuery(state, filters, now)` gives the read of "Load older queries". If the range now starts
+  after the oldest row, it is null. `applyOlder` puts its answer below the rows.
+- Each read keeps the row that it started from. If the rows changed before the answer came, such
+  as by "Show the newest", the answer no longer fits, and it is dropped.
+- The reader is at the top while less than half a row is above the view.
+- The count of dropped rows comes from the first page. A poll does not change it.
+
 ### The table
 
 - Columns: time, device (its name, and the address on hover), name, type, result, time taken.
   Names and addresses use the mono face.
 - The table is TanStack Table over TanStack Virtual, in a real `<table>`. Spacer rows above and
   below the visible rows hold the scroll height.
-- A ref callback in `hooks/use-dom-size.ts` sets the heights of the spacer rows and the size of
-  the scroll box through the DOM. No `style` prop is written (ADR-017).
+- `useDomHeight(height)` in `hooks/use-dom-size.ts` gives a ref callback. It sets the height of
+  each spacer row through the DOM. No `style` prop is written (ADR-017). `spacerHeights` in
+  `lib/virtual.ts` gives the two heights. The scroll box has a fixed largest height of 70% of the
+  screen, in a class.
+- The scroll box sets `overflow-anchor: none`. So the browser itself never moves the view for
+  new rows above it. The page decides that, with `mergeNewRows`.
 - A row is 40 px high. On a phone, a row is 56 px high and shows two lines: the name and the
   result on top, and the device, the type and the time below.
 - "Load older queries" reads the page of `olderPage`.
@@ -242,7 +259,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
       rule with its overlap of one millisecond.
 - [x] Write `pathOf`, with its tests.
 - [x] Write the page and its filters. Write `manual/query-log.md`.
-- [ ] Write the virtual table, "Load older queries" and the line of new rows.
+- [x] Write the virtual table, "Load older queries" and the line of new rows.
 - [ ] Write the path panel and the layout on a phone.
 
 ## Testing
@@ -256,6 +273,9 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 - `tests/lib/queries/paging.test.ts`: the first page and the poll send no `to`. `olderPage` keeps
   the oldest millisecond inside and skips the known rows. `mergeNewRows` at the top, further
   down, and with a full page. `isAddress` and the filters of the query string.
+- `tests/lib/queries/log.test.ts`: the first page, the poll at the top, further down and with a
+  full page, the older read inside the range, and an answer that no longer fits.
+- `tests/lib/virtual.test.ts`: the heights of the spacer rows.
 - `tests/lib/queries/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
   a row with `upstream`, the group from the devices, and a relayed query.
 - By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at

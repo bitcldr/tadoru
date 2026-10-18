@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 // The parts of the page that are built: the filters, the columns, the result
-// words, and the lines above the table.
+// words, the lines above the table, and the line of new rows.
 const BUILT = [
   "queries.range.",
   "queries.device",
@@ -20,6 +20,8 @@ const BUILT = [
   "queries.hidden",
   "queries.dropped",
   "queries.empty",
+  "queries.newRows",
+  "queries.older",
 ]
 
 function tableRows(): [string, string][] {
