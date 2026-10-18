@@ -1,6 +1,7 @@
 {
   "app": {
-    "name": "Tadoru"
+    "name": "Tadoru",
+    "description": "The console of a Tadoru DNS and DHCP server"
   },
   "login": {
     "title": "Log in to Tadoru",
