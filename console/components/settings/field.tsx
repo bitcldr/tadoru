@@ -41,10 +41,14 @@ export function settingId(field: Pick<SettingField, "file" | "key">): string {
 }
 
 // One setting of a form. It shows its label, its input, its help, the line
-// of its limits and its error, in that order (03-design-system.md). A
-// changed field has a mark at its left edge in the color primary, and
-// "Changed" for screen readers. A field in conflict shows both values above
-// its input, and its mark is ochre until the user picks one.
+// of its limits and its error, in that order (03-design-system.md). When the
+// form is 56rem wide or more, the row has two columns (ADR-025): the label,
+// the help, the limits and the error on the left, and the input on the
+// right. A grid puts each part in its column, so the order of the page stays
+// the same. A changed field has a mark at the left edge of the row in the
+// color primary, and "Changed" for screen readers. A field in conflict shows
+// both values above its input, and its mark is ochre until the user picks
+// one.
 export function Setting(props: SettingProps) {
   const { field, value, input, changed, error, refusal, conflict, writer, onInput, onPick } = props
   const { t } = useTranslation()
@@ -54,43 +58,63 @@ export function Setting(props: SettingProps) {
   const editable = writer && !field.readOnly
   const describedBy = `${id}-help`
   const waits = conflict !== undefined && conflict.pick === null
-  const border = waits ? "border-ochre" : changed ? "border-primary" : "border-transparent"
+  const mark = waits ? "border-l-ochre" : changed ? "border-l-primary" : "border-l-transparent"
   return (
-    <Field className={cn("border-l-2 pl-3", border)}>
-      <FieldLabel htmlFor={editable && field.kind !== "table" ? id : undefined}>
+    <Field className={cn(ROW, mark)}>
+      <FieldLabel
+        htmlFor={editable && field.kind !== "table" ? id : undefined}
+        className={cn(LABEL, editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}
+      >
         {t(`${names}.label`)}
         {changed ? <span className="sr-only">{`, ${t("settings.changed")}`}</span> : null}
       </FieldLabel>
-      {editable && conflict !== undefined && onPick !== undefined ? (
-        <ConflictChoice id={conflictId(id)} field={field} conflict={conflict} theirs={value} onPick={onPick} />
-      ) : null}
-      {field.kind === "table" ? (
-        <TableValue value={value} file={field.file} />
-      ) : editable ? (
-        <SettingInput
-          id={id}
-          field={field}
-          value={value}
-          input={input}
-          invalid={error !== undefined || refusal !== undefined}
-          describedBy={describedBy}
-          onInput={onInput}
-        />
-      ) : (
-        <SettingText field={field} value={value} />
-      )}
-      <div id={describedBy} className="flex flex-col gap-0.5">
-        <FieldDescription>{t(`${names}.help`)}</FieldDescription>
-        {limits ? <FieldDescription>{limits}</FieldDescription> : null}
+      <div className={CONTROL}>
+        {editable && conflict !== undefined && onPick !== undefined ? (
+          <ConflictChoice id={conflictId(id)} field={field} conflict={conflict} theirs={value} onPick={onPick} />
+        ) : null}
+        {field.kind === "table" ? (
+          <TableValue value={value} file={field.file} />
+        ) : editable ? (
+          <SettingInput
+            id={id}
+            field={field}
+            value={value}
+            input={input}
+            invalid={error !== undefined || refusal !== undefined}
+            describedBy={describedBy}
+            onInput={onInput}
+          />
+        ) : (
+          <SettingText field={field} value={value} />
+        )}
       </div>
-      {error ? (
-        <FieldError>{t(error.key, error.values)}</FieldError>
-      ) : refusal ? (
-        <FieldError>{refusal}</FieldError>
-      ) : null}
+      <div className={TEXT}>
+        <div id={describedBy} className="flex flex-col gap-0.5">
+          <FieldDescription>{t(`${names}.help`)}</FieldDescription>
+          {limits ? <FieldDescription>{limits}</FieldDescription> : null}
+        </div>
+        {error ? (
+          <FieldError>{t(error.key, error.values)}</FieldError>
+        ) : refusal ? (
+          <FieldError>{refusal}</FieldError>
+        ) : null}
+      </div>
     </Field>
   )
 }
+
+// The classes of the row. Under 56rem of form (@4xl), the row is one
+// column, as wide as a line of text. From 56rem, the left column is about 60
+// characters of help text, and the input fills the rest. A thin line under
+// each row leads the eye from the label to its input.
+const ROW =
+  "max-w-3xl border-l-2 pl-3 @4xl:grid @4xl:max-w-none @4xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] @4xl:grid-rows-[auto_1fr] @4xl:gap-x-8 @4xl:gap-y-1 @4xl:border-b @4xl:pb-6 @4xl:last:border-b-0 @4xl:last:pb-0"
+// A label beside an input starts lower, so that its line meets the middle
+// of the input.
+const LABEL = "@4xl:col-start-1 @4xl:row-start-1"
+const LABEL_BESIDE_INPUT = "@4xl:pt-1.5"
+const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1"
+const TEXT = "flex flex-col gap-2 @4xl:col-start-1 @4xl:row-start-2"
 
 type SettingInputProps = {
   id: string
@@ -118,7 +142,12 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
       const words = [...(field.choices ?? [])]
       for (const word of [text, String(value ?? "")]) if (word !== "" && !words.includes(word)) words.push(word)
       return (
-        <NativeSelect {...common} value={text} onChange={(event) => onInput(field.key, event.target.value)}>
+        <NativeSelect
+          {...common}
+          className="@4xl:w-full"
+          value={text}
+          onChange={(event) => onInput(field.key, event.target.value)}
+        >
           {words.map((word) => (
             <NativeSelectOption key={word} value={word}>
               {word}
@@ -132,7 +161,7 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
       return (
         <Textarea
           {...common}
-          className="max-w-xl font-mono"
+          className="max-w-xl font-mono @4xl:max-w-none"
           rows={Math.max(3, text.split("\n").length + 1)}
           placeholder={placeholder}
           spellCheck={false}
@@ -158,7 +187,7 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
       return (
         <TextInput
           {...common}
-          className="max-w-xl font-mono"
+          className="max-w-xl font-mono @4xl:max-w-none"
           placeholder={placeholder}
           spellCheck={false}
           value={text}
@@ -223,7 +252,7 @@ function TableValue({ value, file }: { value: unknown; file: SettingField["file"
     : []
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))]
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex w-full flex-col gap-2">
       {rows.length === 0 ? (
         <p className="text-muted-foreground text-sm">{t("settings.notSet")}</p>
       ) : (

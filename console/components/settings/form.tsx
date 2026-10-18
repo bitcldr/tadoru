@@ -70,7 +70,9 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
       )
   } else {
     body = (
-      <div className="flex max-w-3xl min-w-0 flex-col gap-6">
+      // The container of the fields: a field has two columns when the form
+      // is 56rem wide or more (ADR-025).
+      <div className="@container flex min-w-0 flex-col gap-6">
         {panel.problem ? (
           <p role="alert" className="text-crimson text-sm font-medium">
             {problemMessage(panel.problem, t).title}

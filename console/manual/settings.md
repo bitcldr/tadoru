@@ -62,6 +62,11 @@ Each setting shows these parts, from top to bottom:
 3. The help: what the setting does.
 4. The limits and the default, such as "From 0 to 10. Default: 2."
 
+On a wide screen, each setting is a row of two columns. The label, the help, the limits and an
+error are on the left. The field is on the right and fills the rest of the row. A thin line
+separates two settings. On a narrow screen, such as a phone, the parts stand one under the
+other, in the order above.
+
 The kind of field depends on the setting:
 
 - A switch turns the setting on or off.
@@ -199,7 +204,8 @@ these things:
 - It opens the tab of the first setting in conflict, and moves the cursor to that setting.
 - The tab shows a yellow question mark.
 - The setting shows two choices, each with its value: "Your value" and "Value of revision 43".
-  It has a yellow mark at its left edge.
+  It has a yellow mark at its left edge. On a wide screen, the choices are in the right column,
+  above the field.
 - The save bar says "Pick a value for 1 setting first". "Review and save" waits.
 
 To settle a conflict:
@@ -215,8 +221,8 @@ it as your value. When each conflict has a pick, click "Review and save".
 ### What a viewer sees
 
 A user with the role `viewer` can read the settings and cannot change them. The form shows each
-value as text, with its label, its help and its limits. A switch says "On" or "Off". The form
-shows no fields and no save bar.
+value as text, with its label, its help and its limits. On a wide screen, the value is in the
+right column. A switch says "On" or "Off". The form shows no fields and no save bar.
 
 ### If the read fails
 
