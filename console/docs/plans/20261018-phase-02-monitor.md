@@ -526,13 +526,13 @@ small, so a change after the review is cheap.
 - Create: `lib/api/cache.ts`
 - Create: `tests/lib/api/cache.test.ts`
 
-- [ ] write tests: `browseCache` sends `name`, `after` and `limit`, and leaves out the ones not
+- [x] write tests: `browseCache` sends `name`, `after` and `limit`, and leaves out the ones not
       given
-- [ ] write tests: `flushCache` sends `{ name }`, `{ name, below: true }` and `{ all: true }`,
+- [x] write tests: `flushCache` sends `{ name }`, `{ name, below: true }` and `{ all: true }`,
       with the forgery token
-- [ ] write tests: a 429 and a 500 of type `snapshot-not-removed` each give their problem
-- [ ] write `browseCache` and `flushCache`
-- [ ] run all five checks, which must pass before task 8
+- [x] write tests: a 429 and a 500 of type `snapshot-not-removed` each give their problem
+- [x] write `browseCache` and `flushCache`
+- [x] run all five checks, which must pass before task 8
 
 ### Task 8: The probes of the waiting panels and filters
 

@@ -139,7 +139,7 @@ The design stays small, so a change after the review is cheap.
 
 ## Tasks
 
-- [ ] Write `browseCache` and `flushCache`, with their tests.
+- [x] Write `browseCache` and `flushCache`, with their tests.
 - [ ] Write `toAsciiName`, `crumbsOf`, the keys of the entries, `flushQuestion` and
       `flushSummary`, with their tests.
 - [ ] Build the page with the name field, the breadcrumb, the totals line, the entries and "Below
