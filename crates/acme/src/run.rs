@@ -49,8 +49,15 @@ pub type Publish = Arc<
 /// from the live configuration (ADR-082).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dns01Change {
-    /// Add the record of `name`, a name of `acme_names`, with `value`, the digest of section 8.4.
-    Add { name: String, value: String },
+    /// Add the record of `name`, a name of `acme_names`, with `value`, the digest of section 8.4,
+    /// at `owner` in the zone of id `zone`, where the line of the challenge placed it. The binary
+    /// places the name again, and refuses the add for good where the place moved since.
+    Add {
+        name: String,
+        value: String,
+        zone: String,
+        owner: String,
+    },
     /// Remove the record at `owner` in the zone of id `zone` with `value`, which the add of the
     /// command `add` put there.
     Remove {
@@ -75,6 +82,19 @@ pub struct Dns01Request {
 pub type Dns01Submit =
     Arc<dyn Fn(Dns01Request) -> Pin<Box<dyn Future<Output = AcmeOutcome> + Send>> + Send + Sync>;
 
+/// Where the record of a DNS-01 challenge goes: the id of the zone, and the owner in text, after
+/// the alias where there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dns01Placement {
+    pub zone: String,
+    pub owner: String,
+}
+
+/// Places the record of the name of `acme_names` with the value, from the configuration that
+/// runs, as the preflight places it, or says why it cannot go anywhere. The task writes the place
+/// into the line of the challenge before the add.
+pub type Dns01Place = Arc<dyn Fn(&str, &str) -> Result<Dns01Placement, String> + Send + Sync>;
+
 /// What the binary hands a run: the two challenge tables, the channel of DNS-01 records and the
 /// publisher. `acme` does not depend on `server`, and the command applier runs in the binary, so
 /// those sides come in as closures.
@@ -83,6 +103,7 @@ pub struct Sinks {
     pub http01: Http01Tokens,
     pub insert_tls_alpn01: TlsAlpnInsert,
     pub remove_tls_alpn01: TlsAlpnRemove,
+    pub place_dns01: Dns01Place,
     pub submit_dns01: Dns01Submit,
     pub publish: Publish,
 }

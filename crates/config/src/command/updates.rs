@@ -117,7 +117,7 @@ impl UpdateFailed {
     }
 
     /// The failure a `problem` row records, read back for a retry.
-    fn from_problem(problem: &str) -> Option<Self> {
+    pub(super) fn from_problem(problem: &str) -> Option<Self> {
         let rest = problem.strip_prefix("rcode ")?;
         let (code, reason) = rest.split_once(": ")?;
         if let Some(code) = code.strip_suffix(" for now") {
@@ -991,6 +991,13 @@ impl ConfigManager {
                     .map_err(super::CommandError::from)?
                 {
                     return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
+                }
+                // A removal of an add that the ledger holds without its outcome yet waits for it,
+                // with no row: the recovery of a start can still find its transaction.
+                if let Some(reason) = super::acme::unsettled_add(record, &self.control)
+                    .map_err(super::CommandError::from)?
+                {
+                    return Err(UpdateFailed::Unsettled { reason });
                 }
                 (record.zone(), Writer::Acme(record))
             }

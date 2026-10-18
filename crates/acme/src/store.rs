@@ -381,6 +381,36 @@ impl Store {
         write(&path, toml_text(&path, &file)?.as_bytes())
     }
 
+    /// Add `line` at the end of `challenges.toml`, synced, before the add of its record goes.
+    pub fn push_challenge(&self, line: ChallengeLine) -> Result<(), StoreError> {
+        let mut lines = self.challenges()?;
+        lines.push(line);
+        self.write_challenges(&lines)
+    }
+
+    /// Write `removal` into the line of the add `add`, synced, before the try of that removal goes.
+    /// A line that is not there writes nothing.
+    pub fn set_removal(&self, add: &str, removal: &str) -> Result<(), StoreError> {
+        let mut lines = self.challenges()?;
+        let Some(line) = lines.iter_mut().find(|line| line.add == add) else {
+            return Ok(());
+        };
+        line.removal = Some(removal.to_owned());
+        self.write_challenges(&lines)
+    }
+
+    /// Take the line of the add `add` out of `challenges.toml`, synced, once its removal settled
+    /// or its add was refused. A line that is not there writes nothing.
+    pub fn drop_challenge(&self, add: &str) -> Result<(), StoreError> {
+        let mut lines = self.challenges()?;
+        let before = lines.len();
+        lines.retain(|line| line.add != add);
+        if lines.len() == before {
+            return Ok(());
+        }
+        self.write_challenges(&lines)
+    }
+
     /// Write the record of the account of `record.directory`.
     pub fn save_account(&self, record: &AccountRecord) -> Result<(), StoreError> {
         let dir = self.account_dir(&record.directory);
@@ -754,6 +784,36 @@ mod tests {
             store.challenges(),
             Err(StoreError::Unreadable { .. })
         ));
+    }
+
+    /// A line goes in at the end, its removal goes into it, and it comes out alone. A line that is
+    /// not there changes nothing.
+    #[test]
+    fn a_line_goes_in_takes_its_removal_and_comes_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let line = |add: &str| ChallengeLine {
+            name: Some(String::from("example.test")),
+            zone: String::from("example-test"),
+            owner: String::from("_acme-challenge.example.test."),
+            value: String::from("JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk"),
+            placement: Some(String::from("00ff")),
+            add: add.to_owned(),
+            removal: None,
+        };
+        store.push_challenge(line("acme:1")).unwrap();
+        store.push_challenge(line("acme:2")).unwrap();
+        store.set_removal("acme:2", "acme:3").unwrap();
+        store.set_removal("acme:9", "acme:10").unwrap();
+        let mut removing = line("acme:2");
+        removing.removal = Some(String::from("acme:3"));
+        assert_eq!(
+            store.challenges().unwrap(),
+            [line("acme:1"), removing.clone()]
+        );
+        store.drop_challenge("acme:1").unwrap();
+        store.drop_challenge("acme:9").unwrap();
+        assert_eq!(store.challenges().unwrap(), [removing]);
     }
 
     /// The renewal state goes into `order.toml` of its certificate and reads back, and the rest of

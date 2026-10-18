@@ -1104,9 +1104,12 @@ impl Listeners {
     }
 
     /// What the renewal task writes to: the HTTP-01 tokens, the TLS-ALPN-01 table, the channel of
-    /// DNS-01 records, `submit_dns01`, and the publish of an issued certificate under the source
-    /// generation.
-    pub fn acme_sinks(self: &Arc<Self>, submit_dns01: acme::run::Dns01Submit) -> acme::run::Sinks {
+    /// DNS-01 records, `place_dns01` and `submit_dns01`, and the publish of an issued certificate
+    /// under the source generation.
+    pub fn acme_sinks(
+        self: &Arc<Self>,
+        (place_dns01, submit_dns01): (acme::run::Dns01Place, acme::run::Dns01Submit),
+    ) -> acme::run::Sinks {
         let inserts = Arc::clone(&self.challenges);
         let removes = Arc::clone(&self.challenges);
         let listeners = Arc::clone(self);
@@ -1133,6 +1136,7 @@ impl Listeners {
                     table
                 });
             }),
+            place_dns01,
             submit_dns01,
             publish: Arc::new(
                 move |generation: u64,
@@ -3436,15 +3440,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// A channel of DNS-01 records that refuses each, for the tests that write no zone.
-    fn no_zones() -> acme::run::Dns01Submit {
-        Arc::new(|_request| {
-            Box::pin(async {
-                config::command::acme::AcmeOutcome::RefusedFinal(String::from(
-                    "this test serves no zone",
-                ))
-            })
-        })
+    /// A channel of DNS-01 records that places none and refuses each, for the tests that write no
+    /// zone.
+    fn no_zones() -> (acme::run::Dns01Place, acme::run::Dns01Submit) {
+        (
+            Arc::new(|_name: &str, _value: &str| Err(String::from("this test serves no zone"))),
+            Arc::new(|_request| {
+                Box::pin(async {
+                    config::command::acme::AcmeOutcome::RefusedFinal(String::from(
+                        "this test serves no zone",
+                    ))
+                })
+            }),
+        )
     }
 
     /// The TLS-ALPN-01 sinks put the challenge configuration of a name into the table that the

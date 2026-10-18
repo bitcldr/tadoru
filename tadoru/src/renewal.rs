@@ -58,7 +58,10 @@ impl Renewal {
         let task = acme::task::Task {
             client: acme::client::Client::new(roots, env!("CARGO_PKG_VERSION")),
             store: self.store.clone(),
-            sinks: listeners.acme_sinks(dns01(Arc::clone(manager), Arc::clone(&live))),
+            sinks: listeners.acme_sinks((
+                place(Arc::clone(&live)),
+                dns01(Arc::clone(manager), Arc::clone(&live)),
+            )),
             source: Arc::new(move || {
                 let snapshot = live.snapshot();
                 let acme = snapshot.node.acme()?;
@@ -118,6 +121,18 @@ fn report(listeners: &Listeners, event: acme::task::Event) {
     }
 }
 
+/// The placement of the record of a DNS-01 challenge, from the configuration that runs, as the
+/// add places it.
+fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
+    Arc::new(move |name: &str, value: &str| {
+        let record = AcmeRecord::add(&live.snapshot(), name, value)?;
+        Ok(acme::run::Dns01Placement {
+            zone: record.zone().as_str().to_owned(),
+            owner: record.owner().to_string(),
+        })
+    })
+}
+
 /// The channel of DNS-01 records. Each try of a change runs on a blocking thread, because the
 /// applier takes its lock, writes the ledger and syncs the journal. The command is made from the
 /// configuration that runs when the try comes.
@@ -139,15 +154,42 @@ fn dns01(manager: Arc<ConfigManager>, live: Arc<config::Live>) -> acme::run::Dns
 
 /// Make the record of `request` from `snapshot`, and submit it through its one entry point
 /// ([`ConfigManager::submit_acme_record`]). A request that the configuration that runs does not
-/// make is refused for good, before anything is written.
+/// make is refused for good, before anything is written. So is an add whose name the
+/// configuration now places elsewhere than its line says, because its removal reads the line. An
+/// add whose id the ledger holds already gets the answer of its row first, so a retry of an add
+/// that may have applied is never refused by a name that moved since.
 fn submit(
     manager: &ConfigManager,
     snapshot: &config::Snapshot,
     request: Dns01Request,
     now: i64,
 ) -> AcmeOutcome {
+    if let Dns01Change::Add {
+        zone, owner, value, ..
+    } = &request.change
+        && let Some(repeat) = manager.answer_acme_repeat(&request.id, zone, owner, value)
+    {
+        return repeat;
+    }
     let record = match request.change {
-        Dns01Change::Add { name, value } => AcmeRecord::add(snapshot, &name, &value),
+        Dns01Change::Add {
+            name,
+            value,
+            zone,
+            owner,
+        } => AcmeRecord::add(snapshot, &name, &value).and_then(|record| {
+            let placed = record.zone().as_str() == zone
+                && record.owner().to_string().eq_ignore_ascii_case(&owner);
+            match placed {
+                true => Ok(record),
+                false => Err(format!(
+                    "{name:?} now places its record at {} in zone {}, and its line says {owner} \
+                     in zone {zone}",
+                    record.owner(),
+                    record.zone()
+                )),
+            }
+        }),
         Dns01Change::Remove {
             zone,
             owner,
@@ -284,20 +326,35 @@ mod tests {
         }
     }
 
-    /// The channel takes an add to the command applier and back, on a blocking thread: the record
-    /// goes in, a retry of its id is the same answer, its removal takes it out, and a second
-    /// removal finds it gone.
+    /// The add of `name` at `owner` in `zone`, with the value of the tests.
+    fn adding(name: &str, zone: &str, owner: &str) -> Dns01Change {
+        Dns01Change::Add {
+            name: name.to_owned(),
+            value: VALUE.to_owned(),
+            zone: zone.to_owned(),
+            owner: owner.to_owned(),
+        }
+    }
+
+    /// The channel places the record, takes the add to the command applier and back, on a blocking
+    /// thread: the record goes in, a retry of its id is the same answer, its removal takes it out,
+    /// and a second removal finds it gone.
     #[tokio::test]
     async fn the_channel_adds_and_removes_the_record_of_a_challenge() {
         let (_dir, manager, live) = served();
         let submit = dns01(Arc::clone(&manager), Arc::clone(&live));
         let add = config::command::acme::acme_id();
+        let placed = place(Arc::clone(&live))("example.test", VALUE).unwrap();
+        assert_eq!(
+            placed,
+            acme::run::Dns01Placement {
+                zone: String::from("example-test"),
+                owner: String::from("_acme-challenge.example.test."),
+            }
+        );
         let adding = Dns01Request {
             id: add.clone(),
-            change: Dns01Change::Add {
-                name: String::from("example.test"),
-                value: VALUE.to_owned(),
-            },
+            change: adding("example.test", &placed.zone, &placed.owner),
         };
         assert_eq!(submit(adding.clone()).await, AcmeOutcome::Applied);
         assert_eq!(values(&live), 1);
@@ -315,7 +372,9 @@ mod tests {
     }
 
     /// A change that the configuration that runs does not make, or that the applier refuses, is
-    /// refused, and writes nothing.
+    /// refused, and writes nothing: a name that is not in `acme_names`, an add whose place moved
+    /// since its line was written, in its owner or its zone, a removal that no add proves, and a
+    /// damaged line.
     #[tokio::test]
     async fn the_channel_refuses_what_the_configuration_does_not_make() {
         let (_dir, manager, live) = served();
@@ -324,10 +383,26 @@ mod tests {
             id: config::command::acme::acme_id(),
             change,
         };
-        let other = Dns01Change::Add {
-            name: String::from("other.example.test"),
-            value: VALUE.to_owned(),
-        };
+        let other = adding(
+            "other.example.test",
+            "example-test",
+            "_acme-challenge.example.test.",
+        );
+        let moved = adding(
+            "example.test",
+            "example-test",
+            "_acme-challenge.other.example.test.",
+        );
+        let elsewhere = adding(
+            "example.test",
+            "other-zone",
+            "_acme-challenge.example.test.",
+        );
+        let not_named = place(Arc::clone(&live))("other.example.test", VALUE).unwrap_err();
+        assert!(
+            not_named.contains("is not a name of acme_names"),
+            "{not_named}"
+        );
         let unproved = removal(&config::command::acme::acme_id());
         let mut damaged = removal(&config::command::acme::acme_id());
         if let Dns01Change::Remove { zone, .. } = &mut damaged {
@@ -335,6 +410,8 @@ mod tests {
         }
         for (change, says) in [
             (other, "is not a name of acme_names"),
+            (moved, "and its line says"),
+            (elsewhere, "and its line says"),
             (unproved, "proves the removal"),
             (damaged, "is not the id of a zone"),
         ] {
@@ -344,5 +421,44 @@ mod tests {
             }
         }
         assert_eq!(values(&live), 0);
+    }
+
+    /// A retry of an add whose outcome was lost gets the answer of its row, whatever its name
+    /// places now: the add applied while the ledger took its place alone, the name left
+    /// `acme_names`, and the retry with the same id is unsettled rather than refused.
+    #[tokio::test]
+    async fn a_retry_of_an_add_answers_from_its_row() {
+        let (dir, manager, live) = served();
+        let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        control
+            .lock_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER no_journal_places BEFORE INSERT ON journal_places \
+                 BEGIN SELECT RAISE(ABORT, 'no journal_places'); END;",
+            )
+            .unwrap();
+        let placed = place(Arc::clone(&live))("example.test", VALUE).unwrap();
+        let request = Dns01Request {
+            id: config::command::acme::acme_id(),
+            change: adding("example.test", &placed.zone, &placed.owner),
+        };
+        let submit = dns01(Arc::clone(&manager), Arc::clone(&live));
+        let outcome = submit(request.clone()).await;
+        assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
+        assert_eq!(values(&live), 1, "the add applied");
+        let node = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                    acme_challenge = \"dns-01\"\nacme_names = [\"ns.example.test\"]\n";
+        let command = Command {
+            id: CommandId::new("other-names").unwrap(),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::ReplaceFile {
+                path: std::path::PathBuf::from("node.toml"),
+                content: node.into(),
+            },
+        };
+        manager.submit(command, 300).unwrap();
+        let outcome = submit(request).await;
+        assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
     }
 }
