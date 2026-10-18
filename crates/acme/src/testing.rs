@@ -377,6 +377,9 @@ pub(crate) struct Dns01Fake {
     pub(crate) delays: std::collections::VecDeque<std::time::Duration>,
     /// The request at which `challenges.toml` becomes a directory, so the store fails after.
     pub(crate) break_lines_at: Option<usize>,
+    /// The request at which the clock of the test stops, so the rest of the test runs on paused
+    /// time, with no exchange of the authority left to wait for. The test runs on one thread.
+    pub(crate) pause_at: Option<usize>,
     /// The alias that each placement names, where there is one.
     pub(crate) alias: Option<crate::run::Dns01Alias>,
     /// The negative lifetime of the zone of each placement. Zero where a test sets none.
@@ -475,6 +478,9 @@ pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01
             if fake.break_lines_at == Some(fake.requests.len() - 1) {
                 std::fs::remove_file(&lines_at).unwrap();
                 std::fs::create_dir(&lines_at).unwrap();
+            }
+            if fake.pause_at == Some(fake.requests.len() - 1) {
+                tokio::time::pause();
             }
             fake.delays.pop_front()
         };

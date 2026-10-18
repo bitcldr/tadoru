@@ -1580,20 +1580,26 @@ mod tests {
     }
 
     /// The removals get their own deadline after the wait for a slow add: both records go, though
-    /// the wait took longer than the removals may.
-    #[tokio::test]
+    /// the wait took longer than the removals may. The clock stops at the slow add, the last
+    /// exchange with the authority, so the order, the wait and the removals run on paused time and
+    /// a busy machine does not move their limits.
+    #[tokio::test(flavor = "current_thread")]
     async fn the_removals_get_their_own_deadline_after_a_slow_add() {
         let authority = Authority::start(Vec::new()).await;
         *authority.answers.lock().unwrap() = dns01_answers(&authority);
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let (fixture, fake) = dns01_fixture(dir.path());
-        fake.lock().unwrap().delays.extend([
-            Duration::ZERO,
-            Duration::from_secs(2),
-            Duration::from_millis(600),
-            Duration::from_millis(600),
-        ]);
+        {
+            let mut fake = fake.lock().unwrap();
+            fake.delays.extend([
+                Duration::ZERO,
+                Duration::from_secs(2),
+                Duration::from_millis(600),
+                Duration::from_millis(600),
+            ]);
+            fake.pause_at = Some(1);
+        }
         let client = authority.client();
         let run = Run {
             client: &client,
