@@ -272,6 +272,9 @@ An entry is data:
   of `restartPhrase` is above the list.
 - "Save changes" takes the key of `keyFor` and runs `saveSettings`. While it runs, the dialog says
   "Saving", and its buttons wait.
+- "Review and save" and "Save changes" wait while a field has an error. A read with no `ETag`
+  cannot save, because `If-Match` needs the revision of the read. The dialog then says "The server
+  sent no revision with this read, so the form cannot save. Click "Read again" first."
 - The key is 16 random bytes in hexadecimal, from `crypto.getRandomValues`. `crypto.randomUUID`
   needs a secure context, and the console can run on plain HTTP until A1.
 - After a save, the toast says "Changes saved as revision 42", with the action "Show in History".
@@ -424,6 +427,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.stillStored.clientSome`   | The query log still holds the addresses of some rows                                                               |
 | `settings.stillStored.other`        | The query log still holds {{column}} in some rows                                                                  |
 | `settings.unknown`                  | The server did not say whether it saved your changes. Save them again to ask. The same changes cannot apply twice. |
+| `settings.noRevision`               | The server sent no revision with this read, so the form cannot save. Click "Read again" first.                     |
 | `settings.merged`                   | Another change came first. Your changes are kept on top of revision {{revision}}.                                  |
 | `settings.pickCount_one`            | Pick a value for {{count, number}} setting.                                                                        |
 | `settings.pickCount_other`          | Pick a value for {{count, number}} settings.                                                                       |
@@ -453,7 +457,7 @@ These are the words of the frame of the form. The words of each page, section an
       action. Write the leave guard, also for "Log out" and `beforeunload` (task 11).
 - [x] Write `useSettingsForm`, the form, each kind of field, the view of a `viewer` and the save
       bar, with the words of the frame (task 12).
-- [ ] Write the review dialog and the save, with the outcomes, the key on the draft and the
+- [x] Write the review dialog and the save, with the outcomes, the key on the draft and the
       toasts. Write the words test of the frame (task 14).
 - [ ] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
 - [ ] Give the header the who and the summary of the running revision (task 18).

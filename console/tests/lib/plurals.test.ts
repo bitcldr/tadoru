@@ -9,6 +9,8 @@ import i18next from "i18next"
 import type { SourceReport } from "../../lib/api/blocklists.ts"
 import { refreshAllSummary } from "../../lib/blocklists/refresh-all.ts"
 import { passPhrase } from "../../lib/blocklists/view.ts"
+import { restartPhrase } from "../../lib/settings/draft.ts"
+import { savedPhrase, stillStoredPhrase } from "../../lib/settings/form.ts"
 
 type Messages = { [key: string]: string | Messages }
 
@@ -76,6 +78,47 @@ test("the actions of the blocklists page use the form for one with a count of on
     [passPhrase("tiny", { kind: "done", source: report(1) }), "tiny serves 1 rule"],
     [passPhrase("tiny", { kind: "done", source: report(1200) }), "tiny serves 1,200 rules"],
     [{ key: "blocklists.refreshing", values: { current: 2, total: 3 } }, "Refreshing 2 of 3"],
+  ]
+  for (const [phrase, text] of cases) {
+    assert.ok(phrase, text)
+    assert.equal(say(phrase), text)
+  }
+})
+
+// The texts of the review and the save of a settings form, each with a count
+// of one and of more.
+test("the review and the save of a settings form use the form for one with a count of one", async () => {
+  const messages = JSON.parse(readFileSync(new URL("../../i18n/locales/en/common.json", import.meta.url), "utf8"))
+  const i18n = i18next.createInstance()
+  await i18n.init({
+    lng: "en",
+    resources: { en: { common: messages } },
+    defaultNS: "common",
+    interpolation: { escapeValue: false },
+  })
+  const say = ({ key, values }: { key: string; values: Record<string, unknown> }) => i18n.t(key, values)
+  const change = (restart: boolean) => ({ key: "udp_workers", old: 2, new: 4, restart })
+  const clear = "DELETE /api/querylog"
+  const cases: [{ key: string; values: Record<string, unknown> } | null, string][] = [
+    [{ key: "settings.changes", values: { count: 1 } }, "1 change"],
+    [{ key: "settings.changes", values: { count: 2 } }, "2 changes"],
+    [restartPhrase([change(true)]), "1 setting applies only after a restart of the server."],
+    [restartPhrase([change(true), change(true)]), "2 settings apply only after a restart of the server."],
+    [savedPhrase(42), "Changes saved as revision 42"],
+    [stillStoredPhrase({ column: "name", rows: 1, clear_with: clear }), "The query log still holds the names of 1 row"],
+    [
+      stillStoredPhrase({ column: "name", rows: 4120, clear_with: clear }),
+      "The query log still holds the names of 4,120 rows",
+    ],
+    [
+      stillStoredPhrase({ column: "client", rows: 1, clear_with: clear }),
+      "The query log still holds the addresses of 1 row",
+    ],
+    [
+      stillStoredPhrase({ column: "client", rows: 3, clear_with: clear }),
+      "The query log still holds the addresses of 3 rows",
+    ],
+    [stillStoredPhrase({ column: "name", clear_with: clear }), "The query log still holds the names of some rows"],
   ]
   for (const [phrase, text] of cases) {
     assert.ok(phrase, text)

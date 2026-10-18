@@ -1,22 +1,28 @@
 "use client"
 
+import { useRouter } from "next/navigation"
+import { useEffect } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading } from "@/components/feedback/states"
-import { Setting } from "@/components/settings/field"
+import { Setting, settingId } from "@/components/settings/field"
+import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import { useSettingsForm } from "@/hooks/use-settings-form"
-import { problemMessage } from "@/lib/feedback/problem-message"
+import { type Refusal, useSettingsForm } from "@/hooks/use-settings-form"
+import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import { type Changes, type Draft, revisionOf } from "@/lib/settings/draft"
 import { fieldsOf, SECTIONS, type SettingsFile } from "@/lib/settings/fields"
-import { otherSettings } from "@/lib/settings/form"
+import { historyHref, otherSettings } from "@/lib/settings/form"
 import { inputOf, type Input } from "@/lib/settings/values"
 import { canWrite } from "@/lib/session/store"
 
 // The words of the header of each file: settings.dns and settings.node.
 const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node" }
+
+// The line above the form for a refusal with no field.
+const REFUSAL_ID = "settings-refusal"
 
 // A settings form: the header with the running revision and "Read again",
 // the sections with their links at the side, and the save bar. The DNS page
@@ -26,10 +32,28 @@ const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node" }
 export function SettingsForm({ file }: { file: SettingsFile }) {
   const { t } = useTranslation()
   const session = useSession()
+  const router = useRouter()
   const form = useSettingsForm(file)
   const { panel, reading, readAgain, draft, changes, count, edit, discard } = form
+  const { saving, save, refusal, unknown } = form
   const writer = session !== null && canWrite(session.identity.role)
   const revision = revisionOf(draft?.etag)
+
+  // The page scrolls to the refused field, or to the line above the form.
+  useEffect(() => {
+    if (refusal === null) return
+    const target = document.getElementById(
+      refusal.field === null ? REFUSAL_ID : settingId({ file, key: refusal.field }),
+    )
+    target?.scrollIntoView({ block: "center" })
+    target?.focus({ preventScroll: true })
+  }, [refusal, file])
+
+  const onSave = () =>
+    save((saved) => ({
+      label: t("settings.showInHistory"),
+      onClick: () => router.push(historyHref(saved)),
+    }))
 
   let body: React.ReactNode
   if (draft === null) {
@@ -48,7 +72,13 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
               {problemMessage(panel.problem, t).title}
             </p>
           ) : null}
-          <Sections file={file} draft={draft} changes={changes} writer={writer} onInput={edit} />
+          {unknown ? (
+            <p role="alert" className="text-crimson text-sm font-medium">
+              {t("settings.unknown")}
+            </p>
+          ) : null}
+          {refusal !== null && refusal.field === null ? <RefusalLine refusal={refusal} /> : null}
+          <Sections file={file} draft={draft} changes={changes} refusal={refusal} writer={writer} onInput={edit} />
         </div>
         <SectionLinks file={file} other={otherSettings(draft.base, file).length > 0} />
       </div>
@@ -72,7 +102,22 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
         </div>
       </header>
       {body}
-      {writer && count > 0 ? <SaveBar count={count} onDiscard={discard} /> : null}
+      {writer && count > 0 && draft !== null ? (
+        <SaveBar
+          count={count}
+          onDiscard={discard}
+          review={
+            <Review
+              file={file}
+              changes={changes.changes}
+              errors={Object.keys(changes.errors).length > 0}
+              tagged={draft.etag !== undefined}
+              saving={saving}
+              onSave={onSave}
+            />
+          }
+        />
+      ) : null}
     </div>
   )
 }
@@ -81,13 +126,14 @@ type SectionsProps = {
   file: SettingsFile
   draft: Draft
   changes: Changes
+  refusal: Refusal | null
   writer: boolean
   onInput: (key: string, input: Input) => void
 }
 
 // The sections of the file in the order of the page, then "Other settings"
 // for the settings of the answer that the table does not know.
-function Sections({ file, draft, changes, writer, onInput }: SectionsProps) {
+function Sections({ file, draft, changes, refusal, writer, onInput }: SectionsProps) {
   const { t } = useTranslation()
   const fields = fieldsOf(file)
   const others = otherSettings(draft.base, file)
@@ -109,6 +155,7 @@ function Sections({ file, draft, changes, writer, onInput }: SectionsProps) {
                   input={edited ?? inputOf(field, value)}
                   changed={changed}
                   error={changes.errors[field.key]}
+                  refusal={refusal?.field === field.key ? refusalText(refusal, t) : undefined}
                   writer={writer}
                   onInput={onInput}
                 />
@@ -130,6 +177,25 @@ function Sections({ file, draft, changes, writer, onInput }: SectionsProps) {
         </Section>
       ) : null}
     </>
+  )
+}
+
+// The words of the server for a refused save: its detail, or its title.
+function refusalText(refusal: Refusal, t: Translate): string {
+  const { title, detail } = problemMessage(refusal.problem, t)
+  return detail ?? title
+}
+
+// A refusal with no field, such as the replay of a refused save
+// (already-refused), above the first section with the words of the server.
+function RefusalLine({ refusal }: { refusal: Refusal }) {
+  const { t } = useTranslation()
+  const { title, detail } = problemMessage(refusal.problem, t)
+  return (
+    <div id={REFUSAL_ID} tabIndex={-1} role="alert" className="text-crimson flex flex-col gap-1 text-sm outline-none">
+      <p className="font-medium">{title}</p>
+      {detail ? <p>{detail}</p> : null}
+    </div>
   )
 }
 

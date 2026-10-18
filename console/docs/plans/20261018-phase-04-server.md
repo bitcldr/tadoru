@@ -1001,20 +1001,20 @@ This design is a draft in `05-accounts.md` too.
 - Modify: `tests/lib/plurals.test.ts`
 - Modify: `manual/settings.md`
 
-- [ ] write the review dialog: one row for each change, the restart line and the restart mark of
+- [x] write the review dialog: one row for each change, the restart line and the restart mark of
       each row.
-- [ ] wire "Save changes" to `saveSettings` with the key of `keyFor`, and keep `pending` on the
+- [x] wire "Save changes" to `saveSettings` with the key of `keyFor`, and keep `pending` on the
       draft by the rule of task 10. Show the toast with "Show in History", and read the file
       again.
-- [ ] show a `refused` problem under its field, or above the form. An `already-refused` problem
+- [x] show a `refused` problem under its field, or above the form. An `already-refused` problem
       shows above the form. Scroll to the first error.
-- [ ] show the `unknown` line above the form, the `failed` toast, and an `info` toast for each
+- [x] show the `unknown` line above the form, the `failed` toast, and an `info` toast for each
       entry of `still_stored`.
-- [ ] add the strings, such as "2 changes" and "Changes saved as revision 42". Extend the words
+- [x] add the strings, such as "2 changes" and "Changes saved as revision 42". Extend the words
       test, and check each text with a count in `tests/lib/plurals.test.ts`.
-- [ ] update `manual/settings.md`: the review list, the restart settings, the toast, what each
+- [x] update `manual/settings.md`: the review list, the restart settings, the toast, what each
       error means, and why a second save after no answer is safe.
-- [ ] run all five checks, which must pass before task 15.
+- [x] run all five checks, which must pass before task 15.
 
 ### Task 15: The conflict in the form
 

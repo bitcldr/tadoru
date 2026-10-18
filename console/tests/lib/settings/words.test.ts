@@ -12,35 +12,14 @@ import { english, wordsTable } from "../../helpers.ts"
 const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
 
-// The keys of the frame that later tasks of the plan add: the review and
-// the save (task 14), the field in conflict (task 15) and the who of the
-// header (task 18). Each task removes its keys from this list when it adds
-// their texts.
+// The keys of the frame that later tasks of the plan add: the field in
+// conflict (task 15) and the who of the header (task 18). Each task removes
+// its keys from this list when it adds their texts.
 const LATER = new Set([
   "settings.header.byActor",
   "settings.header.byFile",
   "settings.header.byCluster",
   "settings.header.byOther",
-  "settings.review",
-  "settings.reviewTitle",
-  "settings.reviewSetting",
-  "settings.reviewOld",
-  "settings.reviewNew",
-  "settings.restartRow",
-  "settings.restartLine_one",
-  "settings.restartLine_other",
-  "settings.save",
-  "settings.saving",
-  "settings.savedAs",
-  "settings.showInHistory",
-  "settings.stillStored.name_one",
-  "settings.stillStored.name_other",
-  "settings.stillStored.nameSome",
-  "settings.stillStored.client_one",
-  "settings.stillStored.client_other",
-  "settings.stillStored.clientSome",
-  "settings.stillStored.other",
-  "settings.unknown",
   "settings.pickFirst_one",
   "settings.pickFirst_other",
   "settings.yourValue",

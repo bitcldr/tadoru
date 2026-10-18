@@ -2,8 +2,8 @@
 
 The pages under "Settings" in the sidebar show the settings files of the server. A settings file
 is a TOML file on the server that tells it how to work. The DNS page shows `server.toml`, which
-every node shares. A node is one Tadoru server. The pages for `node.toml` and the history of the
-changes come in a later release.
+every node shares. A node is one Tadoru server. The pages for `node.toml` and for the history of
+the changes come in a later release.
 
 ## How a settings form works
 
@@ -78,12 +78,70 @@ To drop your changes:
 
 The form then goes back to the values of the server.
 
-This release of the console cannot save the changes yet. The review list and the save come in the
-next release.
+To save your changes, see "Review and save".
 
 Do you have changes and click a link in the sidebar or the user menu? Then the console asks
 "Leave this page?". Click "Leave" to go and lose the changes. "Log out" asks the same question. A reload or a
 close of the tab gets the question of the browser. The Back button of the browser does not ask.
+
+### Review and save
+
+To save your changes:
+
+1. In the save bar, click "Review and save". The button waits while a field has an error.
+2. The dialog "Review your changes" opens. It has one row for each change: the name of the
+   setting, the old value and the new value. A list shows one entry on each line.
+3. Read the list. Click "Cancel" to go back to the form and keep your changes.
+4. Click "Save changes". The dialog says "Saving" until the server answers.
+
+The console sends all the changes in one request. The server writes them as one new revision.
+
+Some changes apply only after a restart of the server: a new count of UDP workers, a new address
+of the metrics, and the stop of the metrics. The row of such a setting says "Applies after a
+restart". A line above the list gives the count of these settings, such as "1 setting applies only
+after a restart of the server". The server saves the value at once. It uses the value only after
+the next restart.
+
+If the server sent no revision with its last read, the form cannot save. The dialog then says so.
+Click "Read again" first.
+
+### After the save
+
+When the save works, a message says "Changes saved as revision 42". Click "Show in History" in the
+message to open the row of that revision on the History page. The History page comes in a later
+release. The form then reads the file again, and your changes are now the values of the server.
+
+If you turned off "Store the names" or "Store the clients", another message can say "The query
+log still holds the names of 4,120 rows". The old rows keep that data until the query log removes
+them. The console cannot clear the old rows yet.
+
+### If the save fails
+
+- The server refused a value. The words of the server show under the field, in red, and the page
+  scrolls to that field. The form keeps all your values. Change the value and save again.
+- The server refused the changes, but named no field of the form. The words of the server show
+  above the first section.
+- Another change came first. The form reads the file again and keeps your changes on top of the
+  new values, as "Read again" does. A message says "Another change came first." Review and save
+  again.
+- The server did not answer, or it was still busy. A message shows the error. A line above the
+  form says "The server did not say whether it saved your changes. Save them again to ask. The
+  same changes cannot apply twice."
+- Another error, such as a server that stops. A message shows the words of the server. The form
+  keeps your changes. Save again later.
+
+### Why a second save is safe
+
+Each save sends a key: a random number that names this set of changes. The server keeps the
+outcome of each key. If the console sends the same changes with the same key again, the server
+does not apply them a second time. It gives the outcome of the first save.
+
+The form keeps the key until it knows the outcome of the save. Did the server not answer? Then
+click "Review and save" and "Save changes" again. If the first save worked, the server says so,
+and nothing applies twice. If it did not work, the server tells you why.
+
+The console also sends the same changes again by itself, two times, two seconds apart, while it
+does not know the outcome. A change of a value, or "Discard", gives a new key at the next save.
 
 ### Read again with changes
 

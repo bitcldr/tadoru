@@ -1,8 +1,16 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { editDraft, newDraft } from "../../../lib/settings/draft.ts"
-import { afterRead, changeCount, otherSettings } from "../../../lib/settings/form.ts"
+import { changesOf, editDraft, newDraft } from "../../../lib/settings/draft.ts"
+import {
+  afterRead,
+  canSave,
+  changeCount,
+  historyHref,
+  otherSettings,
+  savedPhrase,
+  stillStoredPhrase,
+} from "../../../lib/settings/form.ts"
 
 const ANSWER = {
   resolution: "forward",
@@ -107,4 +115,44 @@ test("other settings are the keys of the answer that the table of the file does 
     { key: "listen", value: ["0.0.0.0:53"] },
   ])
   assert.deepEqual(otherSettings({ max_retries: 2 }, "server"), [])
+})
+
+test("the toast after a save names the revision and links to its row in History", () => {
+  assert.deepEqual(savedPhrase(42), { key: "settings.savedAs", values: { revision: 42 } })
+  assert.equal(historyHref(42), "/settings/history/?revision=42")
+})
+
+test("each entry of still_stored gives the words of its column, with a count or with none", () => {
+  const clear = "DELETE /api/querylog"
+  assert.deepEqual(stillStoredPhrase({ column: "name", rows: 4120, clear_with: clear }), {
+    key: "settings.stillStored.name",
+    values: { count: 4120 },
+  })
+  assert.deepEqual(stillStoredPhrase({ column: "client", rows: 1, clear_with: clear }), {
+    key: "settings.stillStored.client",
+    values: { count: 1 },
+  })
+  assert.deepEqual(stillStoredPhrase({ column: "name", clear_with: clear }), {
+    key: "settings.stillStored.nameSome",
+    values: {},
+  })
+  assert.deepEqual(stillStoredPhrase({ column: "client", rows: null, clear_with: clear }), {
+    key: "settings.stillStored.clientSome",
+    values: {},
+  })
+  assert.deepEqual(stillStoredPhrase({ column: "asn", rows: 9, clear_with: clear }), {
+    key: "settings.stillStored.other",
+    values: { column: "asn" },
+  })
+})
+
+test("a draft can save only with a revision, at least one change and no field error", () => {
+  const draft = afterRead(null, ANSWER, '"41"').draft
+  const changed = editDraft(draft, "max_retries", "4")
+  assert.equal(canSave(changed, changesOf(changed)), true)
+  assert.equal(canSave(draft, changesOf(draft)), false)
+  const broken = editDraft(changed, "zones.retry", "12a")
+  assert.equal(canSave(broken, changesOf(broken)), false)
+  const untagged = { ...changed, etag: undefined }
+  assert.equal(canSave(untagged, changesOf(untagged)), false)
 })
