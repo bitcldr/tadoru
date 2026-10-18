@@ -43,7 +43,7 @@ The page is the form of `01-forms.md` with the file `server`. The header says "D
 
 ### The sections
 
-The sections are topics, not the tables of the file (ADR-022, written in task 5). `[zones]` is a
+The sections are topics, not the tables of the file (ADR-022). `[zones]` is a
 section of its own.
 
 | Section                   | Settings                                                                                                                                                                                                    |

@@ -21,6 +21,11 @@ from the query string (ADR-001).
 
 A user who is not an administrator does not see Accounts.
 
+A note of 2026-10-18 names a conflict for the maintainer. This table lists privacy under This
+node, but the server keeps the three privacy settings in `server.toml`. So the DNS page shows
+them, on its Privacy tab (ADR-022.4, ADR-024). The table is not changed. The maintainer decides
+where privacy belongs.
+
 ## The top bar
 
 - The blocking switch. It shows whether blocking is on. One click turns it off for a time that the
