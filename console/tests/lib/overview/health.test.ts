@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
+import type { Switch } from "../../../lib/blocking/switch.ts"
 import { healthLevel, healthProblems } from "../../../lib/overview/health.ts"
 import { withZone } from "../../helpers.ts"
 
@@ -80,6 +81,43 @@ test("a blocking disable that ends on another day gives the date with the time",
 test("a blocking state the console does not know is degraded and names the state", () => {
   const problems = healthProblems({ ...BASE, blocking_disabled: { state: "paused" } }, NOW)
   assert.deepEqual(problems, [{ key: "overview.health.blockingState", level: "degraded", values: { state: "paused" } }])
+})
+
+// With a Switch from the top bar, the problem of blocking comes from it, and
+// the console does not use blocking_disabled of the health answer.
+test("a Switch of on gives no problem of blocking, even with blocking_disabled", () => {
+  const on: Switch = { kind: "on" }
+  const health: Health = { ...BASE, blocking_disabled: { state: "off", remaining_seconds: 2400 } }
+  assert.deepEqual(healthProblems(health, NOW, on), [])
+})
+
+test("an off Switch with an end gives the end time with no blocking_disabled", () => {
+  withZone("America/New_York", () => {
+    // 21:40 in New York, on the same day as NOW (17:00 in New York).
+    const off: Switch = { kind: "off", until: Date.UTC(2026, 9, 19, 1, 40, 0) }
+    assert.deepEqual(healthProblems(BASE, NOW, off), [
+      { key: "overview.health.blockingTill", level: "degraded", values: { time: "21:40" } },
+    ])
+  })
+})
+
+test("an off Switch with no end gives no time", () => {
+  const off: Switch = { kind: "off", until: null }
+  assert.deepEqual(healthProblems(BASE, NOW, off), [
+    { key: "overview.health.blockingOff", level: "degraded", values: {} },
+  ])
+})
+
+test("an off Switch past its end gives no problem of blocking", () => {
+  const off: Switch = { kind: "off", until: NOW - 1000 }
+  assert.deepEqual(healthProblems(BASE, NOW, off), [])
+})
+
+test("a Switch in a state the console does not know is degraded and names the state", () => {
+  const other: Switch = { kind: "other", state: "paused" }
+  assert.deepEqual(healthProblems(BASE, NOW, other), [
+    { key: "overview.health.blockingState", level: "degraded", values: { state: "paused" } },
+  ])
 })
 
 test("an expired certificate is failing and links to the node settings", () => {
