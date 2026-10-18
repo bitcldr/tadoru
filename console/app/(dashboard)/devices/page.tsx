@@ -1,5 +1,5 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { Devices } from "@/components/devices/page"
 
 export default function DevicesPage() {
-  return <EmptyPage title="nav.devices" description="emptyPage.devices" />
+  return <Devices />
 }
