@@ -6,7 +6,6 @@ import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } 
 import type { Problem } from "../api/problem.ts"
 import type { Translate } from "../feedback/problem-message.ts"
 import type { Phrase } from "../phrase.ts"
-import type { Role } from "../session/store.ts"
 
 export type AsciiName = { ok: true; name: string } | { ok: false; error: Phrase }
 
@@ -156,12 +155,6 @@ export function flushedMessage(counts: FlushCounts, t: Translate, language: stri
   if (parts.length === 0) return t("cache.flushedNone")
   const joined = new Intl.ListFormat(language, { style: "long", type: "conjunction" }).format(parts)
   return t("cache.flushed", { parts: joined })
-}
-
-// The server lets an operator and an admin flush the cache, and refuses a
-// viewer. The page shows the flush buttons to the first two only.
-export function canFlush(role: Role): boolean {
-  return role === "operator" || role === "admin"
 }
 
 // The address of the cache page for a name. The root needs no query string.

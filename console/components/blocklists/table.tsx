@@ -178,11 +178,6 @@ export function BlocklistTable({
   )
 }
 
-const LINE_CLASS: Readonly<Record<"ochre" | "none", string>> = {
-  ochre: "text-ochre",
-  none: "text-muted-foreground",
-}
-
 // The lines under a row, in small text, and "Details" for a source that
 // serves a body.
 function Under({ source, lines, describedBy }: { source: SourceReport; lines: RowLine[]; describedBy: string }) {
@@ -192,7 +187,10 @@ function Under({ source, lines, describedBy }: { source: SourceReport; lines: Ro
       {lines.length > 0 ? (
         <ul className="flex flex-col gap-0.5 text-sm">
           {lines.map((line, index) => (
-            <li key={index} className={`break-words ${LINE_CLASS[lineColor(line)]}`}>
+            <li
+              key={index}
+              className={`break-words ${line.kind === "phrase" && line.color === "ochre" ? "text-ochre" : "text-muted-foreground"}`}
+            >
               {line.kind === "server" ? line.text : t(line.key, line.values)}
             </li>
           ))}
@@ -201,10 +199,6 @@ function Under({ source, lines, describedBy }: { source: SourceReport; lines: Ro
       {source.serving ? <Details serving={source.serving} describedBy={describedBy} /> : null}
     </div>
   )
-}
-
-function lineColor(line: RowLine): "ochre" | "none" {
-  return line.kind === "phrase" && line.color === "ochre" ? "ochre" : "none"
 }
 
 // "Details": the counts of the body above 0, the shapes of rule that the

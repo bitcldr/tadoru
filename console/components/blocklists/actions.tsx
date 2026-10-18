@@ -8,16 +8,19 @@ import { Button } from "@/components/ui/button"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { acceptBlocklist, type PassAnswer, refreshBlocklist, type SourceReport } from "@/lib/api/blocklists"
 import type { Result } from "@/lib/api/client"
-import { refreshAll, refreshAllSummary } from "@/lib/blocklists/refresh-all"
+import { refreshAll, type RefreshAllOutcome, refreshAllSummary } from "@/lib/blocklists/refresh-all"
 import { acceptOf, acceptQuestion, passPhrase } from "@/lib/blocklists/view"
 import { failed, info, saved, stopped } from "@/lib/feedback/toast"
 
 type RefreshAllProps = {
   // The ids of the sources, in the order of the page.
   ids: string[]
-  // A pass of one row runs. The server runs one pass at a time.
+  // A pass of one row or a read of the list runs. The server runs one pass
+  // at a time.
   waiting: boolean
-  onRunning: (running: boolean) => void
+  // Gets the id of the source that the run refreshes now, and null at the
+  // end of the run, also when the button has gone.
+  onRunning: (id: string | null) => void
   // Reads the whole list again at the end of the run.
   onDone: () => void
 }
@@ -33,14 +36,24 @@ export function RefreshAll({ ids, waiting, onRunning, onDone }: RefreshAllProps)
 
   const run = async () => {
     const signal = alive()
-    onRunning(true)
-    const outcome = await refreshAll(ids, (id) => refreshBlocklist(id), {
-      signal,
-      onProgress: (current, total) => setProgress({ current, total }),
-    })
+    let outcome: RefreshAllOutcome
+    try {
+      outcome = await refreshAll(
+        ids,
+        (id) => refreshBlocklist(id),
+        signal,
+        (current, total) => {
+          setProgress({ current, total })
+          onRunning(ids[current - 1] ?? null)
+        },
+      )
+    } finally {
+      // The page clears its wait even when this button has gone, so no
+      // other button stays disabled.
+      onRunning(null)
+      if (!signal.aborted) setProgress(null)
+    }
     if (signal.aborted) return
-    setProgress(null)
-    onRunning(false)
     const summary = refreshAllSummary(outcome, ids.length)
     if (summary) {
       const message = t(summary.key, summary.values)
@@ -62,16 +75,16 @@ export function RefreshAll({ ids, waiting, onRunning, onDone }: RefreshAllProps)
 
 type RowActionsProps = {
   source: SourceReport
-  // "Refresh all" or the pass of another row runs.
+  // "Refresh all", the pass of another row or a read of the list runs.
   waiting: boolean
   onRunning: (id: string | null) => void
   // The page takes the report of the answer, or reads the list again.
   onPass: (result: Result<PassAnswer>) => void
 }
 
-// "Refresh" of one row, and "Accept this copy" of a refused source with a
-// checksum. A refused source with no checksum shows a line in place of the
-// button. The accept asks first, because the server skips four of its checks
+// "Refresh" of one row, and "Accept this copy" of a source whose last pass
+// holds the checksum of a refused body. A refused pass with no checksum
+// shows a line in place of the button. The accept asks first, because the server skips four of its checks
 // for that copy. After the pass, the toast of passPhrase, or the words of the
 // server for a failure.
 export function RowActions({ source, waiting, onRunning, onPass }: RowActionsProps) {
@@ -83,23 +96,28 @@ export function RowActions({ source, waiting, onRunning, onPass }: RowActionsPro
   const words = acceptQuestion(source)
 
   // The pass gets no signal, so it runs to its end after the page closed.
-  // Its toast still says what the server did.
+  // Its toast still says what the server did. The page clears its wait in
+  // every case, also when this row has gone, so no button stays disabled.
   const run = async (send: () => Promise<Result<PassAnswer>>) => {
     const signal = alive()
     setRunning(true)
     onRunning(source.id)
-    const result = await send()
-    if (result.ok) {
-      const phrase = passPhrase(source.id, result.data)
-      const message = t(phrase.key, phrase.values)
-      if (phrase.toast === "saved") saved(message)
-      else info(message, phrase.problem ?? undefined)
-    } else {
-      failed(result.problem, t)
+    let result: Result<PassAnswer>
+    try {
+      result = await send()
+      if (result.ok) {
+        const phrase = passPhrase(source.id, result.data)
+        const message = t(phrase.key, phrase.values)
+        if (phrase.toast === "saved") saved(message)
+        else info(message, phrase.problem ?? undefined)
+      } else {
+        failed(result.problem, t)
+      }
+    } finally {
+      onRunning(null)
+      if (!signal.aborted) setRunning(false)
     }
     if (signal.aborted) return
-    setRunning(false)
-    onRunning(null)
     onPass(result)
   }
 
@@ -122,7 +140,7 @@ export function RowActions({ source, waiting, onRunning, onPass }: RowActionsPro
         ) : null}
       </div>
       {accept?.kind === "no-checksum" ? (
-        <p className="text-muted-foreground max-w-xs text-sm md:text-right">{t(accept.line.key, accept.line.values)}</p>
+        <p className="text-muted-foreground max-w-xs text-sm md:text-right">{t("blocklists.noChecksum")}</p>
       ) : null}
       {accept?.kind === "accept" ? (
         <Ask
@@ -130,7 +148,7 @@ export function RowActions({ source, waiting, onRunning, onPass }: RowActionsPro
           onOpenChange={setAsked}
           question={t(words.question.key, words.question.values)}
           description={t(words.detail.key, words.detail.values).trim()}
-          action={t(words.button)}
+          action={t("blocklists.askAcceptButton")}
           onConfirm={() => void run(() => acceptBlocklist(source.id, accept.checksum))}
         />
       ) : null}

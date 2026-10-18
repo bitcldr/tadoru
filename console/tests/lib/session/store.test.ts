@@ -5,6 +5,7 @@ import { afterEach, test } from "node:test"
 
 import {
   beginLogout,
+  canWrite,
   cancelLogout,
   clear,
   generation,
@@ -195,4 +196,10 @@ test("no code of the console uses localStorage, sessionStorage or indexedDB", ()
     users.map((path) => relative(ROOT, path)),
     [],
   )
+})
+
+test("canWrite is true for an operator and an admin, and false for a viewer", () => {
+  assert.equal(canWrite("admin"), true)
+  assert.equal(canWrite("operator"), true)
+  assert.equal(canWrite("viewer"), false)
 })

@@ -9,7 +9,6 @@ import { test } from "node:test"
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
 import { refreshAllSummary } from "../../../lib/blocklists/refresh-all.ts"
 import {
-  acceptOf,
   acceptQuestion,
   attemptOf,
   countParts,
@@ -87,12 +86,13 @@ test("each action of the page has its text", () => {
     "blocklists.refreshing": "Refreshing {{current, number}} of {{total, number}}",
     "blocklists.accept": "Accept this copy",
     "blocklists.askAcceptButton": "Serve this copy",
+    "blocklists.noChecksum": "The server did not read all of this copy, so it cannot be accepted.",
   }
   for (const [key, text] of Object.entries(texts)) {
     assert.equal(english(key), text, key)
   }
   const source = readFileSync(new URL("../../../components/blocklists/actions.tsx", import.meta.url), "utf8")
-  for (const key of ["blocklists.refresh", "blocklists.refreshAll", "blocklists.refreshing", "blocklists.accept"]) {
+  for (const key of Object.keys(texts)) {
     assert.ok(source.includes(`"${key}"`), `actions.tsx does not use ${key}`)
   }
 })
@@ -132,17 +132,15 @@ test("each key that the helpers give has a text", () => {
     ...unreadParts(counts.unread),
     question.question,
     question.detail,
-    { key: question.button, values: {} },
     passPhrase("tiny", { kind: "done", source: { ...source, state: "ok" } }),
     passPhrase("tiny", { kind: "done", source }),
+    passPhrase("tiny", { kind: "done", source: { ...source, state: "ok", last_attempt: { state: "read", at: 1 } } }),
     passPhrase("tiny", { kind: "running" }),
     refreshAllSummary({ done: [] }, 3),
     refreshAllSummary({ done: [], stopped: { kind: "running", id: "tiny" } }, 3),
     refreshAllSummary({ done: [], stopped: { kind: "running", id: "tiny" } }, 3)?.detail ?? null,
     refreshAllSummary({ done: [], stopped: { kind: "problem", id: "tiny", problem: PASS_FAILED } }, 3),
   ]
-  const noChecksum = acceptOf({ ...source, last_attempt: { state: "refused", at: 1 } })
-  if (noChecksum?.kind === "no-checksum") phrases.push(noChecksum.line)
   assert.ok(lines.length >= 3, `rowLines gave only ${lines.length} lines`)
   for (const phrase of phrases) {
     assert.ok(phrase, "a helper gave no phrase")

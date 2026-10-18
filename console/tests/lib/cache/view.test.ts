@@ -7,7 +7,6 @@ import {
   appendBelow,
   busyRetryMs,
   cacheHref,
-  canFlush,
   childName,
   crumbsOf,
   entryWhat,
@@ -266,12 +265,6 @@ test("busyRetryMs waits one second after the first 429 only", () => {
   assert.equal(busyRetryMs(problem(429), 0), 1000)
   assert.equal(busyRetryMs(problem(429), 1), null)
   assert.equal(busyRetryMs(problem(500), 0), null)
-})
-
-test("canFlush is true for an operator and an admin, and false for a viewer", () => {
-  assert.equal(canFlush("admin"), true)
-  assert.equal(canFlush("operator"), true)
-  assert.equal(canFlush("viewer"), false)
 })
 
 // A stub of i18next: the key and its values, so a test sees what the page asks for.

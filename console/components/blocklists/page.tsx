@@ -10,10 +10,11 @@ import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
 import type { Result } from "@/lib/api/client"
-import { afterPass, canChange, isNotRunning, totalsOf } from "@/lib/blocklists/view"
+import { afterPass, isNotRunning, totalsOf } from "@/lib/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
+import { canWrite } from "@/lib/session/store"
 
 // The blocklists page: the header line with the totals, "Read again", and
 // the table of the sources. The design is a draft in
@@ -28,9 +29,12 @@ export function Blocklists() {
   const [reading, setReading] = useState(true)
   // The server runs one pass at a time, and answers a second one with a 409.
   // So while "Refresh all" or the pass of one row runs, the other actions
-  // wait for it.
-  const [allRunning, setAllRunning] = useState(false)
+  // wait for it. Each holds the id of the source that its pass refreshes. A
+  // read and a pass never run at once either, so an older read never
+  // overwrites the row of a newer pass.
+  const [allRunning, setAllRunning] = useState<string | null>(null)
   const [rowRunning, setRowRunning] = useState<string | null>(null)
+  const passing = allRunning !== null || rowRunning !== null
   // The rows when a pass ends. The answer comes after the render that
   // started the pass, so it reads the rows here.
   const latest = useRef(panel.data)
@@ -64,7 +68,7 @@ export function Blocklists() {
     else readAgain()
   }
 
-  const changer = session !== null && canChange(session.identity.role)
+  const changer = session !== null && canWrite(session.identity.role)
   const { data: sources, problem } = panel
   let body: React.ReactNode
   if (sources === null) {
@@ -92,13 +96,13 @@ export function Blocklists() {
         ) : null}
         <BlocklistTable
           sources={sources}
-          busy={rowRunning}
+          busy={rowRunning ?? allRunning}
           actions={
             changer
               ? (source) => (
                   <RowActions
                     source={source}
-                    waiting={allRunning || (rowRunning !== null && rowRunning !== source.id)}
+                    waiting={reading || allRunning !== null || (rowRunning !== null && rowRunning !== source.id)}
                     onRunning={setRowRunning}
                     onPass={onPass}
                   />
@@ -118,13 +122,13 @@ export function Blocklists() {
           {sources && sources.length > 0 ? <Totals sources={sources} /> : null}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
+          <Button variant="outline" size="sm" disabled={reading || passing} onClick={readAgain}>
             {t("blocklists.readAgain")}
           </Button>
           {changer && sources && sources.length > 0 ? (
             <RefreshAll
               ids={sources.map((source) => source.id)}
-              waiting={rowRunning !== null}
+              waiting={reading || rowRunning !== null}
               onRunning={setAllRunning}
               onDone={readAgain}
             />
