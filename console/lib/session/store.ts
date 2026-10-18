@@ -19,6 +19,7 @@ export type Session = {
 type Listener = () => void
 
 let current: Session | null = null
+let loggingOut = false
 const listeners = new Set<Listener>()
 
 // Answers the same object until the next change, so React can compare it.
@@ -28,12 +29,24 @@ export function get(): Session | null {
 
 export function set(session: Session): void {
   current = session
+  loggingOut = false
   notify()
 }
 
 export function clear(): void {
   current = null
   notify()
+}
+
+// Says that the user asked to log out. When the session then ends, the
+// dashboard opens the login page with no next, so the next user does not
+// land on the page of the last one. A new session sets it back to false.
+export function setLoggingOut(value: boolean): void {
+  loggingOut = value
+}
+
+export function isLoggingOut(): boolean {
+  return loggingOut
 }
 
 // Calls the listener after each change. The answer is a function that

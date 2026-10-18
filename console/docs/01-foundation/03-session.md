@@ -36,7 +36,8 @@ Two routes do not exist yet:
 
 `lib/session/store.ts` is a plain module with `get`, `set`, `clear` and `subscribe`. It holds the
 identity and the forgery token. A subscriber hears each change, and stops hearing after it
-leaves. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB` (ADR-003).
+leaves. `setLoggingOut` and `isLoggingOut` mark that the user asked to log out. A new session
+removes the mark. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB` (ADR-003).
 
 ### The route functions
 
@@ -46,17 +47,27 @@ leaves. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB` (ADR-003
 - `logIn` puts the identity and the forgery token in the store.
 - `setUp` answers the identity and puts nothing in the store, because the server starts no
   session.
-- When the server ends the session, `logOut` clears the store. On a refusal, the store stays.
+- `logOut` sets the logout mark, then sends the request. When the server ends the session,
+  `logOut` clears the store. A 401 means that the session ended before, so `logOut` clears the
+  store and answers a success. On another refusal, the store stays, and the mark goes away.
 - A role that is not `admin`, `operator` or `viewer` gives a problem of the type
-  `console/unknown-role`, and the store stays empty.
+  `console/unknown-role`, and the store stays empty. The server set its cookie before it
+  answered, so that session stays open on the server until it expires. The console has no forgery
+  token in the store, so it cannot end that session. This is accepted. A new role comes with a new
+  contract number, and the contract line names that mismatch.
 
 ### The session context
 
-`contexts/session.tsx` gives the store to the components. On mount, it registers the 401 handler
-with `setUnauthorizedHandler`. On unmount, it removes the handler. The handler clears the store
-and opens `/login/?next=<path>`. On the login and setup pages, a 401 is the answer to a wrong
-password or a wrong setup token, so the handler only clears the store, and the page shows the
-problem. `loginAddress(pathname)` in `lib/session/login-address.ts` makes this choice.
+`contexts/session.tsx` gives the store to the components. On mount, it registers `store.clear` as
+the 401 handler with `setUnauthorizedHandler`. On unmount, it removes the handler. The handler
+only clears the store. On the login and setup pages, a 401 is the answer to a wrong password or a
+wrong setup token, so the store is already empty, and the page shows the problem.
+
+When the store becomes empty, the dashboard layout of `01-shell.md` opens the login page. No other
+place opens it. It uses `router.replace`, so the Back button does not return to a closed page.
+`loginAddress(pathname, loggedOut)` in `lib/session/login-address.ts` gives the address. After a
+logout, the address is `/login/` with no `next`, so the next user does not land on the page of the
+last one. Otherwise, it is `/login/?next=<path>`.
 
 ### The next path
 
@@ -71,8 +82,12 @@ map. A refused `next` becomes `/`.
   boundary, because the static export needs it.
 - Setup (`/setup/`): the setup token, the user name and the password of the first administrator.
   A refusal shows the `title` and the `detail` of the problem of the server.
-- Log out is the last item of the user menu of `01-shell.md`. It calls `logOut` and opens the
-  login page.
+- Log out is the last item of the user menu of `01-shell.md`. It calls `logOut`. When the store
+  becomes empty, the dashboard layout opens the login page. A refusal shows a toast, and the user
+  stays logged in.
+- The login and setup pages share `app/(auth)/layout.tsx`. It shows the contract line of
+  `01-shell.md` above the form, because a server with another contract can refuse a login with a
+  bare 400.
 
 ### The states
 
@@ -114,17 +129,24 @@ map. A refused `next` becomes `/`.
 - [x] Write the login form.
 - [x] Write the setup form.
 - [x] Make Log out call `logOut` and open the login page.
+- [x] Make the dashboard layout the one place that opens the login page, with no `next` after a
+      logout. Take a 401 on logout as done.
+- [x] Show the contract line on the login and setup pages.
 
 ## Testing
 
 - `tests/lib/session/store.test.ts`: the store keeps the identity and the token after a login,
-  and clears both. A subscriber hears each change, and stops hearing after it leaves.
+  and clears both. A subscriber hears each change, and stops hearing after it leaves. A
+  subscriber that leaves during a change does not stop the others. A new session removes the
+  logout mark.
 - `tests/lib/api/session.test.ts`: `logIn` and `setUp` call the right method and path. `logIn`
   fills the store, and `setUp` leaves it empty. `setUp` sends `token`, `user` and `password`.
-  `logOut` sends the token and clears the store. A refusal answers the problem of the server. No code in `lib/` uses `localStorage`,
-  `sessionStorage` or `indexedDB`.
-- `tests/lib/session/login-address.test.ts`: the handler opens the login page with the current
-  path in `next`, and stays on the login and setup pages.
+  `logOut` sends the token and clears the store. `logOut` takes a 401 as done. A refusal answers
+  the problem of the server. A role that the console does not know gives a problem of the type
+  `console/unknown-role`. A `csrf` of `null` gives a session without a token. No code of the
+  console uses `localStorage`, `sessionStorage` or `indexedDB`.
+- `tests/lib/session/login-address.test.ts`: the address holds the current path in `next`, and
+  has no `next` after a logout. For each page, `next` comes back through `nextPath` as the page.
 - `tests/lib/session/next-path.test.ts`: `next` keeps a path of the console. It refuses another
   origin, `//host` and a path outside the map.
 - By hand, against a running server: setup, login, a reload, logout, and a 401. Both forms at

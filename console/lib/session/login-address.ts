@@ -1,10 +1,7 @@
-// Where the 401 handler sends the user. On the login and setup pages a 401
-// is the answer to a wrong password or a wrong setup token, so the page
-// shows it and stays open: the answer is null.
-const AUTH_PAGES = new Set(["/login", "/setup"])
-
-export function loginAddress(pathname: string): string | null {
-  const page = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname
-  if (AUTH_PAGES.has(page)) return null
+// Where the dashboard sends a visitor without a session. After the user logs
+// out, the login page opens with no next. Otherwise next holds the current
+// page, so the user comes back to it after login.
+export function loginAddress(pathname: string, loggedOut = false): string {
+  if (loggedOut) return "/login/"
   return `/login/?next=${encodeURIComponent(pathname)}`
 }

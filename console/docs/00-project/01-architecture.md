@@ -73,7 +73,8 @@ fails on a call to `fetch` outside `lib/api/`.
 
 `lib/` cannot import `next/navigation` or React. So a context gives `lib/` what it needs at run
 time. For example, `contexts/session.tsx` registers the handler of a 401 with
-`setUnauthorizedHandler` in `lib/api/client.ts`.
+`setUnauthorizedHandler` in `lib/api/client.ts`. The handler clears the session store, and the
+dashboard layout opens the login page.
 
 ## How a request travels
 
@@ -82,17 +83,19 @@ time. For example, `contexts/session.tsx` registers the handler of a 401 with
    change also sends `x-csrf-token`, and `If-Match` where the route takes a revision.
 3. The answer is typed by the generated schema. A failure is a problem document
    (`application/problem+json`), and the client turns it into one error type. When the server
-   cannot be reached, the client makes a problem of type `console/network`. When the server names
-   a role that the console does not know, `lib/api/session.ts` makes a problem of type
-   `console/unknown-role`. The server never sends a type that starts with `console/`.
+   cannot be reached, the client makes a problem of type `console/network`. When the console
+   cannot read the body of a success, the client makes a problem of type `console/bad-body`.
+   When the server names a role that the console does not know, `lib/api/session.ts` makes a
+   problem of type `console/unknown-role`. The server never sends a type that starts with
+   `console/`.
 4. A 401 ends the session in the console and opens the login page, with the current page in
    `next`. After login, the console opens that page. It keeps `next` only for a page of the page
    map, and otherwise opens the overview. On the login and setup pages, a 401 is a wrong
-   password or setup token, so the page stays open. A 403 shows that the role does not allow the
-   action.
+   password or setup token, so the page stays open. After Log out, the login page opens with no
+   `next`. A 403 shows that the role does not allow the action.
 
-`ApiProvider` in `contexts/api.tsx` reads the OpenAPI document of the server once at start. The
-contract check and the capability helper both use that one read.
+`ApiProvider` in `contexts/api.tsx` reads the OpenAPI document of the server at start, and again
+after each login or logout. The contract check and the capability helper both use that read.
 
 ## State
 
