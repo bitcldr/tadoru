@@ -458,11 +458,11 @@ small, so a change after the review is cheap.
 - Create: `components/polling/poll-bar.tsx`
 - Modify: `i18n/locales/en/common.json`
 
-- [ ] write `usePolling`. It feeds `decide` the visibility, the pause and the end of each read.
+- [x] write `usePolling`. It feeds `decide` the visibility, the pause and the end of each read.
       On unmount, it stops the read.
-- [ ] write the poll bar: "Read at 21:40:12", "Pause" or "Resume", and "Read now"
-- [ ] add the strings, and make sure each button has a visible focus
-- [ ] run all five checks, which must pass before task 4
+- [x] write the poll bar: "Read at 21:40:12", "Pause" or "Resume", and "Read now"
+- [x] add the strings, and make sure each button has a visible focus
+- [x] run all five checks, which must pass before task 4
 
 ### Task 4: The format helpers and the query string
 
@@ -473,6 +473,7 @@ small, so a change after the review is cheap.
 - Create: `tests/lib/format.test.ts`
 - Create: `tests/lib/api/query-string.test.ts`
 - Modify: `package.json`
+- Modify: `components/polling/poll-bar.tsx`
 
 - [ ] set `TZ=UTC` in the `test:run` script, so the tests do not depend on the zone of the
       machine
@@ -481,6 +482,8 @@ small, so a change after the review is cheap.
 - [ ] write tests: `formatClock` and `formatDateTime` of a fixed time give the UTC clock
 - [ ] write tests: `withQuery` leaves out an `undefined` value and encodes an IPv6 address
 - [ ] write the helpers
+- [ ] ➕ make the poll bar take its time from `formatClock`. Task 3 used `format` of
+      `date-fns` in its place, because `lib/format.ts` did not exist yet
 - [ ] run all five checks, which must pass before task 5
 
 ### Task 5: The reads of health, statistics and blocklists

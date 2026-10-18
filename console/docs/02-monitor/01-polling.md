@@ -73,8 +73,8 @@ The time comes from `formatClock` in `lib/format.ts` (see `02-overview.md`).
 - [x] Write the tests: a hidden tab and a paused poll stay idle. A tab that turns visible after
       20 seconds reads at once.
 - [x] Write `PollState` and `decide`.
-- [ ] Write `usePolling`. On unmount, it stops the read.
-- [ ] Write the poll bar, and add its strings.
+- [x] Write `usePolling`. On unmount, it stops the read.
+- [x] Write the poll bar, and add its strings.
 
 ## Testing
 
