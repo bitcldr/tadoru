@@ -59,7 +59,33 @@ export const SECTIONS: Record<SettingsFile, readonly string[]> = {
     "privacy",
     "zones",
   ],
-  node: ["listeners", "whoCanAsk", "encrypted", "proxy", "acme", "logging", "clock", "diskAndApi"],
+  node: ["listeners", "whoCanAsk", "proxy", "encrypted", "acme", "logging", "clock", "diskAndApi"],
+}
+
+// One tab of a settings page: its id in ?tab=, the key of its label in
+// common.json, and its sections in the order of the page. The maintainer
+// chose the groups on 2026-10-18 (ADR-024). A test holds that each section
+// sits in one tab, in the order of SECTIONS.
+export type TabGroup = { id: string; label: string; sections: readonly string[] }
+
+function tab(file: SettingsFile, id: string, sections: readonly string[]): TabGroup {
+  return { id, label: `settingsTabs.${file}.${id}`, sections }
+}
+
+export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
+  server: [
+    tab("server", "resolving", ["resolution", "upstreams", "forwarding"]),
+    tab("server", "cacheAndDnssec", ["cache", "dnssec", "subnet"]),
+    tab("server", "safety", ["rebinding", "rateLimits"]),
+    tab("server", "privacy", ["privacy"]),
+    tab("server", "zones", ["zones"]),
+  ],
+  node: [
+    tab("node", "listening", ["listeners", "whoCanAsk", "proxy"]),
+    tab("node", "encryption", ["encrypted", "acme"]),
+    tab("node", "loggingAndClock", ["logging", "clock"]),
+    tab("node", "diskAndApi", ["diskAndApi"]),
+  ],
 }
 
 function section(file: SettingsFile, id: string, entries: readonly Entry[]): Field[] {
@@ -185,6 +211,13 @@ export const FIELDS: readonly Field[] = [
     list("proxy_protocol_from"),
     list("ecs_trust"),
   ]),
+  ...section("node", "proxy", [
+    list("http_listen"),
+    flag("http_socket"),
+    list("http_trust"),
+    text("http_client_header", "X-Forwarded-For"),
+    text("http_path", "/dns-query"),
+  ]),
   ...section("node", "encrypted", [
     list("tls_listen"),
     list("https_listen"),
@@ -197,13 +230,6 @@ export const FIELDS: readonly Field[] = [
     whole("quic_backlog", { least: 16, most: 4096, fallback: 256 }),
     whole("quic_idle_timeout_seconds", { least: 5, most: 300, fallback: 30 }, "seconds"),
     whole("quic_max_streams", { least: 1, most: 1000, fallback: 100 }),
-  ]),
-  ...section("node", "proxy", [
-    list("http_listen"),
-    flag("http_socket"),
-    list("http_trust"),
-    text("http_client_header", "X-Forwarded-For"),
-    text("http_path", "/dns-query"),
   ]),
   ...section("node", "acme", [
     list("acme_names"),

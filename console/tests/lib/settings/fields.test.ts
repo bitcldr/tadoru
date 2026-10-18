@@ -112,6 +112,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
   node: {
     listeners: ["listen", "udp_workers", "outbound_addresses", "exclude_ports"],
     whoCanAsk: ["allow_recursion", "encrypted_allow_recursion", "rate_bypass", "proxy_protocol_from", "ecs_trust"],
+    proxy: ["http_listen", "http_socket", "http_trust", "http_client_header", "http_path"],
     encrypted: [
       "tls_listen",
       "https_listen",
@@ -125,7 +126,6 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "quic_idle_timeout_seconds",
       "quic_max_streams",
     ],
-    proxy: ["http_listen", "http_socket", "http_trust", "http_client_header", "http_path"],
     acme: [
       "acme_names",
       "acme_challenge",
