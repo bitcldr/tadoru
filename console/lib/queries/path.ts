@@ -1,0 +1,179 @@
+// The path of one answer: the device, its group and policy, the decision of
+// the server, and the answer. The rules are in docs/02-monitor/
+// 03-query-log.md. The log does not record the servers that recursion asked,
+// so a recursed row ends at "resolved". The component calls `t`, so this file
+// gives no English, except the names of the IANA registry.
+import type { ClientPolicy } from "../api/devices.ts"
+import type { Query } from "../api/queries.ts"
+import { formatDuration } from "../format.ts"
+import { HIDDEN_KEY, rcodeName } from "./rows.ts"
+
+export type PathValues = Record<string, string | number>
+
+// One line under a stop, such as the rule that blocked a name.
+export type PathLine = { key: string; values: PathValues }
+
+// One stop of the path. `details` holds the lines under it, in the order of
+// the screen. A part that the log does not hold gives no line.
+export type PathStop = PathLine & { details: PathLine[] }
+
+export type AnswerPath = { device: PathStop; group: PathStop; decision: PathStop; answer: PathStop }
+
+// The name that the server gives a device that `clients.toml` does not name.
+const DEFAULT_DEVICE = "default"
+
+const POLICIES = new Set(["applied", "bypassed", "disabled", "group-off"])
+
+const ORIGINS = new Set(["source", "baseline", "group", "regex", "canary", "private-relay"])
+
+// The sources that the server writes, other than `blocked`, and the key of
+// each decision.
+const DECISIONS: Readonly<Record<string, string>> = {
+  cache: "cache",
+  stale: "stale",
+  forwarded: "forwarded",
+  recursed: "recursed",
+  local: "local",
+  synthesized: "synthesized",
+}
+
+// The INFO-CODEs of the IANA registry of Extended DNS Errors (RFC 8914). The
+// names are the same in every language, as the names of record types are.
+const EXTENDED_ERRORS: readonly string[] = [
+  "Other Error",
+  "Unsupported DNSKEY Algorithm",
+  "Unsupported DS Digest Type",
+  "Stale Answer",
+  "Forged Answer",
+  "DNSSEC Indeterminate",
+  "DNSSEC Bogus",
+  "Signature Expired",
+  "Signature Not Yet Valid",
+  "DNSKEY Missing",
+  "RRSIGs Missing",
+  "No Zone Key Bit Set",
+  "NSEC Missing",
+  "Cached Error",
+  "Not Ready",
+  "Blocked",
+  "Censored",
+  "Filtered",
+  "Prohibited",
+  "Stale NXDOMAIN Answer",
+  "Not Authoritative",
+  "Not Supported",
+  "No Reachable Authority",
+  "Network Error",
+  "Invalid Data",
+  "Signature Expired before Valid",
+  "Too Early",
+  "Unsupported NSEC3 Iterations Value",
+  "Unable to conform to policy",
+  "Synthesized",
+  "Invalid Query Type",
+  "Rate Limited",
+  "Over Quota",
+  "Negative Trust Anchor",
+  "New Delegation Only",
+  "Blocked by Upstream DNS Server",
+]
+
+// The name of an Extended DNS Error, or null for a code that the registry did
+// not have when this console was built.
+export function extendedErrorName(code: number): string | null {
+  return EXTENDED_ERRORS[code] ?? null
+}
+
+// `devices` is the answer of GET /api/clients, or null if the read failed.
+// `lang` is the language of the console, for the time taken.
+export function pathOf(row: Query, devices: ClientPolicy | null, lang: string): AnswerPath {
+  return {
+    device: deviceStop(row),
+    group: groupStop(row, devices),
+    decision: decisionStop(row),
+    answer: answerStop(row, lang),
+  }
+}
+
+function stop(key: string, values: PathValues = {}, details: PathLine[] = []): PathStop {
+  return { key, values, details }
+}
+
+// A value that is absent, null or empty gives no line.
+function present(text: string | null | undefined): text is string {
+  return text !== undefined && text !== null && text !== ""
+}
+
+function deviceStop(row: Query): PathStop {
+  const details = present(row.via) ? [{ key: "queries.path.via", values: { via: row.via } }] : []
+  const name = present(row.client_name) && row.client_name !== DEFAULT_DEVICE ? row.client_name : null
+  const address = present(row.client) ? row.client : null
+  if (name !== null && address !== null) {
+    return stop("queries.path.device.named", { device: name, address }, details)
+  }
+  if (name !== null) return stop("queries.path.device.name", { device: name }, details)
+  if (address !== null) return stop("queries.path.device.address", { address }, details)
+  return stop(HIDDEN_KEY, {}, details)
+}
+
+// The group comes from `block_group`. Without it, the group comes from the
+// device name in GET /api/clients.
+function groupOf(row: Query, devices: ClientPolicy | null): string | null {
+  if (present(row.block_group)) return row.block_group
+  if (devices === null || !present(row.client_name)) return null
+  return devices.clients.find((each) => each.name === row.client_name)?.group ?? null
+}
+
+function groupStop(row: Query, devices: ClientPolicy | null): PathStop {
+  const group = groupOf(row, devices)
+  // The policy means nothing for a dynamic update.
+  if (row.kind === "update") {
+    return group === null ? stop("queries.path.groupUnknown.update") : stop("queries.path.group.update", { group })
+  }
+  const known = POLICIES.has(row.policy)
+  const policy = known ? row.policy : "other"
+  const extra: PathValues = known ? {} : { policy: row.policy }
+  if (group === null) return stop(`queries.path.groupUnknown.${policy}`, extra)
+  return stop(`queries.path.group.${policy}`, { group, ...extra })
+}
+
+function decisionStop(row: Query): PathStop {
+  if (row.kind === "update") return stop("queries.path.decision.update")
+  if (row.source === "blocked") return stop("queries.path.decision.blocked", {}, blockLines(row))
+  const details = present(row.upstream) ? [{ key: "queries.path.upstream", values: { upstream: row.upstream } }] : []
+  const decision = DECISIONS[row.source]
+  if (decision === undefined) return stop("queries.path.decision.other", { source: row.source }, details)
+  return stop(`queries.path.decision.${decision}`, {}, details)
+}
+
+// The origin, the rule, the list, the name that matched, and the alias chain.
+function blockLines(row: Query): PathLine[] {
+  const lines: PathLine[] = []
+  const origin = row.block_origin
+  if (present(origin)) {
+    lines.push(
+      ORIGINS.has(origin)
+        ? { key: `queries.path.origin.${origin}`, values: {} }
+        : { key: "queries.path.origin.other", values: { origin } },
+    )
+  }
+  if (present(row.block_rule)) lines.push({ key: "queries.path.rule", values: { rule: row.block_rule } })
+  if (present(row.block_list)) lines.push({ key: "queries.path.list", values: { list: row.block_list } })
+  if (present(row.block_name)) lines.push({ key: "queries.path.blockName", values: { name: row.block_name } })
+  if (row.chain && row.chain.length > 0) {
+    lines.push({ key: "queries.path.chain", values: { chain: row.chain.join(" → ") } })
+  }
+  return lines
+}
+
+// `count` is a number, so the text can take its plural form.
+function answerStop(row: Query, lang: string): PathStop {
+  const details = (row.extended_errors ?? []).map((code): PathLine => {
+    const name = extendedErrorName(code)
+    return name === null
+      ? { key: "queries.path.extendedErrorUnknown", values: { code } }
+      : { key: "queries.path.extendedError", values: { code, name } }
+  })
+  const values = { code: rcodeName(row.rcode), count: row.answers, elapsed: formatDuration(row.elapsed_us, lang) }
+  return stop("queries.path.answer", values, details)
+}

@@ -1,0 +1,229 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { ClientPolicy } from "../../../lib/api/devices.ts"
+import type { Query } from "../../../lib/api/queries.ts"
+import { extendedErrorName, pathOf } from "../../../lib/queries/path.ts"
+
+function row(parts: Partial<Query> = {}): Query {
+  return {
+    at: 1_760_000_000_000,
+    kind: "query",
+    name: "example.com",
+    qtype: 1,
+    rcode: 0,
+    answers: 2,
+    elapsed_us: 14_213,
+    source: "forwarded",
+    policy: "applied",
+    client: "192.168.1.20",
+    client_name: "laptop",
+    extended_errors: [],
+    ...parts,
+  }
+}
+
+function group(name: string): ClientPolicy["groups"][number] {
+  return { name, allows: 0, blocks: 0, blocking: true } as ClientPolicy["groups"][number]
+}
+
+const devices: ClientPolicy = {
+  clients: [
+    { name: "default", group: "default" },
+    { name: "laptop", group: "family" },
+  ],
+  groups: [group("default"), group("family")],
+}
+
+test("a blocked row gives the rule, the list, the origin and the alias chain", () => {
+  const path = pathOf(
+    row({
+      source: "blocked",
+      rcode: 3,
+      answers: 0,
+      name: "cdn.example.com",
+      block_group: "kids",
+      block_origin: "source",
+      block_list: "oisd",
+      block_rule: "*.tracker.net",
+      block_name: "ads.tracker.net",
+      chain: ["cdn.example.com", "edge.example.net", "ads.tracker.net"],
+      extended_errors: [15],
+    }),
+    devices,
+    "en",
+  )
+  assert.deepEqual(path.decision, {
+    key: "queries.path.decision.blocked",
+    values: {},
+    details: [
+      { key: "queries.path.origin.source", values: {} },
+      { key: "queries.path.rule", values: { rule: "*.tracker.net" } },
+      { key: "queries.path.list", values: { list: "oisd" } },
+      { key: "queries.path.blockName", values: { name: "ads.tracker.net" } },
+      { key: "queries.path.chain", values: { chain: "cdn.example.com → edge.example.net → ads.tracker.net" } },
+    ],
+  })
+})
+
+test("a blocked row leaves out each part that the log does not hold", () => {
+  const path = pathOf(row({ source: "blocked", block_origin: "regex", block_rule: "^ads\\." }), devices, "en")
+  assert.deepEqual(path.decision.details, [
+    { key: "queries.path.origin.regex", values: {} },
+    { key: "queries.path.rule", values: { rule: "^ads\\." } },
+  ])
+})
+
+test("each built-in origin has its own key, and an unknown origin gives its word", () => {
+  for (const origin of ["source", "baseline", "group", "regex", "canary", "private-relay"]) {
+    const path = pathOf(row({ source: "blocked", block_origin: origin }), devices, "en")
+    assert.deepEqual(path.decision.details, [{ key: `queries.path.origin.${origin}`, values: {} }], origin)
+  }
+  const later = pathOf(row({ source: "blocked", block_origin: "feed" }), devices, "en")
+  assert.deepEqual(later.decision.details, [{ key: "queries.path.origin.other", values: { origin: "feed" } }])
+  const old = pathOf(row({ source: "blocked" }), devices, "en")
+  assert.deepEqual(old.decision, { key: "queries.path.decision.blocked", values: {}, details: [] })
+})
+
+test("a cached, a stale, a forwarded, a recursed and a local row each give their decision", () => {
+  const cases: [string, string][] = [
+    ["cache", "queries.path.decision.cache"],
+    ["stale", "queries.path.decision.stale"],
+    ["forwarded", "queries.path.decision.forwarded"],
+    ["recursed", "queries.path.decision.recursed"],
+    ["local", "queries.path.decision.local"],
+    ["synthesized", "queries.path.decision.synthesized"],
+  ]
+  for (const [source, key] of cases) {
+    assert.deepEqual(pathOf(row({ source }), devices, "en").decision, { key, values: {}, details: [] }, source)
+  }
+})
+
+test("a recursed row ends at resolved, with no stop after the decision but the answer", () => {
+  const path = pathOf(row({ source: "recursed" }), devices, "en")
+  assert.deepEqual(Object.keys(path), ["device", "group", "decision", "answer"])
+  assert.equal(path.decision.key, "queries.path.decision.recursed")
+  assert.deepEqual(path.decision.details, [])
+})
+
+test("a source that a later server adds gives its word", () => {
+  assert.deepEqual(pathOf(row({ source: "prefetched" }), devices, "en").decision, {
+    key: "queries.path.decision.other",
+    values: { source: "prefetched" },
+    details: [],
+  })
+})
+
+test("an update gives its own decision, and its group has no policy", () => {
+  const path = pathOf(row({ kind: "update", source: "local", qtype: 6 }), devices, "en")
+  assert.equal(path.decision.key, "queries.path.decision.update")
+  assert.deepEqual(path.group, { key: "queries.path.group.update", values: { group: "family" }, details: [] })
+})
+
+test("a row with upstream names it in the decision", () => {
+  const path = pathOf(row({ source: "forwarded", upstream: "9.9.9.9:53" }), devices, "en")
+  assert.deepEqual(path.decision.details, [{ key: "queries.path.upstream", values: { upstream: "9.9.9.9:53" } }])
+})
+
+test("a row without upstream does not name one", () => {
+  for (const upstream of [undefined, null, ""]) {
+    const path = pathOf(row({ source: "forwarded", upstream }), devices, "en")
+    assert.deepEqual(path.decision.details, [], String(upstream))
+  }
+})
+
+test("the group comes from block_group first", () => {
+  const path = pathOf(row({ source: "blocked", block_group: "kids" }), devices, "en")
+  assert.deepEqual(path.group, { key: "queries.path.group.applied", values: { group: "kids" }, details: [] })
+})
+
+test("without block_group, the group comes from the devices", () => {
+  const path = pathOf(row(), devices, "en")
+  assert.deepEqual(path.group, { key: "queries.path.group.applied", values: { group: "family" }, details: [] })
+  const unnamed = pathOf(row({ client_name: "default" }), devices, "en")
+  assert.deepEqual(unnamed.group.values, { group: "default" })
+})
+
+test("a group that the console cannot find gives the policy alone", () => {
+  for (const [parts, list] of [
+    [{ client_name: "printer" }, devices],
+    [{ client_name: undefined }, devices],
+    [{}, null],
+  ] as [Partial<Query>, ClientPolicy | null][]) {
+    const path = pathOf(row(parts), list, "en")
+    assert.deepEqual(path.group, { key: "queries.path.groupUnknown.applied", values: {}, details: [] })
+  }
+})
+
+test("each policy gives its key, and an unknown policy gives its word", () => {
+  for (const policy of ["applied", "bypassed", "disabled", "group-off"]) {
+    assert.equal(pathOf(row({ policy }), devices, "en").group.key, `queries.path.group.${policy}`)
+  }
+  assert.deepEqual(pathOf(row({ policy: "paused" }), devices, "en").group, {
+    key: "queries.path.group.other",
+    values: { group: "family", policy: "paused" },
+    details: [],
+  })
+  assert.deepEqual(pathOf(row({ policy: "paused" }), null, "en").group, {
+    key: "queries.path.groupUnknown.other",
+    values: { policy: "paused" },
+    details: [],
+  })
+})
+
+test("the device stop names the device, and its address", () => {
+  assert.deepEqual(pathOf(row(), devices, "en").device, {
+    key: "queries.path.device.named",
+    values: { device: "laptop", address: "192.168.1.20" },
+    details: [],
+  })
+  assert.deepEqual(pathOf(row({ client_name: "default" }), devices, "en").device, {
+    key: "queries.path.device.address",
+    values: { address: "192.168.1.20" },
+    details: [],
+  })
+  assert.deepEqual(pathOf(row({ client: undefined }), devices, "en").device, {
+    key: "queries.path.device.name",
+    values: { device: "laptop" },
+    details: [],
+  })
+})
+
+test("a relayed query names its proxy", () => {
+  const path = pathOf(row({ via: "10.0.0.2" }), devices, "en")
+  assert.deepEqual(path.device.details, [{ key: "queries.path.via", values: { via: "10.0.0.2" } }])
+  assert.deepEqual(pathOf(row(), devices, "en").device.details, [])
+})
+
+test("a device that a privacy setting cleared is hidden", () => {
+  const path = pathOf(row({ client: undefined, client_name: undefined }), devices, "en")
+  assert.deepEqual(path.device, { key: "queries.hidden", values: {}, details: [] })
+})
+
+test("the answer gives the code, the records, the time taken and the extended errors", () => {
+  const path = pathOf(row({ rcode: 2, answers: 0, elapsed_us: 1_200_000, extended_errors: [6, 22, 99] }), devices, "en")
+  assert.deepEqual(path.answer, {
+    key: "queries.path.answer",
+    values: { code: "SERVFAIL", count: 0, elapsed: "1.2 s" },
+    details: [
+      { key: "queries.path.extendedError", values: { code: 6, name: "DNSSEC Bogus" } },
+      { key: "queries.path.extendedError", values: { code: 22, name: "No Reachable Authority" } },
+      { key: "queries.path.extendedErrorUnknown", values: { code: 99 } },
+    ],
+  })
+})
+
+test("an answer with no extended errors, or from an old build, has no detail", () => {
+  for (const extended_errors of [[], undefined, null]) {
+    const path = pathOf(row({ extended_errors }), devices, "en")
+    assert.deepEqual(path.answer.details, [])
+    assert.deepEqual(path.answer.values, { code: "NOERROR", count: 2, elapsed: "14 ms" })
+  }
+})
+
+test("extendedErrorName gives the name of the IANA registry, or null", () => {
+  assert.equal(extendedErrorName(0), "Other Error")
+  assert.equal(extendedErrorName(15), "Blocked")
+  assert.equal(extendedErrorName(35), "Blocked by Upstream DNS Server")
+  assert.equal(extendedErrorName(36), null)
+})
