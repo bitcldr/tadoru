@@ -581,17 +581,17 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `lib/blocklists/view.ts`
 - Create: `tests/lib/blocklists/view.test.ts`
 
-- [ ] write tests: `stateOf` and `attemptOf` give the key and color of each state, a word of the
+- [x] write tests: `stateOf` and `attemptOf` give the key and color of each state, a word of the
       server for an unknown state, and "Not read yet". Assert the times of "Last read" and of
       `fetched_at` inside `withZone("America/New_York", ...)`
-- [ ] write tests: the totals of the header, with a source that serves nothing, and with no
+- [x] write tests: the totals of the header, with a source that serves nothing, and with no
       source
-- [ ] write tests: the lines under a row, the interval in hours or minutes, and `unreadParts`
+- [x] write tests: the lines under a row, the interval in hours or minutes, and `unreadParts`
       without the parts of 0
-- [ ] write tests: `acceptQuestion`, `passPhrase` of each answer, the checksum that makes "Accept
+- [x] write tests: `acceptQuestion`, `passPhrase` of each answer, the checksum that makes "Accept
       this copy" show, and `canChange` of each role
-- [ ] write the helpers. Each one that gives text gives a `Phrase`
-- [ ] run all five checks, which must pass before task 10
+- [x] write the helpers. Each one that gives text gives a `Phrase`
+- [x] run all five checks, which must pass before task 10
 
 ### Task 10: The sequence of "Refresh all"
 

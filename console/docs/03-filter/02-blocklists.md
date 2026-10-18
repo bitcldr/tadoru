@@ -244,7 +244,7 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 ## Tasks
 
 - [x] Write `refreshBlocklist`, `acceptBlocklist` and `PassAnswer`, with their tests.
-- [ ] Write the helpers of `lib/blocklists/view.ts`, with their tests.
+- [x] Write the helpers of `lib/blocklists/view.ts`, with their tests.
 - [ ] Write `refreshAll` and its summary, with their tests. Write ADR-021.
 - [ ] Build the page with the header line, the table, the lines under each row and "Details".
       Write `manual/blocklists.md`.
