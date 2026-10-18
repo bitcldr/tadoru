@@ -94,12 +94,62 @@ pub type Dns01Submit =
     Arc<dyn Fn(Dns01Request) -> Pin<Box<dyn Future<Output = AcmeOutcome> + Send>> + Send + Sync>;
 
 /// Where the record of a DNS-01 challenge goes: the id of the zone, and the owner in text, after
-/// the alias where there is one.
+/// the alias where there is one. With an alias, `alias` says where the authority reads it first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dns01Placement {
     pub zone: String,
     pub owner: String,
+    pub alias: Option<Dns01Alias>,
 }
+
+/// The CNAME at `_acme-challenge` of a name: the id of the zone that holds it, its owner, and its
+/// target, which is the owner of the record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dns01Alias {
+    pub zone: String,
+    pub owner: String,
+    pub target: String,
+}
+
+/// One name server of a zone, with its addresses, as the server resolves it for itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameServer {
+    pub name: String,
+    pub addresses: Vec<std::net::IpAddr>,
+}
+
+/// Gives the name servers of the zone of this id, from the NS set at its apex, each with the
+/// addresses that the wait asks. The binary leaves out the addresses of `acme_dns01_skip`.
+pub type Dns01NameServers = Arc<
+    dyn Fn(&str) -> Pin<Box<dyn Future<Output = Result<Vec<NameServer>, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// What the wait expects an address to answer, with AA set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    /// A TXT record at `owner` with `value`.
+    Txt { owner: String, value: String },
+    /// A CNAME at `owner` to `target`.
+    Cname { owner: String, target: String },
+}
+
+/// How one address answered a probe of the wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probed {
+    /// An answer with AA set that holds what the wait expects.
+    Passed,
+    /// No answer came, for this reason.
+    NoAnswer(String),
+    /// An answer came that is not the one the wait expects, for this reason.
+    Wrong(String),
+}
+
+/// Asks one address what the wait expects, with RD clear, and says how it answered.
+pub type Dns01Probe = Arc<
+    dyn Fn(std::net::IpAddr, Expect) -> Pin<Box<dyn Future<Output = Probed> + Send>> + Send + Sync,
+>;
 
 /// Places the record of the name of `acme_names` with the value, from the configuration that
 /// runs, as the preflight places it, or says why it cannot go anywhere. The task writes the place
@@ -116,6 +166,8 @@ pub struct Sinks {
     pub remove_tls_alpn01: TlsAlpnRemove,
     pub place_dns01: Dns01Place,
     pub submit_dns01: Dns01Submit,
+    pub name_servers_dns01: Dns01NameServers,
+    pub probe_dns01: Dns01Probe,
     pub publish: Publish,
 }
 

@@ -189,6 +189,14 @@ async fn pebble_issues_with_both_challenges() {
         place_dns01: Arc::new(|_name: &str, _value: &str| {
             Err(String::from("this test serves no zone"))
         }),
+        name_servers_dns01: Arc::new(|_zone: &str| {
+            Box::pin(async { Err(String::from("this test serves no zone")) })
+        }),
+        probe_dns01: Arc::new(|_address, _expect| {
+            Box::pin(async {
+                acme::run::Probed::NoAnswer(String::from("this test serves no zone"))
+            })
+        }),
         submit_dns01: Arc::new(|_request| {
             Box::pin(async {
                 config::command::acme::AcmeOutcome::RefusedFinal(String::from(

@@ -1108,7 +1108,12 @@ impl Listeners {
     /// under the source generation.
     pub fn acme_sinks(
         self: &Arc<Self>,
-        (place_dns01, submit_dns01): (acme::run::Dns01Place, acme::run::Dns01Submit),
+        (place_dns01, submit_dns01, name_servers_dns01, probe_dns01): (
+            acme::run::Dns01Place,
+            acme::run::Dns01Submit,
+            acme::run::Dns01NameServers,
+            acme::run::Dns01Probe,
+        ),
     ) -> acme::run::Sinks {
         let inserts = Arc::clone(&self.challenges);
         let removes = Arc::clone(&self.challenges);
@@ -1138,6 +1143,8 @@ impl Listeners {
             }),
             place_dns01,
             submit_dns01,
+            name_servers_dns01,
+            probe_dns01,
             publish: Arc::new(
                 move |generation: u64,
                       issuance: &acme::run::Issuance,
@@ -3442,7 +3449,12 @@ pub(crate) mod tests {
 
     /// A channel of DNS-01 records that places none and refuses each, for the tests that write no
     /// zone.
-    fn no_zones() -> (acme::run::Dns01Place, acme::run::Dns01Submit) {
+    fn no_zones() -> (
+        acme::run::Dns01Place,
+        acme::run::Dns01Submit,
+        acme::run::Dns01NameServers,
+        acme::run::Dns01Probe,
+    ) {
         (
             Arc::new(|_name: &str, _value: &str| Err(String::from("this test serves no zone"))),
             Arc::new(|_request| {
@@ -3450,6 +3462,14 @@ pub(crate) mod tests {
                     config::command::acme::AcmeOutcome::RefusedFinal(String::from(
                         "this test serves no zone",
                     ))
+                })
+            }),
+            Arc::new(|_zone: &str| {
+                Box::pin(async { Err(String::from("this test serves no zone")) })
+            }),
+            Arc::new(|_address, _expect| {
+                Box::pin(async {
+                    acme::run::Probed::NoAnswer(String::from("this test serves no zone"))
                 })
             }),
         )
