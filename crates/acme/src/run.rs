@@ -1169,6 +1169,114 @@ mod tests {
         assert!(store.challenges().unwrap().is_empty());
     }
 
+    /// Wait until no try of the add of a line in `store` runs, for 30 seconds at most, so a loaded
+    /// machine does not end the try after the test looked.
+    async fn tries_end(store: &Store) {
+        let running = || {
+            store
+                .challenges()
+                .unwrap()
+                .iter()
+                .any(|line| store.add_is_running(&line.add))
+        };
+        let started = tokio::time::Instant::now();
+        while running() {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "a try never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A try of an add that runs past the wait for it after its order goes on as a task of its own:
+    /// its line stays, a sweep while it runs leaves it alone, and the sweep after it ends removes
+    /// its record. The other record goes after the order.
+    #[tokio::test]
+    async fn a_try_past_its_order_is_kept_and_swept_after_it_ends() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        fake.lock()
+            .unwrap()
+            .delays
+            .extend([Duration::ZERO, Duration::from_secs(4)]);
+        let client = authority.client();
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let limits = Limits {
+            order: Duration::from_secs(2),
+            running: Duration::from_secs(1),
+            removal: Duration::from_secs(5),
+        };
+        let mut warned = std::collections::HashSet::new();
+        let error = run
+            .order_limited(
+                started(&fixture),
+                dns01_plan(&authority),
+                limits,
+                &mut warned,
+            )
+            .await
+            .expect_err("the order timed out");
+        assert_eq!(error, RunError::TimedOut);
+        let left = store.challenges().unwrap();
+        assert_eq!(left.len(), 1, "the line of the running try stays: {left:?}");
+        let requests = || fake.lock().unwrap().requests.len();
+        let before = requests();
+        assert_eq!(run.sweep_dns01(&mut warned).await.unwrap(), 1);
+        assert_eq!(requests(), before, "a sweep took the line of a running try");
+        tries_end(&store).await;
+        assert_eq!(run.sweep_dns01(&mut warned).await.unwrap(), 0);
+        assert!(
+            fake.lock().unwrap().records.is_empty(),
+            "a record outlived its order"
+        );
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// An order that its task drops while a try of an add runs leaves that try running: the sweep
+    /// removes the other record at once, leaves the line of the running try, and removes its record
+    /// once it ends.
+    #[tokio::test]
+    async fn a_cancelled_order_leaves_its_running_try_to_the_sweep() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        fake.lock()
+            .unwrap()
+            .delays
+            .extend([Duration::ZERO, Duration::from_secs(3)]);
+        let client = authority.client();
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        tokio::select! {
+            _ = run.order(started(&fixture), dns01_plan(&authority)) => {
+                panic!("the order ended before its cancel");
+            }
+            () = tokio::time::sleep(Duration::from_millis(1500)) => {}
+        }
+        let mut warned = std::collections::HashSet::new();
+        assert_eq!(run.sweep_dns01(&mut warned).await.unwrap(), 1);
+        assert_eq!(store.challenges().unwrap().len(), 1);
+        tries_end(&store).await;
+        assert_eq!(run.sweep_dns01(&mut warned).await.unwrap(), 0);
+        assert!(
+            fake.lock().unwrap().records.is_empty(),
+            "a record outlived its order"
+        );
+    }
+
     /// The removals get their own deadline after the wait for a slow add: both records go, though
     /// the wait took longer than the removals may.
     #[tokio::test]
