@@ -72,15 +72,16 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
 
 type GroupColumn = "name" | "devices" | "blocking" | "lists" | "rules" | "answer"
 
-// The class of each cell. On a phone, the name takes the first line, and
-// the other parts follow it, each with its own label.
-const CELL_CLASS: Readonly<Record<GroupColumn, string>> = {
-  name: "min-w-0 max-md:basis-full",
-  devices: "text-right whitespace-nowrap tabular-nums max-md:text-left",
-  blocking: "whitespace-nowrap",
-  lists: "min-w-0 max-md:basis-full",
-  rules: "whitespace-nowrap tabular-nums",
-  answer: "min-w-0",
+// The class of the header and of the cells of each column. On a phone, the
+// header goes, the name takes the first line, and the other parts follow it,
+// each with its own label.
+const COLUMN_CLASS: Readonly<Record<GroupColumn, { head: string; cell: string }>> = {
+  name: { head: "", cell: "min-w-0 max-md:basis-full" },
+  devices: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
+  blocking: { head: "", cell: "whitespace-nowrap" },
+  lists: { head: "", cell: "min-w-0 max-md:basis-full" },
+  rules: { head: "", cell: "whitespace-nowrap tabular-nums" },
+  answer: { head: "", cell: "min-w-0" },
 }
 
 // The label of a cell on a phone, where the header row is gone.
@@ -98,12 +99,12 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
     () =>
       groupHelper.columns([
         groupHelper.accessor("name", {
-          id: "name",
+          id: "name" satisfies GroupColumn,
           header: t("devices.group"),
           cell: ({ row }) => <span className="font-mono font-medium break-all">{row.original.name}</span>,
         }),
         groupHelper.display({
-          id: "devices",
+          id: "devices" satisfies GroupColumn,
           header: t("devices.groups.devices"),
           cell: ({ row }) => (
             <>
@@ -113,7 +114,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
           ),
         }),
         groupHelper.display({
-          id: "blocking",
+          id: "blocking" satisfies GroupColumn,
           header: t("devices.groups.blocking"),
           cell: ({ row }) => {
             const blocking = row.original.blocking
@@ -128,7 +129,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
           },
         }),
         groupHelper.display({
-          id: "lists",
+          id: "lists" satisfies GroupColumn,
           header: t("devices.groups.lists"),
           cell: ({ row }) => {
             const { label, ids } = row.original.lists
@@ -146,7 +147,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
           },
         }),
         groupHelper.display({
-          id: "rules",
+          id: "rules" satisfies GroupColumn,
           header: t("devices.groups.rules"),
           cell: ({ row }) => (
             <>
@@ -156,7 +157,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
           ),
         }),
         groupHelper.display({
-          id: "answer",
+          id: "answer" satisfies GroupColumn,
           header: t("devices.groups.answer"),
           cell: ({ row }) => {
             const { mode, addresses } = row.original.answer
@@ -191,7 +192,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
                 <th
                   key={header.id}
                   scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${header.column.id === "devices" ? "text-right" : ""}`}
+                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as GroupColumn].head}`}
                 >
                   <table.FlexRender header={header} />
                 </th>
@@ -210,7 +211,7 @@ export function GroupTable({ rows }: { rows: GroupRow[] }) {
                 {row.getAllCells().map((cell) => (
                   <td
                     key={cell.id}
-                    className={`px-3 pt-2.5 max-md:block max-md:p-0 ${under ? "" : "pb-2.5"} ${CELL_CLASS[cell.column.id as GroupColumn]}`}
+                    className={`px-3 pt-2.5 max-md:block max-md:p-0 ${under ? "" : "pb-2.5"} ${COLUMN_CLASS[cell.column.id as GroupColumn].cell}`}
                   >
                     <table.FlexRender cell={cell} />
                   </td>
