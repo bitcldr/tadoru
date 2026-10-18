@@ -382,6 +382,10 @@ pub(crate) struct Dns01Fake {
     /// The name servers of each zone. A zone not named here has one, `ns.example.net` at
     /// 192.0.2.53.
     pub(crate) servers: std::collections::HashMap<String, Vec<crate::run::NameServer>>,
+    /// How long the name servers of a zone take to come. None where a test sets none.
+    pub(crate) servers_delay: Option<std::time::Duration>,
+    /// How long each probe of an address takes. None where a test sets none.
+    pub(crate) probe_delays: std::collections::HashMap<std::net::IpAddr, std::time::Duration>,
     /// Each probe, as it came.
     pub(crate) probes: Vec<(std::net::IpAddr, crate::run::Expect)>,
     /// The answers of each address to its probes, the first first. With none left, it passes.
@@ -414,14 +418,22 @@ pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01
     });
     let serving = Arc::clone(&fake);
     fixture.sinks.name_servers_dns01 = Arc::new(move |zone: &str| {
-        let servers = serving.lock().unwrap().servers.get(zone).cloned();
+        let (servers, delay) = {
+            let fake = serving.lock().unwrap();
+            (fake.servers.get(zone).cloned(), fake.servers_delay)
+        };
         let servers = servers.unwrap_or_else(|| {
             vec![crate::run::NameServer {
                 name: String::from("ns.example.net."),
                 addresses: vec![std::net::IpAddr::from([192, 0, 2, 53])],
             }]
         });
-        Box::pin(async move { Ok(servers) })
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(servers)
+        })
     });
     let probing = Arc::clone(&fake);
     fixture.sinks.probe_dns01 = Arc::new(move |address, expect| {
@@ -432,7 +444,13 @@ pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01
             .get_mut(&address)
             .and_then(std::collections::VecDeque::pop_front)
             .unwrap_or(crate::run::Probed::Passed);
-        Box::pin(async move { probed })
+        let delay = fake.probe_delays.get(&address).copied();
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            probed
+        })
     });
     let (applier, store) = (Arc::clone(&fake), crate::store::Store::new(root));
     let lines_at = root.join("pki/acme/challenges.toml");
