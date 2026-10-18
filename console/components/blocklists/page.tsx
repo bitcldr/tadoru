@@ -7,13 +7,13 @@ import { RefreshAll, RowActions } from "@/components/blocklists/actions"
 import { BlocklistTable } from "@/components/blocklists/table"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
+import { useRead } from "@/hooks/use-read"
 import { useSession } from "@/contexts/session"
 import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
 import type { Result } from "@/lib/api/client"
 import { afterPass, isNotRunning, totalsOf } from "@/lib/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
-import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
 import { canWrite } from "@/lib/session/store"
 
 // The blocklists page: the header line with the totals, "Read again", and
@@ -25,8 +25,7 @@ export function Blocklists() {
   const { t } = useTranslation()
   const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
-  const [panel, setPanel] = useState<Panel<SourceReport[]>>(EMPTY_PANEL)
-  const [reading, setReading] = useState(true)
+  const { panel, setPanel, reading, readAgain } = useRead(readBlocklists)
   // The server runs one pass at a time, and answers a second one with a 409.
   // So while "Refresh all" or the pass of one row runs, the other actions
   // wait for it. Each holds the id of the source that its pass refreshes. A
@@ -41,24 +40,6 @@ export function Blocklists() {
   useEffect(() => {
     latest.current = panel.data
   }, [panel.data])
-
-  // "Read again" counts up, and each count reads the sources once. A new
-  // read and an unmount stop the read before.
-  const [round, setRound] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    void readBlocklists(controller.signal).then((result) => {
-      if (controller.signal.aborted) return
-      setPanel((old) => nextPanel(old, result))
-      setReading(false)
-    })
-    return () => controller.abort()
-  }, [round])
-
-  const readAgain = () => {
-    setReading(true)
-    setRound((count) => count + 1)
-  }
 
   // A done answer replaces its row at once. A failure or a 202 reads the
   // whole list again, because the state on the server can differ.
