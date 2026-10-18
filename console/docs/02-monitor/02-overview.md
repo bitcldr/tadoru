@@ -93,9 +93,9 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
 | Part of `Health`                     | Problem                            | Level    | Link                 |
 | ------------------------------------ | ---------------------------------- | -------- | -------------------- |
 | `blocking.ok` false                  | "2 of 3 blocklists serve no rules" | failing  | `/blocklists/`       |
-| `blocking_disabled` with a time      | "Blocking is off until 21:40"      | degraded | none until phase 03  |
-| `blocking_disabled` with no time     | "Blocking is off"                  | degraded | none until phase 03  |
-| `blocking_disabled` in another state | Its `state`                        | degraded | none until phase 03  |
+| `blocking_disabled` with a time      | "Blocking is off until 21:40"      | degraded | none (ADR-020)       |
+| `blocking_disabled` with no time     | "Blocking is off"                  | degraded | none (ADR-020)       |
+| `blocking_disabled` in another state | Its `state`                        | degraded | none (ADR-020)       |
 | `certificates[]` with `ok` false     | Its `state` and the days left      | by state | `/settings/node/`    |
 | `dnssec.ok` false                    | "DNSSEC validation fails"          | failing  | `/settings/dns/`     |
 | `clock.state` is `wrong`             | "The clock of the server is wrong" | failing  | none                 |
@@ -119,6 +119,11 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
   line has no end time. An end time on another day gives the date too: "2026-10-19 17:00".
 - A state of `blocking_disabled` other than `on` and `off` comes from a newer server. Blocking may
   not work, so it is degraded, and the line names the state.
+- Since phase 03, the problem of blocking comes from the blocking switch in the top bar, when
+  the switch has a state (ADR-020). The overview keeps the health answer with the time of its
+  read. At each render, `lineProblems(read, clock, current)` gives the problems with the switch.
+  So a change of the switch shows in the line at once. The design is in
+  `docs/03-filter/01-blocking-switch.md`.
 - The line takes the color of the worst level: `crimson` for failing, `ochre` for degraded,
   `pine` for normal. It always has an icon and words too.
 

@@ -5,7 +5,9 @@ import Link from "next/link"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, type Retry } from "@/components/feedback/states"
-import { type HealthLevel, healthLevel, type HealthProblem } from "@/lib/overview/health"
+import { useBlocking } from "@/contexts/blocking"
+import { useNow } from "@/hooks/use-now"
+import { type HealthLevel, healthLevel, type HealthRead, lineProblems } from "@/lib/overview/health"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
 
@@ -18,18 +20,23 @@ const LOOK: Record<HealthLevel, { icon: typeof RiCheckboxCircleLine; text: strin
 }
 
 type HealthLineProps = {
-  panel: Panel<HealthProblem[]>
+  panel: Panel<HealthRead>
   retry: Retry
 }
 
 // One line above the cards (ADR-014). It says "All systems normal", or it
-// names each problem with a link to the page that fixes it.
+// names each problem with a link to the page that fixes it. The problem of
+// blocking comes from the switch in the top bar, so a change shows at once
+// (ADR-020). While a timed off runs, the line renders again each second, so
+// the problem goes away at its end.
 export function HealthLine({ panel, retry }: HealthLineProps) {
   const { t } = useTranslation()
+  const { current } = useBlocking()
+  const clock = useNow(current?.kind === "off" && current.until !== null)
   if (panel.data === null) {
     return panel.problem ? <Failure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-14" />
   }
-  const problems = panel.data
+  const problems = lineProblems(panel.data, clock, current)
   const look = LOOK[healthLevel(problems)]
   const Icon = look.icon
 

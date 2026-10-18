@@ -550,13 +550,13 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `components/overview/health-line.tsx`
 - Modify: `manual/overview.md`
 
-- [ ] keep the health answer in the panel, in place of the problems
-- [ ] build the problems at each render with `healthProblems`. If the provider has a `Switch`, pass
+- [x] keep the health answer in the panel, in place of the problems
+- [x] build the problems at each render with `healthProblems`. If the provider has a `Switch`, pass
       it. So a change of the switch shows in the health line at once.
-- [ ] check by hand that "Blocking is off until 21:40" shows at once after a change, and goes away
+- [x] check by hand that "Blocking is off until 21:40" shows at once after a change, and goes away
       at once after "Turn on"
-- [ ] update `manual/overview.md`: the health line follows the switch in the top bar at once
-- [ ] run all five checks, which must pass before task 8
+- [x] update `manual/overview.md`: the health line follows the switch in the top bar at once
+- [x] run all five checks, which must pass before task 8
 
 ### Task 8: The refresh and accept routes
 

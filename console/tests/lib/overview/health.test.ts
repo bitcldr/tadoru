@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
 import type { Switch } from "../../../lib/blocking/switch.ts"
-import { healthLevel, healthProblems } from "../../../lib/overview/health.ts"
+import { healthLevel, healthProblems, lineProblems } from "../../../lib/overview/health.ts"
 import { withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
@@ -118,6 +118,43 @@ test("a Switch in a state the console does not know is degraded and names the st
   assert.deepEqual(healthProblems(BASE, NOW, other), [
     { key: "overview.health.blockingState", level: "degraded", values: { state: "paused" } },
   ])
+})
+
+// The overview keeps the health answer with the time of its read, and builds
+// the problems at each render with the Switch of the provider.
+test("lineProblems takes the Switch of the provider in place of blocking_disabled", () => {
+  const read = { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: null } }, at: NOW }
+  assert.deepEqual(lineProblems(read, NOW, { kind: "on" }), [])
+})
+
+test("lineProblems shows an off Switch at once, with no new read of the health", () => {
+  withZone("America/New_York", () => {
+    const off: Switch = { kind: "off", until: Date.UTC(2026, 9, 19, 1, 40, 0) }
+    assert.deepEqual(lineProblems({ health: BASE, at: NOW }, NOW + 1000, off), [
+      { key: "overview.health.blockingTill", level: "degraded", values: { time: "21:40" } },
+    ])
+  })
+})
+
+test("lineProblems uses blocking_disabled while the provider has no Switch", () => {
+  const read = { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: null } }, at: NOW }
+  assert.deepEqual(lineProblems(read, NOW, null), [
+    { key: "overview.health.blockingOff", level: "degraded", values: {} },
+  ])
+})
+
+test("lineProblems drops a timed off once the clock passes its end", () => {
+  const off: Switch = { kind: "off", until: NOW + 5000 }
+  assert.equal(lineProblems({ health: BASE, at: NOW }, NOW + 4000, off).length, 1)
+  assert.deepEqual(lineProblems({ health: BASE, at: NOW }, NOW + 5000, off), [])
+})
+
+test("lineProblems takes the later of the clock and the time of the read", () => {
+  // A clock that has not ticked since the page opened is older than the
+  // read. The days left of a certificate then come from the read.
+  const health: Health = { ...BASE, certificates: [certificate("expires_soon", NOW / 1000 + 6 * DAY_SECONDS)] }
+  const problems = lineProblems({ health, at: NOW }, NOW - 3 * DAY_SECONDS * 1000, null)
+  assert.equal(problems[0]?.values.count, 6)
 })
 
 test("an expired certificate is failing and links to the node settings", () => {

@@ -139,9 +139,13 @@ The choices are data, in the order of the page map:
 - `healthProblems(health, now, current?)` in `lib/overview/health.ts` takes an optional `Switch`.
   With it, the problem of blocking comes from that `Switch`, and the console does not use
   `blocking_disabled`. Without it, nothing changes.
-- The overview keeps the health answer in its panel, and builds the problems at each render. If the
-  provider has a `Switch`, the overview passes it. So a change of the switch shows in the health
-  line at once, with no read of `/api/health`.
+- The overview keeps the health answer in its panel, with the time of its read, and builds the
+  problems at each render. If the provider has a `Switch`, the overview passes it. So a change of
+  the switch shows in the health line at once, with no read of `/api/health`.
+- `lineProblems(read, clock, current)` in `lib/overview/health.ts` gives the problems at a
+  render. It takes the later of the clock and the time of the read. The clock of the line ticks
+  only while a timed off runs. While a timed off runs, the line renders again each second,
+  so the problem goes away at its end.
 - Both reads poll every 15 seconds. So the console does not compare the times of the two reads.
 - "Blocking is off" in the health line has no link, because the switch is in the top bar of the
   same page. ADR-020 records this deviation from ADR-014.
@@ -181,7 +185,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
       layout. Write ADR-020.
 - [x] Build the switch in the top bar, with its words test. Write the switch into
       `manual/the-console.md`.
-- [ ] Make the overview follow the switch. Update `manual/overview.md`.
+- [x] Make the overview follow the switch. Update `manual/overview.md`.
 
 ## Testing
 
@@ -195,7 +199,8 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - `tests/lib/blocking/state.test.ts`: a read that works, a failed read with and without a state, a
   read that started before a change, and a change that works or fails.
 - `tests/lib/overview/health.test.ts`: the problem of blocking with a `Switch` of `on`, with an
-  off `Switch`, and without a `Switch`.
+  off `Switch`, and without a `Switch`. `lineProblems` with the `Switch` of the provider, with
+  none, at the end of a timed off, and with a clock older than the read.
 - `tests/lib/blocking/words.test.ts`: holds `common.json` to the table above.
 - By hand: the switch at 360 px and wide, in both themes, and with the keyboard only. Check each
   choice, the countdown, the end time, "Turn on", the health line of the overview, and a `viewer`
@@ -204,3 +209,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
   covered each choice, the countdown, the end time, "Turn on" and the end of a timed off. They
   also covered a viewer, an operator, the first read, a failed first read and the keyboard, in
   both themes and at 360 px.
+- Task 7 of the plan checked the health line of the overview in the same way. After each choice
+  and after "Turn on", the line changed in less than one second, with no new read of
+  `/api/health`. An off from the shell showed in the line after the next read of the switch, and
+  went away at its end.
