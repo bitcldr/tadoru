@@ -82,7 +82,7 @@ The user menu is at the bottom of the sidebar. Its button shows your user name a
 
 ## Pages that are not ready
 
-Most pages are not ready yet. Each one shows "This page is not ready yet" and says what it will
+Some pages are not ready yet. Each one shows "This page is not ready yet" and says what it will
 show.
 
 If you are not an administrator and you open the address of Accounts, the page says "Only an
