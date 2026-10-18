@@ -42,6 +42,15 @@ do not.
   state.
 - Every string that a user reads comes from i18next. Review refuses a bare string in JSX.
 - Use the feedback helpers in `lib/feedback/` for toasts and for questions before an action.
+- A helper in `lib/` gives no English. It gives a key of `common.json` and its values as
+  `{ key, values }`, and the component calls `t(key, values)`. A name, an address or a number is
+  data, not words, so the helper gives it as it is. Examples: `deviceLabel` in
+  `lib/queries/rows.ts` and `flushQuestion` in `lib/cache/view.ts`.
+- A value that a newer server can add, such as a new kind of cache entry, gets an `other` key
+  with the raw value. The page never hides what it cannot name.
+- Never set a size with a `style` prop. A size that only the browser knows goes through
+  `useDomHeight` in `hooks/use-dom-size.ts` (`01-architecture.md`).
+- A chart draws only after its data arrives, so the prerendered HTML holds no chart.
 
 ## Types
 
@@ -98,9 +107,14 @@ do not.
   roles.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table
   of `05-page-map.md`, so a change to the page map fails the test until the code follows.
-- A test can scan the source for a hard rule. Two tests do now. The first finds `fetch(`,
+- Each feature file has a table of its words on the screen. The words tests of
+  `tests/lib/overview/`, `tests/lib/queries/` and `tests/lib/cache/` hold `common.json` to those
+  tables. i18next cannot give one key a text and keys below it. So in the query log and the cache,
+  such a key fails the test.
+- A test can scan the source for a hard rule. Three tests do now. The first finds `fetch(`,
   `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
-  finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. A scan finds a
+  finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. The third
+  finds `style=` and `<style` outside `components/ui/`. A scan finds a
   name, so it cannot find `fetch` that a variable holds under another name. A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:
   `buildId(readCommit)` in `scripts/build-id.ts`.

@@ -17,7 +17,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 | Phase         | Status      | Notes                                                     |
 | ------------- | ----------- | --------------------------------------------------------- |
 | 01 foundation | in progress | All done except the first run of the release workflow     |
-| 02 monitor    | in progress | Overview, query log, cache                                |
+| 02 monitor    | done        | The cache design is a draft that waits for the maintainer |
 | 03 filter     | not started | Blocklists and devices, read-only until the server writes |
 | 04 server     | not started | Settings, resolution, revisions, accounts                 |
 | 05 cluster    | not started | Waits for clustering in the server (its phase 12)         |

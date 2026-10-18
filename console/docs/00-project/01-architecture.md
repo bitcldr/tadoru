@@ -57,6 +57,19 @@ the element empty and adds the text after. The file is `out/csp-hashes.json`, wi
 writes a `style` attribute or a `<style>` element itself. It never uses `'unsafe-inline'`,
 `'unsafe-hashes'` or `'unsafe-eval'`, and it loads no script, style or font from another origin.
 
+Recharts writes style attributes, and the policy refuses a style attribute in the HTML of a page.
+The policy allows a style that a script sets through the DOM. So a chart draws only in the
+browser, after its data arrives, and never in the prerendered HTML. `pnpm build` runs
+`scripts/inline-styles.ts` after the hashes. It reads each page of `out/`, and it stops the build
+on a style attribute outside the shadcn sidebar. A size that only the browser knows, such as a
+spacer row of a virtual table, goes through `useDomHeight` in `hooks/use-dom-size.ts`. That hook
+sets the height through the DOM, never through a `style` prop.
+
+`pnpm serve:csp` (`scripts/serve-csp.ts`) serves `out/` with this policy and the hashes. If
+`TADORU_API_URL` is set, it forwards `/api` to that address, so a person can test the export
+against a live Tadoru. A server that does not answer gives 502. A value that is not an `http` URL
+stops the script.
+
 ## Layers of the code
 
 | Layer         | Holds                                                            | Imports from           |
@@ -66,7 +79,7 @@ writes a `style` attribute or a `<style>` element itself. It never uses `'unsafe
 | `hooks/`      | Data hooks: one hook per resource, with polling                  | `contexts/`, `lib/`    |
 | `contexts/`   | The session, the selected node                                   | `lib/`                 |
 | `lib/api/`    | The API client and the types generated from the OpenAPI document | Nothing of the console |
-| `lib/`        | Pure helpers: formats, the feedback helpers, `cn`                | `lib/` only            |
+| `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page | `lib/` only            |
 
 Only `lib/api/` calls `fetch`. A component never calls the API itself. A test reads the source and
 fails on a call to `fetch` outside `lib/api/`.
@@ -100,6 +113,44 @@ dashboard layout opens the login page.
 after each login or logout. It sits inside `SessionProvider` and reads the session through
 `useSession()`. The contract check and the capability helper both use that read.
 
+## Polling
+
+A page that polls (ADR-009) reads its routes again 15 seconds after the end of the last read.
+
+- `decide` in `lib/polling/scheduler.ts` gives the next step: read, wait, or idle. It takes the
+  time as a parameter, so a test reaches each rule with no timer. A hidden tab, a pause or a read
+  in flight gives idle.
+- `usePolling` in `hooks/use-polling.ts` feeds `decide` the visibility of the tab, the pause and
+  the end of each read. It sets one timer. It stops the read in flight on unmount.
+- Each route of a poll cycle fills its own panel. `nextPanel` in `lib/polling/panel.ts` keeps the
+  last data after a failed read. Only a panel without data shows its own error state, with a "Try
+  again" button. `pollFailure` gives the problem that the poll bar names.
+- A read outside the poll, such as "Load older queries", has its own `AbortController`. It aborts
+  on unmount.
+
+## Panels and filters that wait for the server
+
+A panel or a filter that needs a later server shows a waiting line (ADR-013, ADR-015). A probe
+says what it looks for in the OpenAPI document: a route, a field of a schema, or a parameter of
+a route. `probeState` in `lib/api/capabilities.ts` gives `waiting` or `ready`. `hasParameter`
+finds a parameter on the operation or on its path. The probes are data, in
+`lib/overview/waiting.ts` and `lib/queries/filters.ts`. Each probe guesses the name that the server
+will use, so a wrong guess changes one line.
+
+## The query log
+
+`GET /api/queries` has no cursor. The console pages it by time, with one millisecond of overlap
+(ADR-019). The pure functions of `lib/queries/paging.ts` and `lib/queries/log.ts` hold the rule
+and the merge of new and older rows. The page only sends the reads. The table keeps only the
+visible rows in the DOM, with TanStack Virtual and the spacer sizes of `lib/virtual.ts`.
+
+## Charts
+
+The charts use Recharts directly, not the shadcn `chart` component, which writes a `<style>`
+element. The four parts of the chart of queries have the tokens `--series-cached`,
+`--series-answered`, `--series-blocked` and `--series-failed` in `app/globals.css` (ADR-018). The
+legend and the tip are HTML of the console, so the tokens follow the theme.
+
 ## State
 
 - The server is the only source of truth. The console keeps a copy of what it read, with the time
@@ -114,7 +165,8 @@ after each login or logout. It sits inside `SessionProvider` and reads the sessi
   `99-reference/server-requests.md`).
 - Setup starts no session. The server sends no cookie and no forgery token after setup, so the
   setup page opens the login page.
-- `localStorage` holds preferences only: the theme, and whether polling is paused.
+- `localStorage` holds preferences only: the theme, and whether polling is paused. The pause of
+  phase 02 is in memory only, and a reload resumes the poll.
 
 ## Clusters
 

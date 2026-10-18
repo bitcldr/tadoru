@@ -893,13 +893,13 @@ small, so a change after the review is cheap.
 
 ### Task 26: [Final] Update documentation
 
-- [ ] tick the exit criteria in `docs/02-monitor/00-phase.md`, the tasks in each feature file,
+- [x] tick the exit criteria in `docs/02-monitor/00-phase.md`, the tasks in each feature file,
       and the status in `docs/README.md`
-- [ ] update `01-architecture.md` and `06-typescript-style.md` where the code chose something
+- [x] update `01-architecture.md` and `06-typescript-style.md` where the code chose something
       new: polling, `hasParameter`, sizes set through the DOM, and charts drawn after the data
-- [ ] update `docs/99-reference/server-requests.md` with what this phase learned
-- [ ] move this plan to `docs/plans/completed/`
-- [ ] run all five checks
+- [x] update `docs/99-reference/server-requests.md` with what this phase learned
+- [x] move this plan to `docs/plans/completed/` (the run moves the plan at the end)
+- [x] run all five checks
 
 ## Decisions made while planning
 

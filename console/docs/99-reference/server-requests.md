@@ -27,3 +27,35 @@ maintainer decides where each request goes there. This file only tracks what the
 | Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                    |
 | Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                    |
 | Zone routes                                                                | C2      | Phase 06                        |
+| The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                    |
+
+## What phase 02 learned
+
+A fresh server answers `[]` to `GET /api/stats/hourly` and to `GET /api/stats/top` at first. It
+writes the rows of the query log at once. It adds them to the hourly totals at the end of each
+hour. So the overview shows "No queries in this range" for up to one hour, while the query log
+already shows rows. The row "The current hour" above asks the server to count the current hour
+too.
+
+The console finds a later server through probes of the OpenAPI document (ADR-013, ADR-015). Each
+probe guesses a name, because these requests have no design yet. The server can adopt a name as it
+is. If it chooses another name, the maintainer decides, and the probe changes in one line.
+
+| Request                | Probe of the console                    | Where                     |
+| ---------------------- | --------------------------------------- | ------------------------- |
+| D4, filter by name     | Parameter `name` of `GET /api/queries`  | `lib/queries/filters.ts`  |
+| D4, filter by type     | Parameter `qtype` of `GET /api/queries` | `lib/queries/filters.ts`  |
+| D4, filter by response | Parameter `rcode` of `GET /api/queries` | `lib/queries/filters.ts`  |
+| D7                     | Route `GET /api/stats/top-blocked`      | `lib/overview/waiting.ts` |
+| D8                     | Field `devices` of the schema `Hour`    | `lib/overview/waiting.ts` |
+| D9                     | Field `qtypes` of the schema `Hour`     | `lib/overview/waiting.ts` |
+| By transport           | Field `transports` of the schema `Hour` | `lib/overview/waiting.ts` |
+| By source              | Field `forwarded` of the schema `Hour`  | `lib/overview/waiting.ts` |
+
+The filter by group of D4 has no probe yet. The shapes of these answers are not known, so the
+console cannot draw them yet. A panel or a filter with a ready probe still shows its waiting line
+or its waiting chip. A change of the console follows each server change.
+
+`POST /api/queries/redact` exists in the server. The console does not use it yet, because a
+destructive action needs a design of its own (`02-monitor/03-query-log.md`). This needs no server
+change.
