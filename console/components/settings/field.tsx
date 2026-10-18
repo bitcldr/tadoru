@@ -22,19 +22,26 @@ type SettingProps = {
   input: Input
   changed: boolean
   error: Phrase | undefined
+  // The words of the server after it refused the value of this field.
+  refusal?: string
   // Only an operator and an admin get inputs. A viewer sees the value as
   // text (ADR-007).
   writer: boolean
   onInput: (key: string, input: Input) => void
 }
 
+// The id of the input of a setting, also for the scroll to a refused field.
+export function settingId(field: Pick<SettingField, "file" | "key">): string {
+  return `setting-${field.file}-${field.key.replace(".", "-")}`
+}
+
 // One setting of a form. It shows its label, its input, its help, the line
 // of its limits and its error, in that order (03-design-system.md). A
 // changed field has a mark at its left edge in the color primary, and
 // "Changed" for screen readers.
-export function Setting({ field, value, input, changed, error, writer, onInput }: SettingProps) {
+export function Setting({ field, value, input, changed, error, refusal, writer, onInput }: SettingProps) {
   const { t } = useTranslation()
-  const id = `setting-${field.file}-${field.key.replace(".", "-")}`
+  const id = settingId(field)
   const names = `settingsFields.${field.file}.${field.key}`
   const limits = limitsText(field, t)
   const editable = writer && !field.readOnly
@@ -53,7 +60,7 @@ export function Setting({ field, value, input, changed, error, writer, onInput }
           field={field}
           value={value}
           input={input}
-          invalid={error !== undefined}
+          invalid={error !== undefined || refusal !== undefined}
           describedBy={describedBy}
           onInput={onInput}
         />
@@ -64,7 +71,11 @@ export function Setting({ field, value, input, changed, error, writer, onInput }
         <FieldDescription>{t(`${names}.help`)}</FieldDescription>
         {limits ? <FieldDescription>{limits}</FieldDescription> : null}
       </div>
-      {error ? <FieldError>{t(error.key, error.values)}</FieldError> : null}
+      {error ? (
+        <FieldError>{t(error.key, error.values)}</FieldError>
+      ) : refusal ? (
+        <FieldError>{refusal}</FieldError>
+      ) : null}
     </Field>
   )
 }

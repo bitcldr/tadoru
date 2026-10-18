@@ -10,7 +10,7 @@ type SaveBarProps = {
   // Each edit of the draft, also one that does not parse yet.
   count: number
   onDiscard: () => void
-  // "Review and save". The form gives it once the review dialog exists.
+  // "Review and save" with its dialog, from the form.
   review?: React.ReactNode
 }
 

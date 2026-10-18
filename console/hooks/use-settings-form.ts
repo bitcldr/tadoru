@@ -5,13 +5,23 @@ import { useTranslation } from "react-i18next"
 
 import { useUnsaved } from "@/contexts/unsaved"
 import { useRead } from "@/hooks/use-read"
+import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
-import { readNodeSettings, readServerSettings, type Settings } from "@/lib/api/settings"
-import { info } from "@/lib/feedback/toast"
+import type { Problem } from "@/lib/api/problem"
+import {
+  changeNodeSettings,
+  changeServerSettings,
+  readNodeSettings,
+  readServerSettings,
+  type Settings,
+} from "@/lib/api/settings"
+import { failed, info, saved, type ToastAction } from "@/lib/feedback/toast"
 import type { Panel } from "@/lib/polling/panel"
-import { changesOf, type Changes, type Draft, editDraft, newDraft } from "@/lib/settings/draft"
+import { bodyOf, changesOf, type Changes, type Draft, editDraft, newDraft } from "@/lib/settings/draft"
 import type { SettingsFile } from "@/lib/settings/fields"
-import { afterRead, changeCount } from "@/lib/settings/form"
+import { afterRead, canSave, changeCount, savedPhrase, stillStoredPhrase } from "@/lib/settings/form"
+import { keyFor, pendingAfter } from "@/lib/settings/key"
+import { type ChangeSettings, type SaveOutcome, saveSettings } from "@/lib/settings/save"
 import type { Answer, Input } from "@/lib/settings/values"
 
 type Read = (signal: AbortSignal) => Promise<Result<Settings<Answer>>>
@@ -20,6 +30,16 @@ const READS: Record<SettingsFile, Read> = {
   server: readServerSettings,
   node: readNodeSettings,
 }
+
+const CHANGES: Record<SettingsFile, ChangeSettings> = {
+  server: changeServerSettings,
+  node: changeNodeSettings,
+}
+
+// The refusal of the last save. field is the key of the setting that the
+// server named, or null for a problem with no field, such as
+// already-refused. The form shows it under its field, or above the form.
+export type Refusal = { field: string | null; problem: Problem }
 
 export type SettingsForm = {
   // The last read, for the loading state and the error state. A failed read
@@ -37,6 +57,15 @@ export type SettingsForm = {
   conflicts: string[]
   edit: (key: string, input: Input) => void
   discard: () => void
+  // True while "Save changes" runs.
+  saving: boolean
+  // Sends the changes, and gives the outcome. The page gives the action of
+  // the toast after a save, "Show in History", because lib/ cannot use the
+  // router.
+  save: (show: (revision: number) => ToastAction) => Promise<SaveOutcome["kind"] | null>
+  refusal: Refusal | null
+  // The last save gave no outcome, and its key waits on the draft.
+  unknown: boolean
 }
 
 const NO_CHANGES: Changes = { changes: [], errors: {} }
@@ -50,6 +79,10 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [conflicts, setConflicts] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
+  const [refusal, setRefusal] = useState<Refusal | null>(null)
+  const [unknown, setUnknown] = useState(false)
+  const life = useUnmountSignal()
 
   // The read runs afterRead when its answer comes, so it reads the draft
   // and the words at that time.
@@ -82,16 +115,98 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   const count = draft ? changeCount(draft) : 0
   useUnsaved(count)
 
+  // Sets the draft now for a read that starts before the next render.
+  const put = useCallback((next: Draft) => {
+    latest.current = { ...latest.current, draft: next }
+    setDraft(next)
+  }, [])
+
+  // An edit of the field that the server refused clears the refusal.
   const edit = useCallback((key: string, input: Input) => {
     setDraft((old) => (old ? editDraft(old, key, input) : old))
+    setRefusal((old) => (old?.field === key ? null : old))
   }, [])
 
   // The form goes back to the values of the server. The pending save goes
-  // with the edits.
+  // with the edits, and so do the refusal and the line of no answer.
   const discard = useCallback(() => {
     setDraft((old) => (old ? newDraft(old.base, old.etag) : old))
     setConflicts([])
+    setRefusal(null)
+    setUnknown(false)
   }, [])
 
-  return { panel, reading, readAgain, draft, changes, count, conflicts, edit, discard }
+  // The save of the form (ADR-023). The key stays on the draft until the
+  // outcome is known or the body changes: a save after no answer sends the
+  // same key, so the change never applies twice.
+  const save = useCallback(
+    async (show: (revision: number) => ToastAction): Promise<SaveOutcome["kind"] | null> => {
+      const start = latest.current.draft
+      // A read with no revision cannot save, and neither can a field error.
+      if (start === null || start.etag === undefined || !canSave(start, changesOf(start))) return null
+      const body = bodyOf(changesOf(start).changes)
+      const pending = { key: keyFor(start, body), body }
+      put({ ...start, pending })
+      setSaving(true)
+      setRefusal(null)
+      const outcome = await saveSettings(CHANGES[file], body, start.etag, pending.key, { signal: life() })
+      if (outcome.kind === "aborted") return outcome.kind
+      setSaving(false)
+      const say = latest.current.t
+      const now = latest.current.draft ?? start
+      put({ ...now, pending: pendingAfter(outcome, pending) })
+      switch (outcome.kind) {
+        case "saved": {
+          // The server stays the source of truth: the draft starts empty,
+          // and the form reads the file again.
+          put(newDraft(now.base, now.etag))
+          setConflicts([])
+          setUnknown(false)
+          const phrase = savedPhrase(outcome.revision)
+          saved(say(phrase.key, phrase.values), show(outcome.revision))
+          for (const entry of outcome.stillStored) {
+            const words = stillStoredPhrase(entry)
+            info(say(words.key, words.values))
+          }
+          readAgain()
+          break
+        }
+        case "refused":
+          setUnknown(false)
+          setRefusal({ field: outcome.field?.key ?? null, problem: outcome.problem })
+          break
+        case "conflict":
+          // The read runs the merge, and its toast says that another change
+          // came first.
+          setUnknown(false)
+          readAgain()
+          break
+        case "unknown":
+          setUnknown(true)
+          failed(outcome.problem, say)
+          break
+        case "failed":
+          failed(outcome.problem, say)
+          break
+      }
+      return outcome.kind
+    },
+    [file, life, put, readAgain],
+  )
+
+  return {
+    panel,
+    reading,
+    readAgain,
+    draft,
+    changes,
+    count,
+    conflicts,
+    edit,
+    discard,
+    saving,
+    save,
+    refusal,
+    unknown: unknown && draft !== null && draft.pending !== null,
+  }
 }

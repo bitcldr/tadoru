@@ -3,9 +3,11 @@
 // table does not know. The design is in docs/04-server/01-forms.md, under
 // "The form".
 
-import { type Draft, newDraft, revisionOf } from "./draft.ts"
+import type { Phrase } from "../phrase.ts"
+import { type Changes, type Draft, newDraft, revisionOf } from "./draft.ts"
 import { fieldsOf, type SettingsFile } from "./fields.ts"
 import { mergeAfterConflict, type MergePhrase, mergePhrase } from "./merge.ts"
+import type { StillStored } from "./save.ts"
 import { type Answer, flatten } from "./values.ts"
 
 export type AfterRead = {
@@ -58,4 +60,36 @@ export function otherSettings(flat: Readonly<Record<string, unknown>>, file: Set
   return Object.entries(flat)
     .filter(([key]) => !known.has(key))
     .map(([key, value]) => ({ key, value }))
+}
+
+// "Review and save" and "Save changes" wait for a draft that can save: a
+// read with a revision for If-Match, at least one change, and no field that
+// does not parse. A read with no ETag cannot save, because the server needs
+// the revision that the form read.
+export function canSave(draft: Draft, changes: Changes): boolean {
+  return draft.etag !== undefined && changes.changes.length > 0 && Object.keys(changes.errors).length === 0
+}
+
+// The toast after a save: "Changes saved as revision 42".
+export function savedPhrase(revision: number): Phrase {
+  return { key: "settings.savedAs", values: { revision } }
+}
+
+// The row of a revision on the History page, for "Show in History".
+export function historyHref(revision: number): string {
+  return `/settings/history/?revision=${revision}`
+}
+
+// The info toast of one entry of still_stored: the query log still holds
+// the names or the addresses of some rows, after a save turned off the
+// setting that writes them. A column that the console does not know keeps
+// its name.
+export function stillStoredPhrase(entry: StillStored): Phrase {
+  if (entry.column !== "name" && entry.column !== "client") {
+    return { key: "settings.stillStored.other", values: { column: entry.column } }
+  }
+  if (entry.rows === null || entry.rows === undefined) {
+    return { key: `settings.stillStored.${entry.column}Some`, values: {} }
+  }
+  return { key: `settings.stillStored.${entry.column}`, values: { count: entry.rows } }
 }
