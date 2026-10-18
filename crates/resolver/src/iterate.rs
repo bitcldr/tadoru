@@ -34,6 +34,7 @@ use crate::signature::CryptoBudget;
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
+use crate::stub::ProbeReply;
 use crate::telemetry::{
     ECS_MISMATCHES, ECS_SENT, ECS_UNSUPPORTED, HEDGED, LAME_ANSWERS, MINIMISATION_FALLBACKS,
     MINIMISED, THROTTLED,
@@ -706,7 +707,7 @@ impl Iteration {
         &self,
         name: &Name<'static>,
         deadline: Instant,
-    ) -> Vec<Option<Message<'static>>> {
+    ) -> Vec<ProbeReply> {
         let probing = Self {
             cache: None,
             ..self.clone()
@@ -721,11 +722,10 @@ impl Iteration {
             })
         };
         let walked = probing.resolve(&request, deadline).await.ok();
-        let mut replies = vec![
-            walked
-                .map(|walked| walked.reply)
-                .filter(|reply| !crate::resolution::is_failure_code(reply.rcode())),
-        ];
+        let mut replies =
+            vec![ProbeReply::of(walked.map(|walked| walked.reply).filter(
+                |reply| !crate::resolution::is_failure_code(reply.rcode()),
+            ))];
         let Some((zone, addresses)) = probing.probed_servers(name) else {
             return replies;
         };
@@ -733,14 +733,20 @@ impl Iteration {
         for address in addresses {
             let (probing, zone, request) = (probing.clone(), zone.clone(), request.clone());
             asking.spawn(async move {
-                let (_, step) = probing
-                    .probe_step(&zone, &request, address, deadline)
-                    .await?;
-                reply_of_step(&request, step, zone.apex())
+                let Some((_, step)) = probing.probe_step(&zone, &request, address, deadline).await
+                else {
+                    return ProbeReply::Silent;
+                };
+                // A restart is an alias with its target elsewhere.
+                match step {
+                    Step::Restart { .. } => ProbeReply::Alias,
+                    step => ProbeReply::of(reply_of_step(&request, step, zone.apex())),
+                }
             });
         }
         while let Some(reply) = asking.join_next().await {
-            replies.push(reply.ok().flatten());
+            // A task that panicked gave no reply the walk can read.
+            replies.push(reply.unwrap_or(ProbeReply::Silent));
         }
         replies
     }
@@ -8324,12 +8330,18 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(2);
             let replies = walk.probe(&name("corp.example"), deadline).await;
             assert_eq!(replies.len(), 3, "{replies:?}");
-            assert!(replies[0].is_some(), "the walk");
-            let answered: Vec<bool> = replies[1..].iter().map(Option::is_some).collect();
-            assert_eq!(answered.iter().filter(|answered| **answered).count(), 1);
-            for reply in replies.iter().flatten() {
-                assert_eq!(reply.answers, vec![soa("corp.example")]);
-            }
+            let read = |reply: &ProbeReply| match reply {
+                ProbeReply::Read(reply) => Some(reply.answers.clone()),
+                ProbeReply::Alias | ProbeReply::Silent => None,
+            };
+            assert_eq!(
+                read(&replies[0]),
+                Some(vec![soa("corp.example")]),
+                "the walk"
+            );
+            let answered: Vec<_> = replies[1..].iter().filter_map(read).collect();
+            assert_eq!(answered, vec![vec![soa("corp.example")]]);
+            assert!(replies[1..].contains(&ProbeReply::Silent));
             assert!(silent.queries() >= 1, "the silent server was not asked");
             assert!(
                 seen.lock()
@@ -8338,6 +8350,26 @@ mod tests {
                     .all(|&seen| seen == (true, true))
             );
             assert!(walk.probe(&name("example"), deadline).await.is_empty());
+        }
+
+        /// The probe of a stub reads the reply of a server that is an alias as an alias, the
+        /// reply of the walk and that of the server alike, so its caller does not count it as a
+        /// silent server.
+        #[tokio::test]
+        async fn the_probe_of_a_stub_marks_an_alias() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![cname("www.corp.example", "www.elsewhere.example")],
+                ))
+            }))
+            .await;
+            let namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
+            let walk = StubWalk::new(&namespace.iteration, dc1_start(), None)
+                .expect("a walk")
+                .with_dnssec(true);
+            let replies = walk.probe(&name("www.corp.example"), deadline()).await;
+            assert_eq!(replies, vec![ProbeReply::Alias, ProbeReply::Alias]);
         }
 
         /// A walk of a stub that asks for DNSSEC sends DO and CD on every query, for a route that

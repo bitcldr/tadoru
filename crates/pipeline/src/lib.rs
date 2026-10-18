@@ -2926,7 +2926,11 @@ impl DnsService {
         for chain in policy.chain_stores() {
             chain.flush(&below);
         }
-        Probed::of(&forwarder.probe(validator, &question, &policy).await)
+        match forwarder.probe(validator, &question, &policy).await {
+            Some(states) => Probed::of(&states),
+            // A reply that holds an alias, which the probe does not follow.
+            None => Probed::Failed,
+        }
     }
 
     /// Ask for `qtype` of `target`, the target of an ANAME, as the server itself, for the
@@ -7079,16 +7083,20 @@ impl Forwarder {
     /// gives one reply. `validator` judges the reply of an upstream list and each reply of the walk
     /// of a stub, with every negative trust anchor ignored. The walk from the root judges with its
     /// own validator in the same way (`resolver::Iteration::probe`).
+    ///
+    /// `None` where a reply of the walk of a stub holds an alias. The probe follows no alias, so it
+    /// cannot decide, and the entry stays until it ends. Such a reply is not a silent server, which
+    /// a Secure reply beside it would outweigh.
     async fn probe(
         &self,
         validator: &resolver::Validator,
         question: &Question<'static>,
         policy: &Arc<Policy>,
-    ) -> Vec<Option<tadoru_core::Validation>> {
+    ) -> Option<Vec<Option<tadoru_core::Validation>>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         let validator = validator.ignoring_negative_anchors();
         let (replies, validator) = match &self.walk {
-            Some(RouteWalk::Root(walk)) => return walk.probe(&question.name, deadline).await,
+            Some(RouteWalk::Root(walk)) => return Some(walk.probe(&question.name, deadline).await),
             // The walk of a stub gives the reply of each server of the zone, as the walk from the
             // root asks each one, and the route judges each reply as it judges a walk. A stub that
             // validates nothing is probed by a walk that asks for DNSSEC, with a chain store for
@@ -7109,7 +7117,13 @@ impl Forwarder {
                     .await;
                 (replies, validator)
             }
-            None => (vec![self.ask_with_dnssec(question).await], validator),
+            None => {
+                let reply = match self.ask_with_dnssec(question).await {
+                    Some(reply) => resolver::ProbeReply::Read(reply),
+                    None => resolver::ProbeReply::Silent,
+                };
+                (vec![reply], validator)
+            }
         };
         let validator = Arc::new(validator);
         let request = Request {
@@ -7118,9 +7132,13 @@ impl Forwarder {
         };
         let mut states = Vec::with_capacity(replies.len());
         for reply in replies {
-            let Some(reply) = reply else {
-                states.push(None);
-                continue;
+            let reply = match reply {
+                resolver::ProbeReply::Read(reply) => reply,
+                resolver::ProbeReply::Silent => {
+                    states.push(None);
+                    continue;
+                }
+                resolver::ProbeReply::Alias => return None,
             };
             let chase = resolver::Chase::new(&reply, question, resolver::Speaker::Resolver);
             let verdict = self
@@ -7128,7 +7146,7 @@ impl Forwarder {
                 .await;
             states.push(verdict.map(|verdict| verdict.validation));
         }
-        states
+        Some(states)
     }
 }
 
@@ -34319,6 +34337,46 @@ mod tests {
                     assert!(one.heard("corp", RecordType::SOA) >= 1, "silent {silent}");
                     assert!(two.heard("corp", RecordType::SOA) >= 1, "silent {silent}");
                 }
+            }
+
+            /// A server of the stub whose reply is an alias makes the probe Failed, beside a server
+            /// with a Secure reply, so the negative trust anchor stays until it ends. The probe
+            /// follows no alias: nothing is asked of the target, and no link of the target is
+            /// dropped. Review found the alias of a server read as a silent server.
+            #[tokio::test]
+            async fn an_alias_reply_fails_the_probe_under_a_stub() {
+                let root = Signed::around_now(".");
+                let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                let corp = delegated(&root, &public, "corp", &[&one, &two]);
+                delegated(&root, &public, "example", &[&public]);
+                two.remove("corp", RecordType::SOA);
+                two.put(corp.sign(vec![record("corp", RData::Cname(name("example")))]));
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&one, &two])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(settings);
+                // A link of the target in the store of the ordinary route.
+                let www = query_with_dnssec_ok(b"\x03www\x07example\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                assert_eq!(service.probe(&name("corp")).await, Probed::Failed);
+                assert!(one.heard("corp", RecordType::SOA) >= 1);
+                assert!(two.heard("corp", RecordType::SOA) >= 1);
+                assert_eq!(
+                    public.heard("example", RecordType::SOA),
+                    0,
+                    "the target asked"
+                );
+                let policy = service.policy.load_full();
+                let ordinary = &policy.settings.dnssec.as_ref().unwrap().chain;
+                assert!(
+                    ordinary.get(&name("example"), Instant::now()).is_some(),
+                    "a link of the target dropped"
+                );
             }
 
             /// The probe under a stub that is `insecure` seeks the proof that the rule of the

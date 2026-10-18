@@ -190,8 +190,10 @@ walk reads it from the start itself. The start lives for `START_LIFE`, one day, 
 it back.
 
 The store of a route is its own, one shard of 512 KiB, and the cuts below the stub stay in it. The
-walk of a stub reads and writes no answer cache. It sends neither the DO bit nor the CD bit, and it
-validates nothing, until the `dnssec` task of a stub decides. It never primes the root. A name
+walk of a stub reads and writes no answer cache, and it judges no signature itself. Where the stub
+has `dnssec = "validate"`, the walk sets DO and CD on every query, so the route can judge its replies
+(`StubWalk::with_dnssec`). Where the stub is `insecure`, the walk sends the DO and CD bits of the
+client as they are, as an `insecure` forward does. It never primes the root. A name
 outside the stub ends in `IterationError::OutsideStub`. An alias from inside the stub to a name
 outside it ends the walk with the chain so far, for the caller to chase on the route of that name. 
 
@@ -262,7 +264,7 @@ the private address of the domain controller.
 
 As built, `tadoru_core::StubRule` holds the apex, the `rebind_protection` and the `dnssec` of each
 stub, and `Settings::stub_rules` carries them to the pipeline. A stub with no rule takes the
-defaults of a `[[forward]]`: protection on. Nothing reads the `dnssec` word yet. A stub with its
+defaults of a `[[forward]]`: protection on, and `validate`. A stub with its
 protection off exempts the names under its apex from the check of rebinding, as a forward to a
 router on this network does. `Policy::exempts` reads the route of each record's own name: the stub
 or the forward of the longest apex. So a stub or a forward nested in an unprotected route keeps its
@@ -282,6 +284,43 @@ stub at or below a cut of a primary zone reads as Insecure instead. The unsigned
 carries no chain (`01-zone-lookup.md`).
 `dnssec = "insecure"` is the insecure route of a forward: a lasting setting of the route, for a private
 zone whose parent proves that it does not exist (ADR-051).
+
+As built, each stub with `dnssec = "validate"` judges its answers with a chain store of its own. A
+link that one route proved says nothing about the zone of another route. The walk of the stub cannot
+reach the parent of its apex. So the route judges each reply of the walk by the chain of trust, as it
+judges the reply of a forward.
+
+Each chain question takes the route of its own name (`Policy::chain_route`). The DNSKEY question at
+the apex goes to the servers of the stub. The DS question at the apex goes to the route of the name
+above, and the move up happens once. So the DS set of a zone one label below a stub comes from the
+stub. The DS set of a stub inside another stub comes from the outer stub. A DS question of a client
+at the apex of a stub takes the same route. A chain question whose route has nobody to ask, such as a
+stub with no servers or no ordinary upstream, leaves the chain unbuilt, so the answer is SERVFAIL.
+
+A stub that is `insecure`, or that sits inside an `insecure` forward or stub, judges nothing. The
+same holds for a forward inside an `insecure` stub (`inside_insecure`). A stub at a cut of a primary
+zone keeps its chain store. Its DS question reaches the zone of this server, so its answers read
+Insecure, with AD clear.
+
+An alias out of a stub is judged as aliases alone (`resolver::Chase::aliases`). The name at its end
+belongs to another route, which answers or denies it. The answer of the whole chain takes the
+weakest state of its parts. So it carries AD only where every route proved its part. Aliases from a
+zone of this server leave the chain no stronger than `unchecked`.
+
+A reload keeps the chain store of a stub on three conditions. The stub starts at the same servers,
+and the rule of SHA-1 stays. The DS question at its apex also goes to the same chain store as before
+(`renew_stub_chains`). A publish through `reload_zones` keeps every store, as it keeps the stores of
+the forwards.
+
+A flush and the probe of a negative trust anchor reach the store of each stub
+(`Policy::chain_stores`). The probe under a stub asks each server of the zone for the SOA set, as the
+probe of the walk from the root does. The route judges each reply (`StubWalk::probe`). Under an
+`insecure` stub, the probe uses a walk that sets DO and CD. It also uses a chain store for that probe
+alone. So no link of the private zone reaches a store that a route reads.
+
+A reply of the probe under a stub that holds an alias makes the probe Failed, so the negative trust
+anchor stays until it ends. The probe follows no alias: nothing is asked of the target, and no link
+of it is dropped.
 
 ### Conditional forwarders (ADR-072)
 
@@ -426,9 +465,16 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] A server of a stub named under a private name of this server (a zone of the operator, a
       `[[forward]]` or another stub) gets its address by the route of that name, rather than being
       passed over.
-- [ ] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
+- [x] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
       questions go to the walk of the stub, and the DS question at its apex goes to the route above
       it (`01-zone-lookup.md`).
+- [ ] The probe of a negative trust anchor under a stub follows an alias that leaves the stub. It
+      judges the alias before it clears a link, and it reads a loop, a chain over the limit or a
+      target with no route as failed. Until then, an alias reply makes the probe fail, and the anchor
+      stays until it ends. Review of the stub `dnssec` found the first try unsafe.
+- [ ] A validating `[[forward]]` gets a new chain store where the route above its suffix changes at a
+      reload, as a stub does (`renew_stub_chains`). Review of the stub `dnssec` found the old links
+      kept.
 - [x] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
 - [ ] The route of the stub in the cache key of its answers and of its chased aliases, and the cache

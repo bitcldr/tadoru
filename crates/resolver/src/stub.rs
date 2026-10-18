@@ -287,6 +287,35 @@ impl Forwarders {
     }
 }
 
+/// What one reply to the SOA question of a probe under a stub holds ([`StubWalk::probe`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeReply {
+    /// An answer or a denial with no alias in it, which the route judges.
+    Read(Message<'static>),
+    /// A reply that holds an alias. The probe follows no alias, so its caller reads the probe as
+    /// one that cannot decide, and the negative trust anchor stays until it ends.
+    Alias,
+    /// No reply came, or none that the walk can act on.
+    Silent,
+}
+
+impl ProbeReply {
+    /// The kind of `reply`: an alias where its answer section holds a CNAME or a DNAME.
+    pub(crate) fn of(reply: Option<Message<'static>>) -> Self {
+        let Some(reply) = reply else {
+            return Self::Silent;
+        };
+        let alias = reply
+            .answers
+            .iter()
+            .any(|record| matches!(record.record_type(), RecordType::CNAME | RecordType::DNAME));
+        match alias {
+            true => Self::Alias,
+            false => Self::Read(reply),
+        }
+    }
+}
+
 /// The walk of one stub route: a walk that starts at the servers of the stub, with a store of its
 /// own, and no way above the apex.
 #[derive(Debug, Clone)]
@@ -406,12 +435,9 @@ impl StubWalk {
     /// The reply of each server of the zone that holds `name` to the SOA question at `name`, with
     /// DO and CD set, judged by nobody, for the probe of a negative trust anchor under the stub. The
     /// route judges each reply by the chain of trust, as it judges a walk
-    /// (`07-dnssec-validation/04-trust-anchors.md`). Empty for a name outside the stub.
-    pub async fn probe(
-        &self,
-        name: &Name<'static>,
-        deadline: Instant,
-    ) -> Vec<Option<Message<'static>>> {
+    /// (`07-dnssec-validation/04-trust-anchors.md`). A reply that holds an alias is
+    /// [`ProbeReply::Alias`], because the probe follows none. Empty for a name outside the stub.
+    pub async fn probe(&self, name: &Name<'static>, deadline: Instant) -> Vec<ProbeReply> {
         if !name.is_subdomain_of(&self.start.apex) {
             return Vec::new();
         }
