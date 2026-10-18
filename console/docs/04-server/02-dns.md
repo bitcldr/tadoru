@@ -101,7 +101,7 @@ keys, and that neither is empty.
 
 ## Tasks
 
-- [ ] Build the DNS page with `useSettingsForm("server")`. Add the label and the help of each
+- [x] Build the DNS page with `useSettingsForm("server")`. Add the label and the help of each
       field and the names of the sections, and remove `emptyPage.dns`. Write the words test and
       `manual/settings.md` (task 13).
 - [ ] Check the page in Chrome against a scratch Tadoru, and write what the check found under

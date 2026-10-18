@@ -139,7 +139,247 @@
     "discardDescription": "The form goes back to the values of the server.",
     "merged": "Another change came first. Your changes are kept on top of revision {{revision}}.",
     "pickCount_one": "Pick a value for {{count, number}} setting.",
-    "pickCount_other": "Pick a value for {{count, number}} settings."
+    "pickCount_other": "Pick a value for {{count, number}} settings.",
+    "dns": {
+      "title": "DNS",
+      "file": "server.toml, shared by every node"
+    }
+  },
+  "settingsSections": {
+    "server": {
+      "resolution": "Resolution",
+      "upstreams": "Upstreams",
+      "forwarding": "Forwarding by name",
+      "cache": "Cache",
+      "dnssec": "DNSSEC",
+      "subnet": "Client subnet",
+      "rebinding": "Rebinding protection",
+      "rateLimits": "Rate limits",
+      "privacy": "Query log and privacy",
+      "zones": "Zone defaults"
+    }
+  },
+  "settingsFields": {
+    "server": {
+      "resolution": {
+        "label": "Resolution mode",
+        "help": "How the server answers a name that no zone and no forward entry holds. forward sends the question to the forwarders. recurse asks the servers of the DNS itself, from the root down. The server refuses recurse while the forwarders list has entries."
+      },
+      "forwarders": {
+        "label": "Forwarders",
+        "help": "The resolvers that get each question in the forward mode, one address on each line, such as 192.0.2.1 or 192.0.2.1:5353. Without a port, the server uses port 53. A name is not allowed. Empty by default, and then every name outside your zones gets NXDOMAIN."
+      },
+      "root_hints": {
+        "label": "Root hints",
+        "help": "The addresses that the recurse mode asks for the root servers, one IP address on each line, with no port. If the file leaves this out, the server uses its own list. An empty list is not allowed."
+      },
+      "qname_minimization": {
+        "label": "Name minimization",
+        "help": "How much of a name the recurse mode tells each server on the way down. relaxed gives each server only the next label, and asks the whole name once if a server refuses a part. strict never sends the whole name early, so a few badly run zones stop working. off sends the whole name to every server."
+      },
+      "ipv6": {
+        "label": "IPv6 to name servers",
+        "help": "Whether the recurse mode reaches name servers over IPv6. enabled uses either IPv4 or IPv6. disabled uses only IPv4, for a network with an IPv6 address and no IPv6 connection. preferred tries IPv6 first."
+      },
+      "local_zones": {
+        "label": "Answer private reverse names",
+        "help": "The server answers the reverse names of private, loopback and documentation addresses itself, because no public server holds them. On by default. Turn it off if your router knows the names of the addresses it gave out, so those questions go to the forwarders."
+      },
+      "max_retries": {
+        "label": "Retries after a failure",
+        "help": "How many more times the server tries after the first failure. Every upstream gets at least one try."
+      },
+      "upstream_timeout_ms": {
+        "label": "Wait for one upstream",
+        "help": "How long the server waits for one upstream before it tries another. It must not be longer than the deadline of a resolution."
+      },
+      "resolution_deadline_ms": {
+        "label": "Deadline of a resolution",
+        "help": "The longest time that one resolution can take, across all of its tries."
+      },
+      "latency_alpha": {
+        "label": "Weight of a new measurement",
+        "help": "How much one new measurement moves the average response time of an upstream, in hundredths. A higher number follows a change faster."
+      },
+      "hedge": {
+        "label": "Ask a second server when slow",
+        "help": "In the recurse mode, the server asks a second name server if the first one is three times slower than usual. The first useful reply wins. On by default."
+      },
+      "case_randomization": {
+        "label": "Mix the case of names",
+        "help": "Each query that the server sends writes the name in a random mix of upper and lower case, and the server refuses a reply that does not match. This makes a forged answer harder. On by default. Turn it off only to find a device that changes the case."
+      },
+      "max_concurrent_resolutions": {
+        "label": "Resolutions at the same time",
+        "help": "How many resolutions the server runs at the same time for all clients. A query above this number gets SERVFAIL."
+      },
+      "lame_interval_minutes": {
+        "label": "Rest time of a bad name server",
+        "help": "How long the recurse mode stops asking a name server about a zone after it answered as if it did not hold that zone."
+      },
+      "forward": {
+        "label": "Forwarding by name",
+        "help": "Names that go to a resolver that you pick, not to the forwarders. Each entry gives a suffix and its destinations."
+      },
+      "cache_bytes": {
+        "label": "Cache size",
+        "help": "How much memory the cache of answers can use. A size near the smallest value leaves very little room for each part of the cache."
+      },
+      "delegation_bytes": {
+        "label": "Size of the delegation store",
+        "help": "How much memory the recurse mode can use to remember which servers hold which zone. No client gets an answer from this store."
+      },
+      "minimum_ttl": {
+        "label": "Shortest time to keep an answer",
+        "help": "The shortest time that the cache keeps an answer, even if the answer asks for less. It must not be more than the longest time."
+      },
+      "maximum_ttl": {
+        "label": "Longest time to keep an answer",
+        "help": "The longest time that the cache keeps an answer, so a name that changed does not stay old for too long."
+      },
+      "failure_ttl": {
+        "label": "Time to remember a failure",
+        "help": "How long the cache remembers that a name failed to resolve."
+      },
+      "prefetch_minimum_ttl": {
+        "label": "Shortest time for a refresh",
+        "help": "An answer that lives at least this long gets a fresh copy before it ends. It must not be more than the longest time to keep an answer."
+      },
+      "prefetch_trigger_percent": {
+        "label": "Refresh point",
+        "help": "When a client asks for an answer that has this share of its time left, the server gets a fresh copy before it ends. 0 turns the early refresh off."
+      },
+      "stale_ttl": {
+        "label": "Keep old answers for",
+        "help": "How long the cache keeps an answer after its time ends, so the server can still answer when the source fails. 0 turns this off."
+      },
+      "stale_answer_ttl": {
+        "label": "Lifetime of an old answer",
+        "help": "The time to live that the server gives an old answer when it sends one."
+      },
+      "stale_max_wait_ms": {
+        "label": "Wait before an old answer",
+        "help": "How long a query waits for a fresh answer before it gets the old one. 0 sends the old answer at once and gets a fresh one after."
+      },
+      "stale_reset_ttl": {
+        "label": "Pause after a failed refresh",
+        "help": "After a refresh fails, how long the server answers with old data at once before it tries again."
+      },
+      "dnssec_validation": {
+        "label": "Check DNSSEC signatures",
+        "help": "The server checks each answer against the DNSSEC signatures of its zone. A name with a broken chain gets SERVFAIL, not data that an attacker could write. On by default."
+      },
+      "dnssec_sha1": {
+        "label": "Zones signed with SHA-1",
+        "help": "What a zone signed with SHA-1 proves. insecure treats it as an unsigned zone. validate checks it as any other zone. A change empties the cache."
+      },
+      "aggressive_nsec": {
+        "label": "Use proofs of absence",
+        "help": "A checked proof that a name does not exist answers other names in the same range, with no question upstream. On by default. It does nothing while the DNSSEC check is off. A name that a zone just added can stay missing until the proof ends."
+      },
+      "negative_trust_anchor": {
+        "label": "Names not checked",
+        "help": "Names whose DNSSEC signatures are broken. The server does not check them until the time of each entry, so the names still answer."
+      },
+      "ecs_accept": {
+        "label": "Accept client subnet",
+        "help": "Whether the server uses the client subnet option of a query, which tells where the client is. off ignores it. trusted uses it only from the trusted senders of the This node page."
+      },
+      "ecs_send": {
+        "label": "Send client subnet",
+        "help": "Whether the queries of the server carry a part of the address of the client. off sends nothing. A pair such as 24/56 sends that many bits of an IPv4 and of an IPv6 address. A server behind one public address gains nothing from it."
+      },
+      "ecs_exclude": {
+        "label": "Zones without client subnet",
+        "help": "Zones whose servers never get a part of the address of a client, one name on each line. The root, the top-level domains and the common public suffixes are already left out. Empty by default."
+      },
+      "rebind_protection": {
+        "label": "Refuse private addresses from outside",
+        "help": "The server refuses an answer from the internet that points to a private address. This stops a public name from giving a way into your network. On by default."
+      },
+      "rebind_allow": {
+        "label": "Names allowed private addresses",
+        "help": "Names whose private answers are expected, one on each line. A name below an entry is not covered. Empty by default."
+      },
+      "rebind_inside": {
+        "label": "Addresses of this network",
+        "help": "More addresses and prefixes that belong to your network, one on each line. Add the IPv6 prefix that your provider gives you here, such as 2001:db8:1234::/56. Empty by default."
+      },
+      "rebind_nat64": {
+        "label": "NAT64 prefixes",
+        "help": "The NAT64 prefixes of your network, one on each line, such as 64:ff9b::/96. The check reads the IPv4 address inside each of these addresses. Empty by default."
+      },
+      "rate_queries_per_minute": {
+        "label": "Queries per minute",
+        "help": "How many queries one client address can send in a minute. The server drops the rest until the minute ends. 0 turns the limit off."
+      },
+      "rate_resolutions_per_minute": {
+        "label": "Resolutions per minute",
+        "help": "How many questions that the cache cannot answer one client address can start in a minute. The client still gets answers from the cache. 0 turns the limit off."
+      },
+      "rate_resolutions_in_flight": {
+        "label": "Resolutions at the same time for a client",
+        "help": "How many resolutions one client address can have running at the same time. 0 turns the limit off."
+      },
+      "rate_connections": {
+        "label": "TCP connections",
+        "help": "How many TCP connections one client address can keep open at the same time. It can open five times as many in a minute. 0 turns both limits off."
+      },
+      "store_names": {
+        "label": "Store the names",
+        "help": "The query log stores the name that each query asked for. On by default. If you turn it off, new rows do not hold the name, but the old rows keep it."
+      },
+      "store_clients": {
+        "label": "Store the clients",
+        "help": "The query log stores who asked: the address and the name of the client. On by default. If you turn it off, new rows do not hold them, but the old rows keep them."
+      },
+      "retention_days": {
+        "label": "Keep the query log for",
+        "help": "How long the query log keeps each row."
+      },
+      "zones": {
+        "default_ttl": {
+          "label": "Default time to live",
+          "help": "The time to live of a record that the API adds without one."
+        },
+        "expire": {
+          "label": "Expire",
+          "help": "How long a secondary server answers for the zone without a check. It must be at least the refresh time plus the retry time."
+        },
+        "minimum": {
+          "label": "Lifetime of a negative answer",
+          "help": "How long other servers keep the answer that a name of a new zone does not exist."
+        },
+        "name_server": {
+          "label": "Primary name server",
+          "help": "The name of the main name server of a zone that the API makes, such as ns1.example.com. An address is not allowed. There is no default."
+        },
+        "query_from": {
+          "label": "Who can ask the zones",
+          "help": "The networks whose clients get answers from a zone, one on each line. Empty means every address."
+        },
+        "refresh": {
+          "label": "Refresh",
+          "help": "How often a secondary server asks whether a new zone changed."
+        },
+        "responsible": {
+          "label": "Responsible mailbox",
+          "help": "The mailbox of the person in charge of a new zone: a local part such as hostmaster, which the name of the zone completes, or a whole address."
+        },
+        "retry": {
+          "label": "Retry",
+          "help": "How long a secondary server waits after a failed check before it tries again."
+        },
+        "serial": {
+          "label": "Serial number scheme",
+          "help": "How the server changes the serial number of a zone at each change. increment adds one. unixtime uses the current time in seconds. date uses the date of today, such as 2026101800. If the new number is not higher than the old one, the server adds one to the old one."
+        },
+        "soa_ttl": {
+          "label": "Lifetime of the SOA record",
+          "help": "The time to live of the SOA record of a new zone."
+        }
+      }
+    }
   },
   "contract": {
     "mismatch": "This console supports API contract {{supported}}. The server sends contract {{actual}}.",
@@ -163,7 +403,6 @@
   },
   "emptyPage": {
     "title": "This page is not ready yet",
-    "dns": "It will show the settings of server.toml, which every node shares: the resolver, the cache and DNSSEC.",
     "node": "It will show the settings of node.toml for this node: the listeners, TLS, logging and privacy.",
     "accounts": "It will show the accounts, their roles, their tokens and their history.",
     "history": "It will show every revision of the settings, and who saved it.",

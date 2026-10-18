@@ -979,14 +979,14 @@ This design is a draft in `05-accounts.md` too.
 - Create: `manual/settings.md`
 - Modify: `manual/README.md`
 
-- [ ] build the DNS page with `useSettingsForm("server")`.
-- [ ] add the label and the help of each `server.toml` field, and the names of the sections.
+- [x] build the DNS page with `useSettingsForm("server")`.
+- [x] add the label and the help of each `server.toml` field, and the names of the sections.
       Remove `emptyPage.dns`.
-- [ ] write the words test. It holds the strings of the frame to the table of `01-forms.md`. It
+- [x] write the words test. It holds the strings of the frame to the table of `01-forms.md`. It
       checks by key that each `server.toml` field has a label and a help that are not empty.
-- [ ] write `manual/settings.md`: how a settings form works, "Read again" with edits, and the DNS
+- [x] write `manual/settings.md`: how a settings form works, "Read again" with edits, and the DNS
       page. Add it to `manual/README.md`.
-- [ ] run all five checks, which must pass before task 14.
+- [x] run all five checks, which must pass before task 14.
 
 ### Task 14: Review and save
 
