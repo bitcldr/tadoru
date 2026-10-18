@@ -1,13 +1,13 @@
 "use client"
 
 import { RiPauseLine, RiPlayLine, RiRefreshLine } from "@remixicon/react"
-import { format } from "date-fns"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import type { Polling } from "@/hooks/use-polling"
 import type { Problem } from "@/lib/api/problem"
 import { problemMessage } from "@/lib/feedback/problem-message"
+import { formatClock } from "@/lib/format"
 
 type PollBarProps = {
   polling: Polling
@@ -25,7 +25,7 @@ export function PollBar({ polling, failure }: PollBarProps) {
   return (
     <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
       {lastReadAt === null ? null : (
-        <span className="tabular-nums">{t("poll.readAt", { time: format(lastReadAt, "HH:mm:ss") })}</span>
+        <span className="tabular-nums">{t("poll.readAt", { time: formatClock(lastReadAt) })}</span>
       )}
       {paused ? <span className="text-ochre font-medium">{t("poll.paused")}</span> : null}
       {failure ? (
