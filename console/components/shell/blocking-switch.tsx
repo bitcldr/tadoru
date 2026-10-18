@@ -13,7 +13,7 @@ import { useSession } from "@/contexts/session"
 import { useNow } from "@/hooks/use-now"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { BlockingChange } from "@/lib/api/blocking"
-import { CHOICES, changedPhrase, countdownOf, endPhrase, switchAt } from "@/lib/blocking/switch"
+import { CHOICES, changedPhrase, countdownOf, endPhrase, type Switch, switchAt } from "@/lib/blocking/switch"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
 import { canWrite } from "@/lib/session/store"
@@ -35,7 +35,7 @@ const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-vis
 export function BlockingSwitch() {
   const { t } = useTranslation()
   const session = useSession()
-  const { current, problem, at, readNow, change } = useBlocking()
+  const { current, problem, answeredAt, readNow, change } = useBlocking()
   const [busy, setBusy] = useState(false)
   const alive = useUnmountSignal()
   const menuButton = useRef<HTMLButtonElement>(null)
@@ -46,7 +46,7 @@ export function BlockingSwitch() {
   const until = current?.kind === "off" ? current.until : null
   // The clock stops while no timed off runs, so right after a change it can
   // be older than the answer.
-  const now = Math.max(useNow(until !== null), at)
+  const now = Math.max(useNow(until !== null), answeredAt)
   const shown = current ? switchAt(current, now) : null
 
   // When a timed off ends, the state comes from the server, not from the
@@ -58,7 +58,7 @@ export function BlockingSwitch() {
     readNow()
   }, [until, now, readNow])
 
-  const allowed = session !== null && canWrite(session.identity.role)
+  const writer = session !== null && canWrite(session.identity.role)
 
   // The change gets no signal: it runs to its end, and its toast says what
   // happened, also after the switch has closed.
@@ -112,43 +112,91 @@ export function BlockingSwitch() {
   const stale = problem === null ? null : <StaleMark title={problemMessage(problem, t).title} />
 
   if (shown.kind === "on") {
-    const state = (
-      <>
-        <RiShieldLine aria-hidden="true" className="text-pine size-4 shrink-0" />
-        <span className="text-pine font-medium max-sm:sr-only">{t("blocking.on")}</span>
-      </>
-    )
-    if (!allowed) {
-      return (
-        <div className="ml-auto flex items-center gap-1.5 text-sm">
-          {stale}
-          {state}
-        </div>
-      )
-    }
+    return <SwitchOn stale={stale} writer={writer} busy={busy} menuButton={menuButton} onChange={run} />
+  }
+  return (
+    <SwitchOff
+      shown={shown}
+      now={now}
+      stale={stale}
+      writer={writer}
+      busy={busy}
+      turnOnButton={turnOnButton}
+      onChange={run}
+    />
+  )
+}
+
+type SwitchProps = {
+  // The mark of a failed read, or null.
+  stale: React.ReactNode
+  // True for an operator and an admin, who can change the state.
+  writer: boolean
+  busy: boolean
+  onChange: (change: BlockingChange) => Promise<void>
+}
+
+// Blocking is on. A writer gets the menu of the choices to turn it off.
+function SwitchOn({
+  stale,
+  writer,
+  busy,
+  menuButton,
+  onChange,
+}: SwitchProps & { menuButton: React.RefObject<HTMLButtonElement | null> }) {
+  const { t } = useTranslation()
+  const state = (
+    <>
+      <RiShieldLine aria-hidden="true" className="text-pine size-4 shrink-0" />
+      <span className="text-pine font-medium max-sm:sr-only">{t("blocking.on")}</span>
+    </>
+  )
+  if (!writer) {
     return (
-      <div className="ml-auto flex items-center gap-1">
+      <div className="ml-auto flex items-center gap-1.5 text-sm">
         {stale}
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button ref={menuButton} variant="ghost" size="sm" disabled={busy} />}>
-            {state}
-            <RiArrowDownSLine aria-hidden="true" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
-            {CHOICES.map((choice) => (
-              <DropdownMenuItem key={choice.label.key} onClick={() => void run(choice.change)}>
-                {t(choice.label.key, choice.label.values)}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {state}
       </div>
     )
   }
+  return (
+    <div className="ml-auto flex items-center gap-1">
+      {stale}
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button ref={menuButton} variant="ghost" size="sm" disabled={busy} />}>
+          {state}
+          <RiArrowDownSLine aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-56">
+          {CHOICES.map((choice) => (
+            <DropdownMenuItem key={choice.label.key} onClick={() => void onChange(choice.change)}>
+              {t(choice.label.key, choice.label.values)}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}
 
+// Blocking is off, or in a state that the console does not know. It shows the
+// state, the countdown of a timed off, and "Turn on" for a writer.
+function SwitchOff({
+  shown,
+  now,
+  stale,
+  writer,
+  busy,
+  turnOnButton,
+  onChange,
+}: SwitchProps & {
+  shown: Exclude<Switch, { kind: "on" }>
+  now: number
+  turnOnButton: React.RefObject<HTMLButtonElement | null>
+}) {
+  const { t } = useTranslation()
   const word = shown.kind === "off" ? t("blocking.off") : t("blocking.other", { state: shown.state })
   const end = shown.kind === "off" ? shown.until : null
-
   return (
     <div className="ml-auto flex items-center gap-2 text-sm">
       {stale}
@@ -157,8 +205,14 @@ export function BlockingSwitch() {
         <span className="text-ochre font-medium max-sm:sr-only">{word}</span>
       </span>
       {end !== null ? <EndTime end={end} now={now} /> : null}
-      {allowed ? (
-        <Button ref={turnOnButton} variant="outline" size="sm" disabled={busy} onClick={() => void run({ kind: "on" })}>
+      {writer ? (
+        <Button
+          ref={turnOnButton}
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => void onChange({ kind: "on" })}
+        >
           {t("blocking.turnOn")}
         </Button>
       ) : null}
@@ -173,8 +227,8 @@ function EndTime({ end, now }: { end: number; now: number }) {
   return (
     <Tooltip>
       {/* The countdown is hidden from screen readers, so a reader does not
-              hear each second. They read the end time. At 360 px, the end time
-              shows in the tooltip only. */}
+          hear each second. They read the end time. At 360 px, the end time
+          shows in the tooltip only. */}
       <TooltipTrigger render={<span tabIndex={0} className={`flex items-baseline gap-2 ${FOCUS_RING} px-1`} />}>
         <span aria-hidden="true" className="font-medium tabular-nums">
           {t("blocking.left", { time: countdownOf(end, now) })}

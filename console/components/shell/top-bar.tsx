@@ -4,6 +4,7 @@ import { RiSideBarLine } from "@remixicon/react"
 import { usePathname } from "next/navigation"
 import { useTranslation } from "react-i18next"
 
+import { BlockingSwitch } from "@/components/shell/blocking-switch"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -11,7 +12,6 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
-import { BlockingSwitch } from "@/components/shell/blocking-switch"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { useSidebar } from "@/components/ui/sidebar"

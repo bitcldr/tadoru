@@ -18,8 +18,7 @@ export type Blocking = {
   // The time of the last answer of a read or a change, in epoch
   // milliseconds, or 0 before the first. The clock of useNow stops while no
   // timed off runs, so a component takes the later of the two.
-  at: number
-  reading: boolean
+  answeredAt: number
   readNow: () => void
   // Sends the change. The caller shows the toast of the Result.
   change: (change: BlockingChange) => Promise<Result<BlockingState>>
@@ -35,7 +34,7 @@ const BlockingContext = createContext<Blocking | null>(null)
 // step are in lib/blocking/state.ts.
 export function BlockingProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const [panel, setPanel] = useState<Panel<Switch>>(EMPTY_PANEL)
-  const [at, setAt] = useState(0)
+  const [answeredAt, setAnsweredAt] = useState(0)
   // The count of the changes that worked (countChange). A read that started
   // before a change drops its answer.
   const changes = useRef(0)
@@ -48,7 +47,7 @@ export function BlockingProvider({ children }: Readonly<{ children: React.ReactN
     const now = Date.now()
     const count = changes.current
     setPanel((old) => takeRead(old, result, now, started, count))
-    setAt(now)
+    setAnsweredAt(now)
   }, [])
   const polling = usePolling(read)
 
@@ -57,7 +56,7 @@ export function BlockingProvider({ children }: Readonly<{ children: React.ReactN
     changes.current = countChange(changes.current, result)
     const now = Date.now()
     setPanel((old) => takeChange(old, result, now))
-    setAt(now)
+    setAnsweredAt(now)
     return result
   }, [])
 
@@ -65,12 +64,11 @@ export function BlockingProvider({ children }: Readonly<{ children: React.ReactN
     () => ({
       current: panel.data,
       problem: panel.problem,
-      at,
-      reading: polling.reading,
+      answeredAt,
       readNow: polling.readNow,
       change,
     }),
-    [panel, at, polling.reading, polling.readNow, change],
+    [panel, answeredAt, polling.readNow, change],
   )
 
   return <BlockingContext value={value}>{children}</BlockingContext>
