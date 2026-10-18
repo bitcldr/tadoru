@@ -677,23 +677,9 @@ impl Iteration {
                 .and_then(|walked| walked.verdict)
                 .map(|verdict| verdict.validation),
         ];
-        let now = std::time::Instant::now();
-        let Some(zone) = probing.delegations.closest(name, RecordType::SOA, now) else {
+        let Some((zone, addresses)) = probing.probed_servers(name) else {
             return states;
         };
-        let addresses: Vec<IpAddr> = probing
-            .health
-            .order_in(
-                &zone,
-                probing.delegations.turn(zone.apex()),
-                now,
-                probing.lame_interval,
-                probing.family,
-            )
-            .into_iter()
-            .filter_map(|server| server.addresses.first().copied())
-            .take(PROBED_SERVERS)
-            .collect();
         // At once rather than in turn, so a silent server does not spend the deadline of the
         // servers after it.
         let mut asking = tokio::task::JoinSet::new();
@@ -708,6 +694,78 @@ impl Iteration {
         states
     }
 
+    /// The reply of each server of the zone that holds `name` to the SOA question at `name`, with
+    /// DO and CD set, judged by nobody. It is the probe of [`Iteration::probe`] for a route that
+    /// judges what its walk brings back itself, the route of a stub, whose chain runs above the
+    /// apex the walk never asks (`09-authoritative-zones/07-zone-types.md`).
+    ///
+    /// The first reply comes from an ordinary walk to the name, and each after it from one server
+    /// of the zone, read as the walk reads it, as in [`Iteration::probe`]. `None` for a server
+    /// that gave no reply the walk can act on.
+    pub(crate) async fn probe_replies(
+        &self,
+        name: &Name<'static>,
+        deadline: Instant,
+    ) -> Vec<Option<Message<'static>>> {
+        let probing = Self {
+            cache: None,
+            ..self.clone()
+        };
+        let request = Request {
+            dnssec_ok: true,
+            checking_disabled: true,
+            ..Request::new(Question {
+                name: name.clone(),
+                qtype: RecordType::SOA,
+                qclass: Class::IN,
+            })
+        };
+        let walked = probing.resolve(&request, deadline).await.ok();
+        let mut replies = vec![
+            walked
+                .map(|walked| walked.reply)
+                .filter(|reply| !crate::resolution::is_failure_code(reply.rcode())),
+        ];
+        let Some((zone, addresses)) = probing.probed_servers(name) else {
+            return replies;
+        };
+        let mut asking = tokio::task::JoinSet::new();
+        for address in addresses {
+            let (probing, zone, request) = (probing.clone(), zone.clone(), request.clone());
+            asking.spawn(async move {
+                let (_, step) = probing
+                    .probe_step(&zone, &request, address, deadline)
+                    .await?;
+                reply_of_step(&request, step, zone.apex())
+            });
+        }
+        while let Some(reply) = asking.join_next().await {
+            replies.push(reply.ok().flatten());
+        }
+        replies
+    }
+
+    /// The zone that holds `name` in the store, and the first address of each of its servers in
+    /// the health order, [`PROBED_SERVERS`] at most. `None` where the store holds no zone for it.
+    fn probed_servers(&self, name: &Name<'_>) -> Option<(Delegation, Vec<IpAddr>)> {
+        let now = std::time::Instant::now();
+        let zone = self.delegations.closest(name, RecordType::SOA, now)?;
+        let addresses = self
+            .health
+            .order_in(
+                &zone,
+                self.delegations.turn(zone.apex()),
+                now,
+                self.lame_interval,
+                self.family,
+            )
+            .into_iter()
+            .filter_map(|server| server.addresses.first().copied())
+            .take(PROBED_SERVERS)
+            .collect();
+        Some((zone, addresses))
+    }
+
     /// The state of the reply of the server at `address` to `request`, judged with its own
     /// evidence and the zone as its speaker. `None` where no reply came, where the reply says
     /// nothing the walk can act on, and where the chase ran out of its bounds or the deadline.
@@ -719,6 +777,31 @@ impl Iteration {
         deadline: Instant,
     ) -> Option<Validation> {
         let validator = self.validator.as_ref()?;
+        let (mut walk, step) = self.probe_step(zone, request, address, deadline).await?;
+        let chase = chase_of_step(&step, &request.question, zone.apex())?;
+        let mut judging = Judging::new(validator, &request.question.name, walk.seen());
+        self.validate(
+            &mut walk,
+            &mut judging,
+            chase,
+            step_records(&step),
+            deadline,
+        )
+        .await
+        .ok()
+        .map(|verdict| verdict.validation)
+    }
+
+    /// The step that the reply of the server at `address` to `request` makes, read as the walk
+    /// reads it, with the walk that read it. `None` where no reply came, where the reply says
+    /// nothing the walk can act on, and where the deadline passed.
+    async fn probe_step(
+        &self,
+        zone: &Delegation,
+        request: &Request<'_>,
+        address: IpAddr,
+        deadline: Instant,
+    ) -> Option<(Walk, Step)> {
         let mut walk =
             Walk::new(self.limits).seeing(self.flushes.as_ref().map(|flushes| flushes.seen()));
         walk.permit().ok()?;
@@ -757,18 +840,7 @@ impl Iteration {
                 socket,
             )
             .ok()??;
-        let chase = chase_of_step(&step, &request.question, zone.apex())?;
-        let mut judging = Judging::new(validator, &request.question.name, walk.seen());
-        self.validate(
-            &mut walk,
-            &mut judging,
-            chase,
-            step_records(&step),
-            deadline,
-        )
-        .await
-        .ok()
-        .map(|verdict| verdict.validation)
+        Some((walk, step))
     }
 
     /// One walk, from the closest zone the store knows down to an answer or a denial.
@@ -2982,6 +3054,29 @@ fn chase_of_step(step: &Step, asked: &Question<'_>, zone: &Name<'static>) -> Opt
         Step::TooLong { records } => Some(chase_of_sets(records, None, zone)),
         Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => None,
     }
+}
+
+/// The reply that `step` makes, an answer or a denial from `zone`, for a caller that judges it
+/// itself. `None` for every other step.
+fn reply_of_step(
+    request: &Request<'_>,
+    step: Step,
+    zone: &Name<'static>,
+) -> Option<Message<'static>> {
+    let resolved = match step {
+        Step::Answered { records, evidence } => Resolved::Answer {
+            records,
+            zone: zone.clone(),
+            evidence,
+        },
+        Step::Denied { denial, records } => Resolved::Denial { denial, records },
+        Step::Restart { .. }
+        | Step::TooLong { .. }
+        | Step::Referred(_)
+        | Step::StopShortening(_)
+        | Step::Useless(_) => return None,
+    };
+    Some(reply_of(request, resolved))
 }
 
 /// Whether a verdict is Bogus because its reply lacks records: the signatures of a set, or the
@@ -8195,6 +8290,54 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
+        }
+
+        /// The probe of a stub asks each server of the zone of the name, with DO and CD set, and
+        /// gives back the reply of each one unjudged, and `None` for a server that is silent. The
+        /// first reply is the walk's. A name outside the stub asks nobody.
+        #[tokio::test]
+        async fn the_probe_of_a_stub_asks_each_server() {
+            let seen: Arc<std::sync::Mutex<Vec<(bool, bool)>>> = Arc::default();
+            let heard = Arc::clone(&seen);
+            let dc1 = FakeServer::serve(Box::new(move |query| {
+                let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                heard
+                    .lock()
+                    .unwrap()
+                    .push((dnssec_ok, query.flags.checking_disabled()));
+                Some(answer(query, vec![soa("corp.example")]))
+            }))
+            .await;
+            let silent = FakeServer::serve(Box::new(|_| None)).await;
+            let start = StubStart::new(
+                name("corp.example"),
+                vec![
+                    (name("dc1.corp.example"), vec![IpAddr::V4(ip(53))]),
+                    (name("dc2.corp.example"), vec![IpAddr::V4(ip(54))]),
+                ],
+            )
+            .expect("a start");
+            let namespace = Namespace::new(&[(ip(53), &dc1), (ip(54), &silent)], Limits::default());
+            let walk = StubWalk::new(&namespace.iteration, start, None)
+                .expect("a walk")
+                .with_dnssec(true);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let replies = walk.probe(&name("corp.example"), deadline).await;
+            assert_eq!(replies.len(), 3, "{replies:?}");
+            assert!(replies[0].is_some(), "the walk");
+            let answered: Vec<bool> = replies[1..].iter().map(Option::is_some).collect();
+            assert_eq!(answered.iter().filter(|answered| **answered).count(), 1);
+            for reply in replies.iter().flatten() {
+                assert_eq!(reply.answers, vec![soa("corp.example")]);
+            }
+            assert!(silent.queries() >= 1, "the silent server was not asked");
+            assert!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .all(|&seen| seen == (true, true))
+            );
+            assert!(walk.probe(&name("example"), deadline).await.is_empty());
         }
 
         /// A walk of a stub that asks for DNSSEC sends DO and CD on every query, for a route that
