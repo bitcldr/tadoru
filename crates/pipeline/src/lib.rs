@@ -1730,7 +1730,7 @@ fn build_suffix_forwarders(
 
 /// The walk that one route runs, where it walks rather than forwards: the walk from the root of the
 /// ordinary route, or the walk of one stub zone. Each is made from the [`WalkBase`] of the settings.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum RouteWalk {
     /// The walk from the root of the ordinary route.
     Root(resolver::Iteration),
@@ -1828,26 +1828,42 @@ fn build_stub_routes(
                         })
                         .ok()
                 });
-            let held = running.and_then(|running| {
+            let kept = running.and_then(|running| {
                 let kept = running.stubs.iter().find(|kept| kept.apex == apex)?;
-                match &kept.forwarder.as_ref()?.walk {
-                    Some(RouteWalk::Stub(walk)) => Some(walk),
-                    _ => None,
-                }
+                kept.forwarder.as_ref()
             });
+            let held = kept.and_then(|kept| match &kept.walk {
+                Some(RouteWalk::Stub(walk)) => Some(walk),
+                _ => None,
+            });
+            // What the old servers proved is no proof of what the new ones say, so the chain store
+            // is kept only where the walk starts at the same servers. Review found it kept by apex.
+            let same_start = walk
+                .as_ref()
+                .zip(held)
+                .is_some_and(|(walk, held)| walk.start() == held.start());
             let walk = match (walk, held) {
                 (Some(walk), Some(held)) => Some(walk.keeping(held)),
                 (walk, _) => walk,
             };
-            // A chain store of its own, new at each reload: a link proved before can rest on
-            // servers, or on a route above the apex, that changed.
+            // The chain store is kept where the stub is, as the store of a forward is, and not
+            // where the rule of SHA-1 changed. [`renew_stub_chains`] gives a new one where the
+            // route above the apex changed.
             let validator = settings
                 .dnssec
                 .as_ref()
                 .filter(|_| validates)
                 .map(|validator| {
+                    let chain = kept
+                        .filter(|_| same_start)
+                        .and_then(|kept| kept.validator.as_ref())
+                        .filter(|held| held.support == validator.support)
+                        .map(|held| Arc::clone(&held.chain))
+                        .unwrap_or_else(|| {
+                            Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES))
+                        });
                     Arc::new(resolver::Validator {
-                        chain: Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
+                        chain,
                         ..resolver::Validator::clone(validator)
                     })
                 });
@@ -1869,6 +1885,60 @@ fn build_stub_routes(
             }
         })
         .collect()
+}
+
+/// Give a new chain store to each stub of `policy` that kept the store of `running` where the DS
+/// question at its apex goes to another chain store than it did. The links of the stub rest on the
+/// DS set that the route above gave, so a route above that changed, a `[[forward]]` added over the
+/// apex or the ordinary route given a new store, leaves them no proof
+/// (`09-authoritative-zones/07-zone-types.md`). Review found them kept.
+///
+/// The stubs are read outer first, so a stub inside one that got a new store gets one too.
+fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
+    // The chain store that the DS question at `apex` goes to under `policy`, where it validates.
+    fn above<'p>(policy: &'p Policy, apex: &Name<'static>) -> Option<&'p Arc<resolver::Chain>> {
+        let question = Question {
+            name: apex.clone(),
+            qtype: RecordType::DS,
+            qclass: Class::IN,
+        };
+        match policy.chain_route(&question) {
+            ChainRoute::Ask(forwarder) => Some(&forwarder.validator.as_ref()?.chain),
+            ChainRoute::Local | ChainRoute::Unreachable => None,
+        }
+    }
+    let mut order: Vec<usize> = (0..policy.stubs.len()).collect();
+    order.sort_by_key(|at| policy.stubs[*at].apex.label_count());
+    for at in order {
+        let stub = &policy.stubs[at];
+        let Some(forwarder) = &stub.forwarder else {
+            continue;
+        };
+        let Some(chain) = forwarder
+            .validator
+            .as_ref()
+            .map(|validator| &validator.chain)
+        else {
+            continue;
+        };
+        let kept = running
+            .stubs
+            .iter()
+            .find(|held| held.apex == stub.apex)
+            .and_then(|held| held.forwarder.as_ref()?.validator.as_ref())
+            .is_some_and(|held| Arc::ptr_eq(&held.chain, chain));
+        let same = match (above(policy, &stub.apex), above(running, &stub.apex)) {
+            (Some(now), Some(before)) => Arc::ptr_eq(now, before),
+            (now, before) => now.is_none() && before.is_none(),
+        };
+        if !kept || same {
+            continue;
+        }
+        let renewed = forwarder.with_chain(Arc::new(resolver::Chain::new(
+            resolver::Chain::FORWARD_BYTES,
+        )));
+        policy.stubs[at].forwarder = Some(Arc::new(renewed));
+    }
 }
 
 /// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
@@ -3373,7 +3443,7 @@ impl DnsService {
         self.flattened
             .hand_over(revision, &dropped_after(&running.settings, &settings));
 
-        self.policy.store(Arc::new(Policy {
+        let mut policy = Policy {
             revision,
             settings,
             forwarder,
@@ -3388,7 +3458,9 @@ impl DnsService {
             // ones that arrive next, which lasts as long as those questions do.
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             names_epoch,
-        }));
+        };
+        renew_stub_chains(&mut policy, &running);
+        self.policy.store(Arc::new(policy));
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
         // flight under the old generation can still write one zone after this. It is never read,
@@ -6765,6 +6837,25 @@ impl Forwarder {
 }
 
 impl Forwarder {
+    /// The same route with `chain` as the chain store of its validator, for a route whose links no
+    /// longer hold.
+    fn with_chain(&self, chain: Arc<resolver::Chain>) -> Self {
+        Self {
+            suffix: self.suffix.clone(),
+            exempt: self.exempt.clone(),
+            walk: self.walk.clone(),
+            validator: self.validator.as_ref().map(|validator| {
+                Arc::new(resolver::Validator {
+                    chain,
+                    ..resolver::Validator::clone(validator)
+                })
+            }),
+            resolution: self.resolution.clone(),
+            upstreams: self.upstreams.clone(),
+            health: Arc::clone(&self.health),
+        }
+    }
+
     /// Judge a forwarded reply by the chain of trust, or `None` where the chain cannot be built.
     ///
     /// No zone is known, so the speaker is a resolver. Each chain question goes through the route
@@ -33918,6 +34009,95 @@ mod tests {
                     dc.heard("www.corp", RecordType::A) >= 1,
                     "the forward was asked"
                 );
+            }
+
+            /// A reload keeps the chain store of a stub where its servers and the route above its
+            /// apex stay. A stub that moves to other servers, or whose route above gets a new chain
+            /// store, gets a new one, and proves its keys again. Review found the store kept by
+            /// apex alone.
+            #[tokio::test]
+            async fn a_reload_keeps_the_chain_of_a_stub_while_its_proof_holds() {
+                let root = Signed::around_now(".");
+                let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                let corp = delegated(&root, &public, "corp", &[&one]);
+                two.put_zone(&corp);
+                let first = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&one])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(first);
+                let ask = |host: &[u8]| {
+                    let mut wire = vec![u8::try_from(host.len()).unwrap()];
+                    wire.extend_from_slice(host);
+                    wire.extend_from_slice(b"\x04corp\x00");
+                    query_with_dnssec_ok(&wire, RecordType::A)
+                };
+                assert!(
+                    answer_from(&service, &ask(b"www"))
+                        .await
+                        .flags
+                        .authentic_data()
+                );
+                assert_eq!(one.heard("corp", RecordType::DNSKEY), 1);
+                // The same settings: the keys stay proved.
+                service.reload(2, service.settings());
+                assert!(
+                    answer_from(&service, &ask(b"ftp"))
+                        .await
+                        .flags
+                        .authentic_data()
+                );
+                assert_eq!(one.heard("corp", RecordType::DNSKEY), 1, "kept");
+                // A new chain store for the route above.
+                service.reload(
+                    3,
+                    Settings {
+                        dnssec: Some(validating(root.anchor())),
+                        ..service.settings()
+                    },
+                );
+                // The answer of `www` is in the cache, so a name not asked yet.
+                one.put(corp.sign(vec![host_in("mail", &corp.apex)]));
+                assert!(
+                    answer_from(&service, &ask(b"mail"))
+                        .await
+                        .flags
+                        .authentic_data()
+                );
+                assert_eq!(
+                    one.heard("corp", RecordType::DNSKEY),
+                    2,
+                    "the route above changed"
+                );
+                // Other servers.
+                let second = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&two])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                service.reload(
+                    4,
+                    Settings {
+                        walk: second.walk,
+                        stubs: second.stubs,
+                        ..service.settings()
+                    },
+                );
+                two.put(corp.sign(vec![host_in("news", &corp.apex)]));
+                assert!(
+                    answer_from(&service, &ask(b"news"))
+                        .await
+                        .flags
+                        .authentic_data()
+                );
+                assert_eq!(two.heard("corp", RecordType::DNSKEY), 1, "other servers");
             }
 
             /// A flush of every name, and of the names below the apex, reaches the chain store of
