@@ -442,7 +442,7 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Write `flatten`, `inputOf`, `valueOf` and `sameValue`, with their tests (task 7).
 - [x] Write the draft: `changesOf`, `bodyOf`, `restartPhrase`, `fieldOfProblem` and
       `revisionOf`, with their tests (task 8).
-- [ ] Write `mergeAfterConflict` and the words of its toast, with their tests (task 9).
+- [x] Write `mergeAfterConflict` and the words of its toast, with their tests (task 9).
 - [ ] Write `saveSettings`, `newKey` and `keyFor`, with their tests. Write ADR-023 (task 10).
 - [ ] Add the `native-select`, `switch`, `textarea` and `dialog` primitives. Give `saved` its
       action. Write the leave guard, also for "Log out" and `beforeunload` (task 11).

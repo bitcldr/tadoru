@@ -870,15 +870,15 @@ This design is a draft in `05-accounts.md` too.
 - Create: `lib/settings/merge.ts`
 - Create: `tests/lib/settings/merge.test.ts`
 
-- [ ] write tests: each row of the merge table, with a whole number and with a list.
-- [ ] write tests: an edit of a key that the other revision changed to the same value leaves
+- [x] write tests: each row of the merge table, with a whole number and with a list.
+- [x] write tests: an edit of a key that the other revision changed to the same value leaves
       `edits`.
-- [ ] write tests: two conflicts and one kept edit give the right counts, and the new `base` is
+- [x] write tests: two conflicts and one kept edit give the right counts, and the new `base` is
       `theirs`.
-- [ ] write tests: "Read again" with edits. A new read of the same revision keeps every edit with
+- [x] write tests: "Read again" with edits. A new read of the same revision keeps every edit with
       no conflict. A newer read keeps the edits on top of it, as after a 409.
-- [ ] write `mergeAfterConflict` and the `Phrase` of its toast.
-- [ ] run all five checks, which must pass before task 10.
+- [x] write `mergeAfterConflict` and the `Phrase` of its toast.
+- [x] run all five checks, which must pass before task 10.
 
 ### Task 10: The save sequence and the key
 
