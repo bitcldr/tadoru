@@ -37,12 +37,15 @@ and to remove it. Without this page, the user must wait for the time to live to 
 
 ```
 +----------------------------------------------------------------------------+
-| Cache       4,120 names, 3.2 MB            [Flush all]  (operator, admin)  |
-+----------------------------------------------------------------------------+
+| Cache                                                                      |
 | [Look up a name: example.com      ] [Look up]                              |
-| . / com / example                                                          |
+| . / com / example     [Read again] [Flush this name] [Flush with below]    |
+|                       [Flush all]   (the flush buttons: operator, admin)   |
 +----------------------------------------------------------------------------+
-| example.com.                          [Flush this name] [Flush with below] |
+| 4,120 names, 3.2 MB                                                        |
+| 12 answers for client networks, 40 zone cuts, 3 zones with proven gaps    |
++----------------------------------------------------------------------------+
+| example.com.                                                               |
 | Type   What        TTL     DNSSEC    Records                               |
 | A      Records     212 s   Secure    example.com. 212 IN A 93.184.215.14   |
 | AAAA   No records  40 s    Insecure  (SOA ...)                             |
@@ -69,6 +72,11 @@ The design stays small, so a change after the review is cheap.
 - `?name=` holds the name. The root `.` is the default. The page reads it inside `<Suspense>`.
 - `toAsciiName(text)` in `lib/cache/view.ts` turns a Unicode name into its A-label with the `URL`
   API. An empty or broken name gives an error under the field, and no read.
+- A label of "Below this name" or of the breadcrumb comes from the server, in the presentation
+  form of DNS. It can hold an escape such as `\032`, or a character that `toAsciiName` refuses.
+  `cacheHref(name, true)` then adds `server=1` to the address. The page reads such a name with
+  `serverName(text)`: printable ASCII, no empty label, and at most 253 octets. It goes to the
+  server as it is, with no `URL` API.
 - The tests of `toAsciiName` cover these edges:
   - `_dns.resolver.arpa`, with its label that starts with `_`.
   - A trailing dot, which stays.
@@ -98,16 +106,19 @@ The design stays small, so a change after the review is cheap.
 - The page reads on open, on "Read again", and after a flush. It does not poll, because ADR-009
   names only the overview and the query log, and the server refuses a second browse while one
   runs.
-- A 429 of a browse says that another browse runs.
+- A 429 of a browse says that another browse runs. A browse that the page stopped, such as for a
+  new name, still runs on the server. So after the first 429 of a read, the page waits one second
+  and reads once more (`retryAfterBusy`). A second 429 shows.
 
 ### The flush
 
 - The flush buttons show only for `operator` and `admin`. The server refuses the flush for any
   other role.
 - The three buttons sit in one row with "Read again", above the totals. On a narrow screen, the row
-  wraps. "Flush all" uses the red style of a destructive button.
-- `flushQuestion(target, view)` gives `{ key, values }` for the question and the button. `Ask`
-  asks it before the flush.
+  wraps. "Flush all" uses the red style of a destructive button. While a read of the name runs,
+  the buttons are disabled, because the server refuses a flush during a browse.
+- `flushQuestion(target, view)` gives `{ key, values }` for the question, and the key of the
+  button. `Ask` asks it before the flush.
 - `flushSummary(counts)` gives a list of `{ key, values }` for the toast. A part of 0 is left out.
   Each part has a `count`, so its text has a form for one, such as "1 zone cut".
 - `flushedMessage(counts, t, language)` joins the parts in the form of the language, such as "3
@@ -115,6 +126,8 @@ The design stays small, so a change after the review is cheap.
   flush.".
 - After a flush, the page reads the name again. It also reads again after a 500 or a 503, because
   the cache can differ then. A 429 changed nothing, so the page does not read again.
+- A flush can end after the user left the page. Its toast still says what went, because the flush
+  happened. The page reads nothing again.
 - A 429, a 500 of type `snapshot-not-removed` and a 503 each give the `failed` toast with the
   words of the server.
 
@@ -192,9 +205,10 @@ in the form of the language, such as "4,120".
 
 - `tests/lib/api/cache.test.ts`: the parameters of a browse, the three bodies of a flush with the
   forgery token, and the problem of a 429 and of a 500 of type `snapshot-not-removed`.
-- `tests/lib/cache/view.test.ts`: `toAsciiName` with each edge above, `crumbsOf`, the keys of each
-  entry kind and validation state, `flushQuestion` for each target, and `flushSummary` without
-  the parts of 0.
+- `tests/lib/cache/view.test.ts`: `toAsciiName` with each edge above, a name of 253 and of 254
+  octets, `serverName`, `crumbsOf`, the keys of each entry kind and validation state,
+  `flushQuestion` for each target, `flushSummary` without the parts of 0, `flushedMessage` with
+  one, two and three parts, `appendBelow`, and `retryAfterBusy`.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and a flush as `viewer` and as `operator`.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh

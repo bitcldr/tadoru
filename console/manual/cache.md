@@ -15,8 +15,8 @@ From top to bottom, the page shows these parts:
 4. The entries of the name.
 5. The list "Below this name".
 
-The page reads the cache at four times: as you open it, as you look up a name, as you click "Read
-again", and after a flush. It does not read again by itself.
+The page reads the cache when you open it, when you look up a name or click a label, when you
+click "Read again" or "Show more", and after a flush. It does not read again by itself.
 
 ## Look up a name
 
@@ -92,7 +92,9 @@ When the cache holds nothing for the name, the page says "The cache holds nothin
 ## Below this name
 
 This list shows each label directly below the name, with how many names at or below it the cache
-holds, such as "www 3 names". Click a label to open that name.
+holds, such as "www 3 names". Click a label to open that name. A label can hold a character that
+the field "Look up a name" does not take, such as `\032` for a byte that is not printable. A click
+on such a label still opens its name, as the server wrote it.
 
 The page shows 100 labels at first. When there are more, click "Show more" to see the next 100.
 
@@ -104,7 +106,8 @@ A flush removes entries from the cache. The server then asks the sources again t
 device asks for the name. Only an `operator` or an `admin` can flush the cache. A `viewer` does
 not see the flush buttons.
 
-The flush buttons are next to "Read again":
+The flush buttons are next to "Read again". While the page reads the name, they are gray, because
+the server does not flush while it looks into the cache.
 
 - "Flush this name": removes what the cache holds at the name that is open, for every type.
 - "Flush with below": removes the name that is open and every name below it. For `example.com.`,
@@ -154,6 +157,9 @@ totals.
 
 - "Another browse of the cache runs. Wait, then read again.": the server looks into the cache for
   one request at a time, and another request runs now. It can come from another tab or another
-  user. Wait a moment, then click "Try again" or "Read again".
+  user. The page first waits one second and reads once more by itself. If the server is still
+  busy, the page shows this error. Wait a moment, then click "Try again" or "Read again".
+- If "Show more" fails, a message at the edge of the screen names the problem. The labels that
+  the page shows stay. Click "Show more" again.
 - The console cannot reach the server: check that the server runs and that your network works.
 - Your session ended: the console opens the login page. Log in again.
