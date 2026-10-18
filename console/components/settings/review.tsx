@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog"
 import { type Change, restartPhrase } from "@/lib/settings/draft"
 import type { SettingsFile } from "@/lib/settings/fields"
+import { reviewShape } from "@/lib/settings/form"
 
 type ReviewProps = {
   file: SettingsFile
@@ -110,23 +111,25 @@ export function Review({ file, changes, blocked, tagged, saving, onSave }: Revie
   )
 }
 
-// A value of the review list. A list shows its entries, one on each line,
-// in the mono face. A switch says "On" or "Off", and no value says "Not
-// set".
+// A value of the review list, in the shape of reviewShape. A list shows
+// its entries, one on each line, in the mono face.
 function Value({ value }: { value: unknown }) {
   const { t } = useTranslation()
-  if (typeof value === "boolean") return <span>{t(value ? "settings.on" : "settings.off")}</span>
-  if (value === null || value === undefined || (Array.isArray(value) && value.length === 0)) {
-    return <span className="text-muted-foreground">{t("settings.notSet")}</span>
+  const shape = reviewShape(value)
+  switch (shape.kind) {
+    case "switch":
+      return <span>{t(shape.on ? "settings.on" : "settings.off")}</span>
+    case "notSet":
+      return <span className="text-muted-foreground">{t("settings.notSet")}</span>
+    case "list":
+      return (
+        <ul className="flex flex-col font-mono break-all">
+          {shape.entries.map((entry, index) => (
+            <li key={index}>{entry}</li>
+          ))}
+        </ul>
+      )
+    case "text":
+      return <span className="font-mono break-all">{shape.text}</span>
   }
-  if (Array.isArray(value)) {
-    return (
-      <ul className="flex flex-col font-mono break-all">
-        {value.map((entry, index) => (
-          <li key={index}>{String(entry)}</li>
-        ))}
-      </ul>
-    )
-  }
-  return <span className="font-mono break-all">{String(value)}</span>
 }

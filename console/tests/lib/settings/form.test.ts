@@ -8,6 +8,7 @@ import {
   changeCount,
   historyHref,
   otherSettings,
+  reviewShape,
   savedPhrase,
   stillStoredPhrase,
 } from "../../../lib/settings/form.ts"
@@ -155,4 +156,16 @@ test("a draft can save only with a revision, at least one change and no field er
   assert.equal(canSave(broken, changesOf(broken)), false)
   const untagged = { ...changed, etag: undefined }
   assert.equal(canSave(untagged, changesOf(untagged)), false)
+})
+
+test("the review list shows no value, an empty list and an empty text as not set", () => {
+  assert.deepEqual(reviewShape(null), { kind: "notSet" })
+  assert.deepEqual(reviewShape(undefined), { kind: "notSet" })
+  assert.deepEqual(reviewShape([]), { kind: "notSet" })
+  assert.deepEqual(reviewShape(""), { kind: "notSet" })
+  assert.deepEqual(reviewShape(true), { kind: "switch", on: true })
+  assert.deepEqual(reviewShape(false), { kind: "switch", on: false })
+  assert.deepEqual(reviewShape(["1.1.1.1", 53]), { kind: "list", entries: ["1.1.1.1", "53"] })
+  assert.deepEqual(reviewShape("127.0.0.1:9100"), { kind: "text", text: "127.0.0.1:9100" })
+  assert.deepEqual(reviewShape(0), { kind: "text", text: "0" })
 })

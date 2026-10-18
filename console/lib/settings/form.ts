@@ -93,3 +93,22 @@ export function stillStoredPhrase(entry: StillStored): Phrase {
   }
   return { key: `settings.stillStored.${entry.column}`, values: { count: entry.rows } }
 }
+
+// How the review list shows one value. A switch says "On" or "Off". No
+// value, an empty list and an empty text say "Not set": an empty address,
+// such as metrics_listen = "", turns the setting off. A list shows its
+// entries, one on each line.
+export type ReviewShape =
+  | { kind: "switch"; on: boolean }
+  | { kind: "notSet" }
+  | { kind: "list"; entries: string[] }
+  | { kind: "text"; text: string }
+
+export function reviewShape(value: unknown): ReviewShape {
+  if (typeof value === "boolean") return { kind: "switch", on: value }
+  if (value === null || value === undefined || value === "") return { kind: "notSet" }
+  if (Array.isArray(value)) {
+    return value.length === 0 ? { kind: "notSet" } : { kind: "list", entries: value.map((entry) => String(entry)) }
+  }
+  return { kind: "text", text: String(value) }
+}
