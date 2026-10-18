@@ -51,8 +51,8 @@ export function Failure({ problem, onRetry }: FailureProps) {
   const { t } = useTranslation()
   const { title, detail } = problemMessage(problem, t)
   return (
-    <div role="alert" className="border-destructive/40 flex flex-col items-start gap-3 rounded-lg border p-6">
-      <p className="text-destructive font-medium">{title}</p>
+    <div role="alert" className="border-crimson/40 flex flex-col items-start gap-3 rounded-lg border p-6">
+      <p className="text-crimson font-medium">{title}</p>
       {detail ? <p className="text-muted-foreground max-w-prose text-sm break-words">{detail}</p> : null}
       {onRetry ? (
         <Button variant="outline" onClick={onRetry}>

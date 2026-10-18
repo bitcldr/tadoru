@@ -6,9 +6,11 @@
 
 /*
  * The colors are the neutral theme of shadcn. Pine, ochre and crimson each mean one state, and
- * nothing else uses them: answered or healthy, stale or degraded, blocked or failed.
+ * nothing else uses them: answered or healthy, stale or degraded, blocked or failed. Brand is the
+ * red of the dot in the Tadoru mark, the same in both themes, and nothing else uses it.
  */
 :root {
+  --brand: #e0452b;
   --pine: #2e7a57;
   --ochre: #a86f12;
   --crimson: #b0263b;
@@ -91,6 +93,7 @@
   --font-heading: var(--font-atkinson), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-atkinson-mono), ui-monospace, monospace;
 
+  --color-brand: var(--brand);
   --color-pine: var(--pine);
   --color-ochre: var(--ochre);
   --color-crimson: var(--crimson);

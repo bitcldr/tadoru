@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import { Button } from "@/components/ui/button"
+import { CrashMessage } from "@/components/feedback/crash"
 import { cn } from "@/lib/utils"
 
 import "@/i18n"
@@ -19,13 +19,7 @@ export default function GlobalError({ retry }: { error: unknown; retry: () => vo
     <html lang="en" className={cn(atkinson.variable, atkinsonMono.variable)}>
       <body>
         <title>{t("app.name")}</title>
-        <main role="alert" className="mx-auto flex min-h-svh max-w-prose flex-col justify-center gap-3 px-4">
-          <h1 className="text-2xl font-semibold">{t("crash.title")}</h1>
-          <p className="text-muted-foreground">{t("crash.description")}</p>
-          <Button variant="outline" className="self-start" onClick={retry}>
-            {t("feedback.tryAgain")}
-          </Button>
-        </main>
+        <CrashMessage retry={retry} />
       </body>
     </html>
   )
