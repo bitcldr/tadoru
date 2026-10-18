@@ -221,7 +221,7 @@ later Tadoru release".
 - [x] Set `TZ=UTC` in the `test:run` script.
 - [x] Write the format helpers and `withQuery`, with their tests.
 - [x] Write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, with their tests.
-- [ ] Write `hasParameter` and the probes of the waiting panels, with their tests.
+- [x] Write `hasParameter` and the probes of the waiting panels, with their tests.
 - [ ] Write `healthProblems`, with a test for each row of its table.
 - [ ] Write `rangeOf` and `overviewCards`, with their tests.
 - [ ] Write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts, with their

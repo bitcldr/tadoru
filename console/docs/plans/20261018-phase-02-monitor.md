@@ -545,14 +545,14 @@ small, so a change after the review is cheap.
 - Create: `tests/lib/overview/waiting.test.ts`
 - Create: `tests/lib/queries/filters.test.ts`
 
-- [ ] write tests: `hasParameter` finds `client` of `GET /api/queries` in the fixture, and not
+- [x] write tests: `hasParameter` finds `client` of `GET /api/queries` in the fixture, and not
       `name`. A path or a method that is not there gives false
-- [ ] write tests: `hasParameter` finds a parameter that a copy of the fixture puts on the path
+- [x] write tests: `hasParameter` finds a parameter that a copy of the fixture puts on the path
       level, not on the operation
-- [ ] write tests: each probe answers "waiting" for the fixture, and "ready" for a copy of the
+- [x] write tests: each probe answers "waiting" for the fixture, and "ready" for a copy of the
       fixture with that route, field or parameter added
-- [ ] write `hasParameter`, and the probes as data
-- [ ] run all five checks, which must pass before task 9
+- [x] write `hasParameter`, and the probes as data
+- [x] run all five checks, which must pass before task 9
 
 ### Task 9: The problems of the health line
 

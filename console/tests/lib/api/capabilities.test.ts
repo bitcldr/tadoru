@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { hasField, hasRoute } from "../../../lib/api/capabilities.ts"
+import { hasField, hasParameter, hasRoute, probeState } from "../../../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
 
 const fixture = JSON.parse(
@@ -49,4 +49,55 @@ test("hasField answers false for a schema that is not there", () => {
 test("hasField does not take a name of the object prototype as a field", () => {
   assert.equal(hasField(fixture, "Problem", "toString"), false)
   assert.equal(hasRoute(fixture, "constructor", "/api/session"), false)
+})
+
+test("hasParameter finds a parameter of the operation in the fixture", () => {
+  assert.equal(hasParameter(fixture, "GET", "/api/queries", "client"), true)
+  assert.equal(hasParameter(fixture, "get", "/api/queries", "limit"), true)
+})
+
+test("hasParameter answers false for a parameter that is not there", () => {
+  assert.equal(hasParameter(fixture, "GET", "/api/queries", "name"), false)
+  assert.equal(hasParameter(fixture, "GET", "/api/queries", "toString"), false)
+})
+
+test("hasParameter answers false for a path or a method that is not there", () => {
+  assert.equal(hasParameter(fixture, "GET", "/api/no-such-path", "client"), false)
+  assert.equal(hasParameter(fixture, "POST", "/api/queries", "client"), false)
+  assert.equal(hasParameter({}, "GET", "/api/queries", "client"), false)
+})
+
+test("hasParameter finds a parameter on the level of the path", () => {
+  const copy = structuredClone(fixture)
+  const item = copy.paths?.["/api/queries"]
+  assert.ok(item)
+  item.parameters = [{ name: "qtype", in: "query" }]
+  assert.equal(hasParameter(copy, "GET", "/api/queries", "qtype"), true)
+  assert.equal(hasParameter(fixture, "GET", "/api/queries", "qtype"), false)
+})
+
+test("hasParameter needs the method even when the path has the parameter", () => {
+  const copy = structuredClone(fixture)
+  const item = copy.paths?.["/api/queries"]
+  assert.ok(item)
+  item.parameters = [{ name: "qtype", in: "query" }]
+  assert.equal(hasParameter(copy, "POST", "/api/queries", "qtype"), false)
+})
+
+test("hasParameter skips a parameter list that is not an array, and a broken entry", () => {
+  const copy = structuredClone(fixture)
+  const item = copy.paths?.["/api/queries"]
+  assert.ok(item)
+  item.parameters = { name: "qtype" }
+  item.get = { parameters: [null, "qtype", { in: "query" }] }
+  assert.equal(hasParameter(copy, "GET", "/api/queries", "qtype"), false)
+})
+
+test("probeState answers waiting or ready for each kind of probe", () => {
+  assert.equal(probeState(fixture, { kind: "route", method: "POST", path: "/api/session" }), "ready")
+  assert.equal(probeState(fixture, { kind: "route", method: "GET", path: "/api/stats/top-blocked" }), "waiting")
+  assert.equal(probeState(fixture, { kind: "field", schema: "Problem", field: "setting" }), "ready")
+  assert.equal(probeState(fixture, { kind: "field", schema: "Hour", field: "devices" }), "waiting")
+  assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "client" }), "ready")
+  assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "name" }), "waiting")
 })
