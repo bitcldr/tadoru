@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { isCurrentPage, navigation, visibleNavigation } from "../../lib/navigation.ts"
+import { canOpen, isCurrentPage, navigation, visibleNavigation } from "../../lib/navigation.ts"
 import type { Role } from "../../lib/session/store.ts"
 
 const ROLES: Role[] = ["admin", "operator", "viewer"]
@@ -104,4 +104,32 @@ test("isCurrentPage marks the overview only on the root path", () => {
 test("isCurrentPage does not mark another page or a page with the same start", () => {
   assert.equal(isCurrentPage("/settings/dns/", "/settings/node/"), false)
   assert.equal(isCurrentPage("/cache/", "/cache-old/"), false)
+})
+
+// Gives the page file of a path, such as app/(dashboard)/settings/dns/page.tsx.
+function pageFile(path: string): URL {
+  return new URL(`../../app/(dashboard)${path}page.tsx`, import.meta.url)
+}
+
+test("every path of navigation has a page.tsx under app/(dashboard)/", () => {
+  for (const { path } of flatten(navigation)) assert.ok(existsSync(pageFile(path)), path)
+})
+
+test("Your account has a page.tsx under app/(dashboard)/", () => {
+  assert.ok(existsSync(pageFile("/account/")))
+})
+
+test("canOpen lets an administrator open every page", () => {
+  for (const { path } of flatten(navigation)) assert.equal(canOpen("admin", path), true, path)
+})
+
+test("canOpen keeps Accounts from a user who is not an administrator", () => {
+  for (const role of ROLES.filter((r) => r !== "admin")) {
+    assert.equal(canOpen(role, "/settings/accounts/"), false, role)
+    assert.equal(canOpen(role, "/settings/dns/"), true, role)
+  }
+})
+
+test("canOpen lets every role open a path that is not in navigation", () => {
+  for (const role of ROLES) assert.equal(canOpen(role, "/account/"), true, role)
 })
