@@ -41,8 +41,11 @@ The export has these limits, because nothing runs on a server except Tadoru:
 
 Tadoru sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. A Next.js
 export puts inline scripts in each page. So the build writes the SHA-256 of each inline script to a
-file beside the pages, and the server adds the hashes to `script-src`. The console never uses
-`'unsafe-inline'` or `'unsafe-eval'`, and it loads no script, style or font from another origin.
+file beside the pages, and the server adds the hashes to `script-src`. Sonner adds one `<style>`
+element with fixed CSS text. The build writes its SHA-256 to the same file, and the server adds it
+to `style-src` (ADR-017). The console never writes a `style` attribute or a `<style>` element
+itself. It never uses `'unsafe-inline'`, `'unsafe-hashes'` or `'unsafe-eval'`, and it loads no
+script, style or font from another origin.
 
 ## Layers of the code
 

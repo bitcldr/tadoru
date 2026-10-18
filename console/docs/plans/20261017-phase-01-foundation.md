@@ -255,6 +255,8 @@
 - Create: `scripts/serve-csp.ts`
 - Modify: `components/ui/` (only through `shadcn add sidebar dropdown-menu sheet`)
 - Modify: `i18n/locales/en/common.json`
+- ➕ Create: `app/not-found.tsx`, `app/error.tsx`, `app/global-error.tsx`
+- ➕ Modify: `components/providers.tsx` (no `disableTransitionOnChange`)
 
 - [x] write the sidebar from `visibleNavigation`, with the current page marked
 - [x] write the top bar with the user menu: Your account, the theme, and Log out. The blocking
@@ -266,9 +268,11 @@
 - [x] build, serve, and list each violation in the browser console. The sidebar sets inline style
       attributes, and Sonner adds a `<style>` element. (No browser was available, so the HTML in
       `out/` and the script files were read instead. The list of violations is in `01-shell.md`.)
-- [ ] ⚠️ a style that breaks the policy stops the work, and you ask the maintainer. The choices are style hashes
+- [x] ⚠️ a style that breaks the policy stops the work, and you ask the maintainer. The choices are style hashes
       with `'unsafe-hashes'` (a server request), or styles moved to CSS files. The answer is an
-      ADR (waiting for the maintainer)
+      ADR (maintainer chose style hashes, ADR-017. The console has its own not-found and error
+      pages, and the theme provider has no `disableTransitionOnChange`. After a new build, only
+      the `<style>` element of Sonner remains)
 - [x] test by hand: 360 px and wide, both themes, the keyboard, and the focus ring (skipped - not
       automatable: no browser. The pages were built, served with the policy and read with curl)
 - [x] run all checks, which must pass before task 10
@@ -324,6 +328,14 @@
 - [ ] write tests: each inline script of the fixtures gives its hash, a script with `src` gives
       none, and the list is sorted and has no duplicates
 - [ ] write the script, which reads every `.html` file in `out/` and writes `out/csp-hashes.json`
+- [ ] ➕ make the script find the CSS text of Sonner and write its SHA-256 under `"style-src"` in
+      `out/csp-hashes.json` (ADR-017). Sonner calls `__insertCSS("...")` in
+      `node_modules/sonner/dist/index.mjs`, which adds a `<style>` element with that text. Hash
+      the exact text that it adds.
+- [ ] ➕ write a test in `tests/scripts/csp-hashes.test.ts` for the hash of Sonner. If the
+      hash no longer matches the CSS text of the installed Sonner, the test fails.
+- [ ] ➕ make `scripts/serve-csp.ts` send the `style-src` hashes too, beside the `script-src`
+      hashes
 - [ ] serve `out/` with the policy and the hashes, and make sure that the browser console shows no
       violation
 - [ ] run tests, which must pass before task 13

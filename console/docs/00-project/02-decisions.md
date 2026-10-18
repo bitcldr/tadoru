@@ -194,3 +194,32 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** A save takes one more click. The console keeps the copy of the file that it
   first read, to compare it with the new revision. The list of restart settings is in the console
   until the schema carries it, which is a server request.
+
+## ADR-017: Style hashes in the content security policy, and no inline styles of our own
+
+- **Context:** The server sends this policy:
+  `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. Task 9 of phase 01 built
+  the console and read the files in `out/`. It found four styles that the policy blocks:
+  1. When its code loads, Sonner adds a `<style>` element with the styles of its toasts.
+  2. `next-themes` adds a `<style>` element on each change of theme, because the provider sets
+     `disableTransitionOnChange`.
+  3. The default "not found" page of Next.js has a `<style>` element and four `style` attributes.
+  4. When the console fails, the default error page of Next.js adds a `<style>` element.
+- **Decision:**
+  1. The console keeps Sonner and the strict policy.
+  2. The build writes the SHA-256 of the fixed CSS text of Sonner to `out/csp-hashes.json`, under
+     `"style-src"`, beside the script hashes. A hash source of the policy matches the text of a
+     `<style>` element. This is also true for an element that a script adds. So the policy needs
+     no `'unsafe-hashes'` and no `'unsafe-inline'`.
+  3. The theme provider does not set `disableTransitionOnChange`.
+  4. The console has its own `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx`. They
+     use Tailwind classes and i18next strings, with no `style` attribute and no `<style>` element.
+  5. RustFS (`rustfs/console` at `d627565`) also uses Sonner 2 and `next-themes`. Its server sends
+     no content security policy, so it does not meet this problem.
+- **Consequences:**
+  - The server adds the `style-src` hashes of `csp-hashes.json` to the policy, as it adds the
+    `script-src` hashes.
+  - An upgrade of Sonner can change its CSS text, and so its hash. If the hash no longer matches
+    the installed Sonner, a test fails.
+  - The console never writes a `style` attribute or a `<style>` element itself. A style that
+    script sets through the DOM stays legal, because the policy does not block it.

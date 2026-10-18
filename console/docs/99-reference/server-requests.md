@@ -10,7 +10,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | `GET /api/session`: the account, the role, the expiry, the forgery token   | E3      | A reload that keeps the session |
 | An open answer that says whether setup is still needed                     | E5      | Setup and login                 |
 | The version, the build, the start time and the node name                   | D6      | The top bar, the overview       |
-| The SHA-256 of the inline scripts in `script-src`                          | none    | Every page                      |
+| SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                      |
 | Defaults, limits and closed choices of each setting in the schema          | C4      | The forms of phase 04           |
 | `PATCH` of an array of tables, such as `[[forward]]`                       | C3      | Forwarders                      |
 | `PATCH` that puts a setting back to its default                            | C6      | The forms of phase 04           |

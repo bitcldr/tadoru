@@ -62,22 +62,32 @@ page is closed to them.
 
 ### The content security policy
 
-The server sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. The
-sidebar sets inline style attributes, and Sonner adds a `<style>` element. Both can break the
-policy. `scripts/serve-csp.ts` is a small `node:http` server that serves `out/` with the policy,
-so a person can read each violation in the browser console. If a style breaks the policy, the
-maintainer picks the fix, and the answer is an ADR (ADR stands for architecture decision record).
+The server sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`.
+`scripts/serve-csp.ts` is a small `node:http` server that serves `out/` with the policy, so a
+person can read each violation in the browser console. Run `pnpm build`, then `pnpm serve:csp`.
 
-Run `pnpm build`, then `pnpm serve:csp`. The first check read the built files, not a browser
-console. It found these styles that the policy blocks:
+The first check read the built files, not a browser console. It found these styles that the policy
+blocks:
 
-- Sonner adds a `<style>` element with the styles of its toasts when its code loads. This happens
+- When its code loads, Sonner adds a `<style>` element with the styles of its toasts. This happens
   on every page, so toasts show without their styles.
 - `next-themes` adds a `<style>` element that stops transitions while the theme changes. The
   provider asks for it with `disableTransitionOnChange`.
 - The default "not found" page of Next.js (`out/404.html` and `out/_not-found/index.html`) has a
   `<style>` element and four `style` attributes.
-- The default error page of Next.js adds a `<style>` element when the console fails.
+- When the console fails, the default error page of Next.js adds a `<style>` element.
+
+The maintainer chose the fix (ADR-017, ADR stands for architecture decision record):
+
+- The build writes the SHA-256 of the CSS text of Sonner under `"style-src"` in
+  `out/csp-hashes.json` (task 12). The server adds it to the policy.
+- The theme provider does not set `disableTransitionOnChange`.
+- `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx` replace the default pages. They
+  use Tailwind classes and i18next strings, with no inline style.
+
+A new scan of `out/` found no `<style>` element and no `style` attribute in the HTML. In the script
+files, only the `<style>` element of Sonner remains. The code of `next-themes` and React that can
+add a `<style>` element is still in the files, but the console does not call it.
 
 The sidebar sets its style properties from script after the page loads. The policy does not block
 a style that script sets this way, so the sidebar is not on the list.
@@ -113,6 +123,11 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `contract.mismatch`    | This console supports API contract {{supported}}. The server sends contract {{actual}}. |
 | `contract.missing`     | This console supports API contract {{supported}}. The server sends no contract number.  |
 | `accounts.adminOnly`   | Only an administrator can see this page                                                 |
+| `notFound.title`       | This page does not exist                                                                |
+| `notFound.description` | The address is not a page of the console.                                               |
+| `notFound.home`        | Go to the overview                                                                      |
+| `crash.title`          | The console failed                                                                      |
+| `crash.description`    | Something in the console broke. Try again. If it fails again, reload the page.          |
 
 ## Tasks
 
@@ -123,6 +138,8 @@ shows nothing while it opens `/login/` for a visitor without a session.
 - [x] Write the contract line, shown only on a mismatch.
 - [x] Make the layout open `/login/` for a visitor without a session.
 - [x] Write `scripts/serve-csp.ts`, and list each violation of the policy.
+- [x] Replace the default not-found and error pages of Next.js, and remove
+      `disableTransitionOnChange` (ADR-017).
 - [ ] Write the empty page of each path, with its title and its empty state.
 - [ ] Make Accounts say "Only an administrator can see this page" to a user who is not an
       administrator.
