@@ -1343,15 +1343,16 @@ task 17 is ADR-026.
 
 ### Task 25: Verify acceptance criteria
 
-- [ ] make sure that each exit criterion of `docs/04-server/00-phase.md` is met.
-- [ ] make sure that the loading, empty and error states exist on each page of this phase.
-- [ ] make sure that no control edits an array of tables, no control sends a `null`, and no
+- [x] make sure that each exit criterion of `docs/04-server/00-phase.md` is met.
+- [x] make sure that the loading, empty and error states exist on each page of this phase.
+- [x] make sure that no control edits an array of tables, no control sends a `null`, and no
       control is a disabled stand-in (ADR-007, ADR-008).
-- [ ] make sure that no bare string is in JSX, no `style` prop is outside `components/ui/`, and
+- [x] make sure that no bare string is in JSX, no `style` prop is outside `components/ui/`, and
       no helper in `lib/` gives words.
-- [ ] make sure that `manual/settings.md`, `manual/history.md`, `manual/accounts.md`,
-      `manual/your-account.md` and `manual/logging-in.md` match the screens.
-- [ ] run all five checks: `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`
+- [x] make sure that `manual/settings.md`, `manual/history.md`, `manual/accounts.md`,
+      `manual/your-account.md` and `manual/logging-in.md` match the screens. ➕ `manual/logging-in.md` now says that "Log out" asks "Leave this page?"
+      when a settings form holds changes.
+- [x] run all five checks: `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`
       and `pnpm build`.
 
 ### Task 26: [Final] Update documentation
