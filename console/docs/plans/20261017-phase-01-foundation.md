@@ -362,17 +362,18 @@
 - Modify: `next.config.ts` (`generateBuildId` from the git commit)
 - Modify: `package.json` (`release` script)
 
-- [ ] write tests: two runs over one folder give one digest, and the `.sha256` file has the
+- [x] write tests: two runs over one folder give one digest, and the `.sha256` file has the
       format of `sha256sum`
-- [ ] write a test that reads the central directory of the zip back, and finds each file with its
+- [x] write a test that reads the central directory of the zip back, and finds each file with its
       size and its CRC
-- [ ] write the script, which zips `out/` with `node:zlib`, fixed times and a sorted order into
+- [x] write the script, which zips `out/` with `node:zlib`, fixed times and a sorted order into
       `dist/`
-- [ ] set `generateBuildId` from the git commit
-- [ ] write the workflow: on a tag `v*`, refuse a tag that differs from the version in
+- [x] set `generateBuildId` from the git commit
+- [x] write the workflow: on a tag `v*`, refuse a tag that differs from the version in
       `package.json`, run the checks, build twice and compare the digests, then publish the zip
       and its digest.
-- [ ] run tests, which must pass before task 14
+- [x] run tests, which must pass before task 14 (two builds of one commit gave one digest. The
+      workflow is not run - no git remote yet)
 
 ### Task 14: Verify acceptance criteria
 

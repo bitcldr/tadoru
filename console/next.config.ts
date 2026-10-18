@@ -1,6 +1,8 @@
 import type { NextConfig } from "next"
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants"
 
+import { buildId } from "./scripts/build-id.ts"
+
 // Tadoru embeds the build and serves it at `/` on `console_listen`, beside the `/api` routes.
 // So the build is a static export with no base path, and the browser calls `/api` on its own origin.
 const shared: NextConfig = {
@@ -12,7 +14,8 @@ const shared: NextConfig = {
 
 export default function config(phase: string): NextConfig {
   if (phase !== PHASE_DEVELOPMENT_SERVER) {
-    return { ...shared, output: "export" }
+    // The build ID comes from the git commit, so two builds of one commit give one zip file.
+    return { ...shared, output: "export", generateBuildId: async () => buildId() }
   }
   // A static export refuses rewrites, so the dev server forwards `/api` only in development.
   // The browser then still sees one origin, as it does on `console_listen`.

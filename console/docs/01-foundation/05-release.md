@@ -49,8 +49,12 @@ The script uses `node:zlib` (`deflateRawSync` and `crc32`), so it needs no new d
 entry has the time 1980-01-01 00:00, and the entries are sorted by path. Two runs over one folder
 give one digest.
 
+The script deflates each file. A file that does not get smaller is stored as it is. No entry has
+an extra field. `pnpm release` runs the script after `pnpm build`.
+
 `next.config.ts` sets `generateBuildId` to the git commit, because the default build ID is random
-and changes the files of each build.
+and changes the files of each build. `scripts/build-id.ts` reads the commit. If git is not there,
+the build ID is `dev`, and the build writes a warning.
 
 ### The workflow
 
@@ -59,7 +63,10 @@ and changes the files of each build.
 1. Refuse a tag that differs from the version in `package.json`.
 2. Run the checks.
 3. Build two times, and compare the digests.
-4. Publish the zip file and its SHA-256.
+4. Publish the zip file and its SHA-256 to the GitHub release of the tag, with `gh release create`.
+
+`jdx/mise-action` installs Node and pnpm in the versions of `mise.toml`. Each action is pinned to
+the SHA of its commit.
 
 ### States and words
 
@@ -69,9 +76,9 @@ The release shows nothing on the screen.
 
 - [x] Write `scripts/csp-hashes.ts`, and run it after `next build`.
 - [x] Make `scripts/serve-csp.ts` send the hashes.
-- [ ] Write `scripts/release.ts`.
-- [ ] Set `generateBuildId` from the git commit.
-- [ ] Write the release workflow.
+- [x] Write `scripts/release.ts`.
+- [x] Set `generateBuildId` from the git commit.
+- [x] Write the release workflow.
 
 ## Testing
 
@@ -81,6 +88,7 @@ The release shows nothing on the screen.
   Sonner changes that text, the test fails.
 - `tests/scripts/release.test.ts`: two runs over one folder give one digest. The `.sha256` file has
   the format of `sha256sum`. A test reads the central directory of the zip back. It finds each file
-  with its size and its CRC (cyclic redundancy check, a checksum of the file).
+  with its size and its CRC (cyclic redundancy check, a checksum of the file). A test holds the
+  build ID to the git commit, and to `dev` without git.
 - By hand: serve `out/` with the policy and the hashes, and make sure that the browser console
   shows no violation.
