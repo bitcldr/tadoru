@@ -224,6 +224,7 @@ async fn pebble_issues_with_both_challenges() {
             contact: Vec::new(),
             challenge,
             replaces: None,
+            dns01_skip: Vec::new(),
         };
         let outcome = run.order(1, plan).await;
         let Ok(Outcome::Served { serial }) = outcome else {
@@ -253,6 +254,7 @@ async fn pebble_issues_with_both_challenges() {
         contact: Vec::new(),
         challenge: ChallengeKind::Http01,
         replaces: None,
+        dns01_skip: Vec::new(),
     };
     let first = run.order(1, plan.clone()).await;
     assert!(matches!(first, Ok(Outcome::Served { .. })), "{first:?}");
