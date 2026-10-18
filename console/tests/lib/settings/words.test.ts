@@ -12,18 +12,14 @@ import { english, wordsTable } from "../../helpers.ts"
 const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
 
-// The keys of the frame that later tasks of the plan add: the field in
-// conflict (task 15) and the who of the header (task 18). Each task removes
-// its keys from this list when it adds their texts.
+// The keys of the frame that a later task of the plan adds: the who of the
+// header (task 18). That task removes its keys from this list when it adds
+// their texts.
 const LATER = new Set([
   "settings.header.byActor",
   "settings.header.byFile",
   "settings.header.byCluster",
   "settings.header.byOther",
-  "settings.pickFirst_one",
-  "settings.pickFirst_other",
-  "settings.yourValue",
-  "settings.theirValue",
 ])
 
 test("each key of the frame has the text of the table", () => {

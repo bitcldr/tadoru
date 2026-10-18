@@ -397,6 +397,16 @@ new read:
   value. The user picks one. The pick of "Value of revision 43" removes the edit.
 - "Review and save" waits until each conflict has a pick. The save bar then says "Pick a value for
   1 setting first".
+- The rules of the pick are in `lib/settings/conflicts.ts`. A conflict keeps the input of the
+  user, so a pick of "Your value" after a pick of the revision puts the edit back. The user can
+  change the pick until the save.
+- The choices are a radio group above the input of the field. An edit of the field is the value
+  of the user, and counts as a pick of "Your value".
+- A read of the same revision keeps each conflict with its pick. A newer read gives a new pick to
+  each new conflict. It keeps an old conflict while its edit stays or its pick is the revision. A
+  read that leaves no edit leaves no conflict.
+- A setting that waits for a pick has an `ochre` mark at its left edge. After a merge, the first
+  choice of the first conflict takes the focus. A later pick moves no focus.
 - A toast says "Another change came first. Your changes are kept on top of revision 43." With one
   conflict or more, it adds "Pick a value for 1 setting."
 - Only `stale-revision` runs the merge. A 409 `already-refused` is `refused`, and a 409
@@ -500,7 +510,7 @@ These are the words of the frame of the form. The words of each page, section an
       toasts. Write the words test of the frame (task 14).
 - [x] Group the sections into tabs, with `TABS`, the rules of `lib/settings/tabs.ts` and their
       tests. Write ADR-024 (task 14a).
-- [ ] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
+- [x] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
 - [ ] Give the header the who and the summary of the running revision (task 18).
 - [ ] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
@@ -529,6 +539,10 @@ These are the words of the frame of the form. The words of each page, section an
 - `tests/lib/settings/merge.test.ts`: each row of the merge table, with a whole number and with a
   list. Two conflicts and one kept edit give the right counts. "Read again" with edits, of the
   same revision and of a newer one.
+- `tests/lib/settings/conflicts.test.ts`: each conflict of a merge waits for a pick with the input
+  of the user. A pick of each side, and a pick back. An edit counts as a pick. A read of the same
+  revision keeps the picks, a newer read gives new conflicts, and a read with no edit leaves none.
+  The line of the save bar with no conflict, one and two.
 - `tests/lib/settings/save.test.ts` and `key.test.ts`: each outcome, the resends with the same
   key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
   `pending`, with the same body and with another body. The key across two saves.
@@ -550,3 +564,15 @@ These are the words of the frame of the form. The words of each page, section an
   tab, opens its tab and focuses the field. `?tab=privacy` opens Privacy, and an unknown id opens
   Resolving. The arrow keys move the focus between the tabs, with a visible ring. At 360 px the
   list of tabs scrolls in its box, and the page does not scroll sideways. No CSP violation showed.
+- Task 15 tested the conflict on the DNS page in headless Chrome against a scratch Tadoru. A
+  second session of the check script saved through the API, as a second browser tab does. A
+  change of another setting kept the edit, and the next save worked. A change of the same setting
+  showed both values, opened Resolving and gave the focus to "Your value". The save bar said "Pick
+  a value for 1 setting first", and "Review and save" waited. A pick of the revision dropped the
+  edit, and an arrow key picked "Your value" again. The save then sent the value of the user.
+  "Read again" with edits kept them, a read of the same revision kept the conflict, and an edit
+  counted as a pick. "Discard" cleared the conflict. The page did not scroll sideways at 360 px,
+  and no CSP violation showed.
+- The check found that a toast covered "Review and save" in the save bar. Sonner keeps a toast
+  while the pointer is on it, so a pointer on the button kept the toast. The toasts now sit above
+  the save bar.

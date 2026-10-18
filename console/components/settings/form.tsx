@@ -6,6 +6,7 @@ import { Suspense, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading } from "@/components/feedback/states"
+import { conflictId } from "@/components/settings/conflict"
 import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
@@ -14,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { type Refusal, useSettingsForm } from "@/hooks/use-settings-form"
 import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
+import type { Conflict, Choice } from "@/lib/settings/conflicts"
 import { type Changes, type Draft, revisionOf } from "@/lib/settings/draft"
 import { fieldsOf, type SettingsFile } from "@/lib/settings/fields"
 import { historyHref, otherSettings } from "@/lib/settings/form"
@@ -39,7 +41,7 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const router = useRouter()
   const form = useSettingsForm(file)
   const { panel, reading, readAgain, draft, changes, count, edit, discard } = form
-  const { conflicts, saving, save, refusal, unknown } = form
+  const { conflicts, merged, waiting, pick, saving, save, refusal, unknown } = form
   const writer = session !== null && canWrite(session.identity.role)
   const revision = revisionOf(draft?.etag)
 
@@ -87,9 +89,12 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
             draft={draft}
             changes={changes}
             conflicts={conflicts}
+            merged={merged}
+            waiting={waiting}
             refusal={refusal}
             writer={writer}
             onInput={edit}
+            onPick={pick}
           />
         </Suspense>
       </div>
@@ -116,12 +121,13 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
       {writer && count > 0 && draft !== null ? (
         <SaveBar
           count={count}
+          waiting={waiting.length}
           onDiscard={discard}
           review={
             <Review
               file={file}
               changes={changes.changes}
-              errors={Object.keys(changes.errors).length > 0}
+              blocked={Object.keys(changes.errors).length > 0 || waiting.length > 0}
               tagged={draft.etag !== undefined}
               saving={saving}
               onSave={onSave}
@@ -137,10 +143,15 @@ type FormTabsProps = {
   file: SettingsFile
   draft: Draft
   changes: Changes
-  conflicts: string[]
+  conflicts: readonly Conflict[]
+  // The conflicts of the last merge, for the focus.
+  merged: readonly string[]
+  // The conflicts that wait for a pick, for the marks of the tabs.
+  waiting: readonly string[]
   refusal: Refusal | null
   writer: boolean
   onInput: (key: string, input: Input) => void
+  onPick: (key: string, pick: Choice) => void
 }
 
 const MARKS: Record<TabMark, { icon: RemixiconComponentType; color: string }> = {
@@ -152,15 +163,16 @@ const MARKS: Record<TabMark, { icon: RemixiconComponentType; color: string }> = 
 // The tabs of the file, each with its sections, then "Other settings" for
 // the settings of the answer that the table does not know. The active tab
 // is ?tab= in the address. A field that the server refused, or the first
-// setting in conflict, opens its tab and takes the focus.
-function FormTabs({ file, draft, changes, conflicts, refusal, writer, onInput }: FormTabsProps) {
+// setting in conflict after a merge, opens its tab and takes the focus.
+function FormTabs(props: FormTabsProps) {
+  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, onInput, onPick } = props
   const { t } = useTranslation()
   const others = otherSettings(draft.base, file)
   const tabs = tabsOf(file, others.length > 0)
   const active = parseTab(file, useSearchParams().get("tab"), others.length > 0)
   const errors = Object.keys(changes.errors)
   if (refusal?.field) errors.push(refusal.field)
-  const marks = tabMarks(file, draft, { errors, conflicts })
+  const marks = tabMarks(file, draft, { errors, conflicts: waiting })
 
   // The key of the setting that takes the focus once its tab shows.
   const target = useRef<string | null>(null)
@@ -168,9 +180,9 @@ function FormTabs({ file, draft, changes, conflicts, refusal, writer, onInput }:
     if (refusal?.field) target.current = refusal.field
   }, [refusal])
   useEffect(() => {
-    const [first] = conflicts
+    const [first] = merged
     if (first !== undefined) target.current = first
-  }, [conflicts])
+  }, [merged])
   useEffect(() => {
     const key = target.current
     if (key === null) return
@@ -180,10 +192,13 @@ function FormTabs({ file, draft, changes, conflicts, refusal, writer, onInput }:
       return
     }
     target.current = null
-    const field = document.getElementById(settingId({ file, key }))
+    // A field in conflict gives the focus to its first choice.
+    const id = settingId({ file, key })
+    const choice = document.getElementById(conflictId(id))?.querySelector<HTMLElement>("[role=radio]")
+    const field = choice ?? document.getElementById(id)
     field?.scrollIntoView({ block: "center" })
     field?.focus({ preventScroll: true })
-  }, [refusal, conflicts, active, file])
+  }, [refusal, merged, active, file])
 
   return (
     <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
@@ -219,8 +234,10 @@ function FormTabs({ file, draft, changes, conflicts, refusal, writer, onInput }:
                         changed={edited !== undefined}
                         error={changes.errors[field.key]}
                         refusal={refusal?.field === field.key ? refusalText(refusal, t) : undefined}
+                        conflict={conflicts.find((conflict) => conflict.key === field.key)}
                         writer={writer}
                         onInput={onInput}
+                        onPick={onPick}
                       />
                     )
                   })}

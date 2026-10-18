@@ -17,6 +17,14 @@ import {
 } from "@/lib/api/settings"
 import { failed, info, saved, type ToastAction } from "@/lib/feedback/toast"
 import type { Panel } from "@/lib/polling/panel"
+import {
+  type Conflict,
+  conflictsAfterRead,
+  editConflict,
+  type Choice,
+  pickValue,
+  waiting,
+} from "@/lib/settings/conflicts"
 import { bodyOf, changesOf, type Changes, type Draft, editDraft, newDraft } from "@/lib/settings/draft"
 import type { SettingsFile } from "@/lib/settings/fields"
 import { afterRead, canSave, changeCount, savedPhrase, stillStoredPhrase } from "@/lib/settings/form"
@@ -53,9 +61,16 @@ export type SettingsForm = {
   changes: Changes
   // Each edit, also one that does not parse yet.
   count: number
-  // The settings that both sides changed to different values.
-  conflicts: string[]
+  // The settings that both sides changed to different values, each with the
+  // pick of the user.
+  conflicts: readonly Conflict[]
+  // The conflicts of the last merge. The form opens the tab of the first one
+  // and gives it the focus.
+  merged: readonly string[]
+  // The keys of the conflicts that wait for a pick. The save waits for them.
+  waiting: string[]
   edit: (key: string, input: Input) => void
+  pick: (key: string, pick: Choice) => void
   discard: () => void
   // True while "Save changes" runs.
   saving: boolean
@@ -78,7 +93,8 @@ const NO_CHANGES: Changes = { changes: [], errors: {} }
 export function useSettingsForm(file: SettingsFile): SettingsForm {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<Draft | null>(null)
-  const [conflicts, setConflicts] = useState<string[]>([])
+  const [conflicts, setConflicts] = useState<readonly Conflict[]>([])
+  const [merged, setMerged] = useState<readonly string[]>([])
   const [saving, setSaving] = useState(false)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
   const [unknown, setUnknown] = useState(false)
@@ -86,19 +102,21 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
 
   // The read runs afterRead when its answer comes, so it reads the draft
   // and the words at that time.
-  const latest = useRef({ draft, t })
+  const latest = useRef({ draft, conflicts, t })
   useEffect(() => {
-    latest.current = { draft, t }
-  }, [draft, t])
+    latest.current = { draft, conflicts, t }
+  }, [draft, conflicts, t])
 
   const read = useCallback(
     async (signal: AbortSignal) => {
       const result = await READS[file](signal)
       if (result.ok && !signal.aborted) {
         const next = afterRead(latest.current.draft, result.data.settings, result.data.etag)
-        latest.current = { ...latest.current, draft: next.draft }
+        const kept = conflictsAfterRead(latest.current.conflicts, next.conflicts, next.draft)
+        latest.current = { ...latest.current, draft: next.draft, conflicts: kept }
         setDraft(next.draft)
-        setConflicts(next.conflicts)
+        setConflicts(kept)
+        setMerged(next.conflicts)
         if (next.toast) {
           const say = latest.current.t
           const { message, description } = next.toast
@@ -113,6 +131,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
 
   const changes = useMemo(() => (draft ? changesOf(draft) : NO_CHANGES), [draft])
   const count = draft ? changeCount(draft) : 0
+  const waitingKeys = useMemo(() => waiting(conflicts), [conflicts])
   useUnsaved(count)
 
   // Sets the draft now for a read that starts before the next render.
@@ -121,20 +140,45 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     setDraft(next)
   }, [])
 
-  // An edit of the field that the server refused clears the refusal.
-  const edit = useCallback((key: string, input: Input) => {
-    setDraft((old) => (old ? editDraft(old, key, input) : old))
-    setRefusal((old) => (old?.field === key ? null : old))
+  // Sets the conflicts now, for a pick that comes before the next render.
+  const putConflicts = useCallback((next: readonly Conflict[]) => {
+    latest.current = { ...latest.current, conflicts: next }
+    setConflicts(next)
   }, [])
+
+  // An edit of the field that the server refused clears the refusal. An
+  // edit of a field in conflict is the value of the user, and counts as a
+  // pick of it.
+  const edit = useCallback(
+    (key: string, input: Input) => {
+      setDraft((old) => (old ? editDraft(old, key, input) : old))
+      setRefusal((old) => (old?.field === key ? null : old))
+      putConflicts(editConflict(latest.current.conflicts, key, input))
+    },
+    [putConflicts],
+  )
+
+  // The pick of a value for a setting in conflict.
+  const pick = useCallback(
+    (key: string, choice: Choice) => {
+      const now = latest.current.draft
+      if (now === null) return
+      const next = pickValue(now, latest.current.conflicts, key, choice)
+      put(next.draft)
+      putConflicts(next.conflicts)
+    },
+    [put, putConflicts],
+  )
 
   // The form goes back to the values of the server. The pending save goes
   // with the edits, and so do the refusal and the line of no answer.
   const discard = useCallback(() => {
     setDraft((old) => (old ? newDraft(old.base, old.etag) : old))
-    setConflicts([])
+    putConflicts([])
+    setMerged([])
     setRefusal(null)
     setUnknown(false)
-  }, [])
+  }, [putConflicts])
 
   // The save of the form (ADR-023). The key stays on the draft until the
   // outcome is known or the body changes: a save after no answer sends the
@@ -142,8 +186,10 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   const save = useCallback(
     async (show: (revision: number) => ToastAction): Promise<SaveOutcome["kind"] | null> => {
       const start = latest.current.draft
-      // A read with no revision cannot save, and neither can a field error.
+      // A read with no revision cannot save, and neither can a field error
+      // or a conflict that waits for a pick.
       if (start === null || start.etag === undefined || !canSave(start, changesOf(start))) return null
+      if (waiting(latest.current.conflicts).length > 0) return null
       const body = bodyOf(changesOf(start).changes)
       const pending = { key: keyFor(start, body), body }
       put({ ...start, pending })
@@ -160,7 +206,8 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
           // The server stays the source of truth: the draft starts empty,
           // and the form reads the file again.
           put(newDraft(now.base, now.etag))
-          setConflicts([])
+          putConflicts([])
+          setMerged([])
           setUnknown(false)
           const phrase = savedPhrase(outcome.revision)
           saved(say(phrase.key, phrase.values), show(outcome.revision))
@@ -191,7 +238,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
       }
       return outcome.kind
     },
-    [file, life, put, readAgain],
+    [file, life, put, putConflicts, readAgain],
   )
 
   return {
@@ -202,7 +249,10 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     changes,
     count,
     conflicts,
+    merged,
+    waiting: waitingKeys,
     edit,
+    pick,
     discard,
     saving,
     save,

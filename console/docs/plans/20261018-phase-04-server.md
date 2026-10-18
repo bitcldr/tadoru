@@ -1066,17 +1066,21 @@ ADR-025.
 - Modify: `i18n/locales/en/common.json`
 - Modify: `tests/lib/settings/words.test.ts`
 - Modify: `manual/settings.md`
+- ➕ Create: `lib/settings/conflicts.ts` and `tests/lib/settings/conflicts.test.ts` (the rules of the pick)
+- ➕ Create: `components/ui/radio-group.tsx` (shadcn CLI)
+- ➕ Modify: `components/settings/form.tsx`, `components/settings/review.tsx`, `components/providers.tsx`,
+  `tests/lib/plurals.test.ts` and `docs/04-server/01-forms.md`
 
-- [ ] on a `conflict` outcome, read the file again and run `mergeAfterConflict`. Show its toast.
-- [ ] write the field in conflict: "Your value" and "Value of revision 43", with each value and a
+- [x] on a `conflict` outcome, read the file again and run `mergeAfterConflict`. Show its toast.
+- [x] write the field in conflict: "Your value" and "Value of revision 43", with each value and a
       choice of one.
-- [ ] make the save bar wait until each conflict has a pick, with "Pick a value for 1 setting
+- [x] make the save bar wait until each conflict has a pick, with "Pick a value for 1 setting
       first".
-- [ ] check by hand with two tabs: a change of another setting keeps the edits, and a change of
+- [x] check by hand with two tabs: a change of another setting keeps the edits, and a change of
       the same setting shows both values. Check "Read again" with edits too.
-- [ ] add the strings, extend the words test, and update `manual/settings.md` with what happens
+- [x] add the strings, extend the words test, and update `manual/settings.md` with what happens
       when another change comes first.
-- [ ] run all five checks, which must pass before task 16.
+- [x] run all five checks, which must pass before task 16.
 
 ### Task 16: The This node page
 
