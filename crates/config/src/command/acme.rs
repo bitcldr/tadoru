@@ -2,13 +2,20 @@
 //! (ADR-082).
 //!
 //! The record is one TXT record at the owner of a challenge, which the server writes for itself.
-//! No update policy reads it. Its type limits what it changes: the payload is opaque, and only this
-//! module makes one (`09-authoritative-zones/09-acme-dns01.md`).
+//! No update policy reads it. Its type limits what it changes: the payload is opaque, only this
+//! module makes one, and the applier builds the record from it under its lock, at the apex of the
+//! zone it serves then. An add proves its owner by the placement of a name of `acme_names`, and a
+//! removal proves itself by the entry of its add in the ledger
+//! (`09-authoritative-zones/09-acme-dns01.md`).
 
-use dns_proto::Name;
+use dns_proto::{Class, Name, RData, Record, Ttl, Update, UpdateRecord};
 use sha2::Digest;
-use tadoru_core::CommandId;
+use state::{AcmeAction, AcmeEntry, StoreError};
+use tadoru_core::{ChangeOrigin, CommandId};
 
+use super::updates::{UpdateDone, UpdateFailed};
+use super::{Command, ConfigManager, Payload};
+use crate::cross_file::DNS01_LIFETIME;
 use crate::live::Snapshot;
 
 /// The record of one DNS-01 challenge to add or to remove. The fields are private, and
@@ -28,6 +35,25 @@ pub enum AcmeChange {
     Add { name: String },
     /// Remove the record that the add of this command put there.
     Remove { add: CommandId },
+}
+
+/// How a command of the record of a challenge ended (ADR-082). No DNS response code stands for
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcmeOutcome {
+    /// The change is one transaction of the journal of the zone, or was before with this id.
+    Applied,
+    /// A removal found no such record, and wrote nothing.
+    Gone,
+    /// No answer settled the change, or the ledger could not be read. An add can come again with
+    /// the same id, and a removal with a new one.
+    Unsettled(String),
+    /// The server cannot apply the change now. It wrote nothing, and a removal can come again
+    /// later.
+    RefusedRetry(String),
+    /// The change can never apply: the zone is not held, the owner is not placed there, the add
+    /// does not prove the removal, or the TXT set refuses the record. It wrote nothing.
+    RefusedFinal(String),
 }
 
 impl AcmeRecord {
@@ -55,7 +81,8 @@ impl AcmeRecord {
     }
 
     /// The removal of the record at `owner` with `value` in `zone`, that the add of `add` put
-    /// there, from the line of the challenge. It needs no zone served.
+    /// there, from the line of the challenge. It needs no zone served: a zone that is gone refuses
+    /// the removal under the lock, and the add then lets its record go.
     pub fn remove(
         zone: zone::ZoneId,
         owner: Name<'static>,
@@ -91,6 +118,34 @@ impl AcmeRecord {
         &self.change
     }
 
+    /// The record itself: one TXT record of class IN with the value as its one string.
+    fn record(&self) -> Result<Record<'static>, String> {
+        let mut data = vec![u8::try_from(self.value.len()).map_err(|_| "a value too long")?];
+        data.extend_from_slice(self.value.as_bytes());
+        let text = dns_proto::TxtData::new(&data)
+            .ok_or("a value that is no TXT string")?
+            .into_owned();
+        let ttl = Ttl::new(DNS01_LIFETIME).ok_or("a lifetime out of range")?;
+        Ok(Record::new(
+            self.owner.clone(),
+            Class::IN,
+            ttl,
+            RData::Txt(text),
+        ))
+    }
+
+    /// The change as an update of the zone at `apex`, the apex that the zone has under the lock,
+    /// which the journal of the zone takes as it takes an update. An add adds the record, and a
+    /// removal deletes that one record, whatever the lifetime of the set.
+    pub(super) fn update(&self, apex: &Name<'_>) -> Result<Update<'static>, String> {
+        let record = self.record()?;
+        let change = match self.change {
+            AcmeChange::Add { .. } => UpdateRecord::Add(record),
+            AcmeChange::Remove { .. } => UpdateRecord::DeleteRecord(record),
+        };
+        Update::build(0, apex, &[change]).map_err(|error| error.to_string())
+    }
+
     /// The SHA-256 of the zone, the owner in lowercase and the value, which an add and each
     /// removal of it share.
     fn digest(&self) -> [u8; 32] {
@@ -104,6 +159,17 @@ impl AcmeRecord {
             hasher.update(part);
         }
         hasher.finalize().into()
+    }
+
+    /// The entry that the ledger keeps with the row of the command.
+    pub(super) fn entry(&self) -> AcmeEntry {
+        AcmeEntry {
+            action: match &self.change {
+                AcmeChange::Add { .. } => AcmeAction::Add,
+                AcmeChange::Remove { add } => AcmeAction::Remove { add: add.clone() },
+            },
+            digest: self.digest(),
+        }
     }
 
     /// The summary of the row of the command, with the first octets of the digest.
@@ -180,15 +246,95 @@ pub fn acme_id() -> CommandId {
     })
 }
 
+/// Whether `id` is one that [`acme_id`] makes.
+fn is_acme_id(id: &CommandId) -> bool {
+    id.as_str().strip_prefix("acme:").is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|octet| octet.is_ascii_digit() || (b'a'..=b'f').contains(&octet))
+    })
+}
+
+/// Why the applier refuses `record` for good against the snapshot served, under its lock, or
+/// `None`. An add proves its owner by the placement of its name, which holds the TXT set to its
+/// lifetime. A removal is refused until the ledger proves it.
+pub(super) fn refusal(
+    record: &AcmeRecord,
+    published: &Snapshot,
+) -> Result<Option<String>, StoreError> {
+    let AcmeChange::Add { name } = &record.change else {
+        return Ok(Some(String::from(
+            "the ledger holds no applied add of this record, which proves the removal",
+        )));
+    };
+    if let Err(why) = dns01_name(published, name) {
+        return Ok(Some(why));
+    }
+    let placed = crate::cross_file::dns01_place(
+        &published.server,
+        &published.zones,
+        name,
+        crate::cross_file::Routes::NotAsked,
+    );
+    match placed {
+        Ok((zone, owner)) if zone.id() == &record.zone && owner == record.owner => {}
+        Ok((zone, owner)) => {
+            return Ok(Some(format!(
+                "{name:?} now places its record at {owner} in zone {}",
+                zone.id()
+            )));
+        }
+        Err(why) => return Ok(Some(format!("{name:?} {why}"))),
+    }
+    Ok(None)
+}
+
+impl ConfigManager {
+    /// The one entry point of [`Payload::AcmeRecord`] (ADR-082). It makes the whole command of
+    /// `record` with `id`, an id of [`acme_id`] that the task wrote into its line first, and
+    /// takes the journal change of an update, with the placement of the record or the proof of
+    /// its removal in place of the update policy. An id of another form is refused before anything
+    /// is read.
+    pub fn submit_acme_record(&self, record: AcmeRecord, id: CommandId, now: i64) -> AcmeOutcome {
+        if !is_acme_id(&id) {
+            return AcmeOutcome::RefusedFinal(format!(
+                "{id} is not the id of an ACME record, acme: and 32 hex digits"
+            ));
+        }
+        let removal = matches!(record.change, AcmeChange::Remove { .. });
+        let command = Command {
+            id,
+            origin: ChangeOrigin::Acme {
+                zone: record.zone.as_str().to_owned(),
+            },
+            revision: None,
+            payload: Payload::AcmeRecord(record),
+        };
+        match self.submit_change(command, now, &|| true, &|| now) {
+            // A repeat is the change that went in before under this id. An add that changed
+            // nothing found its value standing, which its check refuses first.
+            Ok(UpdateDone::Applied | UpdateDone::Repeated) => AcmeOutcome::Applied,
+            Ok(UpdateDone::Unchanged) if removal => AcmeOutcome::Gone,
+            Ok(UpdateDone::Unchanged) => AcmeOutcome::Applied,
+            Err(UpdateFailed::Refused { reason, .. }) => AcmeOutcome::RefusedFinal(reason),
+            Err(UpdateFailed::Failed { reason }) => AcmeOutcome::RefusedRetry(reason),
+            Err(
+                unsettled @ (UpdateFailed::Unsettled { .. }
+                | UpdateFailed::Command(_)
+                | UpdateFailed::Abandoned),
+            ) => AcmeOutcome::Unsettled(unsettled.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::command::tests::{ZONE_RECORDS, id, manager};
-    use crate::command::{Command, ConfigManager, Payload};
-    use dns_proto::Record;
     use std::sync::Arc;
-    use tadoru_core::ChangeOrigin;
+    use tadoru_core::CommandState;
 
     /// A value of a challenge.
     const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
@@ -273,9 +419,14 @@ mod tests {
         zone::ZoneId::new("example-test").unwrap()
     }
 
+    /// Whether the ledger holds the add `add` for its record.
+    fn held(manager: &ConfigManager, add: &CommandId) -> bool {
+        manager.control.acme_entry(add).unwrap().unwrap().1
+    }
+
     /// A request to add is made from a name of `acme_names` with dns-01, placed as the preflight
     /// places it, with a value of 43 base64url characters. A removal is made from the data of its
-    /// line alone. A revision and an update refuse the payload.
+    /// line alone. The update takes the apex it is given. A revision refuses the payload.
     #[test]
     fn a_request_comes_from_a_name_of_acme_names_or_from_its_line() {
         let (_dir, manager, live) = serving();
@@ -291,6 +442,9 @@ mod tests {
         let gone = zone::ZoneId::new("gone-zone").unwrap();
         assert!(AcmeRecord::remove(gone, owner(), VALUE, acme_id()).is_ok());
         assert!(AcmeRecord::remove(example_test(), owner(), "short", acme_id()).is_err());
+        let apex = Name::from_text("test").unwrap();
+        assert_eq!(record.update(&apex).unwrap().zone().name, apex);
+        assert!(is_acme_id(&acme_id()));
         let command = Command {
             id: id("as-revision"),
             origin: ChangeOrigin::Filesystem,
@@ -300,5 +454,70 @@ mod tests {
         assert!(manager.submit_update(command.clone(), 200).is_err());
         assert!(manager.submit(command, 200).is_err());
         assert!(txt(&live).is_empty(), "nothing went in");
+    }
+
+    /// The record of a challenge goes into a zone that names no update policy, as one transaction
+    /// of its journal, with a lifetime of 60 seconds and the origin `acme`, and its add is held. A
+    /// retry with the same id is a repeat.
+    #[test]
+    fn a_challenge_record_goes_in_without_an_update_policy() {
+        let (_dir, manager, live) = serving();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let add = acme_id();
+        let outcome = manager.submit_acme_record(record.clone(), add.clone(), 200);
+        assert_eq!(outcome, AcmeOutcome::Applied);
+        let set = txt(&live);
+        assert_eq!((set.len(), set[0].ttl.seconds()), (1, DNS01_LIFETIME));
+        let row = manager.control.get(&add).unwrap().unwrap();
+        let origin = ChangeOrigin::Acme {
+            zone: "example-test".into(),
+        };
+        assert_eq!(row.origin, origin);
+        assert_eq!((row.revision, row.state), (None, CommandState::Activated));
+        assert!(held(&manager, &add));
+        let again = manager.submit_acme_record(record, add.clone(), 210);
+        assert_eq!(again, AcmeOutcome::Applied, "a repeat");
+    }
+
+    /// The add checks again under the lock: a name gone from `acme_names` since the request was
+    /// made is refused for good.
+    #[test]
+    fn an_add_is_held_to_its_name() {
+        let (_dir, manager, live) = serving();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        change(
+            &manager,
+            "other-names",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from(crate::node::FILE),
+                content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                          acme_challenge = \"dns-01\"\nacme_names = [\"ns.example.test\"]\n"
+                    .into(),
+            },
+        );
+        let refused = acme_id();
+        let outcome = manager.submit_acme_record(record, refused.clone(), 200);
+        let AcmeOutcome::RefusedFinal(reason) = outcome else {
+            panic!("a name gone from acme_names is refused for good");
+        };
+        assert!(reason.contains("is not a name of acme_names"), "{reason}");
+        assert!(!held(&manager, &refused), "a refused add wrote nothing");
+    }
+
+    /// The entry point makes the whole command, with an id of `acme:` and 128 bits in hex: an id of
+    /// another form is refused before its row.
+    #[test]
+    fn a_challenge_record_takes_its_own_entry_point() {
+        let (_dir, manager, live) = serving();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        for forged in [
+            "update:0123",
+            "acme:0123",
+            "acme:0123456789ABCDEF0123456789ABCDEF",
+        ] {
+            let outcome = manager.submit_acme_record(record.clone(), id(forged), 200);
+            assert!(matches!(outcome, AcmeOutcome::RefusedFinal(_)), "{forged}");
+            assert_eq!(manager.control.get(&id(forged)).unwrap(), None, "{forged}");
+        }
     }
 }
