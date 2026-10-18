@@ -78,7 +78,8 @@ all lower case, no final period, at most 72 characters on the subject line.
 | `chore`    | Everything else                                          |
 
 The scope is the area of the console: `shell`, `session`, `api`, `feedback`, `release`,
-`overview`, `queries`, `cache`, `blocklists`, `devices`, `settings`, `revisions`, `accounts`. The
+`overview`, `queries`, `cache`, `blocking`, `blocklists`, `devices`, `settings`, `revisions`,
+`accounts`. The
 scope `plans` is for a plan in `docs/plans/`. A change that spans the console has no scope.
 
 The subject says what changed. The body says why, and what was considered and rejected.
