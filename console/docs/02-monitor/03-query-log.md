@@ -171,7 +171,11 @@ of the time taken.
 
 `components/queries/path-panel.tsx` opens at the side on a click or on Enter. It draws the stops
 as a line, with names and addresses in the mono face. Escape closes it. On a phone, it opens as a
-full screen. Under the path, "Show queries of this device" sets the device filter.
+full screen. Under the path, "Show queries of this device" sets the device filter. On a wide screen, the
+line runs from left to right. On a phone, it runs down. The dot of the decision has the color of
+the result. The panel reads `GET /api/clients` once, at its first open. `markValues` and
+`splitMarks` in `lib/queries/path.ts` find the names and addresses in a text, for the mono face.
+Focus goes back to the row when the panel closes.
 
 ### Deferred
 
@@ -214,6 +218,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 | `queries.result.update`             | Update                                                   |
 | `queries.path.title`                | Path of this answer                                      |
 | `queries.path.byDevice`             | Show queries of this device                              |
+| `queries.path.close`                | Close                                                    |
 | `queries.path.device.named`         | {{device}} ({{address}})                                 |
 | `queries.path.device.name`          | {{device}}                                               |
 | `queries.path.device.address`       | {{address}}                                              |
@@ -224,7 +229,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 | `queries.path.group.group-off`      | Group {{group}}. The group blocks nothing                |
 | `queries.path.group.other`          | Group {{group}}. Policy {{policy}}                       |
 | `queries.path.group.update`         | Group {{group}}                                          |
-| `queries.path.groupUnknown.*`       | The same texts with no group                             |
+| `queries.path.groupUnknown.*`       | Without the group. Update: Group not known               |
 | `queries.path.decision.blocked`     | Blocked                                                  |
 | `queries.path.decision.cache`       | Answered from the cache                                  |
 | `queries.path.decision.stale`       | Answered from the cache, past its time to live           |
@@ -247,6 +252,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 | `queries.path.blockName`            | Matched name {{name}}                                    |
 | `queries.path.chain`                | Alias chain {{chain}}                                    |
 | `queries.path.answer`               | {{code}}, {{count}} records, in {{elapsed}}              |
+| `queries.path.answer_one`           | {{code}}, {{count}} record, in {{elapsed}}               |
 | `queries.path.extendedError`        | Extended error {{code}}: {{name}}                        |
 | `queries.path.extendedErrorUnknown` | Extended error {{code}}                                  |
 
@@ -260,7 +266,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 - [x] Write `pathOf`, with its tests.
 - [x] Write the page and its filters. Write `manual/query-log.md`.
 - [x] Write the virtual table, "Load older queries" and the line of new rows.
-- [ ] Write the path panel and the layout on a phone.
+- [x] Write the path panel and the layout on a phone.
 
 ## Testing
 

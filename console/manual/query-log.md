@@ -84,6 +84,57 @@ you do not need the color.
 An answer that says the name does not exist (NXDOMAIN) is an answer, not a failure. It shows as
 "Answered" or "Cached".
 
+## The path of one answer
+
+To see how the server got the answer of one query, click its row. The panel "Path of this answer"
+opens at the right side of the page. At the top, it shows the name, the type and the date and time
+of the query.
+
+A line of four stops shows the path, from left to right:
+
+1. The device: its name and its IP address, for example "laptop (192.168.1.20)". If a proxy
+   relayed the query, the line under the stop says "Relayed by" and the address of the proxy.
+2. The group and its policy, for example "Group kids. Blocking ran". The policy tells whether
+   blocking ran for this device.
+3. The decision of the server, for example "Answered from the cache", "Forwarded to an upstream
+   server" or "Resolved". If an upstream server answered, the line under the stop names it.
+4. The answer: the response code, the count of records and the time taken, for example
+   "NOERROR, 1 record, in 14 ms". If the server added extended DNS errors, each one has a line,
+   such as "Extended error 15: Blocked".
+
+If a rule blocked the name, the decision says "Blocked". The lines under it give the origin of the
+rule, the rule, the list, the name that matched, and the alias chain. A name, an address, a rule
+and a list show in the mono face.
+
+The dot of the decision has the color of the result word. For example, it is red for "Blocked".
+
+The path ends at "Resolved". The server does not record the servers that it asked during a
+recursion, so the panel cannot show them.
+
+If the console cannot read the devices of the server, the group stop shows the policy alone.
+
+To see all the queries of the same device, click "Show queries of this device". The panel closes,
+and the device filter gets the address of the device. The time range stays the same. If a privacy
+setting hid the address, the panel does not show this button.
+
+To close the panel, click the close button at the top right, click outside the panel, or press
+Escape.
+
+### Use the keyboard
+
+1. Press Tab until a row has a focus ring. The rows come after the poll bar.
+2. Press Tab or Shift+Tab to go to the next or the previous row.
+3. Press Enter to open the panel of the row.
+4. Press Escape to close the panel. The focus goes back to the same row.
+
+## On a phone
+
+On a narrow screen, such as a phone, each row has two lines. The top line gives the name and the
+result word. The line under it gives the device, the type and the time. The table has no column
+names.
+
+The panel "Path of this answer" fills the whole screen. Its stops go from top to bottom.
+
 ## Older queries
 
 Under the rows is the button "Load older queries". Click it to add the next 1,000 older queries

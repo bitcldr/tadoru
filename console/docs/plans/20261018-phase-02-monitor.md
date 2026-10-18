@@ -792,13 +792,13 @@ small, so a change after the review is cheap.
 - Modify: `i18n/locales/en/common.json`
 - Modify: `manual/query-log.md`
 
-- [ ] write the panel at the side, opened by a click or by Enter on a row. It draws the stops as a
+- [x] write the panel at the side, opened by a click or by Enter on a row. It draws the stops as a
       line, with names and addresses in the mono face
-- [ ] add "Show queries of this device", which sets the device filter
-- [ ] on a phone, show each row as two lines of 56 px, and the panel as a full screen
-- [ ] check the keyboard: Tab reaches the rows, Enter opens the panel, Escape closes it
-- [ ] update `manual/query-log.md` with the path of one answer and the phone layout
-- [ ] run all five checks, which must pass before task 21
+- [x] add "Show queries of this device", which sets the device filter
+- [x] on a phone, show each row as two lines of 56 px, and the panel as a full screen
+- [x] check the keyboard: Tab reaches the rows, Enter opens the panel, Escape closes it
+- [x] update `manual/query-log.md` with the path of one answer and the phone layout
+- [x] run all five checks, which must pass before task 21
 
 ### Task 21: The helpers of the cache page
 

@@ -2,18 +2,24 @@
 
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { type RefObject, useMemo } from "react"
+import { type KeyboardEvent, type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { PathPanel } from "@/components/queries/path-panel"
 import { useDomHeight } from "@/hooks/use-dom-size"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
 import { formatClock, formatDateTime, formatDuration } from "@/lib/format"
+import type { LogRange } from "@/lib/queries/paging"
 import { deviceLabel, HIDDEN_KEY, type ResultColor, resultOf, typeName } from "@/lib/queries/rows"
 import { spacerHeights } from "@/lib/virtual"
 
 // The height of one row in pixels. The class h-10 of each row gives the same
 // height, and the virtual table counts with this number.
 export const ROW_HEIGHT = 40
+
+// On a phone, a row has two lines, and the class h-14 gives this height.
+const PHONE_ROW_HEIGHT = 56
 
 const RESULT_CLASS: Readonly<Record<NonNullable<ResultColor>, string>> = {
   crimson: "text-crimson",
@@ -50,55 +56,92 @@ function rowId(row: Query): string {
   return id
 }
 
+function TimeCell({ row }: { row: Query }) {
+  return <span title={formatDateTime(row.at)}>{formatClock(row.at)}</span>
+}
+
+function DeviceCell({ row }: { row: Query }) {
+  const { t } = useTranslation()
+  const device = deviceLabel(row)
+  return device.kind === "device" ? (
+    <span className="font-mono" title={device.address ?? undefined}>
+      {device.text}
+    </span>
+  ) : (
+    <span className="text-muted-foreground">{t(device.key, device.values)}</span>
+  )
+}
+
+function NameCell({ row }: { row: Query }) {
+  const { t } = useTranslation()
+  const name = row.name
+  return name === undefined || name === null ? (
+    <span className="text-muted-foreground">{t(HIDDEN_KEY)}</span>
+  ) : (
+    <span className="font-mono" title={name}>
+      {name}
+    </span>
+  )
+}
+
+function ResultCell({ row }: { row: Query }) {
+  const { t } = useTranslation()
+  const result = resultOf(row)
+  return <span className={result.color ? RESULT_CLASS[result.color] : undefined}>{t(result.key, result.values)}</span>
+}
+
 type QueryTableProps = {
   rows: readonly Query[]
   // The scroll box of the table. The page reads it to know whether the reader
   // is at the top.
   box: RefObject<HTMLDivElement | null>
+  // The time range of the page, for the link "Show queries of this device".
+  range: LogRange
 }
 
-// The rows of the query log, newest first, in a real table. Only the rows
-// near the view are drawn. A spacer row above and one below them hold the
-// height of the other rows. Names and addresses use the mono face.
-export function QueryTable({ rows, box }: QueryTableProps) {
+// The rows of the query log, newest first, and the path panel of the row that
+// the user opens. A click or Enter on a row opens the panel.
+export function QueryTable({ rows, box, range }: QueryTableProps) {
+  const phone = useIsMobile()
+  const [open, setOpen] = useState<Query | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const onOpen = (row: Query, element: HTMLElement) => {
+    opener.current = element
+    setOpen(row)
+  }
+  return (
+    <>
+      {/* A new layout counts new row heights, so the table mounts again. */}
+      <RowTable key={phone ? "phone" : "wide"} rows={rows} box={box} phone={phone} onOpen={onOpen} />
+      <PathPanel row={open} range={range} opener={opener} onClose={() => setOpen(null)} />
+    </>
+  )
+}
+
+type RowTableProps = {
+  rows: readonly Query[]
+  box: RefObject<HTMLDivElement | null>
+  phone: boolean
+  onOpen: (row: Query, element: HTMLElement) => void
+}
+
+// The rows in a real table. Only the rows near the view are drawn. A spacer
+// row above and one below them hold the height of the other rows. Names and
+// addresses use the mono face. On a phone, each row shows two lines: the name
+// and the result on top, and the device, the type and the time below.
+function RowTable({ rows, box, phone, onOpen }: RowTableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(
     () =>
       helper.columns([
-        helper.display({
-          id: "time",
-          header: t("queries.time"),
-          cell: ({ row }) => <span title={formatDateTime(row.original.at)}>{formatClock(row.original.at)}</span>,
-        }),
+        helper.display({ id: "time", header: t("queries.time"), cell: ({ row }) => <TimeCell row={row.original} /> }),
         helper.display({
           id: "device",
           header: t("queries.device"),
-          cell: ({ row }) => {
-            const device = deviceLabel(row.original)
-            return device.kind === "device" ? (
-              <span className="font-mono" title={device.address ?? undefined}>
-                {device.text}
-              </span>
-            ) : (
-              <span className="text-muted-foreground">{t(device.key, device.values)}</span>
-            )
-          },
+          cell: ({ row }) => <DeviceCell row={row.original} />,
         }),
-        helper.display({
-          id: "name",
-          header: t("queries.name"),
-          cell: ({ row }) => {
-            const name = row.original.name
-            return name === undefined || name === null ? (
-              <span className="text-muted-foreground">{t(HIDDEN_KEY)}</span>
-            ) : (
-              <span className="font-mono" title={name}>
-                {name}
-              </span>
-            )
-          },
-        }),
+        helper.display({ id: "name", header: t("queries.name"), cell: ({ row }) => <NameCell row={row.original} /> }),
         helper.display({
           id: "type",
           header: t("queries.type"),
@@ -107,14 +150,7 @@ export function QueryTable({ rows, box }: QueryTableProps) {
         helper.display({
           id: "result",
           header: t("queries.resultLabel"),
-          cell: ({ row }) => {
-            const result = resultOf(row.original)
-            return (
-              <span className={result.color ? RESULT_CLASS[result.color] : undefined}>
-                {t(result.key, result.values)}
-              </span>
-            )
-          },
+          cell: ({ row }) => <ResultCell row={row.original} />,
         }),
         helper.display({
           id: "elapsed",
@@ -127,34 +163,54 @@ export function QueryTable({ rows, box }: QueryTableProps) {
   const table = useTable({ features, columns, data: rows, getRowId: rowId })
   const tableRows = table.getRowModel().rows
 
+  // TanStack Virtual gives new values at each scroll, so the React Compiler
+  // skips this component, as it should.
+  // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: tableRows.length,
     getScrollElement: () => box.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => (phone ? PHONE_ROW_HEIGHT : ROW_HEIGHT),
     overscan: 12,
   })
   const items = virtualizer.getVirtualItems()
   const { above, below } = spacerHeights(items, virtualizer.getTotalSize())
   const aboveRef = useDomHeight(above)
   const belowRef = useDomHeight(below)
-  const span = columns.length
+  const span = phone ? 1 : columns.length
+
+  const onKeyDown = (row: Query) => (event: KeyboardEvent<HTMLTableRowElement>) => {
+    if (event.key !== "Enter") return
+    event.preventDefault()
+    onOpen(row, event.currentTarget)
+  }
+  // A row is a stop of the keyboard, and opens the path panel.
+  const rowClass =
+    "hover:bg-muted/50 focus-visible:bg-muted focus-visible:outline-ring cursor-pointer border-b focus-visible:outline-2 focus-visible:-outline-offset-2"
 
   return (
     // The browser does not move the view when rows come in above it. The
     // page decides that, so the table never jumps under the reader.
     <div ref={box} className="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]">
-      <table className="w-full min-w-3xl table-fixed text-sm">
-        <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
-          {table.getHeaderGroups().map((group) => (
-            <tr key={group.id} className="h-10 border-b">
-              {group.headers.map((header) => (
-                <th key={header.id} scope="col" className={`px-3 font-medium ${COLUMN_CLASS[header.column.id]?.head}`}>
-                  <table.FlexRender header={header} />
-                </th>
-              ))}
-            </tr>
-          ))}
-        </thead>
+      <table className={`w-full table-fixed text-sm ${phone ? "" : "min-w-3xl"}`} aria-label={t("nav.queries")}>
+        {/* On a phone, each row has one cell of two lines, so the table has
+            no column names. */}
+        {phone ? null : (
+          <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
+            {table.getHeaderGroups().map((group) => (
+              <tr key={group.id} className="h-10 border-b">
+                {group.headers.map((header) => (
+                  <th
+                    key={header.id}
+                    scope="col"
+                    className={`px-3 font-medium ${COLUMN_CLASS[header.column.id]?.head}`}
+                  >
+                    <table.FlexRender header={header} />
+                  </th>
+                ))}
+              </tr>
+            ))}
+          </thead>
+        )}
         <tbody>
           <tr aria-hidden="true">
             <td ref={aboveRef} colSpan={span} className="p-0" />
@@ -162,8 +218,46 @@ export function QueryTable({ rows, box }: QueryTableProps) {
           {items.map((item) => {
             const row = tableRows[item.index]
             if (row === undefined) return null
+            const query = row.original
+            if (phone) {
+              return (
+                <tr
+                  key={row.id}
+                  tabIndex={0}
+                  className={`h-14 ${rowClass}`}
+                  onClick={(event) => onOpen(query, event.currentTarget)}
+                  onKeyDown={onKeyDown(query)}
+                >
+                  <td className="px-3">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="min-w-0 truncate">
+                        <NameCell row={query} />
+                      </span>
+                      <span className="shrink-0 font-medium">
+                        <ResultCell row={query} />
+                      </span>
+                    </div>
+                    <div className="text-muted-foreground flex items-baseline gap-3 text-xs">
+                      <span className="min-w-0 truncate">
+                        <DeviceCell row={query} />
+                      </span>
+                      <span className="shrink-0 font-mono">{typeName(query.qtype)}</span>
+                      <span className="ml-auto shrink-0 tabular-nums">
+                        <TimeCell row={query} />
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              )
+            }
             return (
-              <tr key={row.id} className="h-10 border-b">
+              <tr
+                key={row.id}
+                tabIndex={0}
+                className={`h-10 ${rowClass}`}
+                onClick={(event) => onOpen(query, event.currentTarget)}
+                onKeyDown={onKeyDown(query)}
+              >
                 {row.getAllCells().map((cell) => (
                   <td key={cell.id} className={`truncate px-3 whitespace-nowrap ${COLUMN_CLASS[cell.column.id]?.cell}`}>
                     <table.FlexRender cell={cell} />
