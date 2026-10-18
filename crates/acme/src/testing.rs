@@ -379,6 +379,8 @@ pub(crate) struct Dns01Fake {
     pub(crate) break_lines_at: Option<usize>,
     /// The alias that each placement names, where there is one.
     pub(crate) alias: Option<crate::run::Dns01Alias>,
+    /// The negative lifetime of the zone of each placement. Zero where a test sets none.
+    pub(crate) negative_ttl: std::time::Duration,
     /// The name servers of each zone. A zone not named here has one, `ns.example.net` at
     /// 192.0.2.53.
     pub(crate) servers: std::collections::HashMap<String, Vec<crate::run::NameServer>>,
@@ -402,17 +404,22 @@ pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01
     let placing = Arc::clone(&fake);
     fixture.sinks.place_dns01 = Arc::new(move |name: &str, _value: &str| {
         let base = name.strip_prefix("*.").unwrap_or(name);
-        let alias = placing.lock().unwrap().alias.clone();
+        let (alias, negative_ttl) = {
+            let fake = placing.lock().unwrap();
+            (fake.alias.clone(), fake.negative_ttl)
+        };
         Ok(match alias {
             Some(alias) => Dns01Placement {
                 zone: String::from("example-net"),
                 owner: alias.target.clone(),
                 alias: Some(alias),
+                negative_ttl,
             },
             None => Dns01Placement {
                 zone: String::from("example-net"),
                 owner: format!("_acme-challenge.{base}."),
                 alias: None,
+                negative_ttl,
             },
         })
     });

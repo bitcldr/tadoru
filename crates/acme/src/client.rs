@@ -52,6 +52,15 @@ pub enum ClientError {
     TimedOut { host: String },
 }
 
+impl ClientError {
+    /// Whether the request surely never left this server: its URL did not read, no connection
+    /// opened, or the TLS handshake failed, all before the request was written. Any other error
+    /// can come after the authority read the request.
+    pub fn never_sent(&self) -> bool {
+        matches!(self, Self::Url(_) | Self::Connect { .. } | Self::Tls { .. })
+    }
+}
+
 /// The client: a TLS configuration and the `User-Agent` it sends.
 #[derive(Clone)]
 pub struct Client {
