@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { Problem } from "@/lib/api/problem"
 import { problemMessage } from "@/lib/feedback/problem-message"
+import type { Panel } from "@/lib/polling/panel"
+import { cn } from "@/lib/utils"
 
 // The loading state: gray rows in the shape of the content. A page gives
 // the number of rows and their height in its own class names.
@@ -81,4 +83,61 @@ export function PanelFailure({ problem, onRetry, busy }: Retry & { problem: Prob
       </Button>
     </div>
   )
+}
+
+type PanelSectionProps = {
+  title: string
+  // A card has a small gray title. Another panel has a title in the weight
+  // of a heading.
+  card?: boolean
+  // Content beside the title, such as the legend of a chart.
+  aside?: React.ReactNode
+  // The gap between the title and the content.
+  className?: string
+  children: React.ReactNode
+}
+
+// The frame of one panel of a page: a box with its title.
+export function PanelSection({ title, card = false, aside, className, children }: PanelSectionProps) {
+  const heading = <h2 className={card ? "text-muted-foreground text-sm" : "font-medium"}>{title}</h2>
+  return (
+    <section className={cn("flex min-w-0 flex-col rounded-lg border p-4", className)}>
+      {aside ? (
+        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+          {heading}
+          {aside}
+        </div>
+      ) : (
+        heading
+      )}
+      {children}
+    </section>
+  )
+}
+
+type PanelStateProps<T> = {
+  panel: Panel<T>
+  retry: Retry
+  // The gray bars before the first read, in the shape of the content.
+  loadingRows?: number
+  loadingClass: string
+  // Whether the data holds nothing to draw, and the line that says so.
+  empty?: { when: (data: T) => boolean; text: string }
+  // The content, drawn once the panel has data.
+  children: (data: T) => React.ReactNode
+}
+
+// The states of a panel that polls. Before the first read, it shows gray
+// bars. If the first read failed, it names the problem and offers to try
+// again. A later failure keeps the last data, and the poll bar names it.
+export function PanelState<T>({ panel, retry, loadingRows = 1, loadingClass, empty, children }: PanelStateProps<T>) {
+  if (panel.data === null) {
+    return panel.problem ? (
+      <PanelFailure problem={panel.problem} {...retry} />
+    ) : (
+      <Loading rows={loadingRows} className={loadingClass} />
+    )
+  }
+  if (empty?.when(panel.data)) return <p className="text-muted-foreground text-sm">{empty.text}</p>
+  return children(panel.data)
 }

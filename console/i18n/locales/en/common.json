@@ -147,8 +147,7 @@
       "rules": "Rules on lists",
       "noLists": "No blocklists",
       "slowest": "Slowest answers",
-      "worstHour": "Worst hour",
-      "noQueries": "No queries in this range"
+      "worstHour": "Worst hour"
     },
     "chart": {
       "title": "Queries per hour, by answer"
@@ -175,7 +174,8 @@
     "devices": "Active devices per hour",
     "qtypes": "Record types",
     "transports": "Transports",
-    "waiting": "Arrives with a later Tadoru release"
+    "waiting": "Arrives with a later Tadoru release",
+    "noQueries": "No queries in this range"
   },
   "queries": {
     "range": {

@@ -4,9 +4,9 @@
 // probeView in ../api/capabilities.ts gives what a panel shows.
 import type { Probe } from "../api/capabilities.ts"
 
-export type WaitingPanel = "topBlocked" | "devicesPerHour" | "recordTypes" | "transports" | "answerParts"
+export type PanelName = "topBlocked" | "devicesPerHour" | "recordTypes" | "transports" | "answerParts"
 
-export const PANEL_PROBES: Readonly<Record<WaitingPanel, Probe>> = {
+export const PANEL_PROBES: Readonly<Record<PanelName, Probe>> = {
   // Request D7: a top list of blocked names.
   topBlocked: { kind: "route", method: "GET", path: "/api/stats/top-blocked" },
   // Request D8: a count of active devices per hour.

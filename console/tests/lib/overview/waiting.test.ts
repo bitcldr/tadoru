@@ -2,11 +2,11 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { probeView } from "../../../lib/api/capabilities.ts"
-import { PANEL_PROBES, type WaitingPanel } from "../../../lib/overview/waiting.ts"
+import { PANEL_PROBES, type PanelName } from "../../../lib/overview/waiting.ts"
 import { readFixture, withProbe } from "../../helpers.ts"
 
 const fixture = readFixture()
-const panels = Object.keys(PANEL_PROBES) as WaitingPanel[]
+const panels = Object.keys(PANEL_PROBES) as PanelName[]
 
 test("the overview has the five waiting panels of the plan", () => {
   assert.deepEqual(panels.toSorted(), ["answerParts", "devicesPerHour", "recordTypes", "topBlocked", "transports"])

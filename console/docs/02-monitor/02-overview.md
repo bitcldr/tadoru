@@ -212,11 +212,11 @@ change of one line fixes it. A waiting panel keeps its title and place, and says
 later Tadoru release".
 
 `WaitingPanel` in `components/overview/waiting-panel.tsx` draws one. `probeView(api, probe)` in
-`lib/api/capabilities.ts` gives what it shows: gray bars while the OpenAPI document loads, the
-waiting line, or its content. The filters of the query log use the same function.
-A document that the console cannot read keeps the panel waiting. "Active devices per hour" has no
-content yet, because the shape of the field is not known. So it keeps its waiting line, also with
-a ready probe.
+`lib/api/capabilities.ts` gives what it shows: gray bars while the OpenAPI document loads, or the
+waiting line. The filters of the query log use the same function. A document that the console
+cannot read keeps the panel waiting. No waiting panel draws content yet, so each one keeps its
+waiting line, also with a ready probe. "Active devices per hour" cannot draw, because the shape of
+its field is not known. The first panel that draws content adds it to `WaitingPanel`.
 
 ### Deferred
 
@@ -257,7 +257,6 @@ a ready probe.
 | `overview.cards.noLists`                       | No blocklists                                                             |
 | `overview.cards.slowest`                       | Slowest answers                                                           |
 | `overview.cards.worstHour`                     | Worst hour                                                                |
-| `overview.cards.noQueries`                     | No queries in this range                                                  |
 | `overview.chart.title`                         | Queries per hour, by answer                                               |
 | `overview.series.cached`                       | Cached                                                                    |
 | `overview.series.answered`                     | Answered                                                                  |
@@ -276,6 +275,7 @@ a ready probe.
 | `overview.qtypes`                              | Record types                                                              |
 | `overview.transports`                          | Transports                                                                |
 | `overview.waiting`                             | Arrives with a later Tadoru release                                       |
+| `overview.noQueries`                           | No queries in this range                                                  |
 
 ## Tasks
 

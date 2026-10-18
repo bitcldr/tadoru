@@ -12,6 +12,11 @@ export type Panel<T> = { data: T | null; problem: Problem | null }
 // What one read gave. A Result of lib/api/client.ts fits this type.
 export type Outcome<T> = { ok: true; data: T } | { ok: false; problem: Problem }
 
+// The outcome with `f` applied to its data. A failure stays as it is.
+export function mapOutcome<T, U>(outcome: Outcome<T>, f: (data: T) => U): Outcome<U> {
+  return outcome.ok ? { ok: true, data: f(outcome.data) } : outcome
+}
+
 export const EMPTY_PANEL: Panel<never> = { data: null, problem: null }
 
 export function nextPanel<T>(panel: Panel<T>, outcome: Outcome<T>): Panel<T> {

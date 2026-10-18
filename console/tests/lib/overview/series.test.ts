@@ -75,11 +75,25 @@ test("each bucket meets its point under TZ=Asia/Kolkata", () => {
 
 test("the bars stack cached, answered, blocked and failed, each with its words and color", () => {
   assert.deepEqual(SERIES, [
-    { key: "cached", label: "overview.series.cached", color: "var(--series-cached)" },
-    { key: "answered", label: "overview.series.answered", color: "var(--series-answered)" },
-    { key: "blocked", label: "overview.series.blocked", color: "var(--series-blocked)" },
-    { key: "failed", label: "overview.series.failed", color: "var(--series-failed)" },
+    { key: "cached", label: "overview.series.cached", color: "var(--series-cached)", swatch: "bg-series-cached" },
+    {
+      key: "answered",
+      label: "overview.series.answered",
+      color: "var(--series-answered)",
+      swatch: "bg-series-answered",
+    },
+    { key: "blocked", label: "overview.series.blocked", color: "var(--series-blocked)", swatch: "bg-series-blocked" },
+    { key: "failed", label: "overview.series.failed", color: "var(--series-failed)", swatch: "bg-series-failed" },
   ])
+})
+
+// The swatch of the legend has the color of the bar: each one names the same
+// token of app/globals.css.
+test("the swatch of each part is the class of its color token", () => {
+  for (const series of SERIES) {
+    assert.equal(series.color, `var(--series-${series.key})`)
+    assert.equal(series.swatch, `bg-series-${series.key}`)
+  }
 })
 
 test("hasQueries is false for a range of empty hours", () => {

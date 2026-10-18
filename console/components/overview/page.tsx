@@ -1,6 +1,5 @@
 "use client"
 
-import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -13,7 +12,7 @@ import { QueriesChart } from "@/components/overview/queries-chart"
 import { TopTable } from "@/components/overview/top-table"
 import { WaitingPanel } from "@/components/overview/waiting-panel"
 import { PollBar } from "@/components/polling/poll-bar"
-import { buttonVariants } from "@/components/ui/button"
+import { RangeControl } from "@/components/polling/range-control"
 import { useApi } from "@/contexts/api"
 import { usePolling } from "@/hooks/use-polling"
 import { readBlocklists } from "@/lib/api/blocklists"
@@ -27,7 +26,7 @@ import { OVERVIEW_RANGES, type OverviewRange, parseRange, rangeOf } from "@/lib/
 import { hourlySeries, type SeriesKey, type SeriesPoint } from "@/lib/overview/series"
 import { type TopRow, topRows } from "@/lib/overview/top"
 import { PANEL_PROBES } from "@/lib/overview/waiting"
-import { EMPTY_PANEL, nextPanel, type Panel, pollFailure } from "@/lib/polling/panel"
+import { EMPTY_PANEL, mapOutcome, nextPanel, type Panel, pollFailure } from "@/lib/polling/panel"
 
 // The rows that a top list shows. The server sends no more than this.
 const TOP_LIMIT = 10
@@ -51,30 +50,19 @@ export function Overview() {
 // Reads the range from `?range=`. A new range mounts a new poll, so the read
 // of the old range stops, and its answer never fills the new one.
 function RangedOverview() {
+  const { t } = useTranslation()
   const range = parseRange(useSearchParams().get("range"))
   return (
     <>
-      <RangeControl current={range} />
+      <RangeControl
+        label={t("overview.range.label")}
+        ranges={OVERVIEW_RANGES}
+        current={range}
+        href={(each) => ({ pathname: "/", query: { range: each } })}
+        text={(each) => t(`overview.range.${each}`)}
+      />
       <OverviewPanels key={range} range={range} />
     </>
-  )
-}
-
-function RangeControl({ current }: { current: OverviewRange }) {
-  const { t } = useTranslation()
-  return (
-    <div role="group" aria-label={t("overview.range.label")} className="flex flex-wrap gap-1">
-      {OVERVIEW_RANGES.map((range) => (
-        <Link
-          key={range}
-          href={{ pathname: "/", query: { range } }}
-          aria-current={range === current ? "true" : undefined}
-          className={buttonVariants({ variant: range === current ? "secondary" : "ghost", size: "sm" })}
-        >
-          {t(`overview.range.${range}`)}
-        </Link>
-      ))}
-    </div>
   )
 }
 
@@ -104,24 +92,21 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
       // moved to another range, so the answer is dropped.
       if (signal.aborted) return
       setHealth((panel) =>
-        nextPanel(panel, healthResult.ok ? { ok: true, data: healthProblems(healthResult.data, now) } : healthResult),
+        nextPanel(
+          panel,
+          mapOutcome(healthResult, (health) => healthProblems(health, now)),
+        ),
       )
       setHours((panel) => nextPanel(panel, hoursResult))
       setSeries((panel) =>
         nextPanel(
           panel,
-          hoursResult.ok ? { ok: true, data: hourlySeries(hoursResult.data, span.from, span.to) } : hoursResult,
+          mapOutcome(hoursResult, (data) => hourlySeries(data, span.from, span.to)),
         ),
       )
-      setAnswered((panel) =>
-        nextPanel(panel, hoursResult.ok ? { ok: true, data: answeredParts(hoursResult.data) } : hoursResult),
-      )
-      setTopNames((panel) =>
-        nextPanel(panel, namesResult.ok ? { ok: true, data: topRows(namesResult.data) } : namesResult),
-      )
-      setTopDevices((panel) =>
-        nextPanel(panel, devicesResult.ok ? { ok: true, data: topRows(devicesResult.data) } : devicesResult),
-      )
+      setAnswered((panel) => nextPanel(panel, mapOutcome(hoursResult, answeredParts)))
+      setTopNames((panel) => nextPanel(panel, mapOutcome(namesResult, topRows)))
+      setTopDevices((panel) => nextPanel(panel, mapOutcome(devicesResult, topRows)))
       setRules((panel) => nextPanel(panel, rulesCard(sourcesResult)))
     },
     [range],
@@ -139,10 +124,10 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
       <HealthLine panel={health} retry={retry} />
       <Cards hours={hours} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} retry={retry} />
-      <WaitingPanel title={t("overview.devices")} probe="devicesPerHour" />
+      <WaitingPanel title={t("overview.devices")} panel="devicesPerHour" />
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <TopTable title={t("overview.top.names")} list="names" panel={topNames} range={range} retry={retry} />
-        <WaitingPanel title={t("overview.top.blocked")} probe="topBlocked" />
+        <WaitingPanel title={t("overview.top.blocked")} panel="topBlocked" />
         <TopTable title={t("overview.top.devices")} list="devices" panel={topDevices} range={range} retry={retry} />
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
@@ -152,8 +137,8 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
           note={partsWait ? t("overview.donut.waitingParts") : undefined}
           retry={retry}
         />
-        <WaitingPanel title={t("overview.qtypes")} probe="recordTypes" />
-        <WaitingPanel title={t("overview.transports")} probe="transports" />
+        <WaitingPanel title={t("overview.qtypes")} panel="recordTypes" />
+        <WaitingPanel title={t("overview.transports")} panel="transports" />
       </div>
     </>
   )

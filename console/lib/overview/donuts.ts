@@ -1,7 +1,7 @@
 // The parts of a donut and of its legend. The rules are in
 // docs/02-monitor/02-overview.md.
 import type { Hour } from "../api/stats.ts"
-import { partsOf, type SeriesKey } from "./series.ts"
+import { partsOf, SERIES, type SeriesKey } from "./series.ts"
 
 export type DonutInput<Key extends string = string> = { key: Key; count: number }
 
@@ -17,19 +17,16 @@ export function donutParts<Key extends string>(parts: readonly DonutInput<Key>[]
   return kept.map((part, index) => ({ ...part, percent: (tenths[index] ?? 0) / 10 }))
 }
 
-// The "How answered" donut: the four parts of the chart, summed over the
-// range. Each part is keyed by its part of the chart, so it takes its words
-// and its color from SERIES. The parts that wait for the server are not here.
+// The "How answered" donut: the parts of the chart, summed over the range.
+// Each part is keyed by its part of the chart, so it takes its words and its
+// color from SERIES. The parts that wait for the server are not here.
 export function answeredParts(hours: readonly Hour[]): DonutPart<SeriesKey>[] {
-  const sums: Record<SeriesKey, number> = { answered: 0, cached: 0, blocked: 0, failed: 0 }
+  const counts = SERIES.map(({ key }) => ({ key, count: 0 }))
   for (const hour of hours) {
     const parts = partsOf(hour)
-    sums.answered += parts.answered
-    sums.cached += parts.cached
-    sums.blocked += parts.blocked
-    sums.failed += parts.failed
+    for (const part of counts) part.count += parts[part.key]
   }
-  return donutParts((["answered", "cached", "blocked", "failed"] as const).map((key) => ({ key, count: sums[key] })))
+  return donutParts(counts)
 }
 
 // Each count as tenths of a percent, so that they add up to exactly 1,000.
