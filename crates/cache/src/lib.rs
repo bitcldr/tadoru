@@ -1918,6 +1918,12 @@ impl Cache {
         self.spans.retire(current)
     }
 
+    /// Drop every zone of the span store proven on the route `via`, and answer how many
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    pub fn forget_spans(&self, via: &tadoru_core::Via) -> usize {
+        self.spans.forget(via)
+    }
+
     /// Drop every zone of the span store. A reload that turns `aggressive_nsec` off calls it,
     /// because that setting moves no generation.
     pub fn clear_spans(&self) {
