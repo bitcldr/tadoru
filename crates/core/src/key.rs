@@ -44,25 +44,84 @@ impl Default for Generation {
 /// regard to ASCII case already, so `EXAMPLE.com` and `example.COM` are one key
 /// without anything being folded. Folding here would throw away the bytes the
 /// 0x20 defense needs in phase 05.
+///
+/// The route of a stub is part of the key (`09-authoritative-zones/07-zone-types.md`). A private
+/// `corp.example` behind a stub and a public one are different zones, so the answer of one is no
+/// answer of the other, and a lookup under one route never reads an entry of the other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub name: Name<'static>,
     pub class: Class,
     pub generation: Generation,
+    /// The apex of the stub whose route answered, or `None` for every other route.
+    pub stub: Option<Name<'static>>,
 }
 
 impl CacheKey {
+    /// The key of `name` on every route but a stub's.
     pub fn new(name: Name<'static>, class: Class, generation: Generation) -> Self {
         Self {
             name,
             class,
             generation,
+            stub: None,
+        }
+    }
+
+    /// The key of `name` on the route of the stub at `apex`.
+    pub fn in_stub(
+        name: Name<'static>,
+        class: Class,
+        generation: Generation,
+        apex: Name<'static>,
+    ) -> Self {
+        Self {
+            stub: Some(apex),
+            ..Self::new(name, class, generation)
+        }
+    }
+
+    /// The key of `name` in `partition`.
+    pub fn within(name: Name<'static>, class: Class, partition: &Partition) -> Self {
+        Self {
+            stub: partition.stub.clone(),
+            ..Self::new(name, class, partition.generation)
         }
     }
 
     /// Bytes this key owns, for the memory bound.
     pub fn heap_size(&self) -> usize {
-        self.name.wire_len()
+        self.name.wire_len() + self.stub.as_ref().map_or(0, Name::wire_len)
+    }
+}
+
+/// The part of the cache that an entry is kept in: the configuration that produced it, and the
+/// route of the stub that answered it, where a stub did. A write names it, and each key of the
+/// write is made from it ([`CacheKey::within`]). A generation alone is the part of every route but
+/// a stub's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Partition {
+    pub generation: Generation,
+    /// The apex of the stub, or `None` for every other route.
+    pub stub: Option<Name<'static>>,
+}
+
+impl Partition {
+    /// The part of the route of the stub at `apex`, under `generation`.
+    pub fn in_stub(generation: Generation, apex: Name<'static>) -> Self {
+        Self {
+            generation,
+            stub: Some(apex),
+        }
+    }
+}
+
+impl From<Generation> for Partition {
+    fn from(generation: Generation) -> Self {
+        Self {
+            generation,
+            stub: None,
+        }
     }
 }
 

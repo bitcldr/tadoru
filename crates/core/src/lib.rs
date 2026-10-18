@@ -46,7 +46,7 @@ pub use forwarder::{
     EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName, UrlPath,
 };
 pub use identity::{Delegated, Derived, Identity, Observed};
-pub use key::{CacheKey, Generation};
+pub use key::{CacheKey, Generation, Partition};
 pub use negative::{NegativeAnchor, NegativeAnchorState, NegativeAnchors};
 pub use prefetch::Prefetch;
 pub use rates::RateLimits;
