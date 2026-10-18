@@ -158,7 +158,8 @@ the second line. If the server has no changes to show, the part says "No changes
 ## When a change fails
 
 A dialog that the server refuses stays open. It shows the words of the server at the top, and it
-keeps what you typed. Fix the values and try again. The server gives these refusals:
+keeps what you typed. Fix the values and try again. While a dialog waits for the server, it stays
+open, and "Cancel" is gray. The server gives these refusals:
 
 - "That name is taken": another account already has that name. Pick another name.
 - For a new account, another message with the name in it: another account has that name. Pick

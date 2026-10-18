@@ -174,6 +174,20 @@ test("a 401 to setPassword gives its problem and does not call the handler of an
   assert.equal(ended, 0)
 })
 
+test("a 401 to setPassword with no current password ends the session", async () => {
+  // An admin who sets the password of another account sends no current
+  // password, so a 401 can only mean that the session of the admin ended.
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  let ended = 0
+  setUnauthorizedHandler(() => {
+    ended += 1
+  })
+  const { send } = stubFetch(() => problem(401, { type: "/problems/unauthenticated", title: "Unauthenticated" }))
+  const result = await setPassword("2", { password: "a long new password" }, send)
+  assert.ok(!result.ok)
+  assert.equal(ended, 1)
+})
+
 test("a 401 to another account route calls the handler of an ended session", async () => {
   let ended = 0
   setUnauthorizedHandler(() => {

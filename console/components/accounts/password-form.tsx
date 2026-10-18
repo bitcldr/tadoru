@@ -3,7 +3,8 @@
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { DialogProblem, TextField } from "@/components/accounts/fields"
+import { type Busy, TextField } from "@/components/accounts/fields"
+import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -33,27 +34,39 @@ type PasswordProps = {
 // Every session of the account ends.
 export function PasswordDialog({ account, onClose, onDone }: PasswordProps) {
   const { t } = useTranslation()
+  // While the request runs, the dialog does not close.
+  const [busy, setBusy] = useState(false)
   return (
-    <Dialog open={account !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
+    <Dialog open={account !== null} onOpenChange={(open) => (open || busy ? undefined : onClose())}>
       <DialogContent showCloseButton={false} className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("accounts.setPassword")}</DialogTitle>
           <DialogDescription>{t("accounts.sessionsEnd")}</DialogDescription>
         </DialogHeader>
         {/* Closing the dialog drops the form, and the passwords with it. */}
-        {account ? <PasswordForm key={account.id} account={account} onClose={onClose} onDone={onDone} /> : null}
+        {account ? (
+          <PasswordForm
+            key={account.id}
+            account={account}
+            busy={busy}
+            setBusy={setBusy}
+            onClose={onClose}
+            onDone={onDone}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-function PasswordForm({ account, onClose, onDone }: { account: AccountRow; onClose: () => void; onDone: () => void }) {
+type PasswordFormProps = Busy & { account: AccountRow; onClose: () => void; onDone: () => void }
+
+function PasswordForm({ account, busy, setBusy, onClose, onDone }: PasswordFormProps) {
   const { t } = useTranslation()
   const [password, setPasswordText] = useState("")
   const [again, setAgain] = useState("")
   const [check, setCheck] = useState<Phrase | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const [busy, setBusy] = useState(false)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -75,7 +88,7 @@ function PasswordForm({ account, onClose, onDone }: { account: AccountRow; onClo
 
   return (
     <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
-      <DialogProblem problem={problem} />
+      <ProblemLines problem={problem} />
       <fieldset disabled={busy} className="flex flex-col gap-4">
         <TextField
           label="accounts.newPassword"
@@ -97,7 +110,7 @@ function PasswordForm({ account, onClose, onDone }: { account: AccountRow; onClo
         />
       </fieldset>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           {t("feedback.cancel")}
         </Button>
         <Button type="submit" disabled={busy} aria-busy={busy}>

@@ -3,7 +3,8 @@
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { DialogProblem, RoleField, TextField } from "@/components/accounts/fields"
+import { type Busy, RoleField, TextField } from "@/components/accounts/fields"
+import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { accountChange, roleChoices } from "@/lib/accounts/view"
@@ -23,25 +24,37 @@ type EditProps = {
 // sends only the fields that changed. With no change, it sends nothing.
 export function EditAccountDialog({ account, onClose, onDone }: EditProps) {
   const { t } = useTranslation()
+  // While the request runs, the dialog does not close.
+  const [busy, setBusy] = useState(false)
   return (
-    <Dialog open={account !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
+    <Dialog open={account !== null} onOpenChange={(open) => (open || busy ? undefined : onClose())}>
       <DialogContent showCloseButton={false} className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("accounts.edit")}</DialogTitle>
         </DialogHeader>
-        {account ? <EditForm key={account.id} account={account} onClose={onClose} onDone={onDone} /> : null}
+        {account ? (
+          <EditForm
+            key={account.id}
+            account={account}
+            busy={busy}
+            setBusy={setBusy}
+            onClose={onClose}
+            onDone={onDone}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-function EditForm({ account, onClose, onDone }: { account: AccountRow; onClose: () => void; onDone: () => void }) {
+type EditFormProps = Busy & { account: AccountRow; onClose: () => void; onDone: () => void }
+
+function EditForm({ account, busy, setBusy, onClose, onDone }: EditFormProps) {
   const { t } = useTranslation()
   const [name, setName] = useState(account.name)
   const [display, setDisplay] = useState(account.display ?? "")
   const [role, setRole] = useState(account.role)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const [busy, setBusy] = useState(false)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -65,7 +78,7 @@ function EditForm({ account, onClose, onDone }: { account: AccountRow; onClose: 
 
   return (
     <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
-      <DialogProblem problem={problem} />
+      <ProblemLines problem={problem} />
       <fieldset disabled={busy} className="flex flex-col gap-4">
         <TextField
           label="accounts.name"
@@ -85,7 +98,7 @@ function EditForm({ account, onClose, onDone }: { account: AccountRow; onClose: 
         <RoleField value={role} choices={roleChoices(account.role)} onChange={setRole} />
       </fieldset>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           {t("feedback.cancel")}
         </Button>
         <Button type="submit" disabled={busy} aria-busy={busy}>

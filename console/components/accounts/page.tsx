@@ -10,15 +10,13 @@ import { PasswordDialog } from "@/components/accounts/password-form"
 import { AccountTable, type RowActions } from "@/components/accounts/table"
 import { TokenTable } from "@/components/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
-import { Failure, Loading, PanelState } from "@/components/feedback/states"
+import { Failure, Loading, PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
 import { accountRows, historyRows, tokenRows, type TokenViewRow } from "@/lib/accounts/view"
 import { readAccountHistory, readAccounts, removeAccount } from "@/lib/api/accounts"
-import type { Problem } from "@/lib/api/problem"
 import { readTokens, revokeToken } from "@/lib/api/tokens"
-import { problemMessage } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
 
 // The Accounts page of an admin: the accounts table, "New account", and
@@ -190,17 +188,5 @@ export function Accounts() {
         />
       ) : null}
     </div>
-  )
-}
-
-// A read that failed after an earlier one worked: the list stays, and this
-// line names the problem above it.
-function StaleProblem({ problem }: { problem: Problem | null }) {
-  const { t } = useTranslation()
-  if (!problem) return null
-  return (
-    <p role="alert" className="text-crimson text-sm font-medium">
-      {problemMessage(problem, t).title}
-    </p>
   )
 }

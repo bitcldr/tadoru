@@ -674,6 +674,7 @@
     },
     "action": {
       "create": "Made the account {{name}}, as {{role}}",
+      "createNoRole": "Made the account {{name}}",
       "rename": "Renamed {{name}} to {{detail}}",
       "role": "Changed the role of {{name}} to {{role}}",
       "display": "Changed the shown name of {{name}}",
