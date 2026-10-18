@@ -31,22 +31,37 @@ rule with no timer and no browser.
   `{ kind: "idle" }`.
   - A hidden tab, a paused poll or a read in flight gives `idle`.
   - No read yet, or a last read at least `intervalMs` old, gives `read`.
+  - A last read in the future gives `read`. The clock moved back, and a wait must never be longer
+    than one interval.
   - Any other state gives `wait` for the rest of the interval.
 - The interval counts from the end of the last read. So two reads never overlap.
 
 ### The hook
 
-`hooks/use-polling.ts` holds `usePolling(read, { intervalMs = 15_000 })`. It gives
+`lib/polling/runner.ts` holds `createRunner`. It runs one read at a time, so a second run while a
+read is in flight does nothing. A read that throws still ends, so the poll goes on. `stop` aborts
+the read in flight, and that read sets no time of a last read.
+
+`hooks/use-polling.ts` holds `usePolling(read)`. The interval is 15 seconds. It gives
 `{ lastReadAt, reading, paused, pause, resume, readNow }`.
 
 - The hook feeds `decide` the visibility of the tab, the pause and the end of each read. It sets
   one timer for a `wait` answer.
 - When the tab turns visible, the hook asks `decide` again. A read older than 15 seconds then
   runs at once.
-- "Resume" and "Read now" read at once.
+- "Resume" and "Read now" read at once. "Resume" in a hidden tab reads only when the tab turns
+  visible.
+- The pause is in memory only (ADR-003). A new overview range, a new query-log range or device,
+  and a reload, mount the panels again. That drops the pause and starts a first read.
 - The hook passes an `AbortSignal` to `read`. On unmount, it stops the read.
 - A failed poll keeps the last data on the screen, and the poll bar names the failure. Only a
   failed first read shows the error state of the page.
+
+### The panels
+
+`lib/polling/panel.ts` holds the state of one panel: its last data and the problem of its last
+read. `nextPanel` keeps the last data when a read fails. `pollFailure` gives the poll bar the first
+problem of a panel that still shows its data. A panel with no data shows its problem itself.
 
 ### The poll bar
 
@@ -78,7 +93,10 @@ The time comes from `formatClock` in `lib/format.ts` (see `02-overview.md`).
 
 ## Testing
 
-- `tests/lib/polling/scheduler.test.ts`: each rule of `decide`, with a fixed time.
+- `tests/lib/polling/scheduler.test.ts`: each rule of `decide`, with a fixed time, and a clock
+  that moves back.
+- `tests/lib/polling/runner.test.ts`: one read at a time, a read that throws, and a stopped read.
+- `tests/lib/polling/panel.test.ts`: `nextPanel` and `pollFailure`.
 - By hand: the poll bar at 360 px and wide, in both themes, and with the keyboard only. Hide the
   tab for 20 seconds, then show it. A read must run at once. Pause, and check that no
   read runs.

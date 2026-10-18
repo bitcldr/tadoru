@@ -165,8 +165,9 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   `99-reference/server-requests.md`).
 - Setup starts no session. The server sends no cookie and no forgery token after setup, so the
   setup page opens the login page.
-- `localStorage` holds preferences only: the theme, and whether polling is paused. The pause of
-  phase 02 is in memory only, and a reload resumes the poll.
+- `localStorage` holds one preference: the theme, which `next-themes` writes. The pause of polling
+  is in memory only, because ADR-003 and the storage scan keep the code of the console away from
+  web storage. A reload, a new range or a new device filter resumes the poll.
 
 ## Clusters
 

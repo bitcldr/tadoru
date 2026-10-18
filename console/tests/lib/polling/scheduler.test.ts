@@ -51,3 +51,7 @@ test("a tab that turns visible after 20 seconds reads at once", () => {
     kind: "read",
   })
 })
+
+test("a last read in the future, after the clock moved back, reads at once", () => {
+  assert.deepEqual(decide(state({ lastReadAt: now + 1_000_000 }), now, interval), { kind: "read" })
+})
