@@ -8,6 +8,7 @@
   save goes through a review list and one `PATCH` with `If-Match` and an `Idempotency-Key`.
 - A save that meets another change merges the two. The form asks only where both changed the
   same setting. A save with no answer is sent again with the same key, so it never applies twice.
+  The key stays on the draft until the outcome is known or the body changes.
 - A user sees every revision of the settings, and an `operator` or an `admin` rolls back to one.
 - An `admin` makes, changes and removes accounts, and sees their tokens and their history.
 - Each user changes their own password and makes and revokes their own tokens.
@@ -65,6 +66,12 @@ still_stored? }`. `still_stored` lists `{ column, rows?, clear_with }` for each 
     setting that the change turned off.
   - A 409 of type `/problems/stale-revision` holds `current_revision`. Other 409 types are
     `already-refused`, `unfinished` and `not-a-revision`.
+  - The server hashes the key with the body, and leaves the revision out. So the same key with
+    the same body is the same command (`09-http-api.md`).
+  - A resend of a known key gets a replay. A 200 replay is the first success, and its
+    `still_stored` is always empty (`routes.rs`). A 409 `already-refused` holds the first refusal
+    in `detail`. That refusal can be a 422 or a stale revision. A 409 `unfinished` means that the
+    outcome is not settled yet (`problem.rs`, `command.rs`).
   - A 422 of type `/problems/invalid-configuration` holds `file`, `setting` and sometimes `line`.
     `setting` is the name in the file, such as `max_retries`, `forwarders[2]` or `zones.retry`.
   - After 20 seconds, the server answers 503 of type `/problems/still-writing`. The outcome is
@@ -135,8 +142,10 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
 - The decisions are ADR-001 to ADR-021 in `docs/00-project/02-decisions.md`. ADR-007, ADR-008,
   ADR-012, ADR-016 and ADR-017 shape this phase the most.
 - The page map approves the design of the settings forms in "The settings forms". It has no
-  design of the History page, the Accounts page or Your account. So tasks 1, 16, 18, 19, 20 and
-  21 build small draft designs, and the maintainer reviews them later.
+  design of the History page, the Accounts page or Your account. So tasks 1, 18, 20, 21, 22 and
+  23 build small draft designs, and the maintainer reviews them later.
+- The page map gives privacy to This node, and `00-phase.md` repeats it in feature 3. The server
+  keeps the three privacy settings in `server.toml`. Task 1 names this conflict (decision 5).
 
 ## Development Approach
 
@@ -152,8 +161,8 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
   its feature file. Write the ADR of a new decision. Write or update the manual page of each
   screen that the change builds or alters.
 - Keep a pull request to about 400 changed lines, tests included. The suggested pull requests
-  hold the tasks 1, 2 to 4, 5 to 7, 8 to 9, 10 to 11 and 12 to 13. Then come 14, 15 to 16, 17 to
-  18, 19, 20 to 21, and 22 to 24.
+  hold the tasks 1, 2 to 4, 5 to 6, 7 to 8, 9 to 10, 11, 12, 13, 14 and 15. Then come 16 to 17,
+  18, 19 to 20, 21, 22 to 23, and 24 to 26.
 - Every task with code includes its tests, for the success cases and the error cases.
 - Each feature starts with its feature file in `docs/04-server/`. Tick its tasks in the same
   commit as the code.
@@ -178,10 +187,13 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
   save sequence takes the change function, the wait and the key as parameters, so a test reaches
   each retry with no timer and no network.
 - The field table test reads `tests/fixtures/openapi.json`. It holds the names and the types of
-  the table to the schemas `ServerPatch` and `Node`.
+  the table to the schemas `ServerPatch` and `Node`. A second test finds each `fallback`, `least`
+  and `most` value as text in the description of its property.
 - Words tests hold `common.json` to the table of words in each feature file, as the words tests
   of `tests/lib/blocklists/` and `tests/lib/devices/` do. A second words test makes sure that
   each field of the table has a label and a help text.
+- The label and the help of each field are not copied into the tables of the feature files. The
+  words test holds them by key only: each field has both keys, and neither is empty.
 - `tests/lib/plurals.test.ts` checks each new text with a count for its `_one` form.
 - The existing scans still pass: no `fetch(` outside `lib/api/`, no web storage, no inline style.
 - At the end, a check in headless Chrome against a scratch Tadoru of the run, as task 15 of phase
@@ -200,22 +212,25 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
   `lib/api/revisions.ts`, `lib/api/accounts.ts` and `lib/api/tokens.ts`.
 - The fields of each form come from a table in `lib/settings/fields.ts`, one entry for each
   setting of `server.toml` and `node.toml`. The schema has no defaults, limits or choices yet
-  (C4). A test holds the names and types of the table to the fixture (ADR-022, task 5).
+  (C4). A test holds the names and types of the table to the fixture (ADR-022, task 5). A second
+  test holds each default and limit to the text of the schema (task 6).
 - The rules of a form are pure functions in `lib/settings/`:
   - `values.ts` turns a value of the answer into the text of an input, and back.
   - `draft.ts` gives the changes, the body of the `PATCH`, the review list and the field of a
     problem.
   - `merge.ts` puts the edits of the user on top of a newer revision after a 409.
   - `save.ts` sends the `PATCH`, and sends it again with the same key while the outcome is
-    unknown (ADR-023, task 9).
+    unknown (ADR-023, task 10).
+  - `key.ts` makes the key, and keeps it on the draft until the outcome is known or the body
+    changes (ADR-023, task 10).
 - `hooks/use-settings-form.ts` wires these rules for one file. `components/settings/` draws the
   form: the header, the sections, the fields, the save bar, the review list and a field in
   conflict. The DNS page and the This node page are the same form with another file.
-- `contexts/unsaved.tsx` knows whether a form holds changes. The links of the shell ask before
-  they leave such a page, and the browser asks before a reload or a close.
+- `contexts/unsaved.tsx` knows whether a form holds changes. The links of the shell and "Log out"
+  ask before they leave such a page, and the browser asks before a reload or a close.
 - The History page reads `GET /api/revisions`. Its rules are in `lib/revisions/view.ts`. The
   running revision is the newest `activated` row, and a rollback sends it in `If-Match`
-  (ADR-024, task 15).
+  (ADR-024, task 17).
 - The Accounts page reads the accounts, the tokens and the account history. Your account reads
   the tokens of the user. Their rules are in `lib/accounts/view.ts`.
 - No page of this phase polls. Each reads on open, on "Read again", and after each change.
@@ -244,6 +259,9 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
 
 - `guard` is `{ ifMatch: string; idempotencyKey: string; signal?: AbortSignal }`. The three
   changes of a settings file always send all three.
+- `readServerSettings` and `readNodeSettings` give `{ settings, etag }` as their data. `useRead`
+  takes an `Outcome<T>`, which has no `etag` (`lib/polling/panel.ts`). So the tag travels inside
+  the data.
 - Each function puts an id or a revision in the path with `encodeURIComponent`.
 - `setPassword` sends `ignoreUnauthorized`. A wrong current password answers 401, and that 401
   must not end the session (decision 25).
@@ -263,8 +281,8 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
 | `section`  | The id of its section on the page                                         |
 | `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`           |
 | `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`        |
-| `least`    | The smallest value that the server takes, from its description            |
-| `most`     | The largest value that the server takes                                   |
+| `least`    | The smallest value, only where the description of the server states it    |
+| `most`     | The largest value, only where the description of the server states it     |
 | `fallback` | The default, as the description of the server gives it                    |
 | `choices`  | The closed words of a `choice`, such as `forward` and `recurse`           |
 | `restart`  | True for `metrics_listen` and `udp_workers` (ADR-016)                     |
@@ -277,7 +295,12 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
   `settingsFields.server.cache_bytes.label` and `settingsFields.server.cache_bytes.help`. The
   console writes the help in plain words. It is not the description of the schema.
 - `limitsPhrase(field)` gives the line under the help: "From 1 to 300 seconds. Default: 60." The
-  numbers come from the table, so the words in `common.json` never repeat them.
+  numbers come from the table, so the words in `common.json` never repeat them. A field with a
+  default and no stated limit gives "Default: 60." alone, as the approved design shows.
+- The table copies `fallback`, `least` and `most` by hand from the prose of the server. So a
+  test reads the description of each property in the fixture. Each value of the entry has to
+  appear there as text, such as `60` or `300`. A value that the description does not state
+  stays out of the table, and the server still checks the range.
 - The test reads `ServerPatch` and `Node` from the fixture. Each name of the schema is in the
   table, and each key of the table is in the schema. The kind matches the type of the schema.
   `switch` is a boolean, `whole` an integer, and `text` and `choice` a string. `list` is an
@@ -333,7 +356,8 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
 | Disk and API        | `cache_snapshot_minutes`, `api_listen` (read-only)                                                                                                                                                                     |
 
 - The page map lists privacy under This node. The three privacy settings are in `server.toml`,
-  so they are on the DNS page (decision 4).
+  so they are on the DNS page (decision 4). Task 1 names this conflict in `02-dns.md`, and moves
+  privacy from feature 3 to feature 2 in `00-phase.md`.
 - `api_listen` is read-only. The server refuses every address there until its API has TLS.
 
 ### The values of a field
@@ -355,9 +379,11 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
 
 ### The draft of a form
 
-`lib/settings/draft.ts`. A draft is `{ base, etag, edits }`:
+`lib/settings/draft.ts`. A draft is `{ base, etag, edits, pending }`:
 
 - `base` is the flat copy of the answer that the form shows. `etag` is the `ETag` of that read.
+- `pending` is `{ key, body }` of the last save whose outcome is not known, or `null`. The rule
+  of the key is in "When the server refuses".
 - `edits` maps a key to the input of the user. An input that gives the value of `base` again is
   no change, so its key leaves `edits`.
 - An empty input on a field whose `base` is `null` is no change. The console never sends `null`
@@ -376,7 +402,7 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
 ```
 +----------------------------------------------------------------------------+
 | DNS                                  server.toml, shared by every node     |
-| Revision 41, saved by dana at 10-18 21:02                     [Read again] |
+| Running revision 41, by dana: set max_retries to 4 in...      [Read again] |
 +-------------------------------------------------+--------------------------+
 | Resolution                                      | Resolution               |
 |   Resolution mode           [Forward v]         | Forwarding by name       |
@@ -392,11 +418,14 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
 ```
 
 - The header names the file and says whether every node shares it. It gives the revision of the
-  form. The line "saved by dana at 10-18 21:02" comes from the row of that revision in
-  `GET /api/revisions` (task 16). Without the row, the line gives the revision alone.
-- The words of the header follow `origin`: "saved by dana" for `api`, "edited in the file on the
-  server" for `filesystem`, "from the cluster" for `cluster`, and the word of the server
-  otherwise.
+  form: "Running revision 41, by dana: set max_retries to 4 in server.toml". The who and the
+  summary come from the row of that revision in `GET /api/revisions` (task 18). Without the
+  row, the line gives the revision alone.
+- One revision counter covers every settings file. So the `ETag` of `/api/server` can be a
+  revision that changed only `node.toml`. The line says "running revision", not "saved", and it
+  shows the summary of the server. So the reader sees which file that revision changed.
+- The who of the header follows `origin`: "by dana" for `api`, "edited in the file on the server"
+  for `filesystem`, "from the cluster" for `cluster`, and the word of the server otherwise.
 - One column. Each section has a heading and an id, and the list of section links stays at the
   side from the `lg` width. On a narrow screen, the list is not shown.
 - Each field shows its label, its input, its help, the line of its limits and its error, in that
@@ -410,6 +439,10 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
   settings". It is read-only, with its name and its value as JSON text in the mono face.
 - The save bar sticks to the bottom while the draft has changes. It says "2 changes", and offers
   "Discard" and "Review and save". "Discard" asks first with `Ask`: "Discard 2 changes?"
+- "Read again" keeps the edits of the draft. It reads the file and runs
+  `mergeAfterConflict`, as after a conflict. The new `base` is the new read. If the revision
+  changed, the toast of the merge shows, and a field in conflict asks for a pick. With no edits,
+  "Read again" only replaces `base`.
 - A `viewer` sees each value as text with its label, its help and its limits. No input, no save
   bar and no "Review and save" (ADR-007).
 - The loading state is gray rows in the shape of the sections. A failed first read shows
@@ -418,6 +451,8 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
   and the user menu use `onNavigate` of `next/link`. With changes, they stop the move and ask
   with `Ask`: "Leave this page? Your 2 changes are not saved." A `beforeunload` handler asks
   before a reload or a close. The Back button of the browser does not ask (decision 13).
+- "Log out" in the user menu is a button, not a `Link`. With changes, it asks first with the same
+  leave guard and the same words. The logout runs only after "Leave".
 
 ### Review and save
 
@@ -425,8 +460,8 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
   old value and the new value. A list shows its entries, one on each line, in the mono face.
 - A setting that applies only after a restart has "Applies after a restart" in its row, and the
   line of `restartPhrase` is above the list.
-- "Save changes" makes a new key and runs the save sequence of `lib/settings/save.ts`. While it
-  runs, the dialog says "Saving" and its buttons wait.
+- "Save changes" takes the key of `keyFor` and runs the save sequence of `lib/settings/save.ts`.
+  While it runs, the dialog says "Saving" and its buttons wait.
 - The key is 16 random bytes in hexadecimal, from `crypto.getRandomValues`. `crypto.randomUUID`
   needs a secure context, and the console can run on plain HTTP until A1 (decision 14).
 - After a save, the toast says "Changes saved as revision 42", with the action "Show in History".
@@ -436,18 +471,27 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
   The page gives `onClick`, because `lib/` cannot use the router.
 - `still_stored` in the answer gives an `info` toast for each column: "The query log still holds
   the names of 4,120 rows", or "the names of some rows" with no count. No action clears them,
-  because a clear of the query log needs a design of its own (decision 18).
+  because a clear of the query log needs a design of its own (decision 20).
+- A replayed success has an empty `still_stored`. So a save that succeeds only on a resend shows
+  no `info` toast (ADR-023).
 
 ### When the server refuses
 
 - `saveSettings(change, body, etag, key, options)` in `lib/settings/save.ts` gives one outcome:
-  - `saved`: `{ revision, stillStored }`.
-  - `refused`: a 422 with its problem. The field of `fieldOfProblem`, or `null`.
+  - `saved`: a 200 with `{ revision, stillStored }`. A 200 replay is `saved` too.
+  - `refused`: a 422 with its problem, and the field of `fieldOfProblem` or `null`. A 409 of type
+    `/problems/already-refused` is `refused` with no field. It is the replay of a first try that
+    the server refused.
   - `conflict`: a 409 of type `/problems/stale-revision`.
-  - `unknown`: the outcome is still unknown after the last resend.
-  - `failed`: any other problem. `aborted`: the page closed.
+  - `unknown`: the outcome is still unknown after the last resend. A 409 of type
+    `/problems/unfinished` gives `unknown` at once, because only the recovery of the server
+    settles it.
+  - `failed`: any other problem, such as a 409 `not-a-revision`. `aborted`: the page closed.
 - The resend rule (ADR-023):
   - Each try has a deadline of 25 seconds: the 20 seconds of the server and a margin.
+  - Each try sends `AbortSignal.any([page, deadline])`. `request` turns any abort into the
+    network problem. So after a network problem, the sequence reads the signal of the page first.
+    If the page aborted, the outcome is `aborted`, with no resend.
   - A 503 of type `/problems/still-writing`, a network problem, or the deadline makes the outcome
     unknown. The sequence then waits 2 seconds and sends the same body with the same key.
   - It sends at most two resends. Then it gives `unknown`.
@@ -455,12 +499,23 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
     user saves again.
   - The change, the wait, the deadline and the signal of the page are parameters, so a test
     reaches each branch with no timer.
+- The key belongs to the draft, not to one click (ADR-016, ADR-023):
+  - `keyFor(draft, body, random)` in `lib/settings/key.ts` reuses `pending.key` while
+    `pending.body` is the same as `body`. Otherwise it makes a new key with `newKey`.
+  - Before the first try, the form sets `pending` to `{ key, body }`.
+  - After `saved`, `refused` or `conflict`, the outcome is known, and `pending` goes back to
+    `null`. The next save then makes a new key.
+  - After `unknown`, `failed` or `aborted`, `pending` stays. So the next "Save changes" of the same
+    body sends the same key, and the server answers with the first outcome. It cannot apply the
+    change twice.
+  - An edit that changes the body gives a new key at the next save. "Discard" empties `edits`,
+    and `pending` goes with them.
 - A `refused` outcome puts the `detail` of the server under its field, and the form keeps every
   value. The page scrolls to the first field with an error. A problem with no field shows above
-  the first section, with the words of the server.
+  the first section, with the words of the server. An `already-refused` problem shows there.
 - An `unknown` outcome shows the `failed` toast with the words of the server. A line above the
-  form says "The server did not say whether it saved your changes. Read History before you save
-  again." The form keeps the edits.
+  form says "The server did not say whether it saved your changes. Save them again to ask. The
+  same changes cannot apply twice." The form keeps the edits and the key.
 - A `conflict` outcome reads the file again and runs the merge.
 
 ### The merge after a conflict
@@ -483,7 +538,9 @@ new read:
   for 1 setting first".
 - A toast says "Another change came first. Your changes are kept on top of revision 43." With
   one conflict or more, it adds "Pick a value for 1 setting".
-- A 409 of another type, such as `already-refused`, is `failed` with the words of the server.
+- "Read again" with edits runs the same merge (see "The form").
+- Only `stale-revision` runs the merge. A 409 `already-refused` is `refused`, and a 409
+  `unfinished` is `unknown`. Another 409 type is `failed` with the words of the server.
 
 ### The History page (draft design)
 
@@ -515,17 +572,23 @@ it as a draft for the review of the maintainer.
 - `runningRevision(revisions)` gives the newest `activated` row. Its state says "Running"
   (ADR-024).
 - A `failed` row shows its `problem` under it, in the words of the server.
-- `canRollBack(row, running, role)` is true for an `activated` row below the running revision,
-  for an `operator` or an `admin`.
+- `canRollBack(row, revisions, role)` is true for an `operator` or an `admin`, and for one of the
+  10 newest `activated` rows below the running revision. The server keeps only those 10
+  generations, so an older row offers no "Roll back to this".
+- The 10 rows are a guess from the list, because no route names the generations (C8). If the
+  server no longer keeps one of them, it answers 422, and the page shows the words of the server.
 - "Roll back to this" asks with `Ask`: "Roll back to revision 38?" The description says "Every
   settings file goes back to its content at revision 38, as a new revision. The changes after it
   are undone. Accounts do not change." The action is "Roll back".
-- The rollback sends `rollBack` with `If-Match` of the running revision and a new key. It uses
-  the resend rule of the save sequence. The toast says "Rolled back to revision 38 as revision
-  44". Then the page reads the list again.
+- The rollback sends `rollBack` with `If-Match` of the running revision and a key. It uses the
+  resend rule and the outcomes of the save sequence. The toast says "Rolled back to revision 38
+  as revision 44". Then the page reads the list again.
+- The key follows the rule of the form. After an `unknown` outcome, the page keeps the key for
+  that revision. A second "Roll back" of the same revision then sends the same key.
 - A 409 of type `/problems/stale-revision` reads the list again, with the toast "Another change
   came first. Look at the list again before you roll back." The list then shows the newer change.
 - A 422 shows the words of the server, such as a revision that the server no longer keeps (C8).
+  It stays as the fallback of the rule of 10 rows.
 - `?revision=42` in the address marks that row and scrolls to it. If the row is not in the
   answer, a line says "Revision 42 is not in the newest 200". The page reads the query string
   with `useSearchParams` inside a `Suspense` boundary, as the static export needs.
@@ -624,6 +687,10 @@ This design is a draft in `05-accounts.md` too.
   match. Then it sends `setPassword` with `current`.
 - A 401 puts the words of the server under "Current password". A 422 puts them under "New
   password". A 429 and a 503 show the `failed` toast.
+- A session that truly expired also answers 401 `unauthenticated` here. The console does not
+  tell the two apart by the words of `detail`, because those words can change. So the words of
+  the server show under "Current password", and the next read ends the session.
+  `manual/your-account.md` says this.
 - After a 204, the toast says "Password changed. Log in with your new password." The console ends
   the session in the store with the reason `logout`. So the login page opens with no `next`,
   because the server ended this session too.
@@ -657,14 +724,18 @@ This design is a draft in `05-accounts.md` too.
 - Modify: `docs/README.md`
 
 - [ ] write each file from the template of `04-doc-style.md`, with the routes, roles, states and
-      a table of the words on the screen from this plan.
+      a table of the words on the screen from this plan. The label and the help of each field
+      stay out of the tables. The words test holds them by key.
 - [ ] in `01-forms.md`, follow "The settings forms" of the page map. Name each choice that goes
-      past it: the sections as topics, the view of a `viewer`, the resend rule and the merge
-      table.
+      past it: the sections as topics, the view of a `viewer`, the resend rule, the key on the
+      draft and the merge table.
 - [ ] put a line at the top of `04-history.md`, and above the Accounts and Your account parts of
       `05-accounts.md`: the design is a draft for the review of the maintainer.
-- [ ] in `02-dns.md`, name C3, C4, C5 and C6, and say that the privacy settings are on this page
-      because `server.toml` holds them. In `04-history.md`, name C8.
+- [ ] in `02-dns.md`, name C3, C4, C5 and C6. Say that the privacy settings are on this page
+      because `server.toml` holds them. Name the conflict with the page map, which puts privacy
+      under This node, for the maintainer to decide. In `04-history.md`, name C8.
+- [ ] correct the features of `00-phase.md`. Feature 3 becomes "`node.toml`: listeners, TLS,
+      logging". Feature 2 adds "the privacy of the query log", with a pointer to `02-dns.md`.
 - [ ] set phase 04 to `docs written` in `docs/README.md`. Run the plain-English lint on each file
       and fix every hit.
 - [ ] run all five checks, which must pass before task 2.
@@ -676,8 +747,8 @@ This design is a draft in `05-accounts.md` too.
 - Create: `lib/api/settings.ts`
 - Create: `tests/lib/api/settings.test.ts`
 
-- [ ] write tests: each read sends `GET` with `Accept: application/json`, and gives the answer
-      with its `etag`.
+- [ ] write tests: each read sends `GET` with `Accept: application/json`, and gives
+      `{ settings, etag }` as its data.
 - [ ] write tests: each change sends `PATCH` with the forgery token, `If-Match`,
       `Idempotency-Key` and the JSON body, and gives `Applied`.
 - [ ] write tests: a 409 keeps `current_revision`, a 422 keeps `setting` and `file`, and a 503
@@ -718,7 +789,7 @@ This design is a draft in `05-accounts.md` too.
 - [ ] write the eight functions, typed from `schema.d.ts`.
 - [ ] run all five checks, which must pass before task 5.
 
-### Task 5: The field table
+### Task 5: The field table: names, kinds and sections
 
 **Files:**
 
@@ -732,16 +803,32 @@ This design is a draft in `05-accounts.md` too.
       the two section tables holds the right keys.
 - [ ] write tests: `restart` is true only for `metrics_listen` and `udp_workers`, and `readOnly`
       only for `forward`, `negative_trust_anchor` and `api_listen`.
-- [ ] write tests: `limitsPhrase` gives a range with its unit and default, a lower limit alone,
-      and nothing for a field with no limit.
-- [ ] write the table with the limits, defaults and choices of the descriptions of the server,
-      and `limitsPhrase`.
+- [ ] write tests: each `choice` field has the choices of the table in "The field table".
+- [ ] write the table with the keys, files, sections, kinds, units, choices and flags. Leave the
+      defaults and limits to task 6.
 - [ ] append ADR-022: the fields of a form come from a table in the console until C4. The
       sections are topics. Unknown settings show read-only, and the privacy settings are on the
-      DNS page.
+      DNS page. The table keeps each default, and a limit only where the description of the
+      server states it. A test holds each of them to that description.
 - [ ] run all five checks, which must pass before task 6.
 
-### Task 6: The values of a field
+### Task 6: The defaults and limits of the field table
+
+**Files:**
+
+- Modify: `lib/settings/fields.ts`
+- Modify: `tests/lib/settings/fields.test.ts`
+
+- [ ] write tests: each `fallback`, `least` and `most` value of an entry appears as text in the
+      description of its property in the fixture.
+- [ ] write tests: `limitsPhrase` gives a range with its unit and default, a lower limit alone,
+      a default alone, and nothing for a field with neither.
+- [ ] add `fallback` to each entry whose description gives a default. Add `least` and `most` only
+      where the description states them.
+- [ ] write `limitsPhrase`. It gives a `Phrase`.
+- [ ] run all five checks, which must pass before task 7.
+
+### Task 7: The values of a field
 
 **Files:**
 
@@ -755,9 +842,9 @@ This design is a draft in `05-accounts.md` too.
 - [ ] write tests: `sameValue` of two equal lists, two lists in another order, and a number and
       its text.
 - [ ] write the functions. Each problem is a `Phrase`.
-- [ ] run all five checks, which must pass before task 7.
+- [ ] run all five checks, which must pass before task 8.
 
-### Task 7: The draft and the review list
+### Task 8: The draft and the review list
 
 **Files:**
 
@@ -772,10 +859,11 @@ This design is a draft in `05-accounts.md` too.
       dotted name.
 - [ ] write tests: `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and
       `forward[0].to`, and `revisionOf` of `"41"` and of a bad tag.
-- [ ] write the functions and `restartPhrase`.
-- [ ] run all five checks, which must pass before task 8.
+- [ ] write the functions and `restartPhrase`. A new draft has `pending` at `null`, and an empty
+      `edits` drops `pending`.
+- [ ] run all five checks, which must pass before task 9.
 
-### Task 8: The merge after a conflict
+### Task 9: The merge after a conflict
 
 **Files:**
 
@@ -787,32 +875,52 @@ This design is a draft in `05-accounts.md` too.
       `edits`.
 - [ ] write tests: two conflicts and one kept edit give the right counts, and the new `base` is
       `theirs`.
+- [ ] write tests: "Read again" with edits. A new read of the same revision keeps every edit with
+      no conflict. A newer read keeps the edits on top of it, as after a 409.
 - [ ] write `mergeAfterConflict` and the `Phrase` of its toast.
-- [ ] run all five checks, which must pass before task 9.
+- [ ] run all five checks, which must pass before task 10.
 
-### Task 9: The save sequence
+### Task 10: The save sequence and the key
 
 **Files:**
 
 - Create: `lib/settings/save.ts`
 - Create: `lib/settings/key.ts`
 - Create: `tests/lib/settings/save.test.ts`
+- Create: `tests/lib/settings/key.test.ts`
 - Modify: `docs/00-project/02-decisions.md`
 
 - [ ] write tests: a 200 gives `saved` after one try, with the revision and `still_stored`.
 - [ ] write tests: a 503 `still-writing`, then a 200, gives `saved` after two tries with the same
       key and body, and one wait of 2 seconds.
 - [ ] write tests: three unknown outcomes give `unknown`. A deadline and a network problem count
-      as unknown, and the signal of the page gives `aborted`.
+      as unknown.
+- [ ] write tests: a page abort during a try gives `aborted` with no resend, though `request`
+      gives the network problem. A deadline abort during a try gives a resend.
 - [ ] write tests: a 422 gives `refused` with its field, a 409 `stale-revision` gives
       `conflict`, and a 503 `stopping` gives `failed` with no resend.
-- [ ] write `saveSettings`, and `newKey(random)` with 16 bytes of `crypto.getRandomValues` in
-      hexadecimal.
+- [ ] write tests for the replays. A 409 `already-refused` gives `refused` with no field and the
+      `detail` of the server. A 409 `unfinished` gives `unknown` with no more resends. A 200
+      replay with an empty `still_stored` gives `saved` with no entries.
+- [ ] write tests for `keyFor`: no `pending` makes a new key. A `pending` with the same body keeps
+      its key. A `pending` with another body makes a new key.
+- [ ] write tests for the key across two saves. After `unknown`, a second save of the same body
+      sends the first key. After `saved`, `refused` or `conflict`, a second save sends a new key.
+- [ ] write `saveSettings`, with `AbortSignal.any` for the signal of the page and the deadline.
+      Write `newKey(random)` with 16 bytes of `crypto.getRandomValues` in hexadecimal, and
+      `keyFor`.
 - [ ] append ADR-023: the save of a settings form in detail (extends ADR-016). It covers the
-      body, the key, the deadline, the two resends, the outcomes and the read after a save.
-- [ ] run all five checks, which must pass before task 10.
+      body, the deadline, the two resends and the outcomes, with the three replays. It also
+      covers the read after a save.
+- [ ] in ADR-023, state the rule of the key. The key stays on the draft until the outcome is
+      known or the body changes. A save after `unknown` sends the same key, so the change never
+      applies twice (ADR-016.3). A new key comes only after `saved`, `refused`, `conflict` or an
+      edit.
+- [ ] in ADR-023, note that a replayed success has an empty `still_stored`. A save that succeeds
+      only on a resend shows no `info` toast.
+- [ ] run all five checks, which must pass before task 11.
 
-### Task 10: The primitives, the toast link and the leave guard
+### Task 11: The primitives, the toast link and the leave guard
 
 **Files:**
 
@@ -832,11 +940,13 @@ This design is a draft in `05-accounts.md` too.
 - [ ] give `saved` its optional action.
 - [ ] write `UnsavedProvider` and `useUnsaved`. Put the provider in the dashboard layout. Give
       each `Link` of the sidebar and the user menu an `onNavigate` that asks with `Ask`.
+- [ ] make "Log out" of the user menu ask first with the same leave guard while a form has
+      changes. The logout runs only after "Leave".
 - [ ] add the `beforeunload` handler while a form has changes. Add the leave guard to "State" in
       `01-architecture.md`.
-- [ ] run all five checks, which must pass before task 11.
+- [ ] run all five checks, which must pass before task 12.
 
-### Task 11: The form and the DNS page
+### Task 12: The form: the hook, the field kinds and the viewer view
 
 **Files:**
 
@@ -844,26 +954,41 @@ This design is a draft in `05-accounts.md` too.
 - Create: `components/settings/form.tsx`
 - Create: `components/settings/field.tsx`
 - Create: `components/settings/save-bar.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write `useSettingsForm(file)`: the read with `useRead`, the draft, and the count of
+      changes. It tells `useUnsaved` whether the draft has changes.
+- [ ] make "Read again" run `mergeAfterConflict` while the draft has edits, and show its toast
+      when the revision changed.
+- [ ] write the form: the header, the sections with their links, each kind of field, the
+      changed mark, the read-only tables, "Other settings", and the loading and error states.
+- [ ] write the view of a `viewer`: each value as text, with no input and no save bar.
+- [ ] write the save bar with its count, and "Discard" with `Ask`. "Review and save" arrives in
+      task 14.
+- [ ] add the strings of the frame of the form only: the header, the save bar, "Other settings",
+      "Not set" and the states. The fields get their strings in task 13.
+- [ ] run all five checks, which must pass before task 13.
+
+### Task 13: The DNS page: the strings of server.toml, the words test and the manual
+
+**Files:**
+
 - Modify: `app/(dashboard)/settings/dns/page.tsx`
 - Modify: `i18n/locales/en/common.json`
 - Create: `tests/lib/settings/words.test.ts`
 - Create: `manual/settings.md`
 - Modify: `manual/README.md`
 
-- [ ] write `useSettingsForm(file)`: the read with `useRead`, the draft, and the count of
-      changes. It tells `useUnsaved` whether the draft has changes.
-- [ ] write the form: the header, the sections with their links, each kind of field, the
-      changed mark, the read-only tables, "Other settings", and the loading and error states.
-- [ ] write the view of a `viewer`: each value as text, with no input and no save bar.
-- [ ] write the save bar with its count, and "Discard" with `Ask`. "Review and save" arrives in
-      task 12.
-- [ ] add the strings of the form and of each `server.toml` field. Remove `emptyPage.dns`. Write
-      the words test that holds them to `01-forms.md`, and gives each field a label and a help.
-- [ ] write `manual/settings.md`: how a settings form works, and the DNS page. Add it to
-      `manual/README.md`.
-- [ ] run all five checks, which must pass before task 12.
+- [ ] build the DNS page with `useSettingsForm("server")`.
+- [ ] add the label and the help of each `server.toml` field, and the names of the sections.
+      Remove `emptyPage.dns`.
+- [ ] write the words test. It holds the strings of the frame to the table of `01-forms.md`. It
+      checks by key that each `server.toml` field has a label and a help that are not empty.
+- [ ] write `manual/settings.md`: how a settings form works, "Read again" with edits, and the DNS
+      page. Add it to `manual/README.md`.
+- [ ] run all five checks, which must pass before task 14.
 
-### Task 12: Review and save
+### Task 14: Review and save
 
 **Files:**
 
@@ -878,18 +1003,20 @@ This design is a draft in `05-accounts.md` too.
 
 - [ ] write the review dialog: one row for each change, the restart line and the restart mark of
       each row.
-- [ ] wire "Save changes" to `saveSettings` with a new key. Show the toast with "Show in
-      History", and read the file again.
-- [ ] show a `refused` problem under its field, or above the form. Scroll to the first error.
+- [ ] wire "Save changes" to `saveSettings` with the key of `keyFor`, and keep `pending` on the
+      draft by the rule of task 10. Show the toast with "Show in History", and read the file
+      again.
+- [ ] show a `refused` problem under its field, or above the form. An `already-refused` problem
+      shows above the form. Scroll to the first error.
 - [ ] show the `unknown` line above the form, the `failed` toast, and an `info` toast for each
       entry of `still_stored`.
 - [ ] add the strings, such as "2 changes" and "Changes saved as revision 42". Extend the words
       test, and check each text with a count in `tests/lib/plurals.test.ts`.
-- [ ] update `manual/settings.md`: the review list, the restart settings, the toast, and what
-      each error means.
-- [ ] run all five checks, which must pass before task 13.
+- [ ] update `manual/settings.md`: the review list, the restart settings, the toast, what each
+      error means, and why a second save after no answer is safe.
+- [ ] run all five checks, which must pass before task 15.
 
-### Task 13: The conflict in the form
+### Task 15: The conflict in the form
 
 **Files:**
 
@@ -907,12 +1034,12 @@ This design is a draft in `05-accounts.md` too.
 - [ ] make the save bar wait until each conflict has a pick, with "Pick a value for 1 setting
       first".
 - [ ] check by hand with two tabs: a change of another setting keeps the edits, and a change of
-      the same setting shows both values.
+      the same setting shows both values. Check "Read again" with edits too.
 - [ ] add the strings, extend the words test, and update `manual/settings.md` with what happens
       when another change comes first.
-- [ ] run all five checks, which must pass before task 14.
+- [ ] run all five checks, which must pass before task 16.
 
-### Task 14: The This node page
+### Task 16: The This node page
 
 **Files:**
 
@@ -924,13 +1051,13 @@ This design is a draft in `05-accounts.md` too.
 - [ ] build the page with `useSettingsForm("node")`. The header says "node.toml of this node".
 - [ ] check the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and
       `udp_workers`, and the read-only `api_listen`.
-- [ ] add the strings of each `node.toml` field, and remove `emptyPage.node`. The words test
-      gives each field a label and a help.
+- [ ] add the label and the help of each `node.toml` field, and remove `emptyPage.node`. The
+      words test checks each field by key.
 - [ ] add the This node page to `manual/settings.md`, with the two settings that apply after a
       restart.
-- [ ] run all five checks, which must pass before task 15.
+- [ ] run all five checks, which must pass before task 17.
 
-### Task 15: The helpers of the History page
+### Task 17: The helpers of the History page
 
 **Files:**
 
@@ -942,15 +1069,19 @@ This design is a draft in `05-accounts.md` too.
       word of the server for an unknown one.
 - [ ] write tests: `runningRevision` picks the newest `activated` row over a newer `failed` row,
       and gives `null` for no `activated` row.
-- [ ] write tests: `canRollBack` of each role, the running row, a `failed` row and an older row.
-- [ ] write tests: the question, the toast after a rollback, the header line of a form for each
-      origin, and each time inside `withZone("America/New_York", ...)`.
+- [ ] write tests: `canRollBack` of each role, the running row and a `failed` row. The 10th
+      `activated` row below the running one gives true, and the 11th gives false.
+- [ ] write tests: the question, the toast after a rollback, and each time inside
+      `withZone("America/New_York", ...)`.
+- [ ] write tests: the header line of a form for each origin, such as "Running revision 43, by
+      dana: set max_retries to 4 in server.toml", and the line with no row.
 - [ ] write the helpers. Each one that gives text gives a `Phrase`.
 - [ ] append ADR-024: the running revision is the newest `activated` row. A rollback sends it in
-      `If-Match`, and each `activated` row below it offers "Roll back to this".
-- [ ] run all five checks, which must pass before task 16.
+      `If-Match`. Only the 10 newest `activated` rows below it offer "Roll back to this", and a
+      422 of the server stays the fallback.
+- [ ] run all five checks, which must pass before task 18.
 
-### Task 16: The History page (draft design) and the form header
+### Task 18: The History page (draft design) and the form header
 
 **Files:**
 
@@ -968,16 +1099,16 @@ This design is a draft in `05-accounts.md` too.
       work goes on (decision 1).
 - [ ] write the page with "Read again", the table with TanStack Table, the phone layout, and the
       loading, empty and error states.
-- [ ] write "Roll back to this" with `Ask`, `rollBack` and the resend rule, for `operator` and
-      `admin` only.
+- [ ] write "Roll back to this" with `Ask`, `rollBack`, the resend rule and the rule of the key,
+      for `operator` and `admin` only, on the rows of `canRollBack`.
 - [ ] mark the row of `?revision=` and scroll to it, inside a `Suspense` boundary.
-- [ ] read `GET /api/revisions` in `useSettingsForm` too, and name who saved the revision in the
-      header of each form.
+- [ ] read `GET /api/revisions` in `useSettingsForm` too. The header of each form says "Running
+      revision 43", with who and the summary of the server.
 - [ ] add the strings, remove `emptyPage.history`, and write the words test. Write
       `manual/history.md`, and add it to `manual/README.md`.
-- [ ] run all five checks, which must pass before task 17.
+- [ ] run all five checks, which must pass before task 19.
 
-### Task 17: The helpers of the Accounts pages
+### Task 19: The helpers of the Accounts pages
 
 **Files:**
 
@@ -993,9 +1124,9 @@ This design is a draft in `05-accounts.md` too.
 - [ ] write tests: `passwordProblem` gives "At least 12 characters" and "The two passwords do not
       match", and nothing for a good pair. Assert each time inside `withZone`.
 - [ ] write the helpers. Each one that gives text gives a `Phrase`.
-- [ ] run all five checks, which must pass before task 18.
+- [ ] run all five checks, which must pass before task 20.
 
-### Task 18: The Accounts page (draft design)
+### Task 20: The Accounts page (draft design)
 
 **Files:**
 
@@ -1020,9 +1151,9 @@ This design is a draft in `05-accounts.md` too.
 - [ ] add the strings, remove `emptyPage.accounts`, and write the words test.
 - [ ] write `manual/accounts.md`: each column, each action, the roles and each error. Add it to
       `manual/README.md`.
-- [ ] run all five checks, which must pass before task 19.
+- [ ] run all five checks, which must pass before task 21.
 
-### Task 19: Tokens and history on the Accounts page
+### Task 21: Tokens and history on the Accounts page
 
 **Files:**
 
@@ -1038,9 +1169,9 @@ This design is a draft in `05-accounts.md` too.
 - [ ] read the accounts, the tokens and the history again after each change.
 - [ ] add the strings, extend the words test, and update `manual/accounts.md` with the tokens and
       the history.
-- [ ] run all five checks, which must pass before task 20.
+- [ ] run all five checks, which must pass before task 22.
 
-### Task 20: Your account: the password (draft design)
+### Task 22: Your account: the password (draft design)
 
 **Files:**
 
@@ -1061,9 +1192,11 @@ This design is a draft in `05-accounts.md` too.
 - [ ] add the strings, remove `emptyPage.account`, and extend the words test. Write
       `manual/your-account.md`, add it to `manual/README.md`, and add the password to
       `manual/logging-in.md`.
-- [ ] run all five checks, which must pass before task 21.
+- [ ] in `manual/your-account.md`, say that an expired session also shows its words under
+      "Current password". The next page then asks the user to log in again.
+- [ ] run all five checks, which must pass before task 23.
 
-### Task 21: Your account: the tokens (draft design)
+### Task 23: Your account: the tokens (draft design)
 
 **Files:**
 
@@ -1080,9 +1213,9 @@ This design is a draft in `05-accounts.md` too.
 - [ ] drop the token from the state on close. Make sure that the token goes to no storage and no
       log.
 - [ ] add the strings, extend the words test, and update `manual/your-account.md` with the tokens.
-- [ ] run all five checks, which must pass before task 22.
+- [ ] run all five checks, which must pass before task 24.
 
-### Task 22: Check the pages in Chrome against a scratch Tadoru
+### Task 24: Check the pages in Chrome against a scratch Tadoru
 
 **Files:**
 
@@ -1108,15 +1241,17 @@ This design is a draft in `05-accounts.md` too.
       bridge, not read from `.env.local`. Open each page with a CDP script in the scratchpad, at
       360 px and 1280 px, in both themes.
 - [ ] check the forms: a save with its review list and History link, a 422 under its field, a
-      merge from a change in a second tab, and a `viewer` with no inputs. Check a rollback,
-      each account action, a password change and a token.
-- [ ] check the 503 `still-writing` resend and the loading states with the CDP Fetch domain. Read
-      the browser console of each page. A violation of the policy stops the work.
+      merge from a change in a second tab, "Read again" with edits, and a `viewer` with no
+      inputs. Check "Log out" with changes, a rollback, each account action, a password change
+      and a token.
+- [ ] check the 503 `still-writing` resend and the loading states with the CDP Fetch domain. After
+      an `unknown` outcome, check that a second save sends the same `Idempotency-Key`. Read the
+      browser console of each page. A violation of the policy stops the work.
 - [ ] write what the check found in the Testing section of each feature file. Stop the scratch
       Tadoru and the bridge.
-- [ ] run all five checks, which must pass before task 23.
+- [ ] run all five checks, which must pass before task 25.
 
-### Task 23: Verify acceptance criteria
+### Task 25: Verify acceptance criteria
 
 - [ ] make sure that each exit criterion of `docs/04-server/00-phase.md` is met.
 - [ ] make sure that the loading, empty and error states exist on each page of this phase.
@@ -1129,12 +1264,12 @@ This design is a draft in `05-accounts.md` too.
 - [ ] run all five checks: `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`
       and `pnpm build`.
 
-### Task 24: [Final] Update documentation
+### Task 26: [Final] Update documentation
 
 - [ ] tick the exit criteria in `docs/04-server/00-phase.md`, the tasks in each feature file, and
       the status in `docs/README.md`.
 - [ ] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new:
-      the field table, the save sequence, the leave guard and the key.
+      the field table, the save sequence, the leave guard and the key on the draft.
 - [ ] add to `docs/99-reference/server-requests.md`: the revisions that a rollback can reach, and
       the files that a revision changed (C8). Add a section "What phase 04 learned".
 - [ ] move this plan to `docs/plans/completed/` (the run moves the plan at the end).
@@ -1155,15 +1290,19 @@ This design is a draft in `05-accounts.md` too.
 4. The sections are topics, not the tables of the files. Both files are mostly plain keys, so "a
    section per table" gives one section of 42 fields. `[zones]` keeps a section of its own. The
    three privacy settings are in `server.toml`, so they are on the DNS page.
-5. The page map lists privacy under This node. The plan follows the file, and does not change the
-   approved page map. ADR-022 and the Post-Completion list name this to the maintainer.
+5. The page map lists privacy under This node, and feature 3 of `00-phase.md` repeats it. The plan
+   follows the file, and does not change the approved page map. Task 1 corrects feature 3 and
+   names the conflict in `02-dns.md`. ADR-022 and the Post-Completion list name it to the
+   maintainer.
 6. `[[forward]]` and `[[negative_trust_anchor]]` are read-only tables, because `PATCH` refuses an
    array of tables (C3, ADR-008). `api_listen` is read-only too, because the server refuses every
    address there until its API has TLS.
 7. The help of each field is short plain words in `common.json`, written by the console. The
    limits and the default come from the table as a line of their own. The console checks the
    shape of a value only. The server checks the range, because its rules decide and a copy can
-   drift. There is no dry run (C5), so a range error shows after "Save changes".
+   drift. There is no dry run (C5), so a range error shows after "Save changes". The table keeps
+   each default, and a limit only where the description of the server states it. A test finds
+   each of these values as text in that description, so a copy that drifts fails (task 6).
 8. The form sends only the changed settings, and never `null`. `null` in the answer, such as
    `root_hints`, shows as "Not set". An empty input on such a field is no change. No control puts
    a setting back to its default (C6).
@@ -1175,39 +1314,53 @@ This design is a draft in `05-accounts.md` too.
     that waits for a save is not a fault.
 12. "Discard" asks first, because it throws away typed work.
 13. The leave guard covers the links of the shell with `onNavigate`, and a reload or a close with
-    `beforeunload`. The Back button of the browser does not ask, because the App Router gives no
-    hook for it. The plan accepts that gap.
+    `beforeunload`. "Log out" with unsaved changes asks first too, with the same leave guard. The
+    Back button of the browser does not ask, because the App Router gives no hook for it. The
+    plan accepts that gap.
 14. The `Idempotency-Key` is 16 random bytes from `crypto.getRandomValues`. `crypto.randomUUID`
-    needs a secure context, and the console can run on plain HTTP until A1. Each "Save changes"
-    makes a new key, and only the automatic resend reuses it.
+    needs a secure context, and the console can run on plain HTTP until A1. The key stays on the
+    draft until the outcome is known or the body changes. The server hashes the key with the
+    body, so the same key and body are the same command. A save after `unknown` sends that key
+    again, and the change never applies twice (ADR-016.3). A new key comes only after `saved`,
+    `refused`, `conflict` or an edit.
 15. The resend follows the 20 seconds of the server. Each try has a deadline of 25 seconds. A 503
     `still-writing`, a network problem or the deadline gives one resend with the same key, 2
-    seconds later, at most twice. Task 9 writes ADR-023.
-16. A 503 `stopping` or `too-many-changes` is not resent. The server took no change, and the user
-    saves again with a new key.
+    seconds later, at most twice. `AbortSignal.any` joins the deadline and the signal of the page.
+    A page abort gives `aborted`, never a resend. Task 10 writes ADR-023.
+16. A 503 `stopping` or `too-many-changes` is not resent. The server took no change. The user saves
+    again, with the same key while the body is the same.
 17. The merge after a 409 compares values in depth. Two changes to the same value are no
-    conflict. Only the type `/problems/stale-revision` runs the merge, and other 409 types show
-    the words of the server.
+    conflict. Only the type `/problems/stale-revision` runs the merge. "Read again" with edits
+    runs it too, so a new read never drops typed work. A 409 `already-refused` is `refused`, with
+    the words of the server above the form. A 409 `unfinished` is `unknown`. Another 409 type is
+    `failed`. A 200 replay is `saved` with an empty `still_stored`, so it shows no `info` toast.
 18. `fieldOfProblem` drops a trailing index, so `forwarders[2]` puts its error under
     `forwarders`. A setting with no editable field, such as `forward[0].to`, shows above the form.
 19. After a save, the form reads the file again, so the server stays the source of truth. The
     toast links to the revision in History with `?revision=N`.
 20. `still_stored` gives an `info` toast with the count of rows. No action clears them. A clear of
     the query log needs a design of its own (`02-monitor/03-query-log.md`).
-21. The header of a form names who saved the revision from `GET /api/revisions`. Without the row,
-    the header gives the revision alone. The extra read costs one request on open.
+21. The header of a form says "Running revision 43, by dana: <summary>", from the row in
+    `GET /api/revisions`. One counter covers every file, so the `ETag` of `/api/server` can be a
+    change of `node.toml`. "Saved by" was rejected, because it can name the wrong person. The
+    summary of the server names the file. Without the row, the header gives the revision alone.
+    The extra read costs one request on open.
 22. The running revision is the newest `activated` row of the History answer. A rollback sends it
     in `If-Match`. So the user rolls back from the list that they see. A newer change then gets
-    a 409. A read of `/api/health` was rejected, because it races with the list. Task 15 writes
+    a 409. A read of `/api/health` was rejected, because it races with the list. Task 17 writes
     ADR-024.
-23. "Roll back to this" shows on each `activated` row below the running one. The server keeps
-    only 10 generations, and no route says which (C8). An older revision answers 422 with the
-    words of the server. Task 24 asks the server for that list.
+23. "Roll back to this" shows only on the 10 newest `activated` rows below the running one. The
+    server keeps only 10 generations, and no route says which (C8). If the server no longer keeps
+    a row, it answers 422 with its words, and that stays the fallback. Task 26 asks the server for
+    that list.
 24. The row of the user on the Accounts page has no menu. An `admin` who removes their own
     account or their role locks themselves out. A rename leaves an old name in the session store.
     The row links to Your account for the password.
 25. `setPassword` sends `ignoreUnauthorized`, as the login does. A wrong current password answers
-    401, and that 401 must not end the session. A truly ended session ends at the next read.
+    401, and that 401 must not end the session. A truly expired session also answers 401, and its
+    words show under "Current password". Then the next read ends the session.
+    `manual/your-account.md` says this. Telling the two apart by the words of `detail` was
+    rejected, because those words can change.
 26. A new account takes its password in the same dialog. The console checks the length of 12 and
     the match before `createAccount`, so a short password does not leave an account with no
     password. If `setPassword` still fails, the row shows "None" with "Set password".
@@ -1222,26 +1375,31 @@ This design is a draft in `05-accounts.md` too.
 30. No page of this phase polls. ADR-009 names only the overview and the query log. Each page
     reads on open, on "Read again", and after each change.
 31. No new fixture is needed. The fixture holds every route of this phase, and its `Server` and
-    `Node` match the server source at its last commit. Task 22 compares the schema of the
+    `Node` match the server source at its last commit. Task 24 compares the schema of the
     binary with the fixture.
 32. The primitives come from the shadcn CLI: `native-select`, `switch`, `textarea` and `dialog`.
     A native select keeps the closed list in the HTML, and the build scan checks each one for an
     inline style.
-33. Task 22 runs a scratch Tadoru of its own with the `node:http` bridge, and sets
+33. Task 24 runs a scratch Tadoru of its own with the `node:http` bridge, and sets
     `TADORU_API_URL` on the command line. Before the first save, it reads `/api/health` through
     the bridge and checks the port 5399. So a save never reaches the server of the maintainer.
 34. Each ADR and each manual page goes into the commit of its change. ADR-022 is in task 5,
-    ADR-023 in task 9, and ADR-024 in task 15. `manual/settings.md` starts in task 11.
+    ADR-023 in task 10, and ADR-024 in task 17. `manual/settings.md` starts in task 13.
 35. Each test of a clock text runs inside `withZone("America/New_York", ...)`, because
     `test:run` sets `TZ=UTC`.
+
+36. The field table is two tasks. Task 5 holds the names, kinds and sections, and task 6 the
+    defaults and limits. The form is two tasks too. Task 12 holds the hook, the field kinds and
+    the view of a `viewer`. Task 13 holds the strings of `server.toml`, the words test and the
+    manual. So each commit stays near the limit of 400 lines.
 
 ## Post-Completion
 
 Manual verification:
 
 - The History page, the Accounts page and Your account are drafts. The maintainer reviews the
-  designs. If they are approved, their sections go into `05-page-map.md`. If not, tasks 16 and 18
-  to 21 change to match the review.
+  designs. If they are approved, their sections go into `05-page-map.md`. If not, tasks 18 and 20
+  to 23 change to match the review.
 - The maintainer decides where the privacy settings belong in the page map. The server keeps them
   in `server.toml`, so the DNS page shows them today.
 - The maintainer approves the sections of each form, the words of each label and help, and the
@@ -1250,7 +1408,7 @@ Manual verification:
   conflict.
 - Save a change of `metrics_listen` on a test server, and check that the review list names the
   restart.
-- If task 22 was skipped for want of Chrome, run the check in Chrome by hand.
+- If task 24 was skipped for want of Chrome, run the check in Chrome by hand.
 
 Deferred to a later phase:
 
