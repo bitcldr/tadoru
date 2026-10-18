@@ -35,7 +35,11 @@ use crate::upstream::Upstream;
 
 /// Where the walk of a stub starts: its apex, and the servers of its NS set with the addresses that
 /// the stub knows. A server outside the stub has none.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Two starts are equal where they hold the same servers with the same addresses, in any order, so
+/// records written in another order keep the store, the chain and the trust epoch of the stub.
+/// Review found the order counted.
+#[derive(Debug, Clone)]
 pub struct StubStart {
     apex: Name<'static>,
     servers: Vec<(Name<'static>, Vec<IpAddr>)>,
@@ -89,6 +93,28 @@ impl fmt::Display for StartError {
 }
 
 impl std::error::Error for StartError {}
+
+impl PartialEq for StubStart {
+    fn eq(&self, other: &Self) -> bool {
+        let sorted = |start: &Self| {
+            let mut servers: Vec<(Vec<u8>, Vec<IpAddr>)> = start
+                .servers
+                .iter()
+                .map(|(server, addresses)| {
+                    let mut addresses = addresses.clone();
+                    addresses.sort();
+                    addresses.dedup();
+                    (server.wire().to_ascii_lowercase(), addresses)
+                })
+                .collect();
+            servers.sort();
+            servers
+        };
+        self.apex == other.apex && sorted(self) == sorted(other)
+    }
+}
+
+impl Eq for StubStart {}
 
 impl StubStart {
     /// The start of the stub at `apex` with `servers`, held to what one delegation of the store
