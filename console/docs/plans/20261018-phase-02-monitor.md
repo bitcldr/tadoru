@@ -1,0 +1,864 @@
+# Phase 02: Monitor
+
+## Overview
+
+- Build the three Monitor pages of the page map: the overview, the query log and the cache.
+- At the end, the first screen says whether the server is healthy. A user can then find out what a
+  device asked, what was blocked, and why. The user can also look into the cache and flush it.
+- The overview and the query log read again every 15 seconds while the tab is visible. The user
+  can pause the reads (ADR-009).
+- The exit criteria are in `docs/02-monitor/00-phase.md`. This plan is the order of the work.
+
+## Context (from discovery)
+
+- Phase 01 is done on the branch `phase-01-foundation`. This branch, `phase-02-monitor`, starts
+  from it. The three pages are empty: `app/(dashboard)/page.tsx`, `queries/page.tsx` and
+  `cache/page.tsx` each show `EmptyPage`.
+- Code to reuse:
+  - `request(method, path, options, send)` in `lib/api/client.ts` gives a `Result`. Its options
+    take a `signal`. With it, a page stops a read that it no longer needs.
+  - `hasRoute` and `hasField` in `lib/api/capabilities.ts` read the OpenAPI document.
+    `useApi()` in `contexts/api.tsx` gives that document.
+  - `useSession()` in `contexts/session.tsx` gives the identity with its role.
+  - `Loading`, `Empty` and `Failure` in `components/feedback/states.tsx`, and `Ask` in
+    `components/feedback/ask.tsx`.
+  - `saved`, `failed` and `info` in `lib/feedback/toast.ts`, and `problemMessage` in
+    `lib/feedback/problem-message.ts`.
+  - `latest()` in `lib/latest.ts` drops an answer that came after a newer request.
+  - `useIsMobile()` in `hooks/use-mobile.ts`, and the shadcn `sheet`, `tooltip` and `skeleton`.
+- The generated types in `lib/api/schema.d.ts` hold `Health`, `Hour`, `Rank`, `TopKind`,
+  `Queries`, `Query`, `ClientPolicy`, `SourceReport`, `CacheView`, `FlushCache` and
+  `CacheFlushed`. The fixture `tests/fixtures/openapi.json` has every route below, with
+  `info.version` `"1"`.
+- Server routes used in this phase. They were read in `crates/api/src/routes.rs`,
+  `crates/api/src/cache.rs` and `manual/api.md` of the server:
+  - `GET /api/health`: open, no session needed. It answers `Health`: `live`, `revision`,
+    `listen`, `upstreams`, and the optional parts `last_failure`, `blocking`,
+    `blocking_disabled`, `dnssec`, `clock`, `certificates`, `discovery` and `zones`. Each part
+    that can fail has an `ok` or a `state`. A part is absent in the normal case.
+  - `GET /api/stats/hourly?from&to`: any role. `from` and `to` are milliseconds since the Unix
+    epoch. It answers the hours that have a bucket, oldest first:
+    `{ hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us }`. A `from` after `to`
+    answers 400. A query log that does not run answers 503.
+  - `GET /api/stats/top?kind&from&to&limit`: any role. `kind` is `domains` or `clients`. `limit`
+    is 100 by default and 1,000 at most. It answers `[{ key, queries, blocked }]`, busiest first.
+    One last row with the key `other` sums the rest.
+  - `GET /api/queries?from&to&client&limit`: any role. `from` is 0 by default, and `to` is now.
+    Both ends are inside the range. `client` is one IP address. `limit` is 1,000 at most, and a
+    larger value becomes 1,000 with no sign. It answers `{ rows, dropped_in_range }`. The rows
+    come in the order `at DESC, rowid DESC`. A row has `at` in milliseconds, and the device in
+    `client`, `client_name` and `via`. The question and its answer are in `name`, `qtype`,
+    `rcode`, `answers`, `elapsed_us`, `source` and `policy`. A blocked row adds `block_group`,
+    `block_origin`, `block_list`, `block_rule`, `block_name` and `chain`. Every row has
+    `extended_errors` and `kind`. A privacy setting clears `client`, `client_name`, `via` or
+    `name`, and the field is then absent.
+  - `GET /api/clients`: any role. It answers `{ clients: [{ name, group }], groups: [...] }`.
+    The path of one answer uses it to name the group of a query that no rule blocked.
+  - `GET /api/blocking/sources`: any role. Each source has `serving.rules`. The card "Rules on
+    lists" sums them. A server that keeps no lists answers 503.
+  - `GET /api/cache?name&limit&after`: any role. `name` is ASCII, and the root `.` by default.
+    `limit` is 1 to 1,000, and 100 by default. `after` is the `more` of the page before. It
+    answers `CacheView`: `name`, `entries`, `does_not_exist`, `denied_by`, `tailored`,
+    `delegation`, `below`, `more`, `names_hidden` and `totals`. A second browse while one runs
+    answers 429.
+  - `POST /api/cache/flush`: `operator` or `admin`, with `x-csrf-token`. The body is
+    `{ name }`, `{ name, below: true }` or `{ all: true }`. It answers
+    `{ flushed: { answers, tailored, delegations, links, spans } }`. A second flush while one runs
+    answers 429. The type `snapshot-not-removed` with status 500 means that the memory is flushed
+    and the file on disk is not. 503 means that the outcome is not known, and a second flush is
+    safe.
+- Gaps that shape this phase (`docs/99-reference/server-requests.md`):
+  - D4: the query log filters by time and device only. Name, type and result filters wait.
+  - D5: the server pages by moving `to`, and rows inside one millisecond can be lost. No cursor.
+  - D7: no top list of blocked names. D8: no count of active devices per hour. D9: no split by
+    record type.
+  - No split by transport, and no split of answers by source (authoritative, resolved,
+    forwarded).
+  - The log does not record the servers that recursion asked. So the path of one answer ends at
+    "resolved".
+- The decisions are ADR-001 to ADR-017 in `docs/00-project/02-decisions.md`. ADR-009, ADR-013,
+  ADR-014, ADR-015 and ADR-017 shape this phase the most.
+- `docs/02-monitor/00-phase.md` still says "the status cards" for feature 2. ADR-014 replaced
+  them with the health line. Task 1 fixes the text.
+
+## Development Approach
+
+- Testing approach: TDD. Write the test, see it fail, then write the code (AGENTS.md).
+- Complete each task before the next. All five checks pass before the next task:
+  `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run` and `pnpm build`. If a
+  tool is not on the path, run it with `mise exec --`.
+- One task is one commit, in the format of `04-doc-style.md`. Use the scope of the area:
+  `overview`, `queries`, `cache`, `api`. No `Co-Authored-By` line, and no generated-by line.
+- Keep a pull request to about 400 changed lines, tests included. The suggested pull requests
+  hold the tasks 1, 2 to 3, 4 to 6, 7 to 8, and 9 to 11. The next ones hold 12 to 14, 15 to 17,
+  18 to 20, 21 to 23, and 24 to 27.
+- Every task with code includes its tests, for the success cases and the error cases.
+- Each feature starts with its feature file in `docs/02-monitor/`. Tick its tasks in the same
+  commit as the code.
+- Never change `~/Projects/tadoru`. Never edit `components/ui/` by hand. Add a primitive with
+  `pnpm dlx shadcn@latest add <name>`.
+- Every string on the screen comes from i18next, in `i18n/locales/en/common.json`. Docs follow
+  `04-doc-style.md` and the `simple-english` skill.
+- Code in `lib/` imports with relative paths that end in `.ts`, and uses no `enum` and no
+  parameter property ("Code that Node runs" in `06-typescript-style.md`).
+
+## Testing Strategy
+
+- Unit tests with `node:test` for every function in `lib/`: the poll scheduler, the route
+  functions, the format helpers, the shaping of the overview, the rules of the query log, and the
+  helpers of the cache page.
+- The network is mocked at the API client. A route function takes `send` as its last parameter,
+  and a test gives its own `fetch`.
+- Logic stays out of React. A component calls a pure function in `lib/` and draws its answer. So
+  a test reaches each rule without a browser.
+- Tests that hold two sources together:
+  - Each waiting panel and each waiting filter answers "waiting" for the fixture, and "ready" for
+    a copy of the fixture with its probe added (ADR-013).
+  - A scan finds no `style=` and no `<style` in `app/`, `components/` and `hooks/`, outside
+    `components/ui/` (ADR-017).
+- At the end, a check in headless Chrome against a live Tadoru, as task 14 of phase 01 planned.
+  It covers each page at 360 px and 1280 px, both themes, the keyboard, each state, and the
+  browser console under the content security policy.
+
+## Progress Tracking
+
+- When an item is done, mark it `[x]`.
+- Add a new task with the ➕ prefix, and a blocker with the ⚠️ prefix.
+- If the scope changes, change this plan.
+
+## Solution Overview
+
+- Polling is a pure scheduler in `lib/polling/scheduler.ts` and a thin hook in
+  `hooks/use-polling.ts`. The scheduler reads four facts: the visibility of the tab, the pause,
+  the read in flight and the time of the last read. It answers "read now", "wait this long" or
+  "stay idle". The hook feeds it the events of the browser.
+- One poll cycle reads every route of a page in parallel. Each panel keeps its own `Result`, so a
+  failed route fails only its panel.
+- The route functions live in `lib/api/`, one per route. They map the words of the API to the
+  words of the interface: `client` becomes `device`, and `domains` becomes `names`.
+- The overview is a set of pure shaping functions in `lib/overview/`. They give the problems of
+  the health line, the cards, the chart series, the top rows, the donut parts and the probes. The
+  components in `components/overview/` only draw.
+- The query log keeps its rules in `lib/queries/`: the word and color of a result, the names of
+  record types and response codes, the paging rule, the merge of new rows, and the stops of the
+  path of one answer. The table is TanStack Table over TanStack Virtual.
+- The cache page keeps its rules in `lib/cache/`: the A-label of a name, the labels of the
+  breadcrumb, the words of an entry, and the question before a flush.
+- Charts use Recharts directly, with colors from the CSS tokens. The shadcn `chart` component is
+  not added, because it writes a `<style>` element (ADR-017).
+- The time range of the overview and the filters of the query log live in the query string. So a
+  link keeps them, and a static export can serve them (ADR-001).
+
+## Technical Details
+
+### Polling
+
+- `PollState`: `{ visible, paused, reading, lastReadAt }`. `lastReadAt` is a time in milliseconds
+  or `null`.
+- `decide(state, now, intervalMs)` answers `{ kind: "read" }`, `{ kind: "wait", ms }` or
+  `{ kind: "idle" }`.
+  - Hidden, paused or reading: idle.
+  - No read yet, or the last read is at least `intervalMs` old: read.
+  - Otherwise: wait for the rest of the interval.
+- The interval counts from the end of the last read, so two reads never overlap.
+- When the tab becomes visible, the hook asks `decide` again. A read older than 15 seconds then
+  runs at once.
+- "Resume" and "Read now" read at once.
+- `usePolling(read, { intervalMs = 15_000 })` gives
+  `{ lastReadAt, reading, paused, pause, resume, readNow }`. The hook passes an `AbortSignal` to
+  `read`. On unmount, it stops the read.
+- The poll bar shows "Read at 21:40:12", a "Pause" or "Resume" button, and "Read now". While
+  paused, it says "Paused".
+
+### Route functions
+
+Every read takes its parameters, then an optional `AbortSignal`, then `send`. Each one returns a
+`Result`. The query string is built by `withQuery(path, params)` in `lib/api/query-string.ts`. It
+leaves out an `undefined` value and encodes the rest.
+
+`readTop` takes `list` as `names` or `devices`, and sends it as `domains` or `clients`.
+
+| Function                                        | Route                                    |
+| ----------------------------------------------- | ---------------------------------------- |
+| `readHealth(signal?, send?)`                    | `GET /api/health`                        |
+| `readHourly({ from, to }, signal?, send?)`      | `GET /api/stats/hourly`                  |
+| `readTop({ list, from, to, limit }, ...)`       | `GET /api/stats/top`                     |
+| `readBlocklists(signal?, send?)`                | `GET /api/blocking/sources`              |
+| `readQueries({ from, to, device, limit }, ...)` | `GET /api/queries`. `device` is `client` |
+| `readDevices(signal?, send?)`                   | `GET /api/clients`                       |
+| `browseCache({ name, after, limit }, ...)`      | `GET /api/cache`                         |
+| `flushCache(target, send?)`                     | `POST /api/cache/flush`                  |
+
+`flushCache` takes `{ kind: "name"; name }`, `{ kind: "below"; name }` or `{ kind: "all" }`.
+It builds the body that the server accepts, so the console never sends `name` with `all`.
+
+### Format helpers
+
+`lib/format.ts` takes the language as a parameter and uses `Intl.NumberFormat`.
+
+- `formatCount(n, lang)`: "48,210".
+- `formatShare(part, whole, lang)`: "18.0 %". A whole of 0 gives "0 %".
+- `formatDuration(microseconds, lang)`: "0.1 ms", "14 ms", "1.2 s".
+- `formatClock(ms)` and `formatDateTime(ms)` use `date-fns`.
+
+### The overview
+
+- The range is `24h`, `7d` or `30d`, from `?range=`. Another value gives `24h`.
+- `rangeOf(range, now)` gives `{ from, to }`. `from` is the start of the hour, 24, 168 or 720
+  hours back.
+- One poll cycle reads health, hourly, top names, top devices and blocklists.
+- `healthProblems(health)` in `lib/overview/health.ts` gives a list of
+  `{ key, level, values, href? }`. An empty list means "All systems normal".
+
+| Part of `Health`                     | Problem                            | Level    | Link                 |
+| ------------------------------------ | ---------------------------------- | -------- | -------------------- |
+| `blocking.ok` false                  | "2 of 3 blocklists serve no rules" | failing  | `/blocklists/`       |
+| `blocking_disabled` present          | "Blocking is off until 21:40"      | degraded | none until phase 03  |
+| `certificates[]` with `ok` false     | Its `state` and the days left      | by state | `/settings/node/`    |
+| `dnssec.ok` false                    | "DNSSEC validation fails"          | failing  | `/settings/dns/`     |
+| `clock.state` is `wrong`             | "The clock of the server is wrong" | failing  | none                 |
+| `discovery.ok` false                 | "Encrypted DNS is not advertised"  | degraded | `/settings/node/`    |
+| `zones[]` not empty                  | The zone and its `reason`          | degraded | none                 |
+| `last_failure.revision` > `revision` | "A change was refused"             | degraded | `/settings/history/` |
+
+- A certificate that is `expired` is failing. `expires_soon`, `reload_failed`,
+  `renewal_failing` and `waiting_for_acme` are degraded.
+- The line takes the color of the worst level: `crimson` for failing, `ochre` for degraded,
+  `pine` for normal. It always has an icon and words too.
+- The cards, from `overviewCards(hours, sources)`:
+  - Queries: the sum of `queries`.
+  - Blocked: the sum of `blocked`, and its share of the queries.
+  - Answered from cache: the sum of `cached` over the sum of `queries`.
+  - Rules on lists: the sum of `serving.rules`. A 503 gives "No blocklists".
+  - Slowest answers: the `p95_us` of the newest hour, and the highest `p95_us` of the range as
+    "Worst hour".
+- `hourlySeries(hours, from, to)` gives one point per hour, with 0 for an hour without a bucket.
+  Each point has `cached`, `answered`, `blocked` and `failed`. `answered` is
+  `queries - cached - blocked - failed`, and never below 0.
+- `topRows(ranks, 10)` leaves out the `other` row and keeps the first 10. Each row has the key,
+  the queries, and the blocked share.
+- `donutParts(parts, 6)` keeps at most 6 parts, biggest first, and folds the rest into "Other".
+  Each part has its number and its percent for the legend. A part of 0 is left out.
+- The "How answered" donut today has four parts: Cached, Answered, Blocked and Failed. Under it, a
+  line names the parts that wait: "Authoritative, resolved and forwarded arrive with a later
+  Tadoru release."
+- Colors of the series:
+  - Answered and Cached: two steps of `muted-foreground`. They are the normal mass.
+  - Blocked and Failed: two steps of `crimson`. Failed is the full color.
+  - The donuts of record types and transports will use `chart-1` to `chart-5`.
+- Each chart has a legend with words, and a "Show as table" switch with the same numbers. So a
+  color is never alone.
+
+### Waiting panels and filters
+
+`hasParameter(spec, method, path, name)` joins `hasRoute` and `hasField` in
+`lib/api/capabilities.ts`. It reads the `parameters` of the operation. The probes are data, in
+`lib/overview/waiting.ts` and `lib/queries/filters.ts`.
+
+| Panel or filter         | Probe                                          | Request |
+| ----------------------- | ---------------------------------------------- | ------- |
+| Top blocked names       | `hasRoute("GET", "/api/stats/top-blocked")`    | D7      |
+| Active devices per hour | `hasField("Hour", "devices")`                  | D8      |
+| Record types            | `hasField("Hour", "qtypes")`                   | D9      |
+| Transports              | `hasField("Hour", "transports")`               | none    |
+| Parts of How answered   | `hasField("Hour", "forwarded")`                | none    |
+| Name filter             | `hasParameter("GET", "/api/queries", "name")`  | D4      |
+| Type filter             | `hasParameter("GET", "/api/queries", "qtype")` | D4      |
+| Result filter           | `hasParameter("GET", "/api/queries", "rcode")` | D4      |
+
+A waiting panel keeps its title and place, and says "Arrives with a later Tadoru release". A
+waiting filter keeps its place in the bar, is not a control, and says the same in its tooltip.
+
+### The query log
+
+- Filters from the query string: `?range=` is `1h` (default), `24h`, `7d` or `all`, and
+  `?device=` is one IP address. `isAddress(text)` checks IPv4 and IPv6 before a read.
+- The first page: `{ from, to: now, device, limit: 1000 }`.
+- `olderPage(rows)` gives the next read. It sets `to` to the `at` of the oldest row, with that
+  millisecond inside. It also gives `skip`, the count of known rows at that millisecond. The
+  server sends rows of one millisecond in a fixed order, so the first `skip` rows of that
+  millisecond are the ones the console holds. This closes the gap of D5 in the console.
+- If a full page gives no new row, the next read moves `to` one millisecond back.
+- `newerRead(rows)` gives the poll for new rows: `from` is the `at` of the newest row, and
+  `skip` counts the known rows at that millisecond. Those rows come last in the answer.
+- `mergeNewRows(state, fresh, atTop)`: at the top, the new rows go above the others. Further
+  down, they wait in `pending`, and a line says "3 new queries. Show them". If a poll answers a
+  full page, the line says "More than 1,000 new queries. Show the newest". That link reads the
+  first page again.
+- `resultOf(row)` gives the word and the color. The first row of the table that matches wins:
+
+| Row                                   | Word     | Color     |
+| ------------------------------------- | -------- | --------- |
+| `kind` is `update`                    | Update   | none      |
+| `source` is `blocked`                 | Blocked  | `crimson` |
+| `rcode` 2 (SERVFAIL) or 5 (REFUSED)   | Failed   | `crimson` |
+| `source` is `stale`                   | Stale    | `ochre`   |
+| `source` is `cache`                   | Cached   | `pine`    |
+| `source` is `local` or `synthesized`  | Local    | `pine`    |
+| `source` is `forwarded` or `recursed` | Answered | `pine`    |
+
+- A failed row names its code, such as "Failed: SERVFAIL". `typeName(qtype)` and
+  `rcodeName(rcode)` give the names, and `TYPE65280` or `RCODE23` for an unknown number.
+- An absent `name` or `client` shows "Hidden by privacy settings".
+- `dropped_in_range` above 0 shows an `ochre` line: "The server dropped 120 queries in this time
+  range."
+- `pathOf(row, devices)` in `lib/queries/path.ts` gives four stops: device, group and policy,
+  decision, answer. The group comes from `block_group`, or from the device name in
+  `GET /api/clients`.
+- The table is a real `<table>`. Spacer rows above and below the visible rows hold the scroll
+  height. Their heights, and the size of the scroll box, are set through the DOM in a ref
+  callback. No `style` prop is written (ADR-017).
+- A row is 40 px high, and 56 px on a phone, where it shows two lines.
+
+### The cache page
+
+No design of this page is approved yet. This plan proposes a small one, and
+`04-cache.md` marks it as a draft for review.
+
+```
++----------------------------------------------------------------------------+
+| Cache       4,120 names, 3.2 MB            [Flush all]  (operator, admin)  |
++----------------------------------------------------------------------------+
+| [Look up a name: example.com      ] [Look up]                              |
+| . / com / example                                                          |
++----------------------------------------------------------------------------+
+| example.com.                          [Flush this name] [Flush with below] |
+| Type   What        TTL     DNSSEC    Records                               |
+| A      Records     212 s   Secure    example.com. 212 IN A 93.184.215.14   |
+| AAAA   No records  40 s    Insecure  (SOA ...)                             |
++----------------------------------------------------------------------------+
+| Below this name                                                            |
+| www   3 names                                                              |
+| mail  1 name                                                               |
+| [Show more]                                                                |
++----------------------------------------------------------------------------+
+```
+
+- `?name=` holds the name. The root `.` is the default.
+- `toAsciiName(text)` turns a Unicode name into its A-label with the `URL` API. An empty or
+  broken name gives an error under the field, and no read.
+- `crumbsOf(name)` gives the labels from the root down, each with its own name, for the links.
+- The entries table: type, what (Records, No records, Failed), time to live, a "Stale" word in
+  `ochre`, DNSSEC (Secure in `pine`, Bogus in `crimson`, the rest as words), and the records in
+  the mono face.
+- A denial of the whole name, `denied_by`, the answers for client networks, and the zone cut are
+  short sections. Only a part that the answer holds shows.
+- "Below this name" lists each label with its count. A click opens that name. "Show more"
+  reads the next page with `after`. If `names_hidden` is true, the list says "Hidden by privacy
+  settings".
+- The totals line uses `totals.answers`. The other three stores show as small text under it.
+- The page reads on open, on "Read again", and after a flush. It does not poll.
+- The flush buttons show only for `operator` and `admin` (ADR-007).
+- `flushQuestion(target, view)` gives the question and the button text:
+  - "Flush example.com. from the cache?"
+  - "Flush example.com. and every name below it from the cache?"
+  - "Flush the whole cache? It holds 4,120 names."
+- `flushSummary(counts)` gives the toast: "Cache flushed: 3 answers, 1 zone cut". A part of 0 is
+  left out.
+- A 500 of type `snapshot-not-removed` and a 429 each give the `failed` toast with the words of
+  the server.
+
+## What Goes Where
+
+- Implementation Steps: code, tests, the feature files and the manual pages in this repository.
+- Post-Completion: work in the server repository, and checks that need the maintainer.
+
+## Implementation Steps
+
+### Task 1: Write the feature files of phase 02
+
+**Files:**
+
+- Create: `docs/02-monitor/01-polling.md`
+- Create: `docs/02-monitor/02-overview.md`
+- Create: `docs/02-monitor/03-query-log.md`
+- Create: `docs/02-monitor/04-cache.md`
+- Modify: `docs/02-monitor/00-phase.md`
+- Modify: `docs/README.md`, `AGENTS.md`
+
+- [ ] write each file from the template of `04-doc-style.md`, with the routes, states and words
+      of this plan
+- [ ] mark the design of `04-cache.md` as a draft that waits for the review of the maintainer
+- [ ] in `00-phase.md`, change feature 2 to "the health line, the cards, the charts, the top
+      lists" (ADR-014)
+- [ ] set phase 02 to `docs written` in `docs/README.md`, and the current phase in `AGENTS.md`
+      to 02
+- [ ] run the plain-English lint on each file, fix every hit, and run `pnpm format:check`
+
+### Task 2: The poll scheduler
+
+**Files:**
+
+- Create: `lib/polling/scheduler.ts`
+- Create: `tests/lib/polling/scheduler.test.ts`
+
+- [ ] write tests: a first call reads, and a read 15 seconds old reads again
+- [ ] write tests: a read 5 seconds old waits 10 seconds, and a read in flight stays idle
+- [ ] write tests: a hidden tab and a paused poll stay idle. A tab that turns visible after 20
+      seconds reads at once
+- [ ] write `PollState` and `decide` as pure functions with the time as a parameter
+- [ ] run tests, which must pass before task 3
+
+### Task 3: The polling hook and the poll bar
+
+**Files:**
+
+- Create: `hooks/use-polling.ts`
+- Create: `components/polling/poll-bar.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write `usePolling`. It feeds `decide` the visibility, the pause and the end of each read.
+      On unmount, it stops the read.
+- [ ] write the poll bar: "Read at 21:40:12", "Pause" or "Resume", and "Read now"
+- [ ] add the strings, and make sure each button has a visible focus
+- [ ] run all checks, which must pass before task 4
+
+### Task 4: The format helpers and the query string
+
+**Files:**
+
+- Create: `lib/format.ts`
+- Create: `lib/api/query-string.ts`
+- Create: `tests/lib/format.test.ts`
+- Create: `tests/lib/api/query-string.test.ts`
+
+- [ ] write tests: counts, shares with a whole of 0, and durations from 80 microseconds to 3
+      seconds
+- [ ] write tests: `withQuery` leaves out an `undefined` value and encodes an IPv6 address
+- [ ] write the helpers
+- [ ] run tests, which must pass before task 5
+
+### Task 5: The reads of health, statistics and blocklists
+
+**Files:**
+
+- Create: `lib/api/health.ts`
+- Create: `lib/api/stats.ts`
+- Create: `lib/api/blocklists.ts`
+- Create: `tests/lib/api/health.test.ts`
+- Create: `tests/lib/api/stats.test.ts`
+- Create: `tests/lib/api/blocklists.test.ts`
+
+- [ ] write tests: each function calls its method and path with the query string, and gives the
+      data of the answer
+- [ ] write tests: `readTop` sends `names` as `domains` and `devices` as `clients`, and a 503
+      gives its problem
+- [ ] write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, typed from `schema.d.ts`
+- [ ] run tests, which must pass before task 6
+
+### Task 6: The reads of the query log and the devices
+
+**Files:**
+
+- Create: `lib/api/queries.ts`
+- Create: `lib/api/devices.ts`
+- Create: `tests/lib/api/queries.test.ts`
+- Create: `tests/lib/api/devices.test.ts`
+
+- [ ] write tests: `readQueries` sends `device` as `client`, and leaves out what the caller does
+      not give
+- [ ] write tests: a 400 and a 503 each give the problem of the server
+- [ ] write `readQueries` and `readDevices`
+- [ ] run tests, which must pass before task 7
+
+### Task 7: The cache routes
+
+**Files:**
+
+- Create: `lib/api/cache.ts`
+- Create: `tests/lib/api/cache.test.ts`
+
+- [ ] write tests: `browseCache` sends `name`, `after` and `limit`, and leaves out the ones not
+      given
+- [ ] write tests: `flushCache` sends `{ name }`, `{ name, below: true }` and `{ all: true }`,
+      with the forgery token
+- [ ] write tests: a 429 and a 500 of type `snapshot-not-removed` each give their problem
+- [ ] write `browseCache` and `flushCache`
+- [ ] run tests, which must pass before task 8
+
+### Task 8: The probes of the waiting panels and filters
+
+**Files:**
+
+- Modify: `lib/api/capabilities.ts`
+- Modify: `tests/lib/api/capabilities.test.ts`
+- Create: `lib/overview/waiting.ts`
+- Create: `lib/queries/filters.ts`
+- Create: `tests/lib/overview/waiting.test.ts`
+- Create: `tests/lib/queries/filters.test.ts`
+
+- [ ] write tests: `hasParameter` finds `client` of `GET /api/queries` in the fixture, and not
+      `name`. A path or a method that is not there gives false
+- [ ] write tests: each probe answers "waiting" for the fixture, and "ready" for a copy of the
+      fixture with that route, field or parameter added
+- [ ] write `hasParameter`, and the probes as data
+- [ ] run tests, which must pass before task 9
+
+### Task 9: The problems of the health line
+
+**Files:**
+
+- Create: `lib/overview/health.ts`
+- Create: `tests/lib/overview/health.test.ts`
+
+- [ ] write tests: a health answer with no optional part gives no problem
+- [ ] write tests: each row of the table in Technical Details gives its problem, its level and its
+      link
+- [ ] write tests: a `last_failure` at or below the running revision gives no problem, and a
+      `clock` in state `unconfirmed` gives none
+- [ ] write `healthProblems`
+- [ ] run tests, which must pass before task 10
+
+### Task 10: The range and the cards of the overview
+
+**Files:**
+
+- Create: `lib/overview/range.ts`
+- Create: `lib/overview/cards.ts`
+- Create: `tests/lib/overview/range.test.ts`
+- Create: `tests/lib/overview/cards.test.ts`
+
+- [ ] write tests: `24h`, `7d` and `30d` give the right hours, and an unknown range gives `24h`
+- [ ] write tests: the sums and shares of the cards, with no hours, and with zero queries
+- [ ] write tests: "Slowest answers" gives the newest `p95_us` and the worst hour, and a 503 of
+      the blocklists gives "No blocklists"
+- [ ] write `rangeOf` and `overviewCards`
+- [ ] run tests, which must pass before task 11
+
+### Task 11: The series, the top rows and the donut parts
+
+**Files:**
+
+- Create: `lib/overview/series.ts`
+- Create: `lib/overview/top.ts`
+- Create: `lib/overview/donuts.ts`
+- Create: `tests/lib/overview/series.test.ts`
+- Create: `tests/lib/overview/top.test.ts`
+- Create: `tests/lib/overview/donuts.test.ts`
+
+- [ ] write tests: an hour without a bucket gives zeros, and `answered` is never below 0
+- [ ] write tests: `topRows` leaves out `other` and keeps 10 rows
+- [ ] write tests: `donutParts` keeps 6 parts, folds the rest into "Other", leaves out 0, and
+      gives percents that add up to 100
+- [ ] write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts
+- [ ] run tests, which must pass before task 12
+
+### Task 12: The overview page, the health line and the cards
+
+**Files:**
+
+- Modify: `app/(dashboard)/page.tsx`
+- Create: `components/overview/page.tsx`
+- Create: `components/overview/health-line.tsx`
+- Create: `components/overview/cards.tsx`
+- Create: `tests/lib/no-inline-style.test.ts`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write a test that scans `app/`, `components/` and `hooks/` outside `components/ui/` for
+      `style=` and `<style`
+- [ ] write the page with the range control from `?range=`, the poll bar and one poll cycle
+- [ ] write the health line with its icon, words and links, and the five cards with their
+      loading and error states
+- [ ] add the strings
+- [ ] run all checks, which must pass before task 13
+
+### Task 13: The charts of the overview
+
+**Files:**
+
+- Create: `components/overview/queries-chart.tsx`
+- Create: `components/overview/waiting-panel.tsx`
+- Create: `components/overview/series-table.tsx`
+- Modify: `components/overview/page.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write the stacked bars of queries per hour with Recharts, one axis, a legend with words,
+      and the colors of Technical Details
+- [ ] write "Show as table", a TanStack Table with the same numbers
+- [ ] write the waiting panel, and use it for "Active devices per hour"
+- [ ] check both themes at 360 px and wide, with an empty range and with data
+- [ ] run all checks, which must pass before task 14
+
+### Task 14: The top lists and the donuts
+
+**Files:**
+
+- Create: `components/overview/top-table.tsx`
+- Create: `components/overview/donut.tsx`
+- Modify: `components/overview/page.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write the top tables of names and devices with TanStack Table. Names and addresses use the
+      mono face. A device links to `/queries/?device=<address>`
+- [ ] show "Top blocked names" as a waiting panel
+- [ ] write the donut with a legend that gives the number and the percent of each part
+- [ ] show "How answered" with its waiting parts named, and "Record types" and "Transports" as
+      waiting panels
+- [ ] run all checks, which must pass before task 15
+
+### Task 15: The words of a query log row
+
+**Files:**
+
+- Create: `lib/queries/rows.ts`
+- Create: `tests/lib/queries/rows.test.ts`
+
+- [ ] write tests: each row of the result table gives its word and color, and a failed row
+      names its code
+- [ ] write tests: known and unknown record types and response codes, and a row that a privacy
+      setting cleared
+- [ ] write `resultOf`, `typeName`, `rcodeName` and the device label
+- [ ] run tests, which must pass before task 16
+
+### Task 16: The paging rule and the merge of new rows
+
+**Files:**
+
+- Create: `lib/queries/paging.ts`
+- Create: `tests/lib/queries/paging.test.ts`
+
+- [ ] write tests: `olderPage` keeps the oldest millisecond inside and skips the known rows of it.
+      A full page with no new row moves one millisecond back
+- [ ] write tests: `newerRead` skips the known rows of the newest millisecond, which come last
+- [ ] write tests: `mergeNewRows` puts rows on top at the top, holds them in `pending` further
+      down, and marks a full page
+- [ ] write tests: `isAddress` and the filters of the query string, with an unknown range
+- [ ] write the functions
+- [ ] run tests, which must pass before task 17
+
+### Task 17: The path of one answer
+
+**Files:**
+
+- Create: `lib/queries/path.ts`
+- Create: `tests/lib/queries/path.test.ts`
+
+- [ ] write tests: a blocked row gives the rule, the list, the origin and the alias chain
+- [ ] write tests: a cached, a forwarded, a recursed and a local row each give their decision.
+      A recursed row ends at "resolved"
+- [ ] write tests: the group comes from `block_group`, or from the devices, and a relayed query
+      names its proxy
+- [ ] write `pathOf`, with the names of the extended DNS errors that the log keeps
+- [ ] run tests, which must pass before task 18
+
+### Task 18: The query log page and its filters
+
+**Files:**
+
+- Modify: `app/(dashboard)/queries/page.tsx`
+- Create: `components/queries/page.tsx`
+- Create: `components/queries/filters.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write the page with the filters from the query string inside `<Suspense>`, the poll bar,
+      and the loading, empty and error states
+- [ ] write the time filter and the device filter, which checks the address before a read and
+      offers the top devices of the range
+- [ ] write the name, type and result filters as waiting filters, from the probes of task 8
+- [ ] show the line of dropped rows
+- [ ] run all checks, which must pass before task 19
+
+### Task 19: The virtual table and the new rows
+
+**Files:**
+
+- Create: `components/queries/table.tsx`
+- Create: `hooks/use-dom-size.ts`
+- Modify: `components/queries/page.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write the table with TanStack Table and TanStack Virtual, with 40 px rows. The spacer rows
+      get their heights through `use-dom-size.ts`, with no `style` prop
+- [ ] write "Load older queries" with `olderPage`
+- [ ] write the new-rows line with `mergeNewRows`. The table does not move under a reader who is
+      not at the top
+- [ ] load 10,000 rows from a stub and check that the scroll stays smooth
+- [ ] run all checks, which must pass before task 20
+
+### Task 20: The path panel and the phone layout
+
+**Files:**
+
+- Create: `components/queries/path-panel.tsx`
+- Modify: `components/queries/table.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write the panel at the side, opened by a click or by Enter on a row. It draws the stops as a
+      line, with names and addresses in the mono face
+- [ ] add "Show queries of this device", which sets the device filter
+- [ ] on a phone, show each row as two lines of 56 px, and the panel as a full screen
+- [ ] check the keyboard: Tab reaches the rows, Enter opens the panel, Escape closes it
+- [ ] run all checks, which must pass before task 21
+
+### Task 21: The helpers of the cache page
+
+**Files:**
+
+- Create: `lib/cache/view.ts`
+- Create: `tests/lib/cache/view.test.ts`
+
+- [ ] write tests: `toAsciiName` gives the A-label of a Unicode name, keeps an ASCII name, and
+      refuses an empty name
+- [ ] write tests: `crumbsOf` gives the labels from the root down
+- [ ] write tests: the words of each entry kind and validation state, `flushQuestion` for each
+      target, and `flushSummary` without the parts of 0
+- [ ] write the helpers
+- [ ] run tests, which must pass before task 22
+
+### Task 22: The cache page
+
+**Files:**
+
+- Modify: `app/(dashboard)/cache/page.tsx`
+- Create: `components/cache/page.tsx`
+- Create: `components/cache/entries.tsx`
+- Create: `components/cache/below.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write the page with `?name=` inside `<Suspense>`, the name field, the breadcrumb, the
+      totals line and "Read again"
+- [ ] write the entries table with TanStack Table, and the sections of the denial, the client
+      networks and the zone cut
+- [ ] write "Below this name" with "Show more", and the line for hidden names
+- [ ] write the loading, empty and error states. A 429 says that another browse runs
+- [ ] run all checks, which must pass before task 23
+
+### Task 23: Flush the cache
+
+**Files:**
+
+- Create: `components/cache/flush.tsx`
+- Modify: `components/cache/page.tsx`
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] show "Flush this name", "Flush with below" and "Flush all" only to `operator` and `admin`
+- [ ] ask the question of `flushQuestion` with `Ask`, then send `flushCache`
+- [ ] show the toast of `flushSummary`, and read the name again
+- [ ] show a 429, a 500 and a 503 with the `failed` toast and the words of the server
+- [ ] run all checks, which must pass before task 24
+
+### Task 24: Check the pages in Chrome against a live Tadoru
+
+**Files:**
+
+- Modify: `scripts/serve-csp.ts`
+- Modify: `tests/scripts/serve-csp.test.ts`
+
+- [ ] write tests: if `TADORU_API_URL` is set, `serve-csp` forwards `/api` to it. If it is not
+      set, `/api` answers 404 as before
+- [ ] make `serve-csp` forward `/api`, so the pages show live data under the policy
+- [ ] build, serve against a live Tadoru, and open each page in headless Chrome at 360 px and
+      1280 px, in both themes. Keep the screenshots for the pull request
+- [ ] read the browser console of each page. A violation of the policy stops the work
+- [ ] check each state: loading, empty, error, paused, a hidden tab, and a flush as `viewer` and
+      as `operator`
+- [ ] run all checks, which must pass before task 25
+
+### Task 25: Write the manual pages
+
+**Files:**
+
+- Create: `manual/overview.md`
+- Create: `manual/query-log.md`
+- Create: `manual/cache.md`
+- Modify: `manual/README.md`
+
+- [ ] write each page with the words of `common.json`: what the page shows, how to pause, and
+      what each error means
+- [ ] say on each page which panels and filters arrive with a later Tadoru release
+- [ ] add the three pages to `manual/README.md`
+- [ ] run the plain-English lint on each page, and run `pnpm format:check`
+
+### Task 26: Verify acceptance criteria
+
+- [ ] make sure that each exit criterion of `docs/02-monitor/00-phase.md` is met
+- [ ] make sure that the loading, empty and error states exist on each page of this phase
+- [ ] make sure that each waiting panel and filter turns on with its probe, and no rule filters
+      rows in the browser (ADR-015)
+- [ ] run `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run` and `pnpm build`
+- [ ] make sure that no bare string is in JSX, and no `style` prop is outside `components/ui/`
+
+### Task 27: [Final] Update documentation
+
+- [ ] tick the exit criteria in `docs/02-monitor/00-phase.md`, the tasks in each feature file,
+      and the status in `docs/README.md`
+- [ ] append an ADR for the paging rule with its overlap, and one for the colors of the chart
+      series
+- [ ] update `01-architecture.md` and `06-typescript-style.md` where the code chose something
+      new: polling, `hasParameter`, and sizes set through the DOM
+- [ ] update `docs/99-reference/server-requests.md` with what this phase learned
+- [ ] move this plan to `docs/plans/completed/`
+
+## Decisions made while planning
+
+1. The cache page has a design of its own in `04-cache.md`, marked as a draft for the maintainer.
+   It browses by name with `name`, `after` and `limit`. It flushes one name, a name with every
+   name below it, or everything. A question comes before each flush. The page map does not
+   change until the maintainer approves it.
+2. The cache page does not poll. ADR-009 names only the overview and the query log, and the
+   server refuses a second browse while one runs.
+3. A `viewer` sees no flush buttons, because the server refuses the flush for that role
+   (ADR-007).
+4. The probes of the waiting panels and filters guess the names that the server will use. The
+   server requests are "not designed" yet. A wrong guess keeps a panel waiting, and a one-line
+   change of the probe fixes it.
+5. A new helper `hasParameter` reads the parameters of a route. The query log filters are
+   parameters, and `hasRoute` and `hasField` cannot see them.
+6. The chart counts `answered` as `queries - cached - blocked - failed`, never below 0. The
+   server counts these four apart, but a cached failure can be in two of them.
+7. The "How answered" donut shows Cached, Answered, Blocked and Failed today, and names the parts
+   that wait (ADR-013, point 3).
+8. Answered and Cached use two gray steps, and Blocked and Failed use two steps of `crimson`.
+   Failed is the full color. So the eye goes to what needs attention, and a state color still
+   marks only its state.
+9. The card "Slowest answers" shows the `p95_us` of the newest hour, and the worst hour of the
+   range. Percentiles of hours cannot be added into one percentile of the range.
+10. An hour without a bucket counts as zero, so the time axis has no holes.
+11. The top lists show 10 rows and leave out the `other` row. A device links to the query log
+    with that device as its filter.
+12. The health line drops a `last_failure` whose revision is not newer than the running
+    revision. So a later change that works clears it. A clock in state `unconfirmed` is normal at start,
+    and is not a problem.
+13. "Blocking is off" is a degraded problem with no link until the blocking switch of phase 03.
+14. The query log pages with a one-millisecond overlap, and skips the rows it holds. The server
+    sends rows of one millisecond in the order `at DESC, rowid DESC`. So this closes the gap of
+    D5 in the console. A full page of one millisecond falls back to the old step.
+15. New rows come from the newest known millisecond. A slow answer that the server writes after a
+    newer row can be missed until the next first page. A cursor (D5) ends this.
+16. The result word comes from `source` and `rcode`: Answered, Cached, Stale, Local, Blocked,
+    Failed, and Update for a dynamic update. Failed is SERVFAIL or REFUSED. An NXDOMAIN from
+    upstream is an answer.
+17. The time filter offers the last hour (default), 24 hours, 7 days, and everything the log
+    holds. The device filter is an address field with the top devices as suggestions.
+18. The path of one answer reads `GET /api/clients` to name the group of a query that no rule
+    blocked.
+19. Clearing names or addresses from the log (`POST /api/queries/redact`) is not in this phase.
+    The exit criteria do not name it, and it is a destructive action for its own design.
+20. Recharts is used directly. The shadcn `chart` component writes a `<style>` element, which
+    ADR-017 refuses.
+21. The virtual table sets its sizes through the DOM in a ref callback. A scan test refuses a
+    `style` prop and a `<style>` element outside `components/ui/`.
+22. If `TADORU_API_URL` is set, `serve-csp` forwards `/api` to it. Without this, the check under
+    the policy shows no chart and no row.
+23. The range and the filters live in the query string, read inside `<Suspense>`, as the login
+    page reads `next`.
+24. A failed poll keeps the last data on the screen, and the poll bar names the failure. Only a
+    failed first read shows the error state.
+25. One poll cycle reads every route of a page in parallel, and each panel keeps its own result.
+
+## Post-Completion
+
+Manual verification:
+
+- The maintainer reviews the design of the cache page in `04-cache.md`. If it is approved, a
+  Cache section goes into `05-page-map.md`.
+- Look at each page with a screen reader, and check WCAG 2.1 AA contrast of the series colors in
+  both themes.
+- Run the query log for an hour against a busy server, and check that no row repeats and none is
+  lost between pages.
+
+External system updates (the maintainer decides, in the server repository):
+
+- The names of the routes, fields and parameters for D4, D7, D8 and D9, and for the splits by
+  transport and by source. The probes of task 8 then change to match.
+- A cursor for the query log (D5), and the servers that recursion asked, in each row.
