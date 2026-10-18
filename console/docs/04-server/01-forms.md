@@ -244,7 +244,8 @@ An entry is data:
 - "Read again" keeps the edits of the draft. It reads the file and runs `mergeAfterConflict`, as
   after a conflict. If the revision changed, the toast of the merge shows. With no edits, "Read
   again" only replaces `base`.
-- A `viewer` sees each value as text with its label, its help and its limits. The form shows no
+- A `viewer` sees each value as text with its label, its help and its limits. A switch says "On"
+  or "Off", and a value that the file leaves out says "Not set". The form shows no
   input, no save bar and no "Review and save". Inputs that refuse to type are a disabled
   stand-in, which ADR-007 refuses.
 - The loading state is gray rows in the shape of the sections. A failed first read shows
@@ -378,6 +379,8 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.sectionLinks`             | On this page                                                                                                       |
 | `settings.notSet`                   | Not set                                                                                                            |
 | `settings.changed`                  | Changed                                                                                                            |
+| `settings.on`                       | On                                                                                                                 |
+| `settings.off`                      | Off                                                                                                                |
 | `settings.otherSettings`            | Other settings                                                                                                     |
 | `settings.otherHelp`                | The console does not know these settings yet. Edit them in the file on the server.                                 |
 | `settings.tableReadOnly`            | Edit these in {{file}} on the server. The console cannot change them yet.                                          |
@@ -448,7 +451,7 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Write `saveSettings`, `newKey` and `keyFor`, with their tests. Write ADR-023 (task 10).
 - [x] Add the `native-select`, `switch`, `textarea` and `dialog` primitives. Give `saved` its
       action. Write the leave guard, also for "Log out" and `beforeunload` (task 11).
-- [ ] Write `useSettingsForm`, the form, each kind of field, the view of a `viewer` and the save
+- [x] Write `useSettingsForm`, the form, each kind of field, the view of a `viewer` and the save
       bar, with the words of the frame (task 12).
 - [ ] Write the review dialog and the save, with the outcomes, the key on the draft and the
       toasts. Write the words test of the frame (task 14).

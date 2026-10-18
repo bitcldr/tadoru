@@ -956,18 +956,18 @@ This design is a draft in `05-accounts.md` too.
 - Create: `components/settings/save-bar.tsx`
 - Modify: `i18n/locales/en/common.json`
 
-- [ ] write `useSettingsForm(file)`: the read with `useRead`, the draft, and the count of
+- [x] write `useSettingsForm(file)`: the read with `useRead`, the draft, and the count of
       changes. It tells `useUnsaved` whether the draft has changes.
-- [ ] make "Read again" run `mergeAfterConflict` while the draft has edits, and show its toast
+- [x] make "Read again" run `mergeAfterConflict` while the draft has edits, and show its toast
       when the revision changed.
-- [ ] write the form: the header, the sections with their links, each kind of field, the
+- [x] write the form: the header, the sections with their links, each kind of field, the
       changed mark, the read-only tables, "Other settings", and the loading and error states.
-- [ ] write the view of a `viewer`: each value as text, with no input and no save bar.
-- [ ] write the save bar with its count, and "Discard" with `Ask`. "Review and save" arrives in
+- [x] write the view of a `viewer`: each value as text, with no input and no save bar.
+- [x] write the save bar with its count, and "Discard" with `Ask`. "Review and save" arrives in
       task 14.
-- [ ] add the strings of the frame of the form only: the header, the save bar, "Other settings",
+- [x] add the strings of the frame of the form only: the header, the save bar, "Other settings",
       "Not set" and the states. The fields get their strings in task 13.
-- [ ] run all five checks, which must pass before task 13.
+- [x] run all five checks, which must pass before task 13.
 
 ### Task 13: The DNS page: the strings of server.toml, the words test and the manual
 
