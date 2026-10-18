@@ -427,7 +427,7 @@ These are the words of the frame of the form. The words of each page, section an
 
 ## Tasks
 
-- [ ] Write the four routes of the settings files, `SettingValue` and the type of `guard`, with
+- [x] Write the four routes of the settings files, `SettingValue` and the type of `guard`, with
       their tests (task 2).
 - [ ] Write the field table with its names, kinds, sections, units, choices and flags, with its
       tests. Write ADR-022 (task 5).

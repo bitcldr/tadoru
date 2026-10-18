@@ -747,15 +747,15 @@ This design is a draft in `05-accounts.md` too.
 - Create: `lib/api/settings.ts`
 - Create: `tests/lib/api/settings.test.ts`
 
-- [ ] write tests: each read sends `GET` with `Accept: application/json`, and gives
+- [x] write tests: each read sends `GET` with `Accept: application/json`, and gives
       `{ settings, etag }` as its data.
-- [ ] write tests: each change sends `PATCH` with the forgery token, `If-Match`,
+- [x] write tests: each change sends `PATCH` with the forgery token, `If-Match`,
       `Idempotency-Key` and the JSON body, and gives `Applied`.
-- [ ] write tests: a 409 keeps `current_revision`, a 422 keeps `setting` and `file`, and a 503
+- [x] write tests: a 409 keeps `current_revision`, a 422 keeps `setting` and `file`, and a 503
       keeps its type.
-- [ ] write tests: a 400, a 403 and a network failure each give their problem.
-- [ ] write the four functions, the type `SettingValue` and the type of `guard`.
-- [ ] run all five checks, which must pass before task 3.
+- [x] write tests: a 400, a 403 and a network failure each give their problem.
+- [x] write the four functions, the type `SettingValue` and the type of `guard`.
+- [x] run all five checks, which must pass before task 3.
 
 ### Task 3: The routes of the revisions
 
