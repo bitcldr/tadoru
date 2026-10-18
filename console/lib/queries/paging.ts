@@ -50,6 +50,22 @@ export function firstPage({ range, device }: LogFilters, now: number): QueryFilt
   return read
 }
 
+// The span of a range up to `now`, for a read that needs both ends, such as
+// the top devices that the device field offers. "all" starts at 0.
+export function logSpan(range: LogRange, now: number): { from: number; to: number } {
+  return { from: now - (RANGE_MS[range] ?? now), to: now }
+}
+
+// The address of the query log with these filters. The defaults, the last
+// hour and any device, stay out of the query string.
+export function logHref({ range, device }: LogFilters): string {
+  const params = new URLSearchParams()
+  if (range !== "1h") params.set("range", range)
+  if (device !== null) params.set("device", device)
+  const query = params.toString()
+  return query === "" ? "/queries/" : `/queries/?${query}`
+}
+
 // A read of older rows: `to` is the `at` of the oldest known row, inside the
 // range. `skip` counts the known rows of that millisecond.
 export type OlderRead = { to: number; skip: number }

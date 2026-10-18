@@ -5,6 +5,8 @@ import type { Query } from "../../../lib/api/queries.ts"
 import {
   firstPage,
   isAddress,
+  logHref,
+  logSpan,
   mergeNewRows,
   newerRead,
   olderPage,
@@ -219,4 +221,24 @@ test("parseFilters keeps a device that is not an address, so the field can name 
     device: "laptop",
   })
   assert.equal(parseFilters(new URLSearchParams("device=")).device, null)
+})
+
+test("logSpan gives the range from its start up to now", () => {
+  assert.deepEqual(logSpan("1h", NOW), { from: NOW - 3_600_000, to: NOW })
+  assert.deepEqual(logSpan("24h", NOW), { from: NOW - 86_400_000, to: NOW })
+  assert.deepEqual(logSpan("7d", NOW), { from: NOW - 604_800_000, to: NOW })
+  assert.deepEqual(logSpan("all", NOW), { from: 0, to: NOW })
+})
+
+test("logHref keeps the filters in the query string, and leaves out the defaults", () => {
+  assert.equal(logHref({ range: "1h", device: null }), "/queries/")
+  assert.equal(logHref({ range: "24h", device: null }), "/queries/?range=24h")
+  assert.equal(logHref({ range: "1h", device: "10.0.0.7" }), "/queries/?device=10.0.0.7")
+  assert.equal(logHref({ range: "all", device: "fd00::1" }), "/queries/?range=all&device=fd00%3A%3A1")
+})
+
+test("logHref gives back the filters that parseFilters reads", () => {
+  const filters = { range: "7d", device: "2001:db8::7" } as const
+  const query = logHref(filters).split("?")[1] ?? ""
+  assert.deepEqual(parseFilters(new URLSearchParams(query)), filters)
 })
