@@ -1,0 +1,43 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { Problem } from "../../../lib/api/problem.ts"
+import { EMPTY_PANEL, nextPanel, pollFailure } from "../../../lib/polling/panel.ts"
+
+const PROBLEM: Problem = { type: "console/network", title: "No answer", status: 0 }
+const OTHER: Problem = { type: "about:blank", title: "Busy", status: 503 }
+
+test("a panel starts with no data and no problem", () => {
+  assert.deepEqual(EMPTY_PANEL, { data: null, problem: null })
+})
+
+test("a read that works gives its data and clears the problem", () => {
+  const failed = nextPanel(EMPTY_PANEL, { ok: false, problem: PROBLEM })
+  assert.deepEqual(nextPanel(failed, { ok: true, data: 7 }), { data: 7, problem: null })
+})
+
+test("a failed first read gives the problem and no data", () => {
+  assert.deepEqual(nextPanel(EMPTY_PANEL, { ok: false, problem: PROBLEM }), { data: null, problem: PROBLEM })
+})
+
+test("a failed later read keeps the last data with the problem", () => {
+  const read = nextPanel(EMPTY_PANEL, { ok: true, data: [1, 2] })
+  assert.deepEqual(nextPanel(read, { ok: false, problem: PROBLEM }), { data: [1, 2], problem: PROBLEM })
+})
+
+test("the poll bar names the first problem of a panel that keeps data", () => {
+  const first = { data: null, problem: OTHER }
+  const kept = { data: 3, problem: PROBLEM }
+  assert.equal(pollFailure([first, kept, { data: 4, problem: OTHER }]), PROBLEM)
+})
+
+test("the poll bar names no problem when every panel works or shows its own error", () => {
+  assert.equal(pollFailure([]), null)
+  assert.equal(
+    pollFailure([
+      { data: 1, problem: null },
+      { data: null, problem: PROBLEM },
+    ]),
+    null,
+  )
+})

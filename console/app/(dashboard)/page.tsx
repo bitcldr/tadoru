@@ -1,5 +1,5 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { Overview } from "@/components/overview/page"
 
 export default function OverviewPage() {
-  return <EmptyPage title="nav.overview" description="emptyPage.overview" />
+  return <Overview />
 }

@@ -39,15 +39,22 @@ test("the cards sum the hours and give the shares of the queries", () => {
     hour(0, { queries: 1000, blocked: 100, cached: 400, failed: 5, p95_us: 12_000 }),
     hour(3, { queries: 3000, blocked: 500, cached: 1600, failed: 10, p95_us: 9_000 }),
   ]
-  const cards = overviewCards(hours, SOURCES)
+  const cards = overviewCards(hours)
   assert.equal(cards.queries, 4000)
   assert.deepEqual(cards.blocked, { count: 600, share: 0.15 })
   assert.deepEqual(cards.cached, { count: 2000, share: 0.5 })
-  assert.deepEqual(cards.rules, { kind: "ready", rules: 150_500 })
+})
+
+test("the rules card sums the rules of each source", () => {
+  assert.deepEqual(rulesCard(SOURCES), { kind: "ready", rules: 150_500 })
+})
+
+test("the cards of the hours hold no rules, which have their own read", () => {
+  assert.ok(!("rules" in overviewCards([])))
 })
 
 test("no hours give zero counts, zero shares and no slowest answers", () => {
-  const cards = overviewCards([], SOURCES)
+  const cards = overviewCards([])
   assert.equal(cards.queries, 0)
   assert.deepEqual(cards.blocked, { count: 0, share: 0 })
   assert.deepEqual(cards.cached, { count: 0, share: 0 })
@@ -55,7 +62,7 @@ test("no hours give zero counts, zero shares and no slowest answers", () => {
 })
 
 test("hours with zero queries give zero shares", () => {
-  const cards = overviewCards([hour(0, {}), hour(1, {})], SOURCES)
+  const cards = overviewCards([hour(0, {}), hour(1, {})])
   assert.equal(cards.queries, 0)
   assert.deepEqual(cards.blocked, { count: 0, share: 0 })
   assert.deepEqual(cards.cached, { count: 0, share: 0 })
@@ -67,7 +74,7 @@ test("slowest answers give the p95 of the newest hour and the worst hour", () =>
     hour(1, { queries: 10, p95_us: 41_000 }),
     hour(2, { queries: 10, p95_us: 14_000 }),
   ]
-  assert.deepEqual(overviewCards(hours, SOURCES).slowest, {
+  assert.deepEqual(overviewCards(hours).slowest, {
     newest: 14_000,
     worst: 41_000,
     worstHour: START + HOUR_MS,
@@ -76,7 +83,7 @@ test("slowest answers give the p95 of the newest hour and the worst hour", () =>
 
 test("the first of two equal worst hours is the worst hour", () => {
   const hours = [hour(0, { p95_us: 9_000 }), hour(1, { p95_us: 9_000 })]
-  assert.equal(overviewCards(hours, SOURCES).slowest?.worstHour, START)
+  assert.equal(overviewCards(hours).slowest?.worstHour, START)
 })
 
 test("a source that serves nothing adds no rules", () => {
@@ -90,7 +97,6 @@ test("a 503 of the blocklists gives No blocklists", () => {
     problem: { type: "/problems/no-blocklists", title: "No lists", status: 503 },
   }
   assert.deepEqual(rulesCard(sources), { kind: "none", key: "overview.cards.noLists" })
-  assert.deepEqual(overviewCards([], sources).rules, { kind: "none", key: "overview.cards.noLists" })
 })
 
 test("another failure of the blocklists gives its problem", () => {

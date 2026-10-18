@@ -11,5 +11,7 @@ and what an error means. It assumes that you have a Tadoru server with its conso
   your session.
 - [Moving Around the Console](the-console.md): the sidebar, the top bar, the user menu and the
   theme, the contract line, and the error pages.
+- [The Overview](overview.md): the health of the server, the counts of the queries, the time
+  range, and how to pause the reads.
 
 A page joins this list in the release that adds the part of the console it describes.
