@@ -580,14 +580,14 @@ small, so a change after the review is cheap.
 - Create: `tests/lib/overview/range.test.ts`
 - Create: `tests/lib/overview/cards.test.ts`
 
-- [ ] write tests: `24h`, `7d` and `30d` give the right hours, and an unknown range gives `24h`
-- [ ] write tests: `from` is a whole hour in epoch milliseconds. Under `TZ=Asia/Kolkata`, `from`
+- [x] write tests: `24h`, `7d` and `30d` give the right hours, and an unknown range gives `24h`
+- [x] write tests: `from` is a whole hour in epoch milliseconds. Under `TZ=Asia/Kolkata`, `from`
       is still a multiple of 3,600,000
-- [ ] write tests: the sums and shares of the cards, with no hours, and with zero queries
-- [ ] write tests: "Slowest answers" gives the newest `p95_us` and the worst hour, and a 503 of
+- [x] write tests: the sums and shares of the cards, with no hours, and with zero queries
+- [x] write tests: "Slowest answers" gives the newest `p95_us` and the worst hour, and a 503 of
       the blocklists gives "No blocklists"
-- [ ] write `rangeOf` and `overviewCards`
-- [ ] run all five checks, which must pass before task 11
+- [x] write `rangeOf` and `overviewCards`
+- [x] run all five checks, which must pass before task 11
 
 ### Task 11: The series, the top rows and the donut parts
 

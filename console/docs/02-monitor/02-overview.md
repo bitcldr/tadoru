@@ -74,8 +74,9 @@ without a format of our own. So the console uses the forms that `Intl` gives for
 
 ### The time range
 
-The range is `24h`, `7d` or `30d`, from `?range=`. Another value gives `24h`. The range control
-reads the query string inside `<Suspense>`, as the login page reads `next`.
+The range is `24h`, `7d` or `30d`, from `?range=`. `parseRange(text)` gives `24h` for another
+value. The range control reads the query string inside `<Suspense>`, as the login page reads
+`next`.
 
 `rangeOf(range, now)` in `lib/overview/range.ts` gives `{ from, to }`. `to` is `now`. `from` is
 `now` floored to a whole hour in epoch milliseconds, minus 23, 167 or 719 hours. So `from` is a
@@ -237,7 +238,7 @@ later Tadoru release".
 - [x] Write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, with their tests.
 - [x] Write `hasParameter` and the probes of the waiting panels, with their tests.
 - [x] Write `healthProblems`, with a test for each row of its table.
-- [ ] Write `rangeOf` and `overviewCards`, with their tests.
+- [x] Write `rangeOf` and `overviewCards`, with their tests.
 - [ ] Write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts, with their
       tests.
 - [ ] Write the scan test that refuses `style=` and `<style` outside `components/ui/`.
