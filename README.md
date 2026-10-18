@@ -1,6 +1,6 @@
 # Tadoru
 
-[![CI](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml)
+[![CI](https://github.com/Tadoru-DNS/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/Tadoru-DNS/tadoru/actions/workflows/ci.yml)
 
 A DNS (Domain Name System) server for a home network, written in Rust. 辿る (tadoru) is Japanese for following a path
 step by step, which is what a recursive resolver does from the root down to the answer.
@@ -20,6 +20,9 @@ runtime, TLS, QUIC and HTTP.
 - DHCP (Dynamic Host Configuration Protocol) is planned.
 
 Tadoru is early. There is no release binary and no package yet. You build it from source.
+
+The web site is at [tadorudns.com](https://tadorudns.com). Its source is in
+[tadoru-site](https://github.com/Tadoru-DNS/tadoru-site).
 
 ## Features
 
@@ -43,7 +46,7 @@ Not built yet: zone transfers, TSIG, DHCP, and a management API on a network add
 
 ## Supported RFCs
 
-Tadoru implements 75 RFCs (Requests for Comments), in full or in part. [Supported RFCs](manual/rfcs.md) lists each one
+Tadoru implements 94 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation
