@@ -321,7 +321,7 @@ does is a broken delegation, and the authority's failure says so.
       (needs cluster membership from phase 12).
 - [x] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
       of candidate records, with `manual/backup.md`.
-- [ ] The CNAME of `_acme-challenge` into another zone of this server.
+- [x] The CNAME of `_acme-challenge` into another zone of this server.
 - [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for
       that file in `docs/00-project/05-storage-layout.md`. The add and the removal of the record
       each move the serial by the scheme of the zone (`08-zone-defaults.md`). An order whose record

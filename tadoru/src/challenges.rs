@@ -594,6 +594,27 @@ mod tests {
         );
     }
 
+    /// Behind a CNAME of `_acme-challenge`, the candidates are the TXT records at its target in the
+    /// other zone.
+    #[test]
+    fn the_candidates_follow_the_alias_of_the_challenge() {
+        let dir = tempfile::tempdir().unwrap();
+        let (roots, snapshot) = configured_with(
+            &dir,
+            "_acme-challenge IN CNAME _acme-challenge.challenges.example.org.\n",
+            &format!("_acme-challenge 60 IN TXT \"{VALUE}\"\n"),
+            DNS01,
+        );
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let reconciled = reconcile(&roots.state.path, &control, &snapshot).unwrap();
+        let candidate = Candidate {
+            zone: String::from("challenges-example-org"),
+            owner: String::from("_acme-challenge.challenges.example.org."),
+            text: format!("\"{VALUE}\""),
+        };
+        assert_eq!(reconciled.candidates, [candidate]);
+    }
+
     /// The value of a line is written as a zone file writes TXT data, with its escapes, and in
     /// strings of 255 octets at most.
     #[test]
