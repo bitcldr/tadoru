@@ -124,6 +124,10 @@ pub enum Payload {
         /// takes it, and DNS over HTTPS is refused (ADR-071).
         transport: tadoru_core::Transport,
     },
+    /// Add or remove the record of an ACME DNS-01 challenge: a command of its own kind, which no
+    /// update policy reads, and which [`ConfigManager::submit_acme_record`] alone takes (ADR-082).
+    /// It writes the journal of its zone, as an update does, and makes no revision.
+    AcmeRecord(acme::AcmeRecord),
 }
 
 /// What one command in a batch did.
@@ -232,6 +236,7 @@ impl From<Closed> for CommandError {
     }
 }
 
+pub mod acme;
 mod checkpoint;
 mod cut;
 mod freeze;
@@ -2354,7 +2359,7 @@ fn validate(
 /// Whether a payload is, or holds, an update of a zone.
 fn holds_zone_update(payload: &Payload) -> bool {
     match payload {
-        Payload::ZoneUpdate { .. } => true,
+        Payload::ZoneUpdate { .. } | Payload::AcmeRecord(_) => true,
         Payload::Batch(members) => members.iter().any(holds_zone_update),
         _ => false,
     }
@@ -2382,6 +2387,7 @@ fn touched_paths(payload: &Payload, paths: &mut BTreeSet<PathBuf>) {
         Payload::Adopt
         | Payload::Checkpoint { .. }
         | Payload::ZoneUpdate { .. }
+        | Payload::AcmeRecord(_)
         | Payload::Rollback { .. } => {}
     }
 }
@@ -2456,6 +2462,18 @@ fn apply_payload(
                 format!(
                     "an update of zone {zone} changes no file, and is sent as an update, not as \
                      a change of the configuration"
+                ),
+            )));
+        }
+        // The same for the record of a challenge, which `submit_acme_record` alone takes (ADR-082).
+        Payload::AcmeRecord(record) => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "the record of an ACME challenge in zone {} changes no file, and goes \
+                     through submit_acme_record",
+                    record.zone()
                 ),
             )));
         }
@@ -3126,6 +3144,7 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             field(sender.to_canonical().to_string().as_bytes(), hasher);
             field(transport.label().as_bytes(), hasher);
         }
+        Payload::AcmeRecord(record) => record.hash(hasher),
     }
 }
 
@@ -3296,6 +3315,7 @@ fn summarize(payload: &Payload) -> String {
                 .collect();
             format!("update the records of zone {zone} ({digest})")
         }
+        Payload::AcmeRecord(record) => record.summary(),
     }
 }
 
