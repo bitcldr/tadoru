@@ -28,13 +28,16 @@ type TokenTableProps = {
   onRevoke: (row: TokenViewRow) => void
   // A read or a change runs, so "Revoke" waits for it.
   waiting: boolean
+  // Your account shows the tokens of the user only, so it leaves out the
+  // account. The Accounts page shows it.
+  withAccount?: boolean
 }
 
 // The tokens of every account, newest first, in the order of the server. The
 // table shows the public half of each token only: the server never gives the
 // secret half again. Each row offers "Revoke", which the page asks about
 // first.
-export function TokenTable({ rows, onRevoke, waiting }: TokenTableProps) {
+export function TokenTable({ rows, onRevoke, waiting, withAccount = true }: TokenTableProps) {
   const { t } = useTranslation()
   // The id of the token cell of each row, which its "Revoke" points to.
   const tokenId = useId()
@@ -54,7 +57,7 @@ export function TokenTable({ rows, onRevoke, waiting }: TokenTableProps) {
                 {/* On a phone, the other columns follow on a second line. */}
                 <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
                   {token.label !== null ? <span className="break-words">{token.label}</span> : null}
-                  <span className="font-mono">{token.account}</span>
+                  {withAccount ? <span className="font-mono">{token.account}</span> : null}
                   <span className="tabular-nums">{token.made}</span>
                 </span>
               </div>
@@ -92,10 +95,14 @@ export function TokenTable({ rows, onRevoke, waiting }: TokenTableProps) {
           ),
         }),
       ]),
-    [t, tokenId, onRevoke, waiting],
+    [t, tokenId, onRevoke, waiting, withAccount],
   )
   // The server gives each token once, so its public id names the row.
-  const table = useTable({ features, columns, data: rows, getRowId: (row) => row.id })
+  const shown = useMemo(
+    () => (withAccount ? columns : columns.filter((column) => column.id !== ("account" satisfies ColumnId))),
+    [columns, withAccount],
+  )
+  const table = useTable({ features, columns: shown, data: rows, getRowId: (row) => row.id })
   return (
     <div className="rounded-lg border">
       <table className="w-full text-sm max-md:block" aria-label={t("tokens.title")}>

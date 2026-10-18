@@ -3,12 +3,13 @@
 import { useTranslation } from "react-i18next"
 
 import { OwnPassword } from "@/components/accounts/own-password"
+import { OwnTokens } from "@/components/accounts/own-tokens"
 import { useSession } from "@/contexts/session"
 import { rolePhrase } from "@/lib/accounts/view"
 
-// Your account: the name and the role of the user, and the form that
-// changes the own password. Every role opens it. The design is a draft in
-// docs/04-server/05-accounts.md.
+// Your account: the name and the role of the user, the form that changes
+// the own password, and the tokens of the user. Every role opens it. The
+// design is a draft in docs/04-server/05-accounts.md.
 export function YourAccount() {
   const { t } = useTranslation()
   const session = useSession()
@@ -31,6 +32,7 @@ export function YourAccount() {
         </h2>
         <OwnPassword id={id} user={user} />
       </section>
+      <OwnTokens id={id} />
     </div>
   )
 }
