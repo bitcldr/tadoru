@@ -205,7 +205,9 @@ Focus goes back to the row when the panel closes.
 | `queries.waiting`                   | Arrives with a later Tadoru release                      |
 | `queries.hidden`                    | Hidden by privacy settings                               |
 | `queries.dropped`                   | The server dropped {{count}} queries in this time range. |
+| `queries.dropped_one`               | The server dropped {{count}} query in this time range.   |
 | `queries.newRows`                   | {{count}} new queries. Show them                         |
+| `queries.newRows_one`               | {{count}} new query. Show it                             |
 | `queries.newRowsFull`               | More than 1,000 new queries. Show the newest             |
 | `queries.older`                     | Load older queries                                       |
 | `queries.empty`                     | No queries in this time range.                           |

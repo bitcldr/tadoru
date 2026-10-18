@@ -131,6 +131,7 @@
       "certificate": {
         "expired": "The certificate {{file}} has expired",
         "expires_soon": "The certificate {{file}} expires in {{count}} days",
+        "expires_soon_one": "The certificate {{file}} expires in {{count}} day",
         "reload_failed": "The certificate {{file}} could not be read again",
         "renewal_failing": "The certificate {{file}} could not be renewed",
         "waiting_for_acme": "The certificate {{file}} waits for its first ACME order",
@@ -196,8 +197,10 @@
     "waiting": "Arrives with a later Tadoru release",
     "hidden": "Hidden by privacy settings",
     "dropped": "The server dropped {{count}} queries in this time range.",
+    "dropped_one": "The server dropped {{count}} query in this time range.",
     "empty": "No queries in this time range.",
     "newRows": "{{count}} new queries. Show them",
+    "newRows_one": "{{count}} new query. Show it",
     "newRowsFull": "More than 1,000 new queries. Show the newest",
     "older": "Load older queries",
     "result": {

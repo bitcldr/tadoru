@@ -227,6 +227,7 @@ a ready probe.
 | `overview.health.refused`                      | A change was refused                                                      |
 | `overview.health.certificate.expired`          | The certificate {{file}} has expired                                      |
 | `overview.health.certificate.expires_soon`     | The certificate {{file}} expires in {{count}} days                        |
+| `overview.health.certificate.expires_soon_one` | The certificate {{file}} expires in {{count}} day                         |
 | `overview.health.certificate.reload_failed`    | The certificate {{file}} could not be read again                          |
 | `overview.health.certificate.renewal_failing`  | The certificate {{file}} could not be renewed                             |
 | `overview.health.certificate.waiting_for_acme` | The certificate {{file}} waits for its first ACME order                   |
