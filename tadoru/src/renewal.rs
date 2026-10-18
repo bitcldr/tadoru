@@ -487,4 +487,149 @@ mod tests {
         let outcome = submit(request).await;
         assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
     }
+
+    /// The sinks of the binary over `manager` and `live`, with no listener: the place and the
+    /// channel of DNS-01 records, and tables and a publisher that do nothing.
+    fn sinks_of(manager: &Arc<ConfigManager>, live: &Arc<Live>) -> acme::run::Sinks {
+        acme::run::Sinks {
+            http01: acme::responder::Http01Tokens::default(),
+            insert_tls_alpn01: Arc::new(|_name: &str, _certificate, _key| Ok(())),
+            remove_tls_alpn01: Arc::new(|_name: &str| {}),
+            place_dns01: place(Arc::clone(live)),
+            submit_dns01: dns01(Arc::clone(manager), Arc::clone(live)),
+            publish: Arc::new(|_generation, _issuance, _write| Ok(false)),
+        }
+    }
+
+    /// Add the record of `example.test` through the channel, with its line written first, as steps
+    /// 1 and 2 leave it, and give the store of the lines.
+    async fn added(
+        dir: &tempfile::TempDir,
+        manager: &Arc<ConfigManager>,
+        live: &Arc<Live>,
+    ) -> acme::store::Store {
+        let store = acme::store::Store::new(&dir.path().join("state"));
+        let placed = place(Arc::clone(live))("example.test", VALUE).unwrap();
+        let add = config::command::acme::acme_id();
+        store
+            .push_challenge(acme::store::ChallengeLine {
+                name: Some(String::from("example.test")),
+                zone: placed.zone.clone(),
+                owner: placed.owner.clone(),
+                value: VALUE.to_owned(),
+                placement: None,
+                add: add.as_str().to_owned(),
+                removal: None,
+            })
+            .unwrap();
+        let request = Dns01Request {
+            id: add,
+            change: adding("example.test", &placed.zone, &placed.owner),
+        };
+        let submit = dns01(Arc::clone(manager), Arc::clone(live));
+        assert_eq!(submit(request).await, AcmeOutcome::Applied);
+        assert_eq!(values(live), 1);
+        store
+    }
+
+    /// Sweep the lines of `store` as a task does, and give how many stay.
+    async fn sweep(store: &acme::store::Store, sinks: &acme::run::Sinks) -> usize {
+        let client = acme::client::Client::new(rustls::RootCertStore::empty(), "test");
+        let run = acme::run::Run {
+            client: &client,
+            store,
+            sinks,
+        };
+        run.sweep_dns01(&mut std::collections::HashSet::new())
+            .await
+            .unwrap()
+    }
+
+    /// The serial of `example.test`, as it serves.
+    fn serial(live: &Live) -> u32 {
+        let snapshot = live.snapshot();
+        let zone = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "example-test");
+        zone.unwrap().soa().serial
+    }
+
+    /// A line that a stopped order left after its add is swept: the sweep removes the record and
+    /// its line. The serial moves once for each, and the audit has a row with the origin `acme`
+    /// for the add and for the removal.
+    #[tokio::test]
+    async fn a_line_left_after_its_add_is_swept() {
+        let (dir, manager, live) = served();
+        let before = serial(&live);
+        let store = added(&dir, &manager, &live).await;
+        assert_eq!(serial(&live), before + 1);
+        // A new process: new sinks over the same state.
+        let sinks = sinks_of(&manager, &live);
+        assert_eq!(sweep(&store, &sinks).await, 0);
+        assert_eq!(values(&live), 0);
+        assert!(store.challenges().unwrap().is_empty());
+        assert_eq!(serial(&live), before + 2);
+        let acme_rows = manager
+            .audit(0, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|row| matches!(row.origin, ChangeOrigin::Acme { .. }))
+            .count();
+        assert_eq!(acme_rows, 2);
+    }
+
+    /// A refused removal is tried again: while the zone is frozen, the sweep keeps the line, and
+    /// after the thaw the next sweep takes the record out.
+    #[tokio::test]
+    async fn a_refused_removal_is_tried_again_after_the_thaw() {
+        let (dir, manager, live) = served();
+        let store = added(&dir, &manager, &live).await;
+        let zone = zone::ZoneId::new("example-test").unwrap();
+        let origin = ChangeOrigin::Filesystem;
+        manager
+            .freeze(
+                &zone,
+                CommandId::new("freeze").unwrap(),
+                origin.clone(),
+                300,
+            )
+            .unwrap();
+        let sinks = sinks_of(&manager, &live);
+        assert_eq!(
+            sweep(&store, &sinks).await,
+            1,
+            "the frozen zone keeps its line"
+        );
+        assert_eq!(values(&live), 1);
+        manager
+            .thaw(&zone, CommandId::new("thaw").unwrap(), origin, 310)
+            .unwrap();
+        assert_eq!(sweep(&store, &sinks).await, 0);
+        assert_eq!(values(&live), 0);
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// A line for a zone that is gone goes at the next sweep, as a final refusal.
+    #[tokio::test]
+    async fn a_line_for_a_deleted_zone_goes() {
+        let (dir, manager, live) = served();
+        let store = added(&dir, &manager, &live).await;
+        let delete = |path: &str| Payload::DeleteFile {
+            path: std::path::PathBuf::from(path),
+        };
+        let command = Command {
+            id: CommandId::new("delete-zone").unwrap(),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::Batch(vec![
+                delete("zones/example-test/zone.toml"),
+                delete("zones/example-test/records.zone"),
+            ]),
+        };
+        manager.submit(command, 300).unwrap();
+        let sinks = sinks_of(&manager, &live);
+        assert_eq!(sweep(&store, &sinks).await, 0);
+        assert!(store.challenges().unwrap().is_empty());
+    }
 }
