@@ -17,6 +17,12 @@ export type Result<T> = { ok: true; data: T; etag: string | undefined } | { ok: 
 // server never sends this type, so the feedback helpers can name the cause.
 export const NETWORK_PROBLEM_TYPE = "console/network"
 
+// The type of the problem when the server answers a success, but the
+// console cannot read its body: the JSON is broken, or the connection drops
+// in the middle of the body. Like the network problem, it has the status 0,
+// so no caller takes it for a success.
+export const BAD_BODY_PROBLEM_TYPE = "console/bad-body"
+
 type UnauthorizedHandler = () => void
 
 let onUnauthorized: UnauthorizedHandler | null = null
@@ -61,12 +67,18 @@ export async function request<T = unknown>(
     if (response.status === 401) onUnauthorized?.()
     return { ok: false, problem }
   }
-  const data = (await readBody(response)) as T
+  let data: T
+  try {
+    data = (await readBody(response)) as T
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    return { ok: false, problem: { type: BAD_BODY_PROBLEM_TYPE, title: "Unreadable answer", status: 0, detail } }
+  }
   return { ok: true, data, etag: response.headers.get("etag") ?? undefined }
 }
 
 // An empty body gives undefined, a JSON body gives its value, and any other
-// body gives its text.
+// body gives its text. Broken JSON and a body that stops early throw.
 async function readBody(response: Response): Promise<unknown> {
   const text = await response.text()
   if (text === "") return undefined

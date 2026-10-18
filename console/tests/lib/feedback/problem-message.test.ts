@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/client.ts"
+import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE } from "../../../lib/api/client.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import { UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/session.ts"
 import { problemMessage } from "../../../lib/feedback/problem-message.ts"
@@ -63,11 +63,29 @@ test("an unknown role gives the unknown role message and keeps the detail", () =
   const problem: Problem = {
     type: UNKNOWN_ROLE_PROBLEM_TYPE,
     title: "Unknown role",
-    status: 200,
+    status: 0,
     detail: 'the server named the role "owner"',
   }
   assert.deepEqual(problemMessage(problem, t), {
     title: "problem.unknownRole",
     detail: 'the server named the role "owner"',
   })
+})
+
+test("an unreadable answer gives its own message and keeps the detail", () => {
+  const problem: Problem = { type: BAD_BODY_PROBLEM_TYPE, title: "Unreadable answer", status: 0, detail: "bad JSON" }
+  assert.deepEqual(problemMessage(problem, t), { title: "problem.badBody", detail: "bad JSON" })
+})
+
+// RFC 9457 allows a real problem document of the type about:blank. Its title
+// is the status text of HTTP, so the console uses its own message for the
+// status. The detail is words of the server, so it stays.
+test("a problem of the type about:blank keeps the detail of the server", () => {
+  const problem: Problem = { type: "about:blank", title: "Conflict", status: 409, detail: "the name is taken" }
+  assert.deepEqual(problemMessage(problem, t), { title: "problem.status.409", detail: "the name is taken" })
+})
+
+test("a problem with an empty title gives the message for its status and keeps the detail", () => {
+  const problem: Problem = { type: "/problems/x", title: "", status: 500, detail: "the disk is full" }
+  assert.deepEqual(problemMessage(problem, t), { title: "problem.status.500", detail: "the disk is full" })
 })

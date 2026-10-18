@@ -81,3 +81,15 @@ test("a problem document without its required fields gives about:blank", async (
   const problem = await toProblem(answer(body, 400, PROBLEM_JSON))
   assert.deepEqual(problem, { type: "about:blank", title: "", status: 400 })
 })
+
+test("a problem content type in upper case is still read", async () => {
+  const document = { type: "auth/forbidden", title: "Forbidden", status: 403 }
+  const response = answer(JSON.stringify(document), 403, "Application/Problem+JSON")
+  assert.deepEqual(await toProblem(response), document)
+})
+
+test("a problem document whose status is not a number gives about:blank", async () => {
+  const body = JSON.stringify({ type: "x", title: "X", status: "400" })
+  const problem = await toProblem(answer(body, 400, PROBLEM_JSON, "Bad Request"))
+  assert.deepEqual(problem, { type: "about:blank", title: "Bad Request", status: 400 })
+})

@@ -16,9 +16,9 @@ knows the cause before a page fails.
 
 ## Routes
 
-| Route                   | Role | What the console does with the answer                                                                                      |
-| ----------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/openapi.json` | Open | Reads it once at start. Compares `info.version` with the supported contract, and gives the schema to the capability helper |
+| Route                   | Role | What the console does with the answer                                                                                                                |
+| ----------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/openapi.json` | Open | Reads it at start and after each login or logout. Compares `info.version` with the supported contract, and gives the schema to the capability helper |
 
 Every other route goes through `request`, and its feature file names it.
 
@@ -26,8 +26,9 @@ Every other route goes through `request`, and its feature file names it.
 
 ### The problem type
 
-`Problem` is `{ type, title, status, detail?, instance?, setting?, line?, file?, current_revision? }`.
-A problem document (RFC 9457,
+`Problem` is
+`{ type, title, status, detail?, instance?, setting?, line?, file?, current_revision? }`. A problem
+document (RFC 9457,
 [Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457)) becomes a `Problem` as it
 is, with `setting`, `line`, `file` and `current_revision` kept. A field that is `null` is dropped.
 A body that is not `application/problem+json` becomes a problem with the type `about:blank` and
@@ -47,9 +48,13 @@ body that is not a problem document has none.
 - If the caller gives them, a change sends `If-Match` and `Idempotency-Key`.
 - The `ETag` of an answer comes back as `etag`.
 - A 401 runs the handler that `setUnauthorizedHandler(fn)` registered, one time, and answers the
-  problem. `lib/api/` cannot import `next/navigation`, so the session context registers the
-  handler.
+  problem. The session context registers `store.clear` as the handler. The dashboard layout then
+  opens the login page, so one place moves the user.
 - A network failure answers a problem with a type of its own.
+- A success with a body that the console cannot read answers a problem of the type
+  `console/bad-body`. Broken JSON and a connection that drops in the middle of the body do this.
+  So `request` never throws, and a form never stays busy.
+- A problem of the console has the status 0, so no caller takes it for a success.
 - In tests, the client takes `fetch` as a parameter.
 
 A key generator for `Idempotency-Key` waits for its first user in phase 04.
@@ -58,14 +63,16 @@ A key generator for `Idempotency-Key` waits for its first user in phase 04.
 
 - `SUPPORTED_CONTRACT` is the string `"1"` in `lib/api/contract.ts`, because the server sends
   `info.version` as a string.
-- `readContract(spec)` answers a match, or a mismatch with both values. A missing
+- `readContract(spec)` answers a match, or a mismatch with the number of the server. A missing
   `info.version` is a mismatch too.
 - `hasRoute(spec, method, path)` and `hasField(spec, schemaName, field)` in
   `lib/api/capabilities.ts` read the schema. A page uses them to show a panel that waits for the
   server (ADR-013, ADR-015).
-- `readOpenApi()` in `lib/api/openapi.ts` reads `GET /api/openapi.json`.
-- `ApiProvider` in `contexts/api.tsx` calls `readOpenApi()` once at start, and gives the schema
-  through a context.
+- `readOpenApi()` in `lib/api/openapi.ts` reads `GET /api/openapi.json`. A body that is not a
+  JSON object gives a problem of the type `console/bad-body`.
+- `ApiProvider` in `contexts/api.tsx` calls `readOpenApi()` at start and after each login or
+  logout, and gives the schema through a context. So a server that is down at start gets its
+  contract checked after the next login.
 
 ### Generated types
 
@@ -99,14 +106,18 @@ The client shows nothing on the screen. The contract line of `01-shell.md` shows
 
 - `tests/lib/api/problem.test.ts`: a problem document is read as it is, with `setting` and
   `line` kept. A body that is not a problem document, an empty body and broken JSON each give a
-  problem with the HTTP status.
+  problem with the HTTP status. The content type can be in upper case. A `status` that is not a
+  number gives a problem with the HTTP status.
 - `tests/lib/api/client.test.ts`: a read sends `Accept: application/json` and no forgery token. A
   change sends `x-csrf-token` from the store. If the caller gives them, a change also sends
-  `If-Match` and `Idempotency-Key`. The `ETag` comes back as `etag`. A 401 runs the handler one time and answers the
-  problem. A cleared handler does not run. A network failure answers a problem with its own type.
-  No file outside `lib/api/` calls `fetch`.
+  `If-Match` and `Idempotency-Key`. The `ETag` comes back as `etag`. A 401 runs the handler one
+  time and answers the problem. A cleared handler does not run. A network failure answers a
+  problem with its own type. A success with broken JSON, or with a body that stops early, answers
+  a problem and does not throw. No file outside `lib/api/` calls `fetch`, `XMLHttpRequest`,
+  `sendBeacon`, `EventSource` or `WebSocket`.
+- `tests/lib/api/openapi.test.ts`: a body that is not a JSON object gives a problem.
 - `tests/lib/api/contract.test.ts`: a matching `info.version` passes. A different one and a
-  missing one each give a mismatch with both values.
+  missing one each give a mismatch.
 - `tests/lib/api/capabilities.test.ts`: `hasRoute` and `hasField` answer true for a route and a
   field of the fixture. They answer false for `/api/stats/top-blocked` and for a field that is not
   there.

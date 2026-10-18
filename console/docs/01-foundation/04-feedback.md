@@ -26,10 +26,11 @@ the JSON files of i18next.
 - If the problem has a `title`, the message is the `title` and the `detail` as they are. The
   console does not invent a message where the server gave one.
 - If the problem has no `title`, the message is the text for its HTTP status.
-- If the body was not a problem document, the type is `about:blank` and the `title` is only the
-  status text of HTTP. The message is then the text for its HTTP status too.
-- The console makes two problems of its own: `console/network` and `console/unknown-role`. Each
-  one has its own text, and keeps its `detail`.
+- If the type is `about:blank`, the `title` is only the status text of HTTP. The message is then
+  the text for its HTTP status too. A body that was not a problem document gets this type.
+- In both cases, the message keeps the `detail` of the server.
+- The console makes three problems of its own: `console/network`, `console/bad-body` and
+  `console/unknown-role`. Each one has its own text, and keeps its `detail`.
 - The helper gives `{ title, detail? }`, so a toast or a state can show the two parts apart.
 
 ### The toasts
@@ -44,7 +45,7 @@ the JSON files of i18next.
 
 `components/feedback/ask.tsx` wraps the shadcn `alert-dialog`. The question names what the
 action removes, such as "Flush 4 120 entries from the cache?". The button says what it does.
-The question opens with the focus on Cancel.
+The question opens with the focus on Cancel. The action button has the destructive style.
 
 ### The states
 
@@ -71,6 +72,7 @@ The question opens with the focus on Cancel.
 | `problem.status.503`   | The server is busy. Try again soon.                                          |
 | `problem.status.other` | The server answered with status {{status}}.                                  |
 | `problem.network`      | The console cannot reach the server.                                         |
+| `problem.badBody`      | The server sent an answer that the console cannot read.                      |
 | `problem.unknownRole`  | The server named a role that this console does not know. Update the console. |
 
 ## Tasks
@@ -85,6 +87,7 @@ The question opens with the focus on Cancel.
 ## Testing
 
 - `tests/lib/feedback/problem-message.test.ts`, with a stub `t`: a problem gives its `title` and
-  `detail` as they are. A problem without a title gives the message for its status.
+  `detail` as they are. A problem without a title gives the message for its status. A problem of
+  the type `about:blank` gives the message for its status and keeps the `detail`.
 - By hand: each toast, the question and each state, at 360 px and wide, in both themes, and with
   the keyboard only. The question opens with the focus on Cancel.
