@@ -7995,6 +7995,24 @@ mod tests {
         assert!(example_served(&live).stopped().is_some());
     }
 
+    /// An edit that adds an ANAME alone changes the records of the zone, so a thaw at the serial of
+    /// the freeze is refused, and the zone stays frozen.
+    #[test]
+    fn an_aname_alone_is_a_change_of_the_records() {
+        let (dir, manager, live, _frozen) = frozen_serving();
+        let text = std::fs::read_to_string(root_records(&dir)).unwrap();
+        std::fs::write(
+            root_records(&dir),
+            format!("{text}www IN ANAME ns.example.test.\n"),
+        )
+        .unwrap();
+        let error = manager
+            .thaw(&example_test(), id("thaw-1"), operator(), 400)
+            .expect_err("an ANAME is a change");
+        assert!(error.to_string().contains("serial did not move"), "{error}");
+        assert!(example_served(&live).frozen().is_some());
+    }
+
     /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
     /// not frozen, an edit that does not read, which names its line, an edit that turns the zone
     /// off, a directory with no `records.zone`, and an id that the ledger holds already.

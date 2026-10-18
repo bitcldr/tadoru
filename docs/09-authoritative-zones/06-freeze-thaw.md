@@ -301,8 +301,11 @@ every thaw to its zone, its journal and its files in the staging of its generati
 its own comes first. The journal ends in the freeze that the thaw follows, and the files make a zone
 that reads, has a `zone.toml` and a `records.zone`, is not turned off, and is at the serial that the
 thaw records. Where its records differ from the zone at the freeze, that serial is ahead of the
-serial of the freeze by RFC 1982. The records served and the records turned off compare apart, so a
-record turned on or off is a change. A thaw is no member of a batch. The staging makes the mark of
+serial of the freeze by RFC 1982. The records compare as the checkpoint compares them
+(`zones::same_records`): the records served, the records turned off and the ANAME sets, each apart,
+so a record turned on or off is a change, and so is an ANAME alone. Review found an ANAME-only edit
+thawed at the serial of the freeze, because the compare left the ANAME sets out. A thaw is no member
+of a batch. The staging makes the mark of
 the thaw the base and the head of the zone, takes the zone out of `unmarked`, and records the thaw.
 
 After the flip and before the publish, the applier reads the journal again and holds it to the whole

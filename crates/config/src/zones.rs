@@ -1459,7 +1459,7 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
 }
 
 /// Whether two zones hold the same records and the same ANAME sets.
-fn same_records(one: &Zone, other: &Zone) -> bool {
+pub(crate) fn same_records(one: &Zone, other: &Zone) -> bool {
     let ids = |zone: &Zone| {
         zone.holds()
             .map(identity)

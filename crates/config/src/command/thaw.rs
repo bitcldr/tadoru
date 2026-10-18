@@ -236,7 +236,7 @@ impl ConfigManager {
             ));
         }
         let serial = thawed.soa().serial;
-        if records_of(&thawed) != records_of(at_freeze) && !zone::is_ahead(serial, frozen) {
+        if !crate::zones::same_records(&thawed, at_freeze) && !zone::is_ahead(serial, frozen) {
             return Err(refused(
                 self,
                 zone,
@@ -732,31 +732,6 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_thaw_append_for_tests() {
     FAIL_THAW_APPEND.with(|fail| fail.set(true));
-}
-
-/// The records of `zone`, written out and in order, the records it serves apart from the records
-/// turned off, so two zones compare by their records alone: the layout, the comments and the order
-/// of the file say nothing, and a record turned on or off is a change.
-fn records_of(zone: &zone::Zone) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
-    let written = |records: &mut dyn Iterator<Item = &dns_proto::Record<'static>>| {
-        let mut out: Vec<Vec<u8>> = records
-            .map(|record| {
-                let mut bytes = Vec::new();
-                // A record that does not write is held by its debug form, which still differs
-                // where the records do.
-                if record.write(&mut bytes).is_err() {
-                    bytes = format!("{record:?}").into_bytes();
-                }
-                bytes
-            })
-            .collect();
-        out.sort_unstable();
-        out
-    };
-    (
-        written(&mut zone.holds()),
-        written(&mut zone.turned_off().iter()),
-    )
 }
 
 /// The refusal of a thaw of `zone`, naming its `zone.toml` in the config root.
