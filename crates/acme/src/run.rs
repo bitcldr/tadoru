@@ -17,10 +17,21 @@ use crate::der::{self, CertificateKey, DerError};
 use crate::jws::{AccountKey, JwsError};
 use crate::order::{ChallengeKind, Issued, Order, Plan, Problem, Step};
 use crate::responder::Http01Tokens;
-use crate::store::{AccountRecord, OrderRecord, Store, StoreError};
+use crate::store::{AccountRecord, ChallengeLine, OrderRecord, Store, StoreError};
 
 /// How long one whole order can take. Past it, the order fails, and the next attempt starts over.
 pub const ORDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// How many times the task sends a command of a DNS-01 record that did not settle: the same id
+/// for an add, and a new id for each try of a removal (ADR-082).
+pub const DNS01_TRIES: usize = 3;
+
+/// The pause between two tries of a command of a DNS-01 record.
+const DNS01_PAUSE: Duration = Duration::from_secs(1);
+
+/// How long the removals of the DNS-01 records of an order can take after it. They run after
+/// [`ORDER_TIMEOUT`], so an order that timed out removes its records too.
+pub const DNS01_REMOVAL_LIMIT: Duration = Duration::from_secs(60);
 
 /// Puts the TLS-ALPN-01 challenge configuration of a name in the table of the TLS listeners, from a
 /// self-signed certificate and its PKCS #8 key in DER.
@@ -162,24 +173,52 @@ impl Run<'_> {
     /// Run one order of `plan` inside [`ORDER_TIMEOUT`]. `generation` is the source generation
     /// the caller read together with the source it built `plan` from, so a change of source after
     /// that read makes the order stale.
+    ///
+    /// The DNS-01 records of the order go in before its first check (steps 1 and 2 of
+    /// `09-authoritative-zones/09-acme-dns01.md`). Their removal comes with step 5. The binary
+    /// still refuses dns-01 in its preflight, so only a test runs such an order yet.
     pub async fn order(&self, generation: u64, plan: Plan) -> Result<Outcome, RunError> {
-        // The binary refuses dns-01 before an order starts, until the task can write a record into
-        // a zone (`09-authoritative-zones/09-acme-dns01.md`). A plan that carries it anyway ends
-        // here, before the account key and before any request. An authorization that is already
-        // valid skips the response, and a stop at the response then lets the order reach the
-        // finalize step. Found by review.
-        if plan.challenge == ChallengeKind::Dns01 {
-            return Err(RunError::Challenge(String::from(
-                "this build does not answer the dns-01 challenge yet",
-            )));
-        }
-        match tokio::time::timeout(ORDER_TIMEOUT, self.order_within(generation, plan)).await {
+        let submitted = std::sync::Mutex::new(Pending::default());
+        let outcome = match tokio::time::timeout(
+            ORDER_TIMEOUT,
+            self.order_within(generation, plan, &submitted),
+        )
+        .await
+        {
             Ok(outcome) => outcome,
             Err(_) => Err(RunError::TimedOut),
+        };
+        // A try of an add that the end of the order left running can still apply, so the run
+        // waits for it. A try that runs past the wait goes on as a task of its own, and the store
+        // knows that it runs.
+        let Pending { running, .. } = submitted
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ending = async {
+            for running in running {
+                if let Err(error) = running.await {
+                    tracing::warn!(%error, "a try of the add of a DNS-01 record stopped");
+                }
+            }
+        };
+        if tokio::time::timeout(DNS01_REMOVAL_LIMIT, ending)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                limit = DNS01_REMOVAL_LIMIT.as_secs(),
+                "a try of the add of a DNS-01 record still runs after its order"
+            );
         }
+        outcome
     }
 
-    async fn order_within(&self, generation: u64, plan: Plan) -> Result<Outcome, RunError> {
+    async fn order_within(
+        &self,
+        generation: u64,
+        plan: Plan,
+        submitted: &std::sync::Mutex<Pending>,
+    ) -> Result<Outcome, RunError> {
         let account_key = self.account_key(&plan.directory)?;
         let (certificate_key, key_der) = CertificateKey::generate()?;
 
@@ -190,7 +229,13 @@ impl Run<'_> {
             challenges: Vec::new(),
         };
         let issued = self
-            .drive(&plan, &account_key, &certificate_key, &mut served)
+            .drive(
+                &plan,
+                &account_key,
+                &certificate_key,
+                &mut served,
+                submitted,
+            )
             .await;
         drop(served);
         let issued = issued?;
@@ -266,13 +311,15 @@ impl Run<'_> {
     }
 
     /// Drive the order machine to its end. Each challenge it serves is pushed on `served`, so the
-    /// caller takes it out whatever happens.
+    /// caller takes it out whatever happens. The add of each DNS-01 record that went to the
+    /// applier is pushed on `submitted`, so the caller removes it whatever happens.
     async fn drive(
         &self,
         plan: &Plan,
         account_key: &AccountKey,
         certificate_key: &CertificateKey,
         served: &mut Served<'_>,
+        submitted: &std::sync::Mutex<Pending>,
     ) -> Result<Issued, RunError> {
         let mut order = Order::new(plan.clone(), account_key, certificate_key);
         let mut step = order.start();
@@ -305,23 +352,22 @@ impl Run<'_> {
                             (self.sinks.insert_tls_alpn01)(&challenge.name, certificate, key)
                                 .map_err(RunError::Challenge)?;
                         }
-                        // `Run::order` ends a dns-01 plan before its first request, so no
-                        // challenge of the kind reaches this arm. If one did, the order ends
-                        // before the POST that asks for a record that is not there.
+                        // The machine gives a DNS-01 challenge through `Step::Publish`. If one came
+                        // here, the order ends before the POST that asks for a record that is not
+                        // there.
                         ChallengeKind::Dns01 => {
                             return Err(RunError::Challenge(String::from(
-                                "this build does not answer the dns-01 challenge yet",
+                                "a dns-01 challenge goes out with the publish of its order",
                             )));
                         }
                     }
                     then
                 }
-                // `Run::order` ends a dns-01 plan before its first request, so no machine of this
-                // run publishes. If one did, the order ends before the first check is asked for.
-                Step::Publish { .. } => {
-                    return Err(RunError::Challenge(String::from(
-                        "this build does not answer the dns-01 challenge yet",
-                    )));
+                // Steps 1 and 2: every record goes in before the first check. Step 3, the wait for
+                // the name servers, comes with its own task.
+                Step::Publish { challenges, then } => {
+                    self.publish_dns01(&challenges, submitted).await?;
+                    then
                 }
                 Step::Issued(issued) => return Ok(issued),
                 Step::Failed(problem) => return Err(RunError::Problem(problem)),
@@ -330,6 +376,111 @@ impl Run<'_> {
             step = order.step(&answer);
         }
     }
+}
+
+impl Run<'_> {
+    /// Steps 1 and 2 for each of `challenges`: place the record, write and sync its line with the
+    /// id of its add, and send the add with that id, again where it does not settle. The add goes
+    /// on `submitted` before its first try, and each try runs as a task of its own there, so step
+    /// 5 waits for it and removes its record, even where the order ends while the try runs. An add
+    /// refused at its first try wrote nothing, so its line goes and step 5 leaves it. An add that
+    /// never settled, or that a later try refused after one that did not settle, may have applied,
+    /// so its line stays for step 5. Either way, the order fails, and its problem says why.
+    async fn publish_dns01(
+        &self,
+        challenges: &[crate::order::Challenge],
+        submitted: &std::sync::Mutex<Pending>,
+    ) -> Result<(), RunError> {
+        for challenge in challenges {
+            let name = &challenge.name;
+            let value = crate::order::dns01_record(name, &challenge.key_authorization).value;
+            let placed = (self.sinks.place_dns01)(name, &value).map_err(|why| {
+                RunError::Challenge(format!("the record of {name} has no place: {why}"))
+            })?;
+            let add = config::command::acme::acme_id();
+            self.store.push_challenge(ChallengeLine {
+                name: Some(name.clone()),
+                zone: placed.zone.clone(),
+                owner: placed.owner.clone(),
+                value: value.clone(),
+                placement: Some(crate::store::placement_digest(
+                    name,
+                    &placed.zone,
+                    &placed.owner,
+                )),
+                add: add.as_str().to_owned(),
+                removal: None,
+            })?;
+            let request = Dns01Request {
+                id: add.clone(),
+                change: Dns01Change::Add {
+                    name: name.clone(),
+                    value,
+                    zone: placed.zone,
+                    owner: placed.owner,
+                },
+            };
+            let pending = || {
+                submitted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
+            pending().adds.push(add.as_str().to_owned());
+            let mut unsettled: Option<String> = None;
+            for tried in 0..DNS01_TRIES {
+                if tried > 0 {
+                    tokio::time::sleep(DNS01_PAUSE).await;
+                }
+                let (sent, answer) = tokio::sync::oneshot::channel();
+                let attempt = (self.sinks.submit_dns01)(request.clone());
+                let runs = self.store.add_runs(add.as_str());
+                pending().running.push(tokio::spawn(async move {
+                    // Nobody waits for the answer where the order ended, and that is no error.
+                    let _ = sent.send(attempt.await);
+                    drop(runs);
+                }));
+                let outcome = answer.await.unwrap_or_else(|_| {
+                    AcmeOutcome::Unsettled(String::from("the try of the add stopped"))
+                });
+                match outcome {
+                    AcmeOutcome::Applied | AcmeOutcome::Gone => {
+                        unsettled = None;
+                        break;
+                    }
+                    AcmeOutcome::Unsettled(why) => unsettled = Some(why),
+                    AcmeOutcome::RefusedRetry(why) | AcmeOutcome::RefusedFinal(why) => {
+                        if unsettled.is_none() {
+                            pending().adds.retain(|known| known != add.as_str());
+                            if let Err(error) = self.store.drop_challenge(add.as_str()) {
+                                tracing::warn!(
+                                    %error,
+                                    add = add.as_str(),
+                                    "the line of a refused DNS-01 record cannot go"
+                                );
+                            }
+                        }
+                        return Err(RunError::Challenge(format!(
+                            "the record of {name} was refused: {why}"
+                        )));
+                    }
+                }
+            }
+            if let Some(why) = unsettled {
+                return Err(RunError::Challenge(format!(
+                    "the record of {name} did not settle after {DNS01_TRIES} tries: {why}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The DNS-01 adds of one order that went to the applier, and the tries of them that run as tasks
+/// of their own, which step 5 waits for.
+#[derive(Default)]
+struct Pending {
+    adds: Vec<String>,
+    running: Vec<tokio::task::JoinHandle<()>>,
 }
 
 /// The challenges an order put in their tables. Each comes out when the guard drops.
@@ -365,7 +516,10 @@ fn unix_now() -> i64 {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use crate::testing::{Authority, answers, canned, fixture, hook, plan, started};
+    use crate::testing::{
+        Authority, Dns01Fake, Seen, answers, canned, dns01_answers, dns01_fixture, fixture, hook,
+        issue, plan, started,
+    };
     use serde_json::json;
     use std::sync::Mutex;
     use std::sync::atomic::Ordering;
@@ -452,53 +606,83 @@ mod tests {
         );
     }
 
-    /// A dns-01 plan ends before its first request: no account key is made, and the authority
-    /// sees nothing. The same holds where the authorization is already valid, which skips the
-    /// response, and for a name with its wildcard.
-    #[tokio::test]
-    async fn a_dns01_order_sends_no_request() {
-        for (ready, names) in [
-            (false, vec!["dns.example.net"]),
-            (true, vec!["dns.example.net"]),
-            (false, vec!["example.net", "*.example.net"]),
-        ] {
-            let authority = Authority::start(Vec::new()).await;
-            let mut canned = answers(&authority, "dns-01");
-            if ready {
-                // The pending authorization and the answer to its challenge go, so the
-                // authorization reads valid at once.
-                canned.drain(4..6);
+    /// The plan of the DNS-01 tests: `example.net` and its wildcard.
+    fn dns01_plan(authority: &Authority) -> Plan {
+        let mut planned = plan(authority, ChallengeKind::Dns01);
+        planned.names = vec!["example.net".to_owned(), "*.example.net".to_owned()];
+        planned
+    }
+
+    /// Run a DNS-01 order against `authority` with the applier of `fake`, and give its result. The
+    /// hook issues the chain of both names at finalize, and `at_check` runs at the first check.
+    async fn dns01_order(
+        authority: &Authority,
+        fixture: &crate::testing::Fixture,
+        store: &Store,
+        at_check: impl Fn() + Send + 'static,
+    ) -> Result<Outcome, RunError> {
+        let answers = Arc::clone(&authority.answers);
+        *authority.on_request.lock().unwrap() = Some(Box::new(move |seen: &Seen| {
+            if seen.path == "/chall/1" {
+                at_check();
             }
-            *authority.answers.lock().unwrap() = canned;
-            let requests = Arc::new(Mutex::new(0usize));
-            let counted = Arc::clone(&requests);
-            hook(&authority, move |_| *counted.lock().unwrap() += 1);
-            let fixture = fixture();
-            let dir = tempfile::tempdir().unwrap();
-            let store = Store::new(dir.path());
-            let client = authority.client();
-            let run = Run {
-                client: &client,
-                store: &store,
-                sinks: &fixture.sinks,
-            };
-            let mut planned = plan(&authority, ChallengeKind::Dns01);
-            planned.names = names.iter().map(|name| (*name).to_owned()).collect();
-            let error = run
-                .order(started(&fixture), planned)
-                .await
-                .expect_err("this build answers no dns-01 challenge");
-            assert!(
-                matches!(&error, RunError::Challenge(why) if why.contains("dns-01")),
-                "{error:?}"
-            );
-            assert_eq!(*requests.lock().unwrap(), 0, "{names:?}, ready {ready}");
-            assert!(
-                store.account(&authority.url("/dir")).unwrap().is_none(),
-                "an account key was made"
-            );
-            assert!(fixture.published.lock().unwrap().is_empty());
-        }
+            if seen.path.ends_with("/finalize") {
+                let chain = issue(seen, &["example.net", "*.example.net"]);
+                if let Some(last) = answers.lock().unwrap().last_mut() {
+                    last.body = chain;
+                }
+            }
+        }));
+        let client = authority.client();
+        let run = Run {
+            client: &client,
+            store,
+            sinks: &fixture.sinks,
+        };
+        run.order(started(fixture), dns01_plan(authority)).await
+    }
+
+    /// The kind and the id of each request of the fake, with whether its line held it.
+    fn kinds(fake: &Mutex<Dns01Fake>) -> Vec<(&'static str, bool)> {
+        fake.lock()
+            .unwrap()
+            .requests
+            .iter()
+            .map(|(request, lined)| match request.change {
+                Dns01Change::Add { .. } => ("add", *lined),
+                Dns01Change::Remove { .. } => ("remove", *lined),
+            })
+            .collect()
+    }
+
+    /// A whole DNS-01 order of a name and its wildcard: the line of each record is written and
+    /// synced before its add, and both records stand at the first check, at one owner with a value
+    /// each. The certificate serves.
+    #[tokio::test]
+    async fn a_dns01_order_adds_every_record_before_the_check() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let at_check = Arc::new(Mutex::new(Vec::new()));
+        let (seen, standing) = (Arc::clone(&at_check), Arc::clone(&fake));
+        let outcome = dns01_order(&authority, &fixture, &store, move || {
+            *seen.lock().unwrap() = standing.lock().unwrap().records.clone();
+        })
+        .await
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Served { .. }), "{outcome:?}");
+        let standing = at_check.lock().unwrap().clone();
+        assert_eq!(standing.len(), 2, "{standing:?}");
+        assert!(
+            standing
+                .iter()
+                .all(|(owner, _)| owner == "_acme-challenge.example.net.")
+        );
+        assert_ne!(standing[0].1, standing[1].1, "a value each");
+        assert_eq!(kinds(&fake), [("add", true), ("add", true)]);
+        assert_eq!(store.challenges().unwrap().len(), 2);
     }
 
     /// An order held at its finalize step while the source changes, then let finish, is stale: it
