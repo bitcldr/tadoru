@@ -397,6 +397,19 @@ impl Iteration {
         }
     }
 
+    /// This walk with `routes` for the servers of its stub named under a private name, where it
+    /// has an ordinary route.
+    pub(crate) fn with_outside_routes(
+        mut self,
+        routes: Vec<(Name<'static>, crate::stub::PrivateRoute)>,
+    ) -> Self {
+        if let Some(outside) = self.outside.take() {
+            let outside = crate::stub::Outside::clone(&outside).with_routes(routes);
+            self.outside = Some(Arc::new(outside));
+        }
+        self
+    }
+
     /// This walk with `delegations` as its store, for a walk of a stub that a reload keeps.
     pub(crate) fn with_store(self, delegations: Arc<Delegations>) -> Self {
         Self {
@@ -2590,7 +2603,7 @@ impl Iteration {
     /// The addresses of the name server `server`, by the family rule of [`Iteration::families`].
     /// `keep` is the zone whose delegation keeps the addresses found, or `None` to keep them in no
     /// delegation, for the ordinary route of a stub.
-    async fn look_up(
+    pub(crate) async fn look_up(
         &self,
         walk: &mut Walk,
         keep: Option<&Name<'static>>,
@@ -2726,19 +2739,64 @@ impl Iteration {
         until: Instant,
     ) -> Result<Vec<IpAddr>, IterationError> {
         if let Some(private) = outside.private_of(server) {
-            return Err(IterationError::PrivateName {
-                private: private.clone(),
-            });
+            // The route of the private name, where the caller gave one, and with the bounds of
+            // this walk (`09-authoritative-zones/07-zone-types.md`).
+            return match outside.route_of(server) {
+                // The addresses of the families of the mode, in its order, as a lookup asks for
+                // them: IPv6 first where it is preferred, and where the mode asks for one family
+                // alone, the first that has an address. Review found the order of the zone kept,
+                // and then IPv6 asked under `Enabled` after IPv4 failed.
+                Some(crate::stub::PrivateRoute::Zone(addresses)) => {
+                    let (families, both) = self.families();
+                    let family = |address: &IpAddr| match address {
+                        IpAddr::V4(_) => RecordType::A,
+                        IpAddr::V6(_) => RecordType::AAAA,
+                    };
+                    let mut found = Vec::new();
+                    for rtype in families.iter().copied() {
+                        found.extend(
+                            addresses
+                                .iter()
+                                .copied()
+                                .filter(|address| family(address) == rtype && sendable(*address)),
+                        );
+                        if !both && !found.is_empty() {
+                            break;
+                        }
+                    }
+                    Ok(found)
+                }
+                Some(crate::stub::PrivateRoute::Forward(forwarders)) => {
+                    self.ask_forwarders(forwarders, walk, server, until).await
+                }
+                Some(crate::stub::PrivateRoute::Stub(other)) => {
+                    other.look_up_for(walk, server, until).await
+                }
+                None => Err(IterationError::PrivateName {
+                    private: private.clone(),
+                }),
+            };
         }
-        let forwarders = match outside.ordinary() {
+        match outside.ordinary() {
             // The public walk, fenced by the private names, with the walk state of this resolution,
             // so its queries count against the same bounds. It writes what it learns on the way in
             // the public store, because those are public names.
-            crate::stub::Ordinary::Walk(public) => {
-                return public.look_up(walk, None, server, until).await;
+            crate::stub::Ordinary::Walk(public) => public.look_up(walk, None, server, until).await,
+            crate::stub::Ordinary::Forward(forwarders) => {
+                self.ask_forwarders(forwarders, walk, server, until).await
             }
-            crate::stub::Ordinary::Forward(forwarders) => forwarders,
-        };
+        }
+    }
+
+    /// The addresses of `server` from `forwarders`, by the rules of [`Iteration::look_up`], with
+    /// the bounds of `walk`.
+    async fn ask_forwarders(
+        &self,
+        forwarders: &crate::stub::Forwarders,
+        walk: &mut Walk,
+        server: &Name<'static>,
+        until: Instant,
+    ) -> Result<Vec<IpAddr>, IterationError> {
         let (families, both) = self.families();
         let mut all = Vec::new();
         // One resolution makes an exchange per attempt, so the whole of them is reserved before it
@@ -8946,6 +9004,151 @@ mod tests {
                     assert!(!health.unfound(&name(server_name), std::time::Instant::now()));
                 }
             }
+        }
+
+        /// A server named under a private name of this server takes the route of that name where
+        /// the caller gives one: the addresses of a zone of this server, the forwarders of a
+        /// `[[forward]]`, or the walk of another stub. The public root and the ordinary forwarders
+        /// hear nothing of it, in both modes (`09-authoritative-zones/07-zone-types.md`).
+        #[tokio::test]
+        async fn a_server_under_a_private_name_takes_the_route_of_that_name() {
+            use crate::stub::PrivateRoute;
+            let private = ["lab.example", "router.example", "home.example"];
+            for server_name in ["ns.lab.example", "ns.router.example", "ns.home.example"] {
+                for forward in [false, true] {
+                    let case = format!("{server_name} {forward}");
+                    let (root, heard) = hearing(|query| {
+                        let (qname, _) = asked(query);
+                        Some(answer(query, vec![a(&qname, ip(99))]))
+                    })
+                    .await;
+                    let forwarder = FakeServer::serve(Box::new(|query| {
+                        let (qname, _) = asked(query);
+                        Some(answer(query, vec![a(&qname, ip(99))]))
+                    }))
+                    .await;
+                    // The servers of the private routes, which know where the server is.
+                    let router = FakeServer::serve(Box::new(|query| {
+                        let (qname, _) = asked(query);
+                        Some(answer(query, vec![a(&qname, ip(55))]))
+                    }))
+                    .await;
+                    let home = FakeServer::serve(Box::new(|query| {
+                        let (qname, _) = asked(query);
+                        Some(answer(query, vec![a(&qname, ip(55))]))
+                    }))
+                    .await;
+                    let server = stub_server().await;
+                    let (walk, namespace) = walk_private(
+                        &[(ip(1), &root), (ip(55), &server), (ip(56), &home)],
+                        start(vec![(server_name, Vec::new())]),
+                        Limits::default(),
+                        &private,
+                        |public| match forward {
+                            true => forwarding(&forwarder),
+                            false => Ordinary::Walk(public.clone()),
+                        },
+                    );
+                    let route = match server_name {
+                        "ns.lab.example" => PrivateRoute::Zone(vec![IpAddr::V4(ip(55))]),
+                        "ns.router.example" => match forwarding(&router) {
+                            Ordinary::Forward(forwarders) => {
+                                PrivateRoute::Forward(Box::new(forwarders))
+                            }
+                            Ordinary::Walk(_) => unreachable!("forwarders"),
+                        },
+                        _ => {
+                            let other = StubStart::new(
+                                name("home.example"),
+                                vec![(name("dc.home.example"), vec![IpAddr::V4(ip(56))])],
+                            )
+                            .expect("a start");
+                            let other =
+                                StubWalk::new(&namespace.iteration, other, None).expect("a walk");
+                            PrivateRoute::Stub(Box::new(other))
+                        }
+                    };
+                    let walk = walk.with_routes(vec![(name(server_name), route)]);
+                    let walked = walk
+                        .resolve(&request("www.corp.example"), deadline())
+                        .await
+                        .unwrap_or_else(|error| panic!("{case}: {error}"));
+                    assert_eq!(
+                        walked.reply.answers,
+                        vec![a("www.corp.example", ip(80))],
+                        "{case}"
+                    );
+                    assert_eq!(server.queries(), 1, "{case}");
+                    assert!(heard.lock().unwrap().is_empty(), "{case}");
+                    assert_eq!(forwarder.queries(), 0, "{case}");
+                }
+            }
+        }
+
+        /// The addresses that a zone of this server holds for a server of the stub are asked in
+        /// the order of the family mode: IPv6 first where it is preferred, IPv4 first where both
+        /// are on, and IPv4 alone where IPv6 is off (PRT1-05). Where both are on and IPv4 has an
+        /// address, IPv6 is not asked, even where every IPv4 address is silent, as a lookup asks
+        /// for IPv6 only where IPv4 has none (PR2-002).
+        #[tokio::test]
+        async fn the_addresses_of_a_zone_follow_the_family_mode() {
+            use crate::stub::PrivateRoute;
+            let six: IpAddr = "2001:db8::55".parse().expect("an address");
+            for (family, first) in [
+                (Family::Preferred, six),
+                (Family::Enabled, IpAddr::V4(ip(55))),
+                (Family::Disabled, IpAddr::V4(ip(55))),
+            ] {
+                let four_server = stub_server().await;
+                let six_server = stub_server().await;
+                let mut namespace = Namespace::new(&[(ip(55), &four_server)], Limits::default());
+                namespace.iteration.routes.push((six, six_server.socket));
+                namespace.iteration.family = family;
+                let outside = Outside::new(
+                    Ordinary::Walk(namespace.iteration.clone()),
+                    vec![name("lab.example")],
+                );
+                let walk = StubWalk::new(
+                    &namespace.iteration,
+                    start(vec![("ns.lab.example", Vec::new())]),
+                    Some(outside),
+                )
+                .expect("a walk")
+                .with_routes(vec![(
+                    name("ns.lab.example"),
+                    PrivateRoute::Zone(vec![IpAddr::V4(ip(55)), six]),
+                )]);
+                walk.resolve(&request("www.corp.example"), deadline())
+                    .await
+                    .unwrap_or_else(|error| panic!("{family:?}: {error}"));
+                let asked = match first {
+                    IpAddr::V4(_) => (four_server.queries(), six_server.queries()),
+                    IpAddr::V6(_) => (six_server.queries(), four_server.queries()),
+                };
+                assert_eq!(asked, (1, 0), "{family:?}");
+            }
+            let silent = FakeServer::serve(Box::new(|_| None)).await;
+            let six_server = stub_server().await;
+            let mut namespace = Namespace::new(&[(ip(55), &silent)], Limits::default());
+            namespace.iteration.routes.push((six, six_server.socket));
+            let outside = Outside::new(
+                Ordinary::Walk(namespace.iteration.clone()),
+                vec![name("lab.example")],
+            );
+            let walk = StubWalk::new(
+                &namespace.iteration,
+                start(vec![("ns.lab.example", Vec::new())]),
+                Some(outside),
+            )
+            .expect("a walk")
+            .with_routes(vec![(
+                name("ns.lab.example"),
+                PrivateRoute::Zone(vec![IpAddr::V4(ip(55)), six]),
+            )]);
+            let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(failed.is_err(), "{failed:?}");
+            assert!(silent.queries() >= 1, "the IPv4 address");
+            assert_eq!(six_server.queries(), 0, "IPv6 under Enabled");
         }
 
         /// The public walk follows no alias for the address of a server: an alias into the stub, or
