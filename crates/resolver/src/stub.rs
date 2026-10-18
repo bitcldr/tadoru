@@ -309,8 +309,8 @@ impl StubWalk {
 
     /// The walk of the stub of `start`, from the settings of `base`: its client, its bounds and its
     /// health of the servers. The store is its own and of one shard. The walk reads and writes no
-    /// answer cache, and neither asks for DNSSEC nor validates, until the tasks of the route of a
-    /// stub say how (`09-authoritative-zones/07-zone-types.md`).
+    /// answer cache, and it validates nothing: a route that validates judges what the walk brings
+    /// back ([`StubWalk::with_dnssec`], `09-authoritative-zones/07-zone-types.md`).
     ///
     /// `outside` is the ordinary route of the server, which finds the address of a server of the
     /// stub named outside it. With none, or with forwarders that have no upstream, such a server is
@@ -355,6 +355,18 @@ impl StubWalk {
         self
     }
 
+    /// The same walk, asking for the records of DNSSEC where `on`, with DO and CD on every query,
+    /// so the route can judge its answers by the chain of trust
+    /// (`09-authoritative-zones/07-zone-types.md`). The walk judges nothing itself, because the
+    /// chain of a stub runs through the parent of its apex, which the walk never asks. A walk
+    /// that asks no DNSSEC sends the DO and CD bits of the client as they are, as a forward that
+    /// validates nothing does.
+    #[must_use]
+    pub fn with_dnssec(mut self, on: bool) -> Self {
+        self.iteration.client = self.iteration.client.clone().with_dnssec(on);
+        self
+    }
+
     /// The start of the walk.
     pub fn start(&self) -> &StubStart {
         &self.start
@@ -382,16 +394,13 @@ impl StubWalk {
                 apex: self.start.apex.clone(),
             });
         }
-        // The walk neither asks for DNSSEC nor validates, so the bits of the client stay home as
-        // well. A DO bit stops the retry without OPT against a server that does not know EDNS, and
-        // CD asks a server to skip a check that nobody here makes. Found by review.
-        let request = Request {
-            dnssec_ok: false,
-            checking_disabled: false,
-            ..request.clone()
-        };
+        // The bits of the client go out as they are. A walk that asks for DNSSEC sets DO and CD on
+        // every query in any case, through its client. One that asks for none gives a client that
+        // sets DO the signatures of an `insecure` stub, as an `insecure` forward does. Review
+        // found them cleared. A client without DO still gets the retry without OPT against a
+        // server that does not know EDNS.
         self.seed();
-        self.iteration.resolve(&request, deadline).await
+        self.iteration.resolve(request, deadline).await
     }
 
     /// Put the start in the store where it is gone. A bound walk writes nothing at the apex, so the
