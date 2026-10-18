@@ -208,6 +208,36 @@ client, so the list says to check each one, and not to delete one on its word.
 A frozen zone refuses the command (`06-freeze-thaw.md`). The order then fails with a problem that
 names the freeze, and the next attempt follows the timer of `06-acme.md`.
 
+As built, the record of a challenge goes through `ConfigManager::submit_acme_record(record, id,
+now)`, which makes the whole command and gives an `AcmeOutcome`: `Applied`, `Gone`, `Unsettled`,
+`RefusedRetry` or `RefusedFinal`. The id is `acme:` and 32 hex digits. Under the lock of the
+applier, an id that the ledger holds for another record, or for a command of another kind, is
+refused for good. The applier builds the update at the apex that the zone has then. An add places
+its owner with `cross_file::dns01_place`, which holds the TXT set at the owner to 60 seconds, and
+refuses a value that stands. A removal is made from the data of its line, and needs no zone
+served. The task of `acme` reaches it through `Sinks::submit_dns01`, which runs each try on a
+blocking thread.
+
+The ledger keeps one entry for each command in the table `acme_records` of `control.sqlite`:
+whether it adds or removes, a SHA-256 of the zone, the owner and the value, and the add that a
+removal removes. The entry is written with the row. The proof of a removal compares that digest
+with the entry of its add. The digest in the transaction binds the id to that digest, so the
+recovery of a start finds a transaction by the id and the record together. A command of origin
+`acme` without its entry is a ledger that cannot be read, and the start refuses.
+
+An add stays held from its row until a removal of it settles. A removal that finishes applied or
+gone lets its add go in a trigger, in the commit of its state. A removal refused for good, which
+its add proves, lets it go through `ControlStore::fail_releasing`. An add known to have written
+nothing, because it was refused before its append or because the recovery found no transaction,
+lets itself go through `ControlStore::fail_unwritten`. Any other failure keeps it held, such as a
+transaction that the recovery finds at the place of another command.
+
+A zone that is turned off, stopped or frozen refuses the record for now, as
+`UpdateFailed::Waits`. The row records that refusal as `rcode 5 for now`, so a repeat of the same
+id gets the same answer. A client update never meets this refusal. Every other refusal is final.
+A failure of the server, such as an unsettled head, is `RefusedRetry`. Where the ledger takes only
+the place of an add, the add is `Unsettled`, because its row waits for the recovery.
+
 ### The wait for the name servers
 
 With a CNAME of `_acme-challenge`, the step runs twice. It first asks the name servers of the zone
@@ -262,7 +292,7 @@ does is a broken delegation, and the authority's failure says so.
 - [x] Wildcard names in the order machine: `on_authorization` in `crates/acme/src/order.rs` reads the
       `wildcard` field and matches `*.example.com` in the plan against the base name, and
       `der::is_host_name` accepts a leading `*.` label in the CSR.
-- [ ] `ChangeOrigin::Acme { zone }`, the opaque `Payload::AcmeRecord` and its one entry point
+- [x] `ChangeOrigin::Acme { zone }`, the opaque `Payload::AcmeRecord` and its one entry point
       `ConfigManager::submit_acme_record` (ADR-082), with the refusal of the payload at every other
       entry point, and the closure from the task of `acme` to the binary.
 - [x] The row of an add kept in the ledger until a removal of it settles, past a prune.

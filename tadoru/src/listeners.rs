@@ -1103,9 +1103,10 @@ impl Listeners {
             .is_some_and(|served| served.acme.is_some() && served.current.is_none())
     }
 
-    /// What the renewal task writes to: the HTTP-01 tokens, the TLS-ALPN-01 table, and the publish
-    /// of an issued certificate under the source generation.
-    pub fn acme_sinks(self: &Arc<Self>) -> acme::run::Sinks {
+    /// What the renewal task writes to: the HTTP-01 tokens, the TLS-ALPN-01 table, the channel of
+    /// DNS-01 records, `submit_dns01`, and the publish of an issued certificate under the source
+    /// generation.
+    pub fn acme_sinks(self: &Arc<Self>, submit_dns01: acme::run::Dns01Submit) -> acme::run::Sinks {
         let inserts = Arc::clone(&self.challenges);
         let removes = Arc::clone(&self.challenges);
         let listeners = Arc::clone(self);
@@ -1132,6 +1133,7 @@ impl Listeners {
                     table
                 });
             }),
+            submit_dns01,
             publish: Arc::new(
                 move |generation: u64,
                       issuance: &acme::run::Issuance,
@@ -3381,7 +3383,7 @@ pub(crate) mod tests {
             let to_acme = serving_all(1, plain, &encrypted, ACME);
             listeners.bind_for(&to_acme, None).unwrap();
             listeners.commit(&to_acme, &service);
-            let sinks = listeners.acme_sinks();
+            let sinks = listeners.acme_sinks(no_zones());
             let generation = listeners.acme_generation(&to_acme.node).unwrap();
             if changed {
                 let from_files = serving_all(2, plain, &encrypted, &files(&file_chain, &file_key));
@@ -3434,6 +3436,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// A channel of DNS-01 records that refuses each, for the tests that write no zone.
+    fn no_zones() -> acme::run::Dns01Submit {
+        Arc::new(|_request| {
+            Box::pin(async {
+                config::command::acme::AcmeOutcome::RefusedFinal(String::from(
+                    "this test serves no zone",
+                ))
+            })
+        })
+    }
+
     /// The TLS-ALPN-01 sinks put the challenge configuration of a name into the table that the
     /// accept loops read, and take it out.
     #[tokio::test]
@@ -3443,7 +3456,7 @@ pub(crate) mod tests {
             tokio::runtime::Handle::current(),
             std::env::temp_dir(),
         );
-        let sinks = listeners.acme_sinks();
+        let sinks = listeners.acme_sinks(no_zones());
         let (certificate, key) =
             acme::der::challenge_certificate("dns.example.test", "tok_1.thumbprint", 1_767_225_600)
                 .unwrap();
