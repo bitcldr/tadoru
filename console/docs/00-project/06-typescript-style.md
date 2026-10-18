@@ -119,7 +119,7 @@ do not.
   `lib/overview/health.ts` for the health line, and `afterPass` in `lib/blocklists/view.ts` for
   the blocklists page.
 - A sequence of requests takes the request function as a parameter, so a test gives a stub.
-  Example: `refreshAll(ids, refresh, options)` in `lib/blocklists/refresh-all.ts`.
+  Example: `refreshAll(ids, refresh, signal, onProgress)` in `lib/blocklists/refresh-all.ts`.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table
   of `05-page-map.md`, so a change to the page map fails the test until the code follows.
 - `pnpm test:run` sets `TZ=UTC`. A test that reads a time of day still sets its zone itself with

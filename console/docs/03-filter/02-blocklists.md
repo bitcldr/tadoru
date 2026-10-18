@@ -166,6 +166,8 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 - "Accept this copy" asks first with `Ask`, because it serves a copy that a gate refused.
   `acceptQuestion(source)` gives the question: "Serve the refused copy of tiny?" Its description
   gives the problem of the server. It also says that the server skips four gates for this one copy.
+  A pass with no problem gives the description of `blocklists.askAcceptDetailNone`, which has only
+  the second sentence.
   After a 409 of type `another-body`, the page reads the list again.
 - `passPhrase(id, answer)` gives the toast after a refresh or an accept:
   - A `done` answer with `state` `ok` and a pass that worked: "tiny serves 3 rules", in the
@@ -184,7 +186,7 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 - `refreshAll(ids, refresh, signal, onProgress)` in `lib/blocklists/refresh-all.ts` sends
   `refresh(id)` for each id, in the order of the page, one after the other. The server runs one
   pass at a time, so two refreshes at once give a 409. It takes `refresh` as a parameter, so a test
-  gives a stub. `onProgress(current, total)` runs before each refresh.
+  gives a stub. `onProgress(id, current, total)` runs before each refresh.
 - It gives `{ done: SourceReport[]; stopped?: RefreshStop }`:
   - Each 200 adds its report to `done`, and the next id goes.
   - The first failure stops the run with `{ kind: "problem", id, problem }`. A 409
@@ -256,6 +258,7 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 | `blocklists.noChecksum`              | The server did not read all of this copy, so it cannot be accepted.            |
 | `blocklists.askAccept`               | Serve the refused copy of {{id}}?                                              |
 | `blocklists.askAcceptDetail`         | {{problem}} The server skips four of its checks for this one copy.             |
+| `blocklists.askAcceptDetailNone`     | The server skips four of its checks for this one copy.                         |
 | `blocklists.askAcceptButton`         | Serve this copy                                                                |
 | `blocklists.serves`                  | {{id}} serves {{count, number}} rules                                          |
 | `blocklists.servesNone`              | {{id}} serves no rules                                                         |

@@ -8,6 +8,7 @@ import type { PassAnswer, SourceReport } from "../api/blocklists.ts"
 import type { Result } from "../api/client.ts"
 import type { Problem } from "../api/problem.ts"
 import { formatDayClock } from "../format.ts"
+import { hoursOrMinutes, SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 
 type Serving = NonNullable<SourceReport["serving"]>
@@ -27,9 +28,15 @@ export type RowLine = { kind: "server"; text: string } | (Phrase & { kind: "phra
 // refused pass with no checksum, which shows a line in place of the button.
 export type AcceptOf = { kind: "accept"; checksum: string } | { kind: "no-checksum" }
 
-// The toast after a refresh or an accept. `problem` holds the words of the
-// server that go with it, or null.
-export type PassPhrase = Phrase & { toast: "saved" | "info"; problem: string | null }
+// A toast of the page, after a refresh, an accept or "Refresh all". `problem`
+// is the problem of the server for the `failed` toast, or null. `detail` is
+// a second line: a text of common.json, the words of the server as they
+// come, or null.
+export type PassToast = Phrase & {
+  toast: "saved" | "info" | "failed"
+  problem: Problem | null
+  detail: Phrase | string | null
+}
 
 const STATE_COLORS: Readonly<Record<string, StateWord["color"]>> = {
   ok: "pine",
@@ -59,14 +66,14 @@ export function attemptOf(last: LastAttempt | null | undefined): Phrase {
 
 // The time of the last pass, "10-18 21:40:12", in the zone of the browser.
 export function lastReadTime(last: LastAttempt | null | undefined): string | null {
-  return last ? formatDayClock(last.at * 1000) : null
+  return last ? formatDayClock(last.at * SECOND_MS) : null
 }
 
 // "The copy of 10-18 21:40:12": the time of the body that the source serves.
 export function fetchedPhrase(serving: Serving | null | undefined): Phrase | null {
   const at = serving?.fetched_at
   if (typeof at !== "number") return null
-  return { key: "blocklists.fetchedAt", values: { time: formatDayClock(at * 1000) } }
+  return { key: "blocklists.fetchedAt", values: { time: formatDayClock(at * SECOND_MS) } }
 }
 
 // The totals of the header. A rule in two lists counts twice, as on the
@@ -98,16 +105,12 @@ export function rowLines(source: SourceReport): RowLine[] {
   return lines
 }
 
-const HOUR_MINUTES = 60
-
 // "Read every 8 hours" for a count of whole hours, and "Read every 90
 // minutes" for another count. No interval, or one of 0, gives null.
 export function intervalPhrase(minutes: number | null | undefined): Phrase | null {
   if (typeof minutes !== "number" || minutes <= 0) return null
-  if (minutes % HOUR_MINUTES === 0) {
-    return { key: "blocklists.everyHours", values: { count: minutes / HOUR_MINUTES } }
-  }
-  return { key: "blocklists.everyMinutes", values: { count: minutes } }
+  const { unit, count } = hoursOrMinutes(minutes)
+  return { key: unit === "hours" ? "blocklists.everyHours" : "blocklists.everyMinutes", values: { count } }
 }
 
 // The counts of "Details" in the order of the server, each with its key.
@@ -165,11 +168,15 @@ export function acceptOf(source: SourceReport): AcceptOf | null {
 }
 
 // The question that `Ask` asks before an accept, and its description with
-// the problem of the server.
+// the problem of the server. A pass with no problem gives the description
+// without it.
 export function acceptQuestion(source: SourceReport): { question: Phrase; detail: Phrase } {
+  const problem = source.last_attempt?.problem
   return {
     question: { key: "blocklists.askAccept", values: { id: source.id } },
-    detail: { key: "blocklists.askAcceptDetail", values: { problem: sentence(source.last_attempt?.problem ?? "") } },
+    detail: problem
+      ? { key: "blocklists.askAcceptDetail", values: { problem: sentence(problem) } }
+      : { key: "blocklists.askAcceptDetailNone", values: {} },
   }
 }
 
@@ -177,7 +184,6 @@ export function acceptQuestion(source: SourceReport): { question: Phrase; detail
 // period at the end when they have no mark of their own. Another sentence
 // follows them in the question of an accept.
 function sentence(text: string): string {
-  if (text === "") return text
   const start = text.charAt(0).toUpperCase() + text.slice(1)
   return /[.!?]$/.test(start) ? start : `${start}.`
 }
@@ -191,14 +197,20 @@ const FAILED_ATTEMPTS = new Set(["refused", "unreachable", "failed"])
 // the host, gives the `info` toast with the problem of the server. So does a
 // list that serves nothing, because the request worked and the list did
 // not. A pass that goes on gives the `info` toast.
-export function passPhrase(id: string, answer: PassAnswer): PassPhrase {
+export function passPhrase(id: string, answer: PassAnswer): PassToast {
   if (answer.kind === "running") {
-    return { key: "blocklists.running", values: { id }, toast: "info", problem: null }
+    return { key: "blocklists.running", values: { id }, toast: "info", problem: null, detail: null }
   }
   const { source } = answer
   const last = source.last_attempt
   if (source.state === "ok" && last && FAILED_ATTEMPTS.has(last.state)) {
-    return { key: "blocklists.keepsOld", values: { id: source.id }, toast: "info", problem: last.problem || null }
+    return {
+      key: "blocklists.keepsOld",
+      values: { id: source.id },
+      toast: "info",
+      problem: null,
+      detail: last.problem || null,
+    }
   }
   if (source.state === "ok") {
     return {
@@ -206,13 +218,15 @@ export function passPhrase(id: string, answer: PassAnswer): PassPhrase {
       values: { id: source.id, count: source.serving?.rules ?? 0 },
       toast: "saved",
       problem: null,
+      detail: null,
     }
   }
   return {
     key: "blocklists.servesNone",
     values: { id: source.id },
     toast: "info",
-    problem: source.last_attempt?.problem || null,
+    problem: null,
+    detail: last?.problem || null,
   }
 }
 

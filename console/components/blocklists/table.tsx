@@ -26,14 +26,15 @@ const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
 
 type ColumnId = "list" | "state" | "rules" | "size" | "lastRead"
 
-// The class of each cell. On a phone, the list takes the first line, and
-// the other parts share the second line.
-const CELL_CLASS: Readonly<Record<ColumnId, string>> = {
-  list: "w-full min-w-0 max-md:basis-full",
-  state: "whitespace-nowrap",
-  rules: "text-right whitespace-nowrap tabular-nums max-md:text-left",
-  size: "text-right whitespace-nowrap tabular-nums max-md:text-left",
-  lastRead: "whitespace-nowrap",
+// The class of the header and of the cells of each column. On a phone, the
+// header goes, the list takes the first line, and the other parts share the
+// second line.
+const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
+  list: { head: "", cell: "w-full min-w-0 max-md:basis-full" },
+  state: { head: "", cell: "whitespace-nowrap" },
+  rules: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
+  size: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
+  lastRead: { head: "", cell: "whitespace-nowrap" },
 }
 
 const features = tableFeatures({})
@@ -61,7 +62,7 @@ export function BlocklistTable({
     () =>
       helper.columns([
         helper.accessor("id", {
-          id: "list",
+          id: "list" satisfies ColumnId,
           header: t("blocklists.list"),
           cell: ({ row }) => (
             <div className="flex min-w-0 flex-col font-mono">
@@ -73,7 +74,7 @@ export function BlocklistTable({
           ),
         }),
         helper.display({
-          id: "state",
+          id: "state" satisfies ColumnId,
           header: t("blocklists.state"),
           cell: ({ row }) => {
             const word = stateOf(row.original)
@@ -81,7 +82,7 @@ export function BlocklistTable({
           },
         }),
         helper.display({
-          id: "rules",
+          id: "rules" satisfies ColumnId,
           header: t("blocklists.rules"),
           cell: ({ row }) => {
             const rules = row.original.serving?.rules ?? 0
@@ -94,12 +95,12 @@ export function BlocklistTable({
           },
         }),
         helper.display({
-          id: "size",
+          id: "size" satisfies ColumnId,
           header: t("blocklists.size"),
           cell: ({ row }) => formatBytes(row.original.serving?.bytes ?? 0, lang),
         }),
         helper.display({
-          id: "lastRead",
+          id: "lastRead" satisfies ColumnId,
           header: t("blocklists.lastRead"),
           cell: ({ row }) => {
             const last = row.original.last_attempt
@@ -129,7 +130,7 @@ export function BlocklistTable({
                 <th
                   key={header.id}
                   scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${header.column.id === "rules" || header.column.id === "size" ? "text-right" : ""}`}
+                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
                 >
                   <table.FlexRender header={header} />
                 </th>
@@ -154,7 +155,7 @@ export function BlocklistTable({
                 {row.getAllCells().map((cell) => (
                   <td
                     key={cell.id}
-                    className={`px-3 pt-2.5 max-md:block max-md:p-0 ${under ? "" : "pb-2.5"} ${CELL_CLASS[cell.column.id as ColumnId]}`}
+                    className={`px-3 pt-2.5 max-md:block max-md:p-0 ${under ? "" : "pb-2.5"} ${COLUMN_CLASS[cell.column.id as ColumnId].cell}`}
                   >
                     <table.FlexRender cell={cell} />
                   </td>
