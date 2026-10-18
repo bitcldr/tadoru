@@ -292,7 +292,7 @@ script.
 - [x] Build Your account with the password form. Write `manual/your-account.md`, and add the
       password to `manual/logging-in.md` (task 22).
 - [x] Add the tokens of the user, "New token" and "Revoke" to Your account (task 23).
-- [ ] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
+- [x] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 
 ## Testing

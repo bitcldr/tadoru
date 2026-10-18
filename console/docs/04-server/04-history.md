@@ -144,7 +144,7 @@ The design stays small, so a change after the review is cheap.
 - [x] Build the page with "Read again", the table, the phone layout, the rollback, the row of
       `?revision=`, and the loading, empty and error states. Write the words test and
       `manual/history.md` (task 18).
-- [ ] Check the page in Chrome against a scratch Tadoru, and write what the check found under
+- [x] Check the page in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 
 ## Testing

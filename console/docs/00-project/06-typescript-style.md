@@ -56,6 +56,9 @@ do not.
 - Never set a size with a `style` prop. A size that only the browser knows goes through
   `useDomHeight` in `hooks/use-dom-height.ts` (`01-architecture.md`).
 - A chart draws only after its data arrives, so the prerendered HTML holds no chart.
+- A form that can hold changes tells the leave guard its count with `useUnsaved(count)` of
+  `contexts/unsaved.tsx`. A link or a button of the shell that leaves the page asks first through
+  `guardLink` or `leave` of `useLeaveGuard()`.
 
 ## Types
 
@@ -85,6 +88,10 @@ do not.
   its own union with a tag, such as `PassAnswer` (`done` or `running`) in `lib/api/blocklists.ts`.
   It tells the two shapes apart by the `type` and the `status` of the body, so the page never
   does.
+- A change with an `Idempotency-Key` keeps its key until the outcome is known (ADR-023). The key
+  belongs to the draft, not to one click. `keyFor` and `pendingAfter` in `lib/settings/key.ts`
+  hold the rule, and `newKey` makes 16 random bytes in hexadecimal with `crypto.getRandomValues`.
+  Never use `crypto.randomUUID`, because it needs a secure context.
 - A problem that the console makes itself has a type that starts with `console/`, exported as a
   constant from `lib/api/problem.ts`: `NETWORK_PROBLEM_TYPE`, `BAD_BODY_PROBLEM_TYPE`,
   `UNKNOWN_ROLE_PROBLEM_TYPE`. `consoleProblem(type, detail)` makes it. Its status is 0, so no
@@ -120,17 +127,26 @@ do not.
   the blocklists page.
 - A sequence of requests takes the request function as a parameter, so a test gives a stub.
   Example: `refreshAll(ids, refresh, signal, onProgress)` in `lib/blocklists/refresh-all.ts`.
+  A sequence that waits or has a deadline takes those as options too, so a test runs with no
+  timer. Example: `saveSettings(change, body, etag, key, { signal, wait, deadline })` in
+  `lib/settings/save.ts`.
+- A table of data that copies the server is held to the server by a test. `FIELDS` in
+  `lib/settings/fields.ts` copies each setting of `server.toml` and `node.toml` (ADR-022).
+  `tests/lib/settings/fields.test.ts` holds its names and kinds to the schemas of
+  `tests/fixtures/openapi.json`. It also finds each default and limit as text in the description
+  of its property. So a new setting or a changed description fails the test until the table follows.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table
   of `05-page-map.md`, so a change to the page map fails the test until the code follows.
 - `pnpm test:run` sets `TZ=UTC`. A test that reads a time of day still sets its zone itself with
-  `withZone` of `tests/helpers.ts`, so it passes when a person runs the file alone.
+  `withZone` of `tests/helpers.ts`. A person can then run the file alone, and the test still
+  passes.
 - A text with a count has a form for one, in the key that ends in `_one`.
   `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
   `tests/lib/overview/`, `tests/lib/queries/`, `tests/lib/cache/`, `tests/lib/blocking/`,
-  `tests/lib/blocklists/` and `tests/lib/devices/` hold `common.json` to those tables. i18next
-  cannot give one key a text and keys below it. So in the query log and the cache, such a key
-  fails the test.
+  `tests/lib/blocklists/`, `tests/lib/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
+  and `tests/lib/accounts/` hold `common.json` to those tables. i18next cannot give one key a
+  text and keys below it. So in the query log and the cache, such a key fails the test.
 - A test can scan the source for a hard rule. Three tests do now. The first finds `fetch(`,
   `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
   finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. The third

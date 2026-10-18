@@ -1357,14 +1357,14 @@ task 17 is ADR-026.
 
 ### Task 26: [Final] Update documentation
 
-- [ ] tick the exit criteria in `docs/04-server/00-phase.md`, the tasks in each feature file, and
+- [x] tick the exit criteria in `docs/04-server/00-phase.md`, the tasks in each feature file, and
       the status in `docs/README.md`.
-- [ ] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new:
+- [x] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new:
       the field table, the save sequence, the leave guard and the key on the draft.
-- [ ] add to `docs/99-reference/server-requests.md`: the revisions that a rollback can reach, and
+- [x] add to `docs/99-reference/server-requests.md`: the revisions that a rollback can reach, and
       the files that a revision changed (C8). Add a section "What phase 04 learned".
-- [ ] move this plan to `docs/plans/completed/` (the run moves the plan at the end).
-- [ ] run all five checks.
+- [x] move this plan to `docs/plans/completed/` (the run moves the plan at the end).
+- [x] run all five checks.
 
 ## Decisions made while planning
 

@@ -123,7 +123,7 @@ keys, and that neither is empty.
       field and the names of the sections, and remove `emptyPage.dns`. Write the words test and
       `manual/settings.md` (task 13).
 - [x] Group the sections into five tabs (task 14a).
-- [ ] Check the page in Chrome against a scratch Tadoru, and write what the check found under
+- [x] Check the page in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 
 ## Testing

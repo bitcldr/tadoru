@@ -15,7 +15,10 @@ maintainer decides where each request goes there. This file only tracks what the
 | `PATCH` of an array of tables, such as `[[forward]]`                       | C3      | Forwarders                            |
 | `PATCH` that puts a setting back to its default                            | C6      | The forms of phase 04                 |
 | A dry run of a change                                                      | C5      | The forms of phase 04                 |
-| Which settings apply only after a restart, in the schema                   | none    | The review list of a save             |
+| Which settings apply only after a restart, in the schema                   | C7      | The review list of a save             |
+| The revisions that a rollback can still reach                              | C8      | Roll back on the History page         |
+| The files and the settings that each revision changed                      | C8      | The What column of the History page   |
+| Paging of `GET /api/revisions` and of `GET /api/accounts/history`          | C8, E14 | The History page, the Accounts page   |
 | Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | The blocklists and devices pages      |
 | A route that refreshes every blocklist source in one request (ADR-021)     | none    | Refresh all of the blocklists page    |
 | The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
@@ -65,8 +68,8 @@ change.
 ## What phase 03 learned
 
 The server has no route that refreshes every source of a blocklist in one request. So "Refresh
-all" sends one refresh after the other, and a pass of the timer of the server can stop the run
-with a 409 (ADR-021). A route of the server that refreshes every source ends this sequence, and
+all" sends one refresh after the other. A pass of the timer of the server can stop the run with a
+409 (ADR-021). A route of the server that refreshes every source ends this sequence, and
 then a new ADR supersedes ADR-021.
 
 `GET /api/clients` gives the name and the group of each device, but not the addresses that pick
@@ -88,3 +91,45 @@ The live checks of the phase found these facts about the server. They need no se
 - The server takes a request on its socket with no credential as an `operator`. So a check of a
   role through a bridge to the socket is valid only with the cookie of an account.
 - The server refuses a blocklist source with a plain `http` URL.
+
+## What phase 04 learned
+
+The server keeps the 10 generations before the one that runs, but no route lists them. So the
+History page guesses from the list which revisions a rollback can reach (ADR-026). It offers "Roll
+back to this" on the 10 newest applied rows below the running revision. A server that keeps a
+different count makes the guess wrong, and its 422 then tells the user. A route that lists the
+revisions that a rollback can reach replaces the guess.
+
+A row of `GET /api/revisions` holds a summary in the words of the server, but not the files or
+the settings that the revision changed. A `PUT` or an edit by hand says only "replace
+server.toml". So the History page cannot show what a rollback restores. The list holds the newest
+200 revisions, and `GET /api/accounts/history` holds the newest 200 changes. Neither has paging,
+so an older row cannot be reached.
+
+The schema still gives no default, no limit and no closed choices of a setting (C4). So the
+console keeps a table of each setting, copied by hand from the descriptions of the server
+(ADR-022). A test holds the table to the schema. A default or a limit that the server changes in
+its code and not in its description is not found. The schema also does not say which settings
+wait for a restart (C7), so the table keeps that flag too.
+
+`GET /api/session` is still missing (E3). After a reload, the forms, the History page and the
+Accounts page open the login page, and an edit that was not saved is lost. The leave guard asks
+before a reload, but it cannot keep the session.
+
+An `admin` makes a token only for their own account (E11). So the Accounts page lists and revokes
+the tokens of every account, but offers no new token for another account. This needs no new row
+until the maintainer asks for it.
+
+The live checks of the phase found these facts about the server. They need no server change:
+
+- The live `Server`, `Node` and `ServerPatch` schemas and every path are the same as in
+  `tests/fixtures/openapi.json`.
+- A `PATCH` that waits more than 20 seconds answers 503 `still-writing`, and a resend with the
+  same key and body gets the first outcome. The check made the 503 with the Fetch domain of
+  Chrome DevTools, because a real save is faster.
+- A rollback from a stale list answers 409, and the server records it as a refused revision. So
+  the list shows a new "Refused" row after it.
+- `GET /api/revisions` sends no `ETag`. The running revision is the newest applied row, and a
+  rollback sends it in `If-Match`.
+- The server trusts the owner of its socket. A read through a bridge to the socket works with no
+  cookie, so a check of a role through the bridge is valid only with the cookie of an account.

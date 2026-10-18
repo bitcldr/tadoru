@@ -79,7 +79,7 @@ server. A value that is not an `http` URL stops the script.
 | `app/`        | Routes and layouts. A page composes components and hooks                                  | Every layer below             |
 | `components/` | UI. `components/ui/` holds the shadcn primitives                                          | `hooks/`, `contexts/`, `lib/` |
 | `hooks/`      | Hooks of the browser: polling, the size of a node, a phone screen, the end of a component | `contexts/`, `lib/`           |
-| `contexts/`   | The session, the selected node, the state of the blocking switch                          | `lib/`                        |
+| `contexts/`   | The session, the selected node, the state of the blocking switch, the leave guard         | `lib/`                        |
 | `lib/api/`    | The API client and the types generated from the OpenAPI document                          | Nothing of the console        |
 | `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page                          | `lib/` only                   |
 
@@ -157,6 +157,39 @@ answers 202, so `request` stays the same for every route.
   failure, at a 202 or at an abort. The page gives it the refresh function, an abort signal and a
   progress callback. `refreshAllSummary` gives the toast at the end.
 
+## The settings forms
+
+The DNS page and the This node page are one form, `SettingsForm` in
+`components/settings/form.tsx`, for `server.toml` or `node.toml`. `useSettingsForm(file)` in
+`hooks/use-settings-form.ts` reads the file, holds the draft, and runs the save. The rules are in
+`lib/settings/`, and the hook only wires them.
+
+- The fields come from a table in the console, `FIELDS` in `lib/settings/fields.ts` (ADR-022).
+  Each entry holds the key, the file, the section, the kind and the unit of a setting. It also
+  holds the choices, the default, the limits and the flags `restart` and `readOnly`. `TABS`
+  groups the sections into tabs (ADR-024). The schema gives no default, no limit and no closed
+  choices (C4). So a test holds the names and the kinds of the table to the schema. It also finds
+  each default and limit as text in the description of the server. A setting that the table does
+  not know shows read-only in "Other settings".
+- The draft (`lib/settings/draft.ts`) holds the answer of the read, its `ETag`, the edits and the
+  pending save. The body of a `PATCH` holds only the changed settings, and never `null`.
+- `saveSettings` in `lib/settings/save.ts` is the save sequence (ADR-023). It sends one `PATCH`
+  with `If-Match` and an `Idempotency-Key`. Each try has a deadline of 25 seconds. A 503
+  `still-writing`, a network problem or the deadline makes the outcome unknown. Then the sequence
+  waits 2 seconds and sends the same body with the same key, at most twice. It takes the change
+  function as a parameter, so a test gives a stub. The outcome is `saved`, `refused`, `conflict`,
+  `unknown`, `failed` or `aborted`.
+- The key belongs to the draft, not to one click (`lib/settings/key.ts`). `keyFor` gives the key
+  of the pending save while its body stays the same, and otherwise a new key. `pendingAfter`
+  keeps the pending save after `unknown`, `failed` or `aborted`. So a second save sends the same
+  key, and the change never applies twice. A new key comes after `saved`, `refused`, `conflict`
+  or an edit that changes the body.
+- After a 409 `stale-revision`, the form reads the file again. `mergeAfterConflict` in
+  `lib/settings/merge.ts` keeps each edit of another setting, and shows both values of a setting
+  that the other change also changed (ADR-016).
+- The History page uses `saveSettings` for a rollback too, with the running revision in
+  `If-Match` (ADR-026). So a rollback has the same resends and the same rule of the key.
+
 ## Panels and filters that wait for the server
 
 A panel or a filter that needs a later server shows a waiting line (ADR-013, ADR-015). A probe
@@ -198,10 +231,11 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   of the `PUT` as the new state, with no second read.
 - `UnsavedProvider` in `contexts/unsaved.tsx` is the leave guard. It sits in the dashboard layout
   and holds the count of changes that a form has not saved. A form tells it the count with
-  `useUnsaved`. With changes, each link of the sidebar and the user menu stops the move in
-  `onNavigate` and asks "Leave this page?" with `Ask`. "Log out" asks the same, and the logout
-  runs only after "Leave". A `beforeunload` handler asks before a reload or a close. The Back
-  button of the browser does not ask, because the App Router gives no hook for it.
+  `useUnsaved`. With changes, a link of the sidebar, the logo or the user menu stops the move in
+  `onNavigate`. Then it asks "Leave this page?" with `Ask`. The shell gets `leave` and `guardLink`
+  from `useLeaveGuard`. "Log out" asks the same, and the logout runs only after "Leave". A
+  `beforeunload` handler asks before a reload or a close. The Back button of the browser does not
+  ask, because the App Router gives no hook for it.
 - Setup starts no session. The server sends no cookie and no forgery token after setup, so the
   setup page opens the login page.
 - `localStorage` holds one preference: the theme, which `next-themes` writes. The pause of polling

@@ -273,9 +273,9 @@ at the side.
 - `TABS` in `lib/settings/fields.ts` holds the tabs of each file: the id, the key of the label and
   the sections. Each section of `SECTIONS` sits in one tab, in the order of the page.
   `02-dns.md` and `03-this-node.md` give the groups.
-- `lib/settings/tabs.ts` holds the rules. `tabsOf` gives the tabs of a file, with "Other
-  settings" last when the answer has such settings. `tabOf` gives the tab of a setting.
-  `tabMarks` gives the mark of each tab from the draft. `parseTab` reads `?tab=`.
+- `lib/settings/tabs.ts` holds the rules. `tabsOf` gives the tabs of a file. If the answer has a
+  setting that the table does not know, "Other settings" is the last tab. `tabOf` gives the tab
+  of a setting. `tabMarks` gives the mark of each tab from the draft. `parseTab` reads `?tab=`.
 - The form uses the `tabs` primitive of shadcn. Inside a tab, each section keeps its heading.
 - The form keeps one draft for all its tabs. The save bar counts the changes of every tab, and
   "Review and save" lists them all.
@@ -526,8 +526,8 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
 - [x] Put each setting in two columns on a wide screen, also for a viewer. Write ADR-025
       (task 15a).
-- [ ] Give the header the who and the summary of the running revision (task 18).
-- [ ] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
+- [x] Give the header the who and the summary of the running revision (task 18).
+- [x] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 
 ## Testing
@@ -563,9 +563,9 @@ These are the words of the frame of the form. The words of each page, section an
   `pending`, with the same body and with another body. The key across two saves.
 - `tests/lib/settings/tabs.test.ts`: each section of `SECTIONS` sits in one tab, in the order of
   the page. Each tab has a label with English text. The groups match the request of the
-  maintainer. `tabsOf` adds "Other settings" last only when needed. `tabOf` of a setting on each
-  tab, and of a key that no field holds. `tabMarks` gives no mark, a change, and an error before
-  a conflict before a change. `parseTab` of a known id, no id, an unknown id and `other`.
+  maintainer. If the answer has an unknown setting, `tabsOf` adds "Other settings" last, and
+  otherwise not. `tabOf` of a setting on each tab, and of a key that no field holds. `tabMarks`
+  gives no mark, a change, and an error before a conflict before a change. `parseTab` of a known id, no id, an unknown id and `other`.
 - `tests/lib/feedback/toast.test.ts`: `saved` with an action and with none.
 - `tests/lib/settings/words.test.ts`: holds `common.json` to the table above.
   `tests/lib/plurals.test.ts` checks each text with a count for its `_one` form.

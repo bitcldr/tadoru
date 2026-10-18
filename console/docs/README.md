@@ -14,14 +14,14 @@ One row per phase. The status values are `not started`, `docs written`, `in prog
 When a phase changes state, update this table. "Docs written" means that the feature files exist.
 "Done" means that the exit criteria in the `00-phase.md` of the phase are met.
 
-| Phase         | Status       | Notes                                                                         |
-| ------------- | ------------ | ----------------------------------------------------------------------------- |
-| 01 foundation | in progress  | All done except the first run of the release workflow                         |
-| 02 monitor    | done         | Exit criteria met. The cache design waits for the maintainer                  |
-| 03 filter     | done         | Exit criteria met. The blocklists and devices designs wait for the maintainer |
-| 04 server     | docs written | The history and accounts designs wait for the maintainer                      |
-| 05 cluster    | not started  | Waits for clustering in the server (its phase 12)                             |
-| 06 serve      | not started  | Zones and DHCP. Waits for the server routes                                   |
+| Phase         | Status      | Notes                                                                         |
+| ------------- | ----------- | ----------------------------------------------------------------------------- |
+| 01 foundation | in progress | All done except the first run of the release workflow                         |
+| 02 monitor    | done        | Exit criteria met. The cache design waits for the maintainer                  |
+| 03 filter     | done        | Exit criteria met. The blocklists and devices designs wait for the maintainer |
+| 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer   |
+| 05 cluster    | not started | Waits for clustering in the server (its phase 12)                             |
+| 06 serve      | not started | Zones and DHCP. Waits for the server routes                                   |
 
 ## Map
 
