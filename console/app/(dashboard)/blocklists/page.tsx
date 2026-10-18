@@ -1,5 +1,5 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { Blocklists } from "@/components/blocklists/page"
 
 export default function BlocklistsPage() {
-  return <EmptyPage title="nav.blocklists" description="emptyPage.blocklists" />
+  return <Blocklists />
 }

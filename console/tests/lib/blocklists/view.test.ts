@@ -10,6 +10,7 @@ import {
   countParts,
   fetchedPhrase,
   intervalPhrase,
+  isNotRunning,
   lastReadTime,
   passPhrase,
   rowLines,
@@ -286,4 +287,11 @@ test("canChange is true for an operator and an admin only", () => {
   assert.equal(canChange("admin"), true)
   assert.equal(canChange("operator"), true)
   assert.equal(canChange("viewer"), false)
+})
+
+test("isNotRunning is true for a 503 only", () => {
+  const problem = { type: "/problems/blocking-not-running", title: "Blocking does not run", status: 503 }
+  assert.equal(isNotRunning(problem), true)
+  assert.equal(isNotRunning({ ...problem, type: "/problems/pass-failed", status: 500 }), false)
+  assert.equal(isNotRunning({ ...problem, type: "console/network", status: 0 }), false)
 })

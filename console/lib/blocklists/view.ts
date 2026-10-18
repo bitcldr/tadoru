@@ -5,6 +5,7 @@
 // gives keys of common.json and no English. The server gives each time in
 // seconds since the Unix epoch.
 import type { PassAnswer, SourceReport } from "../api/blocklists.ts"
+import type { Problem } from "../api/problem.ts"
 import { formatDayClock } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
 import type { Role } from "../session/store.ts"
@@ -199,4 +200,10 @@ export function passPhrase(id: string, answer: PassAnswer): PassPhrase {
 // viewer. The page shows the three actions to the first two only.
 export function canChange(role: Role): boolean {
   return role === "operator" || role === "admin"
+}
+
+// A server that keeps no blocklists answers 503. The first read then gives
+// the empty state "This server keeps no blocklists.", not an error.
+export function isNotRunning(problem: Problem): boolean {
+  return problem.status === 503
 }

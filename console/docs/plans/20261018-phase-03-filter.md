@@ -641,17 +641,17 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `manual/blocklists.md`
 - Modify: `manual/README.md`
 
-- [ ] build the draft design of `02-blocklists.md`. The maintainer has not approved it yet, and
+- [x] build the draft design of `02-blocklists.md`. The maintainer has not approved it yet, and
       the work goes on (decision 1)
-- [ ] write the page with the header line, "Read again", and the loading, empty and error states.
+- [x] write the page with the header line, "Read again", and the loading, empty and error states.
       A 503 says that the server keeps no blocklists.
-- [ ] write the table with TanStack Table, the lines under each row, the "Details" disclosure, and
+- [x] write the table with TanStack Table, the lines under each row, the "Details" disclosure, and
       the phone layout
-- [ ] add the strings, remove `emptyPage.blocklists`, and write the words test that holds the
+- [x] add the strings, remove `emptyPage.blocklists`, and write the words test that holds the
       strings to the table of `02-blocklists.md`
-- [ ] write `manual/blocklists.md`: what each state and each line means, and what each error
+- [x] write `manual/blocklists.md`: what each state and each line means, and what each error
       means. Add it to `manual/README.md`
-- [ ] run all five checks, which must pass before task 13
+- [x] run all five checks, which must pass before task 13
 
 ### Task 13: Refresh, refresh all, and accept
 
