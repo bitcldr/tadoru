@@ -15,5 +15,7 @@ and what an error means. It assumes that you have a Tadoru server with its conso
   range, and how to pause the reads.
 - [The Query Log](query-log.md): the queries that the server answered, how to filter them by time
   and by device, and what each error means.
+- [The Cache](cache.md): what the server keeps in its DNS cache for one name, the names below it,
+  and what each error means. This page is a first draft.
 
 A page joins this list in the release that adds the part of the console it describes.

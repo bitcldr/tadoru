@@ -3,6 +3,7 @@
 // flush. The design is in docs/02-monitor/04-cache.md. The component calls
 // `t`, so this file gives keys of common.json and no English.
 import type { CacheView, FlushCounts, FlushTarget } from "../api/cache.ts"
+import type { Problem } from "../api/problem.ts"
 import type { components } from "../api/schema.d.ts"
 
 type EntryKind = components["schemas"]["EntryKind"]
@@ -133,4 +134,26 @@ export function flushSummary(counts: FlushCounts): Phrase[] {
     key: `cache.flushedPart.${part}`,
     values: { count: counts[part] },
   }))
+}
+
+// The address of the cache page for a name. The root needs no query string.
+export function cacheHref(name: string): string {
+  return name === ROOT ? "/cache/" : `/cache/?${new URLSearchParams({ name }).toString()}`
+}
+
+// The name of a label below `parent`, as the list "Below this name" opens it.
+export function childName(parent: string, label: string): string {
+  return parent === ROOT ? `${label}.` : `${label}.${parent}`
+}
+
+// The view with the next page of "Below this name" at its end. A page of
+// another name belongs to an old read, and changes nothing.
+export function appendBelow(view: CacheView, next: CacheView): CacheView {
+  if (next.name !== view.name) return view
+  return { ...view, below: [...view.below, ...next.below], more: next.more ?? null, names_hidden: next.names_hidden }
+}
+
+// The server refuses a second browse while one runs, with a 429.
+export function isBusy(problem: Problem): boolean {
+  return problem.status === 429
 }

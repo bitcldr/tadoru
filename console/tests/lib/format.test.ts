@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  formatBytes,
   formatClock,
   formatCount,
   formatDateTime,
@@ -69,4 +70,13 @@ test("formatDay gives the month and the day, for the axis of a long range", () =
 
 test("formatHourOfDate gives the date and the hour, for the tip of a bar", () => {
   assert.equal(formatHourOfDate(Date.UTC(2026, 9, 18, 21)), "2026-10-18 21:00")
+})
+
+test("formatBytes gives kB, MB or GB, with one decimal at most", () => {
+  assert.equal(formatBytes(0, "en"), "0 kB")
+  assert.equal(formatBytes(999, "en"), "1 kB")
+  assert.equal(formatBytes(40, "en"), "0 kB")
+  assert.equal(formatBytes(1_500, "en"), "1.5 kB")
+  assert.equal(formatBytes(3_200_000, "en"), "3.2 MB")
+  assert.equal(formatBytes(2_000_000_000, "en"), "2 GB")
 })
