@@ -1914,6 +1914,19 @@ fn build_stub_routes(
                         ..resolver::Validator::clone(validator)
                     })
                 });
+            // The epoch of the stub as it ran, while its chain store stays, and the next one where
+            // the store is new.
+            let epoch = kept.map_or(0, |kept| {
+                let same = match (&kept.validator, &validator) {
+                    (Some(before), Some(now)) => Arc::ptr_eq(&before.chain, &now.chain),
+                    (None, None) => true,
+                    (Some(_), None) | (None, Some(_)) => false,
+                };
+                match same {
+                    true => kept.epoch,
+                    false => kept.epoch + 1,
+                }
+            });
             let forwarder = walk.map(|walk| {
                 Arc::new(Forwarder {
                     suffix: Some(apex.clone()),
@@ -1923,6 +1936,7 @@ fn build_stub_routes(
                     resolution: settings.forwarding.resolution.clone(),
                     upstreams: Vec::new(),
                     health: Arc::new(UpstreamHealth::new(&[])),
+                    epoch,
                 })
             });
             StubRoute {
@@ -1940,11 +1954,10 @@ fn build_stub_routes(
 /// apex or the ordinary route given a new store, leaves them no proof
 /// (`09-authoritative-zones/07-zone-types.md`). Review found them kept.
 ///
-/// The stubs are read outer first, so a stub inside one that got a new store gets one too. The
-/// apex of each stub that got one comes back, so the caller drops its spans as well: they rest on
-/// the links of the old store. Review found them kept, so an old Secure denial answered.
-fn renew_stub_chains(policy: &mut Policy, running: &Policy) -> Vec<Name<'static>> {
-    let mut renewed = Vec::new();
+/// The stubs are read outer first, so a stub inside one that got a new store gets one too. A new
+/// store moves the trust epoch of the stub ([`Forwarder::with_chain`]), so its answers and spans
+/// of the old store go too. Review found them kept, so an old Secure denial answered.
+fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
     // The chain store that the DS question at `apex` goes to under `policy`, where it validates.
     fn above<'p>(policy: &'p Policy, apex: &Name<'static>) -> Option<&'p Arc<resolver::Chain>> {
         let question = Question {
@@ -1988,9 +2001,7 @@ fn renew_stub_chains(policy: &mut Policy, running: &Policy) -> Vec<Name<'static>
             resolver::Chain::FORWARD_BYTES,
         )));
         policy.stubs[at].forwarder = Some(Arc::new(fresh));
-        renewed.push(policy.stubs[at].apex.clone());
     }
-    renewed
 }
 
 /// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
@@ -2341,6 +2352,7 @@ fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder 
         resolution: forwarding.resolution.clone(),
         upstreams: forwarding.upstreams.clone(),
         health,
+        epoch: 0,
     }
 }
 
@@ -2385,6 +2397,12 @@ struct Forwarder {
     /// measured against is the upstream list, the alpha and the timeout, and
     /// [`DnsService::reload`] compares all three.
     health: Arc<UpstreamHealth>,
+    /// The trust epoch of the route of a stub, and 0 for every other route. It moves where the
+    /// chain store of the stub is new, and the part of the cache and the spans of the stub carry it
+    /// ([`Forwarder::partition`], [`Forwarder::via`]). So an answer or a span that the old store
+    /// proved, one that lands after the reload included, is never read under the new store.
+    /// Review found such a proof read (`09-authoritative-zones/07-zone-types.md`).
+    epoch: u64,
 }
 
 /// What one probe of a negative trust anchor found (`07-dnssec-validation/04-trust-anchors.md`).
@@ -3537,11 +3555,8 @@ impl DnsService {
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             names_epoch,
         };
-        let renewed = renew_stub_chains(&mut policy, &running);
+        renew_stub_chains(&mut policy, &running);
         self.policy.store(Arc::new(policy));
-        for apex in renewed {
-            self.cache.forget_spans(&Via::Stub(apex));
-        }
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
         // flight under the old generation can still write one zone after this. It is never read,
@@ -6815,6 +6830,7 @@ impl Forwarder {
         match &self.walk {
             Some(RouteWalk::Stub(walk)) => {
                 tadoru_core::Partition::in_stub(generation, walk.start().apex().clone())
+                    .at_epoch(self.epoch)
             }
             Some(RouteWalk::Root(_)) | None => generation.into(),
         }
@@ -6827,7 +6843,7 @@ impl Forwarder {
     /// so neither reads the spans of the other (`09-authoritative-zones/07-zone-types.md`).
     fn via(&self) -> Via {
         match (&self.walk, &self.suffix) {
-            (Some(RouteWalk::Stub(walk)), _) => Via::Stub(walk.start().apex().clone()),
+            (Some(RouteWalk::Stub(walk)), _) => Via::Stub(walk.start().apex().clone(), self.epoch),
             (_, Some(suffix)) => Via::Forward(suffix.clone()),
             (_, None) => Via::Upstream,
         }
@@ -6956,7 +6972,7 @@ impl Forwarder {
 
 impl Forwarder {
     /// The same route with `chain` as the chain store of its validator, for a route whose links no
-    /// longer hold.
+    /// longer hold, at the next trust epoch.
     fn with_chain(&self, chain: Arc<resolver::Chain>) -> Self {
         Self {
             suffix: self.suffix.clone(),
@@ -6971,6 +6987,7 @@ impl Forwarder {
             resolution: self.resolution.clone(),
             upstreams: self.upstreams.clone(),
             health: Arc::clone(&self.health),
+            epoch: self.epoch + 1,
         }
     }
 
@@ -33615,7 +33632,19 @@ mod tests {
                 /// The authority section of an NXDOMAIN, for every name the table does not hold.
                 denial: Arc<std::sync::Mutex<Vec<Record<'static>>>>,
                 silent: Arc<std::sync::atomic::AtomicBool>,
+                /// A name whose replies wait until the switch turns, after the bell rings once.
+                hold: Hold,
             }
+
+            type Hold = Arc<
+                std::sync::Mutex<
+                    Option<(
+                        Name<'static>,
+                        Arc<tokio::sync::Notify>,
+                        tokio::sync::watch::Receiver<bool>,
+                    )>,
+                >,
+            >;
 
             impl Served {
                 fn at(last: u8) -> Self {
@@ -33625,7 +33654,20 @@ mod tests {
                         heard: Arc::default(),
                         denial: Arc::default(),
                         silent: Arc::default(),
+                        hold: Arc::default(),
                     }
+                }
+
+                /// Hold every reply for `owner` until the sender turns true, and ring the bell that
+                /// comes back as the first question for it arrives.
+                fn hold(
+                    &self,
+                    owner: &str,
+                ) -> (Arc<tokio::sync::Notify>, tokio::sync::watch::Sender<bool>) {
+                    let arrived = Arc::new(tokio::sync::Notify::new());
+                    let (release, held) = tokio::sync::watch::channel(false);
+                    *self.hold.lock().unwrap() = Some((name(owner), Arc::clone(&arrived), held));
+                    (arrived, release)
                 }
 
                 fn ip(&self) -> std::net::Ipv4Addr {
@@ -33700,6 +33742,16 @@ mod tests {
                         let mut buffer = vec![0u8; 4096];
                         while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
                             let query = Message::parse(&buffer[..len]).unwrap();
+                            let held = served.hold.lock().unwrap().as_ref().and_then(
+                                |(owner, arrived, held)| {
+                                    (*owner == query.questions[0].name)
+                                        .then(|| (Arc::clone(arrived), held.clone()))
+                                },
+                            );
+                            if let Some((arrived, mut held)) = held {
+                                arrived.notify_one();
+                                let _ = held.wait_for(|go| *go).await;
+                            }
                             if let Some(out) = served.reply(&query) {
                                 let _ = socket.send_to(&out, from).await;
                             }
@@ -34399,7 +34451,10 @@ mod tests {
                         |spans| spans.nsec_at_or_before(&name("nx.corp")).is_some(),
                     )
                 };
-                assert_eq!(spanned(&tadoru_core::Via::Stub(name("corp"))), Some(true));
+                assert_eq!(
+                    spanned(&tadoru_core::Via::Stub(name("corp"), 0)),
+                    Some(true)
+                );
                 assert_eq!(
                     spanned(&tadoru_core::Via::Forward(name("corp"))),
                     None,
@@ -34434,8 +34489,8 @@ mod tests {
                 denial
             }
 
-            /// A reload that gives a stub a new chain store drops the spans of the stub too, because
-            /// they rest on the links of the old store. Here a zone of this server comes to hold a
+            /// A reload that gives a stub a new chain store leaves the spans of the stub unread,
+            /// because they rest on the links of the old store: the trust epoch of the stub moves. Here a zone of this server comes to hold a
             /// cut over the stub, so the stub reads Insecure: the next name in the gap goes to the
             /// stub and carries no AD. Review found the old Secure span answering.
             #[tokio::test]
@@ -34491,6 +34546,83 @@ mod tests {
                     dc.heard_under("corp.test") > before,
                     "the stub was not asked"
                 );
+            }
+
+            /// A denial that the old chain store of a stub proves after a reload gave the stub a new
+            /// store is read under the old trust epoch alone. Its spans and its answer land after
+            /// the reload, and the next name in the gap still goes to the stub and reads Insecure,
+            /// with AD clear. Review found the proof landing after the drop of the spans (CK2-002).
+            #[tokio::test]
+            async fn a_proof_that_lands_after_a_new_chain_answers_nothing() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                dc.deny(denial_of(&corp, "www.corp.test"));
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp.test", &[&dc])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = Arc::new(DnsService::new().built_with(settings));
+                // The keys of the stub are proved first, so the held denial is the last step.
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let (arrived, release) = dc.hold("nx.corp.test");
+                let asking = {
+                    let service = Arc::clone(&service);
+                    tokio::spawn(async move {
+                        let nx = query_with_dnssec_ok(b"\x02nx\x04corp\x04test\x00", RecordType::A);
+                        answer_from(&service, &nx).await
+                    })
+                };
+                arrived.notified().await;
+                // A zone of this server above the stub, with a cut at it: a new chain store.
+                let text = "$TTL 300\n\
+                            @    IN SOA ns.test. admin.test. ( 1 3600 600 604800 300 )\n\
+                            @    IN NS  ns.test.\n\
+                            ns   IN A   192.168.1.1\n\
+                            corp IN NS  ns0.corp.test.\n\
+                            ns0.corp IN A 192.0.2.61\n";
+                let test = zone::Zone::read(
+                    zone::ZoneId::new("test").expect("an id"),
+                    name("test"),
+                    text,
+                )
+                .expect("a zone");
+                let zones =
+                    Arc::new(zone::Zones::new(vec![test], zone::Served::Upstream).expect("zones"));
+                let running = service.settings();
+                let stubs: Vec<zone::StubZone> = running.stubs.iter().cloned().collect();
+                service.reload(
+                    2,
+                    Settings {
+                        stubs: Arc::new(zone::Stubs::new(stubs, &zones).expect("stubs")),
+                        zones,
+                        ..running
+                    },
+                );
+                release.send(true).expect("the server holds");
+                let old = asking.await.expect("the question ended");
+                assert_eq!(old.rcode(), Rcode::NXDOMAIN);
+                assert!(old.flags.authentic_data(), "proved under the old store");
+                let before = dc.heard_under("corp.test");
+                let other = query_with_dnssec_ok(b"\x05other\x04corp\x04test\x00", RecordType::A);
+                let message = answer_from(&service, &other).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+                assert!(!message.flags.authentic_data(), "the old proof answered");
+                assert!(
+                    dc.heard_under("corp.test") > before,
+                    "the stub was not asked"
+                );
+                let again = answer_from(
+                    &service,
+                    &query_with_dnssec_ok(b"\x02nx\x04corp\x04test\x00", RecordType::A),
+                )
+                .await;
+                assert!(!again.flags.authentic_data(), "the old answer was read");
             }
 
             /// A span that the public route proved over the apex of a stub answers no name under
