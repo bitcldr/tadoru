@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
-import { healthProblems } from "../../../lib/overview/health.ts"
+import { healthProblems, lineProblems } from "../../../lib/overview/health.ts"
 import { SERIES } from "../../../lib/overview/series.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -60,10 +60,12 @@ test("each key that the helpers give has a text", () => {
     zones: [{ zone: "example.com.", reason: "no key" }] as Health["zones"],
   }
   const keys = [
-    ...healthProblems(sick, 0).map((problem) => problem.key),
+    ...healthProblems(sick, 0, null).map((problem) => problem.key),
     ...["off", "paused"].flatMap((state) =>
       [3600, null].flatMap((remaining_seconds) =>
-        healthProblems({ ...sick, blocking_disabled: { state, remaining_seconds } }, 0).map((problem) => problem.key),
+        lineProblems({ health: { ...sick, blocking_disabled: { state, remaining_seconds } }, readAt: 0 }, 0, null).map(
+          (problem) => problem.key,
+        ),
       ),
     ),
     ...SERIES.map((series) => series.label),

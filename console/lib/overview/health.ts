@@ -21,19 +21,19 @@ export type HealthProblem = Phrase & {
 }
 
 type Certificate = NonNullable<Health["certificates"]>[number]
+
 // The states of a certificate that the console has words for. An expired
 // certificate is failing. The others still serve, so they are degraded.
 const CERTIFICATE_STATES = new Set(["expired", "expires_soon", "reload_failed", "renewal_failing", "waiting_for_acme"])
 
 // `now` is the clock of the browser in epoch milliseconds. It gives the end
 // time of a timed disable of blocking and the days left of a certificate.
-// `current` is the Switch of the top bar. With it, the problem of blocking
-// comes from the Switch, and `blocking_disabled` is not used. So a change of
-// the switch shows at once, with no new read of the health. With no Switch,
-// `now` is also the time of the read of `blocking_disabled`.
-export function healthProblems(health: Health, now: number, current: Switch | null = null): HealthProblem[] {
+// `current` is the state of the switch that lineProblems works out, or null
+// when nothing says that blocking is off. The problem of blocking comes from
+// it, and `blocking_disabled` is not used here.
+export function healthProblems(health: Health, now: number, current: Switch | null): HealthProblem[] {
   const problems: HealthProblem[] = []
-  const { blocking, blocking_disabled: disabled, dnssec, clock, discovery, last_failure: lastFailure } = health
+  const { blocking, dnssec, clock, discovery, last_failure: lastFailure } = health
 
   if (blocking && !blocking.ok) {
     problems.push({
@@ -44,9 +44,8 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
     })
   }
   // No link, because the switch is in the top bar of the same page (ADR-020).
-  const blockingSwitch = current ?? (disabled ? switchOf(disabled, now) : undefined)
-  if (blockingSwitch) {
-    const problem = blockingProblem(switchAt(blockingSwitch, now), now)
+  if (current) {
+    const problem = blockingProblem(switchAt(current, now), now)
     if (problem) problems.push(problem)
   }
   for (const certificate of health.certificates ?? []) {
@@ -75,7 +74,7 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
 
 // A health answer with the time of its read, in epoch milliseconds. The
 // overview keeps it, and builds the problems at each render.
-export type HealthRead = { health: Health; at: number }
+export type HealthRead = { health: Health; readAt: number }
 
 // The problems of the health line at a render. `clock` is the time of the
 // browser at the render. The later of the clock and the read is the time of
@@ -85,18 +84,22 @@ export type HealthRead = { health: Health; at: number }
 // With no Switch, the end of a timed off in `blocking_disabled` counts from
 // the time of the read, so the problem goes at its end.
 export function lineProblems(read: HealthRead, clock: number, current: Switch | null): HealthProblem[] {
-  const disabled = read.health.blocking_disabled
-  const known = current ?? (disabled ? switchOf(disabled, read.at) : null)
-  return healthProblems(read.health, Math.max(clock, read.at), known)
+  return healthProblems(read.health, Math.max(clock, read.readAt), knownSwitch(read, current))
 }
 
 // True while the line shows a timed off, so the clock has to tick for the
 // problem to go at its end. The Switch of the provider comes first, and
 // `blocking_disabled` of the read stands in while the provider has none.
 export function needsClock(read: HealthRead | null, current: Switch | null): boolean {
-  const disabled = read?.health.blocking_disabled
-  const known = current ?? (disabled && read ? switchOf(disabled, read.at) : null)
+  const known = read ? knownSwitch(read, current) : current
   return known?.kind === "off" && known.until !== null
+}
+
+// The Switch of the provider, or else the one that `blocking_disabled` of the
+// read gives, with its end counted from the time of the read.
+function knownSwitch(read: HealthRead, current: Switch | null): Switch | null {
+  const disabled = read.health.blocking_disabled
+  return current ?? (disabled ? switchOf(disabled, read.readAt) : null)
 }
 
 // The worst level of the problems. The health line takes its color.
