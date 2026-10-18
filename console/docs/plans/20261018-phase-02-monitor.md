@@ -645,18 +645,24 @@ small, so a change after the review is cheap.
 - Modify: `i18n/locales/en/common.json`
 - Modify: `docs/00-project/02-decisions.md`
 - Modify: `manual/overview.md`
+- ➕ Create: `scripts/inline-styles.ts` and `tests/scripts/inline-styles.test.ts`, and run the
+  script in `pnpm build`
+- ➕ Modify: `app/globals.css`, `lib/format.ts`, `lib/overview/series.ts`,
+  `lib/overview/waiting.ts`, `docs/02-monitor/02-overview.md` and their tests
 
-- [ ] write the stacked bars of queries per hour with Recharts, one axis, a legend with words,
+- [x] write the stacked bars of queries per hour with Recharts, one axis, a legend with words,
       and the colors of Technical Details
-- [ ] draw the chart only in the browser, after its data arrives. The prerendered HTML holds its
+- [x] draw the chart only in the browser, after its data arrives. The prerendered HTML holds its
       loading state, with no Recharts markup
-- [ ] write the waiting panel, and use it for "Active devices per hour"
-- [ ] after `pnpm build`, search `out/**/*.html` for `style=`. A hit outside the sidebar stops
+- [x] write the waiting panel, and use it for "Active devices per hour"
+- [x] after `pnpm build`, search `out/**/*.html` for `style=`. A hit outside the sidebar stops
       the work
-- [ ] append the ADR for the colors of the chart series
-- [ ] check both themes at 360 px and wide, with an empty range and with data
-- [ ] update `manual/overview.md` with the chart and the waiting panel
-- [ ] run all five checks, which must pass before task 14
+- [x] append the ADR for the colors of the chart series
+- [x] check both themes at 360 px and wide, with an empty range and with data (headless Chrome
+      against a fresh scratch Tadoru. The hours came from the CDP Fetch domain, because a fresh
+      server folds its rows into hours only later)
+- [x] update `manual/overview.md` with the chart and the waiting panel
+- [x] run all five checks, which must pass before task 14
 
 ### Task 14: The top lists and the donuts
 

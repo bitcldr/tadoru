@@ -223,3 +223,26 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     the installed Sonner, a test fails.
   - The console never writes a `style` attribute or a `<style>` element itself. A style that
     script sets through the DOM stays legal, because the policy does not block it.
+
+## ADR-018: The colors of the parts of the chart of queries
+
+- **Context:** The chart "Queries per hour, by answer" stacks four parts: Cached, Answered,
+  Blocked and Failed. Crimson already means "blocked or failed" (03-design-system.md). Most
+  queries are cached or answered, so those parts are the normal mass of each bar. The palette
+  check of the `dataviz` skill is `validate_palette.js`. It found a problem in the dark theme: a
+  reader who cannot see red (protan) cannot tell a dark gray from a dark red.
+- **Decision:**
+  1. Four tokens in `app/globals.css`: `--series-cached`, `--series-answered`, `--series-blocked`
+     and `--series-failed`. Tailwind gives each one as a color, such as `bg-series-blocked`.
+  2. Cached is `muted-foreground`. Answered is a step of gray toward the page: `#b0b0b0` in the
+     light theme, and `#5e5e5e` in the dark theme.
+  3. Failed is the full `crimson`. Blocked is a pale step of crimson: `#d9707f` in the light
+     theme, and `#fbc6cc` in the dark theme. In the dark theme, the pale step is lighter than
+     crimson, so it stays apart from the dark gray of Answered.
+  4. The legend and the tip of a bar give the word of each part, so a color is never alone.
+  5. In the range of 24 hours, a thin line of the page color parts the pieces of a bar.
+- **Consequences:** The check passes the color-blind and the normal-vision separation of each
+  pair of parts in both themes. It still names the two grays (no hue, by design), and a contrast
+  below 3:1 for the paler parts. The legend, the words of the tip and the counts of the cards are
+  the relief for that. The colors `chart-1` to `chart-5` stay for the donuts that wait for the
+  server.

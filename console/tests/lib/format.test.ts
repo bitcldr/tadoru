@@ -1,7 +1,16 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { formatClock, formatCount, formatDateTime, formatDuration, formatShare } from "../../lib/format.ts"
+import {
+  formatClock,
+  formatCount,
+  formatDateTime,
+  formatDay,
+  formatDuration,
+  formatHour,
+  formatHourOfDate,
+  formatShare,
+} from "../../lib/format.ts"
 
 // 2026-10-18 21:40:12.345 UTC. `pnpm test:run` sets TZ=UTC.
 const AT = Date.UTC(2026, 9, 18, 21, 40, 12, 345)
@@ -47,4 +56,17 @@ test("formatClock gives the time of day in the zone of the machine", () => {
 
 test("formatDateTime gives the date and the time of day", () => {
   assert.equal(formatDateTime(AT), "2026-10-18 21:40:12")
+})
+
+test("formatHour gives the hour of the day, for the axis of a short range", () => {
+  assert.equal(formatHour(Date.UTC(2026, 9, 18, 21)), "21:00")
+  assert.equal(formatHour(Date.UTC(2026, 9, 18, 0)), "00:00")
+})
+
+test("formatDay gives the month and the day, for the axis of a long range", () => {
+  assert.equal(formatDay(AT, "en"), "Oct 18")
+})
+
+test("formatHourOfDate gives the date and the hour, for the tip of a bar", () => {
+  assert.equal(formatHourOfDate(Date.UTC(2026, 9, 18, 21)), "2026-10-18 21:00")
 })

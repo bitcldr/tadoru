@@ -46,3 +46,21 @@ export function formatClock(ms: number): string {
 export function formatDateTime(ms: number): string {
   return format(ms, "yyyy-MM-dd HH:mm:ss")
 }
+
+// The hour of epoch milliseconds, "21:00", for the time axis of a short
+// range.
+export function formatHour(ms: number): string {
+  return format(ms, "HH:mm")
+}
+
+// The month and the day of epoch milliseconds, "Oct 18" in English, for the
+// time axis of a long range.
+export function formatDay(ms: number, lang: string): string {
+  return new Intl.DateTimeFormat(lang, { month: "short", day: "numeric" }).format(ms)
+}
+
+// The date and the hour of epoch milliseconds, "2026-10-18 21:00", for the
+// tip of one bar of a chart.
+export function formatHourOfDate(ms: number): string {
+  return format(ms, "yyyy-MM-dd HH:mm")
+}

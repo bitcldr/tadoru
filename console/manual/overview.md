@@ -4,6 +4,8 @@ The overview is the first page after you log in. It tells you whether the server
 how many queries it answered. To open it, click "Overview" in the sidebar.
 
 From top to bottom, the page shows the time range, the poll bar, the health line and five cards.
+Under the cards are the chart "Queries per hour, by answer" and the panel "Active devices per
+hour".
 
 ## Choose the time range
 
@@ -59,6 +61,33 @@ The five cards count the queries of the time range:
   Under it, "Worst hour" gives the slowest such time of the range. If the range has no queries,
   the card says "No queries in this range".
 
+## The chart of queries
+
+The chart "Queries per hour, by answer" has one bar for each hour of the time range. Each bar
+stacks four parts. This list gives them from the bottom up.
+
+- "Cached": the server answered from its cache. Dark gray in the light theme, light gray in the
+  dark theme.
+- "Answered": the server got the answer from another server, or from its own zones. A paler gray.
+- "Blocked": a blocklist blocked the query. Pale red.
+- "Failed": the server answered with an error, such as SERVFAIL. Full red.
+
+The legend above the chart names the four parts. The height of the bar is the number of queries in
+that hour. The axis on the left counts the queries. The axis at the bottom names every third hour
+in the range "24 hours", and each day in the ranges "7 days" and "30 days". The hours are in the
+time zone of your browser.
+
+To see the numbers of one hour, put the pointer on its bar. A box then gives the date and the hour,
+the number of queries, and the number of each part.
+
+An hour with no query has no bar. If the whole range has no query, the chart says "No queries in
+this range".
+
+## Active devices per hour
+
+This panel says "Arrives with a later Tadoru release". The server does not count the devices of
+each hour yet. The panel keeps its place, and a later release of Tadoru fills it.
+
 ## The reads of the page
 
 The page reads the server again every 15 seconds while the browser tab shows it. When the tab is
@@ -72,11 +101,11 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
 
 ## Errors
 
-- While the page reads for the first time, the line and the cards show gray bars.
+- While the page reads for the first time, the line, the cards and the chart show gray bars.
 - If the first read of the health line fails, the line names the problem and shows "Try again".
   Click it to read again.
-- If the first read of a card fails, the card names the problem in red, for example "The console
-  cannot reach the server.". The next read tries again.
+- If the first read of a card or of the chart fails, it names the problem in red, for example "The
+  console cannot reach the server.". The next read tries again.
 - If a later read fails, the page keeps the last numbers. The poll bar then says "The last read
   failed:" and names the problem.
 - The cards of queries can say "The server is busy. Try again soon.". The usual cause is a query

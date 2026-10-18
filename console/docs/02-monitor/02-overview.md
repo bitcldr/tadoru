@@ -144,7 +144,13 @@ Each card has its own loading and error state.
   The prerendered HTML holds its loading state, and no markup of Recharts.
 - Colors: Answered and Cached are two steps of `muted-foreground`, the normal mass. Blocked and
   Failed are two steps of `crimson`, and Failed is the full color. Each chart has a legend with
-  words, so a color is never alone.
+  words, so a color is never alone. ADR-018 gives the tokens and their values.
+- The time axis names every third hour in the range of 24 hours, and the first hour of each day
+  in a longer range. `axisTicks(points, range)` in `lib/overview/series.ts` picks them in the time
+  zone of the browser. The tip of a bar gives its hour, its queries, and the count of each part.
+- A range with no query shows "No queries in this range" in place of the chart.
+- `pnpm build` runs `scripts/inline-styles.ts` after `next build`. A page in `out/` with a style
+  attribute outside the sidebar stops the build.
 
 The page map says "resolved" for a part of the bars and of the donut. The console says
 "Answered", because the server cannot split resolved from forwarded yet.
@@ -180,6 +186,12 @@ log uses it for its filters. The probes of the panels are data, in `lib/overview
 The probes guess the names that the server will use. A wrong guess keeps a panel waiting, and a
 change of one line fixes it. A waiting panel keeps its title and place, and says "Arrives with a
 later Tadoru release".
+
+`WaitingPanel` in `components/overview/waiting-panel.tsx` draws one. `waitingView(api, panel)`
+gives what it shows: gray bars while the OpenAPI document loads, the waiting line, or its content.
+A document that the console cannot read keeps the panel waiting. "Active devices per hour" has no
+content yet, because the shape of the field is not known. So it keeps its waiting line, also with
+a ready probe.
 
 ### Deferred
 
@@ -248,7 +260,7 @@ later Tadoru release".
 - [x] Write the scan test that refuses `style=` and `<style` outside `components/ui/`.
 - [x] Write the page with the range control, the poll bar, the health line and the cards. Write
       `manual/overview.md`.
-- [ ] Write the chart and the waiting panel. Append the ADR for the colors of the series.
+- [x] Write the chart and the waiting panel. Append the ADR for the colors of the series.
 - [ ] Write the top lists and the donut.
 
 ## Testing
@@ -264,6 +276,7 @@ later Tadoru release".
 - `tests/components/inline-style.test.ts`: no `style=` and no `<style` in `app/`, `components/`
   and `hooks/`, outside `components/ui/`.
 - After `pnpm build`, a search of `out/**/*.html` finds `style=` only in the markup of the
-  sidebar.
+  sidebar. `scripts/inline-styles.ts` does this search, and `tests/scripts/inline-styles.test.ts`
+  tests it.
 - By hand: the page at 360 px and wide, in both themes, with an empty range and with data, and
   with the keyboard only. Check the loading and error state of each panel.

@@ -15,6 +15,15 @@
   --ochre: #a86f12;
   --crimson: #b0263b;
 
+  /*
+   * The parts of the chart of queries (ADR-018). Cached and answered are two steps of gray, the
+   * normal mass. Blocked and failed are two steps of crimson, and failed is the full color.
+   */
+  --series-cached: var(--muted-foreground);
+  --series-answered: #b0b0b0;
+  --series-blocked: #d9707f;
+  --series-failed: var(--crimson);
+
   --radius: 0.625rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
@@ -54,6 +63,9 @@
   --pine: #6fc29a;
   --ochre: #e0b055;
   --crimson: #f07a8a;
+
+  --series-answered: #5e5e5e;
+  --series-blocked: #fbc6cc;
 
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
@@ -97,6 +109,10 @@
   --color-pine: var(--pine);
   --color-ochre: var(--ochre);
   --color-crimson: var(--crimson);
+  --color-series-cached: var(--series-cached);
+  --color-series-answered: var(--series-answered);
+  --color-series-blocked: var(--series-blocked);
+  --color-series-failed: var(--series-failed);
 
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);

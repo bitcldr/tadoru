@@ -8,6 +8,8 @@ import { useTranslation } from "react-i18next"
 import { Loading } from "@/components/feedback/states"
 import { Cards, type ReadRules } from "@/components/overview/cards"
 import { HealthLine } from "@/components/overview/health-line"
+import { QueriesChart } from "@/components/overview/queries-chart"
+import { WaitingPanel } from "@/components/overview/waiting-panel"
 import { PollBar } from "@/components/polling/poll-bar"
 import { buttonVariants } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
@@ -17,10 +19,11 @@ import { type Hour, readHourly } from "@/lib/api/stats"
 import { rulesCard } from "@/lib/overview/cards"
 import { healthProblems, type HealthProblem } from "@/lib/overview/health"
 import { OVERVIEW_RANGES, type OverviewRange, parseRange, rangeOf } from "@/lib/overview/range"
+import { hourlySeries, type SeriesPoint } from "@/lib/overview/series"
 import { EMPTY_PANEL, nextPanel, type Panel, pollFailure } from "@/lib/polling/panel"
 
-// The overview: the range control, the poll bar, the health line and the
-// cards. The design is in docs/02-monitor/02-overview.md.
+// The overview: the range control, the poll bar, the health line, the cards
+// and the chart. The design is in docs/02-monitor/02-overview.md.
 export function Overview() {
   const { t } = useTranslation()
   return (
@@ -69,14 +72,16 @@ function RangeControl({ current }: { current: OverviewRange }) {
 function OverviewPanels({ range }: { range: OverviewRange }) {
   const [health, setHealth] = useState<Panel<HealthProblem[]>>(EMPTY_PANEL)
   const [hours, setHours] = useState<Panel<Hour[]>>(EMPTY_PANEL)
+  const [series, setSeries] = useState<Panel<SeriesPoint[]>>(EMPTY_PANEL)
   const [rules, setRules] = useState<Panel<ReadRules>>(EMPTY_PANEL)
 
   const read = useCallback(
     async (signal: AbortSignal) => {
       const now = Date.now()
+      const span = rangeOf(range, now)
       const [healthResult, hoursResult, sourcesResult] = await Promise.all([
         readHealth(signal),
-        readHourly(rangeOf(range, now), signal),
+        readHourly(span, signal),
         readBlocklists(signal),
       ])
       // A stopped read gives a problem of its own. The page has closed or
@@ -86,6 +91,12 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
         nextPanel(panel, healthResult.ok ? { ok: true, data: healthProblems(healthResult.data, now) } : healthResult),
       )
       setHours((panel) => nextPanel(panel, hoursResult))
+      setSeries((panel) =>
+        nextPanel(
+          panel,
+          hoursResult.ok ? { ok: true, data: hourlySeries(hoursResult.data, span.from, span.to) } : hoursResult,
+        ),
+      )
       const card = rulesCard(sourcesResult)
       setRules((panel) =>
         nextPanel(panel, card.kind === "failed" ? { ok: false, problem: card.problem } : { ok: true, data: card }),
@@ -94,12 +105,15 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
     [range],
   )
   const polling = usePolling(read)
+  const { t } = useTranslation()
 
   return (
     <>
       <PollBar polling={polling} failure={pollFailure([health, hours, rules])} />
       <HealthLine panel={health} onRetry={polling.readNow} />
       <Cards hours={hours} rules={rules} />
+      <QueriesChart panel={series} range={range} />
+      <WaitingPanel title={t("overview.devices")} probe="devicesPerHour" />
     </>
   )
 }
