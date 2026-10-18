@@ -110,6 +110,13 @@ test("clear without a logout ends the session with the reason expired", () => {
   assert.deepEqual(state(), { kind: "none", reason: "expired" })
 })
 
+test("clear with a reason ends the session with that reason", () => {
+  set(SESSION)
+  beginLogout()
+  clear(undefined, "start")
+  assert.deepEqual(state(), { kind: "none", reason: "start" })
+})
+
 test("clear after beginLogout ends the session with the reason logout", () => {
   set(SESSION)
   beginLogout()

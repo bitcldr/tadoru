@@ -341,3 +341,56 @@ test("a logout stopped by a newer login is superseded, and keeps the newer sessi
   assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
   assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
 })
+
+// The user goes Back from the dashboard to the login page while logged in.
+// The answer to the new login replaces the cookie even if the login then
+// stops or fails. So the store must not keep the old token.
+test("a login or setup ends the stored session before its request goes out", async () => {
+  for (const start of [
+    (send: typeof fetch) => logIn({ user: "bob", password: "a long enough passphrase" }, send),
+    (send: typeof fetch) => setUp({ token: "aa11.bb22", user: "bob", password: "a long enough passphrase" }, send),
+  ]) {
+    session.set({ identity: ADMIN, csrf: "token-1" })
+    let during: session.SessionState | undefined
+    const held = heldFetch()
+    const pending = start(((input: RequestInfo | URL, init?: RequestInit) => {
+      during = session.state()
+      return held.send(input, init)
+    }) as typeof fetch)
+    assert.deepEqual(during, { kind: "none", reason: "start" })
+    stopSessionCalls()
+    held.answer(json({ ...BOB, csrf: "token-2" }))
+    await pending
+    assert.deepEqual(session.state(), { kind: "none", reason: "start" })
+  }
+})
+
+test("a failed login after Back leaves the store empty, not the old session", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const result = await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
+    json({ ...BOB, role: "owner", csrf: "token-2" })) as typeof fetch)
+  assert.ok(!result.ok)
+  assert.deepEqual(session.state(), { kind: "none", reason: "start" })
+})
+
+function forgeryRefusal(): Response {
+  return new Response(
+    JSON.stringify({
+      type: "/problems/forgery-token",
+      title: "This request needs the session's forgery token",
+      status: 403,
+      detail: "the token does not match",
+    }),
+    { status: 403, headers: { "content-type": "application/problem+json" } },
+  )
+}
+
+// A login in another tab replaced the cookie. The token of this tab is old,
+// and the server refuses it. The session of this tab is over all the same.
+test("logOut takes a 403 that refuses the forgery token as done, with the reason logout", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const result = await logOut((async () => forgeryRefusal()) as typeof fetch)
+  assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+})

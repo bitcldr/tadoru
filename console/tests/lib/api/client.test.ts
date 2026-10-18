@@ -221,3 +221,38 @@ test("no file outside lib/api/ calls fetch or another network API", () => {
     [],
   )
 })
+
+function forgeryRefusal(): Response {
+  return new Response(
+    JSON.stringify({
+      type: "/problems/forgery-token",
+      title: "This request needs the session's forgery token",
+      status: 403,
+      detail: "the token does not match",
+    }),
+    { status: 403, headers: { "content-type": "application/problem+json" } },
+  )
+}
+
+// A login in another tab replaced the cookie, so the forgery token of this
+// tab belongs to an ended session. The server refuses it with a 403.
+test("a 403 that refuses the forgery token ends the session like a 401", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const result = await request("POST", "/api/accounts", { body: {} }, (async () => forgeryRefusal()) as typeof fetch)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 403)
+  assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
+})
+
+test("a 403 that refuses the forgery token after a newer login keeps the newer session", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const held = heldFetch()
+  const late = request("POST", "/api/accounts", { body: {} }, held.send)
+  const bob = { identity: { id: "2", user: "bob", role: "viewer" as const }, csrf: "token-2" }
+  session.set(bob)
+  held.answer(forgeryRefusal())
+  await late
+  assert.deepEqual(session.state(), { kind: "active", session: bob })
+})

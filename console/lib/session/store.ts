@@ -17,8 +17,8 @@ export type Session = {
 }
 
 // Why the store holds no session. "start": nobody has logged in since the
-// page loaded. "logout": the user logged out. "expired": the server answered
-// 401.
+// page loaded, or a new login or setup started. "logout": the user logged
+// out. "expired": the server answered 401, or refused the forgery token.
 export type EndReason = "start" | "logout" | "expired"
 
 // "leaving" is a session that the user asked to end. It stays until the
@@ -59,12 +59,12 @@ export function set(session: Session): void {
 // opens the login page with no next after a logout, so the next user does
 // not land on the page of the last one. With a generation, clear ends the
 // session only if it is still that generation. So a late answer to an older
-// session does not end a newer one.
-export function clear(sentUnder?: number): void {
+// session does not end a newer one. A caller that knows the reason gives it.
+export function clear(sentUnder?: number, reason?: EndReason): void {
   if (current.kind === "none") return
   if (sentUnder !== undefined && sentUnder !== currentGeneration) return
   currentGeneration += 1
-  change({ kind: "none", reason: current.kind === "leaving" ? "logout" : "expired" })
+  change({ kind: "none", reason: reason ?? (current.kind === "leaving" ? "logout" : "expired") })
 }
 
 // Marks that the user asked to log out.
