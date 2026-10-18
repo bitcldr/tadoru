@@ -266,6 +266,10 @@ pub enum ZoneCommand {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
         zone: String,
+        /// Where the records changed and the serial did not move, move it by the scheme of the
+        /// zone, in the SOA line of `records.zone`, and keep the rest of the file as it is.
+        #[arg(long)]
+        serial_bump: bool,
     },
     /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use it.
     ///
@@ -350,7 +354,17 @@ pub fn zone(
             "freeze",
             roots().and_then(|roots| freeze_zone(&roots, &zone)),
         ),
-        ZoneCommand::Thaw { zone } => ("thaw", roots().and_then(|roots| thaw_zone(&roots, &zone))),
+        ZoneCommand::Thaw { zone, serial_bump } => {
+            let serial = if serial_bump {
+                config::ThawSerial::Bump
+            } else {
+                config::ThawSerial::AsWritten
+            };
+            (
+                "thaw",
+                roots().and_then(|roots| thaw_zone(&roots, &zone, serial)),
+            )
+        }
         ZoneCommand::Journal {
             what: ZoneJournalCommand::Remake { zone },
         } => (
@@ -637,14 +651,14 @@ fn command_id_of(verb: &str, id: &zone::ZoneId, now: i64) -> Result<config::Comm
 
 /// `zone thaw`: thaw a zone with the server stopped, and say where it stands
 /// (`09-authoritative-zones/06-freeze-thaw.md`).
-fn thaw_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+fn thaw_zone(roots: &Roots, zone: &str, serial: config::ThawSerial) -> Result<(), String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_THAW_WAY_OUT)?;
     let manager = open(roots)?;
     let now = state::backup::now();
     let origin = config::ChangeOrigin::Api { user: whoami() };
     let thawed = manager
-        .thaw(&id, command_id_of("thaw", &id, now)?, origin, now)
+        .thaw(&id, command_id_of("thaw", &id, now)?, origin, now, serial)
         .map_err(|error| error.to_string())?;
     thaw_said(&id, thawed)
 }
@@ -7505,7 +7519,8 @@ mod tests {
         let records = roots.config.path.join("zones/home-arpa/records.zone");
         let text = std::fs::read_to_string(&records).unwrap();
         std::fs::write(&records, format!("{text}added IN A 192.0.2.7\n")).unwrap();
-        let unchanged = thaw_zone(&roots, "home-arpa").expect_err("the serial did not move");
+        let unchanged = thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten)
+            .expect_err("the serial did not move");
         assert!(unchanged.contains("the freeze at serial 1"), "{unchanged}");
 
         let raised = std::fs::read_to_string(&records)
@@ -7513,10 +7528,11 @@ mod tests {
             .replacen(" 1 ", " 2 ", 1);
         std::fs::write(&records, raised).unwrap();
         let held = claim(&roots, "x").unwrap();
-        let error = thaw_zone(&roots, "home-arpa").expect_err("the root is held");
+        let error = thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten)
+            .expect_err("the root is held");
         assert!(error.contains(ZONE_THAW_WAY_OUT), "{error}");
         drop(held);
-        thaw_zone(&roots, "home-arpa").unwrap();
+        thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap();
         let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
         let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
         assert_eq!(
@@ -7524,8 +7540,43 @@ mod tests {
             zone::journal::Kind::Thaw
         );
         assert!(zone::journal::state(&reading).unwrap().frozen().is_none());
-        let again = thaw_zone(&roots, "home-arpa").expect_err("not frozen");
+        let again =
+            thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).expect_err("not frozen");
         assert!(again.contains("is not frozen"), "{again}");
+    }
+
+    /// `zone thaw --serial-bump` thaws the edit whose serial did not move: the SOA line takes the
+    /// next serial, and the comments of the file stay.
+    #[test]
+    fn a_zone_thaw_with_serial_bump_moves_the_serial_and_keeps_the_file() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        freeze_zone(&roots, "home-arpa").unwrap();
+        let records = roots.config.path.join("zones/home-arpa/records.zone");
+        let text = std::fs::read_to_string(&records).unwrap();
+        std::fs::write(
+            &records,
+            format!("{text}; added by hand\nadded IN A 192.0.2.7\n"),
+        )
+        .unwrap();
+        thaw_zone(&roots, "home-arpa", config::ThawSerial::Bump).unwrap();
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
+        let thaw = &reading.transactions.last().unwrap().0;
+        assert_eq!(thaw.kind, zone::journal::Kind::Thaw);
+        assert_eq!((thaw.serial_before, thaw.serial_after), (1, 2));
+        let generation = config::Generations::new(&roots.state.path);
+        let current = generation.current().unwrap().unwrap();
+        let written = std::fs::read_to_string(
+            generation
+                .directory(current)
+                .join("zones/home-arpa/records.zone"),
+        )
+        .unwrap();
+        assert!(written.contains("; the house"), "{written}");
+        assert!(written.contains("; added by hand"), "{written}");
+        assert!(written.contains("( 2 3600"), "{written}");
     }
 
     /// A thaw whose revision is made and whose journal took no thaw fails the command, and says
@@ -7565,7 +7616,8 @@ mod tests {
             .replacen(" 1 ", " 2 ", 1);
         std::fs::write(&records, format!("{raised}added IN A 192.0.2.7\n")).unwrap();
         config::fail_next_thaw_append_for_tests();
-        let error = thaw_zone(&roots, "home-arpa").expect_err("the journal took no thaw");
+        let error = thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten)
+            .expect_err("the journal took no thaw");
         assert!(error.contains("a write that fails, for a test"), "{error}");
         assert!(error.contains("Start the server"), "{error}");
     }
