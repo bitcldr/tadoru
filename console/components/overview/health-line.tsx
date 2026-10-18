@@ -32,8 +32,8 @@ type HealthLineProps = {
 // timed off of the health answer stands in.
 export function HealthLine({ panel, retry }: HealthLineProps) {
   const { t } = useTranslation()
-  const { current, at } = useBlocking()
-  const clock = Math.max(useNow(needsClock(panel.data, current)), at)
+  const { current, answeredAt } = useBlocking()
+  const clock = Math.max(useNow(needsClock(panel.data, current)), answeredAt)
   if (panel.data === null) {
     return panel.problem ? <Failure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-14" />
   }
