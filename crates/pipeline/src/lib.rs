@@ -2903,8 +2903,13 @@ impl DnsService {
             // An entry over a zone this server holds changes no answer.
             Route::Zone(_) => return Probed::Skipped,
             Route::Forwarded(forwarder) => forwarder,
-            // The probe under a stub is a task of its own, so an entry there is not probed yet.
-            Route::Stub(_) => return Probed::Skipped,
+            // A stub with no servers to start at has nobody to ask. One that validates nothing is
+            // probed all the same, by [`Forwarder::probe`], because the probe seeks the proof that
+            // the operator's rule does not ask for.
+            Route::Stub(stub) => match &stub.forwarder {
+                Some(forwarder) => forwarder,
+                None => return Probed::Skipped,
+            },
             Route::Upstream => match &policy.forwarder {
                 Some(forwarder) => forwarder,
                 None => return Probed::Skipped,
@@ -7070,9 +7075,10 @@ impl Forwarder {
 
 impl Forwarder {
     /// The state of each reply to the SOA question of a probe, `None` where no reply came. The
-    /// walk asks each server of the zone, and an upstream list gives one reply. `validator` judges
-    /// the reply of an upstream list, with every negative trust anchor ignored. The walk judges
-    /// with its own validator in the same way (`resolver::Iteration::probe`).
+    /// walk from the root and the walk of a stub ask each server of the zone, and an upstream list
+    /// gives one reply. `validator` judges the reply of an upstream list and each reply of the walk
+    /// of a stub, with every negative trust anchor ignored. The walk from the root judges with its
+    /// own validator in the same way (`resolver::Iteration::probe`).
     async fn probe(
         &self,
         validator: &resolver::Validator,
@@ -7080,25 +7086,49 @@ impl Forwarder {
         policy: &Arc<Policy>,
     ) -> Vec<Option<tadoru_core::Validation>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-        match &self.walk {
+        let validator = validator.ignoring_negative_anchors();
+        let (replies, validator) = match &self.walk {
             Some(RouteWalk::Root(walk)) => return walk.probe(&question.name, deadline).await,
-            // No probe reaches a stub: the probe under a stub is skipped before it gets here.
-            Some(RouteWalk::Stub(_)) => return vec![None],
-            None => {}
-        }
-        let Some(reply) = self.ask_with_dnssec(question).await else {
-            return vec![None];
+            // The walk of a stub gives the reply of each server of the zone, as the walk from the
+            // root asks each one, and the route judges each reply as it judges a walk. A stub that
+            // validates nothing is probed by a walk that asks for DNSSEC, with a chain store for
+            // the probe alone, so the links of its private zone reach no store that a route reads.
+            // Review found one server asked, and an entry under an `insecure` stub never probed.
+            Some(RouteWalk::Stub(walk)) => {
+                let validator = match &self.validator {
+                    Some(_) => validator,
+                    None => resolver::Validator {
+                        chain: Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
+                        ..validator
+                    },
+                };
+                let replies = walk
+                    .clone()
+                    .with_dnssec(true)
+                    .probe(&question.name, deadline)
+                    .await;
+                (replies, validator)
+            }
+            None => (vec![self.ask_with_dnssec(question).await], validator),
         };
-        let validator = Arc::new(validator.ignoring_negative_anchors());
+        let validator = Arc::new(validator);
         let request = Request {
             dnssec_ok: true,
             ..Request::new(question.clone())
         };
-        let chase = resolver::Chase::new(&reply, question, resolver::Speaker::Resolver);
-        let verdict = self
-            .chase(&validator, chase, &request, policy, None, deadline)
-            .await;
-        vec![verdict.map(|verdict| verdict.validation)]
+        let mut states = Vec::with_capacity(replies.len());
+        for reply in replies {
+            let Some(reply) = reply else {
+                states.push(None);
+                continue;
+            };
+            let chase = resolver::Chase::new(&reply, question, resolver::Speaker::Resolver);
+            let verdict = self
+                .chase(&validator, chase, &request, policy, None, deadline)
+                .await;
+            states.push(verdict.map(|verdict| verdict.validation));
+        }
+        states
     }
 }
 
@@ -33461,20 +33491,6 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 0);
         }
 
-        /// The probe of a negative trust anchor under a stub is skipped, until the probe under a
-        /// stub lands. Review found it Failed.
-        #[tokio::test]
-        async fn a_probe_under_a_stub_is_skipped() {
-            let (server, asked) = dc1().await;
-            let root = resolver::testing::Signed::around_now(".");
-            let service = DnsService::new().built_with(Settings {
-                dnssec: Some(validating(root.anchor())),
-                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
-            });
-            assert_eq!(service.probe(&name("corp.example")).await, Probed::Skipped);
-            assert_eq!(asked.load(Ordering::SeqCst), 0);
-        }
-
         /// The DNSSEC of the route of a stub (`09-authoritative-zones/07-zone-types.md`).
         mod dnssec {
             use super::*;
@@ -34260,6 +34276,80 @@ mod tests {
                     assert!(message.flags.authentic_data(), "{flush:?}");
                     assert_eq!(dc.heard("corp", RecordType::DNSKEY), at + 2, "{flush:?}");
                 }
+            }
+
+            /// The probe of a negative trust anchor under a stub that validates asks the stub, and
+            /// reads the chain as it is.
+            #[tokio::test]
+            async fn a_probe_under_a_stub_that_validates_reads_the_chain() {
+                let (_, _, dc, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings);
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+                assert!(dc.heard("corp", RecordType::SOA) >= 1);
+            }
+
+            /// The probe under a stub asks each of its servers, as the probe of the walk from the
+            /// root does (RFC 7646 section 4). One server with a signature that does not hold keeps
+            /// the entry, and a silent one does not. Review found one server asked.
+            #[tokio::test]
+            async fn a_probe_under_a_stub_asks_each_server() {
+                for silent in [false, true] {
+                    let root = Signed::around_now(".");
+                    let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                    let corp = delegated(&root, &public, "corp", &[&one, &two]);
+                    match silent {
+                        true => two.silent.store(true, Ordering::SeqCst),
+                        false => two.put(tampered(corp.sign(vec![soa_at(&corp.apex)]))),
+                    }
+                    let settings = signed_settings(
+                        &root,
+                        &public,
+                        &[("corp", &[&one, &two])],
+                        Vec::new(),
+                        Arc::default(),
+                    )
+                    .await;
+                    let service = DnsService::new().built_with(settings);
+                    let probed = service.probe(&name("corp")).await;
+                    let want = match silent {
+                        true => Probed::Fixed,
+                        false => Probed::Broken,
+                    };
+                    assert_eq!(probed, want, "silent {silent}");
+                    assert!(one.heard("corp", RecordType::SOA) >= 1, "silent {silent}");
+                    assert!(two.heard("corp", RecordType::SOA) >= 1, "silent {silent}");
+                }
+            }
+
+            /// The probe under a stub that is `insecure` seeks the proof that the rule of the
+            /// operator does not ask for, with a chain store of its own: broken keys keep the
+            /// entry, and the repaired keys lift it. No link of the private zone reaches the store
+            /// of the ordinary route. Review found such an entry never probed.
+            #[tokio::test]
+            async fn a_probe_under_an_insecure_stub_seeks_the_proof() {
+                let (corp, _, dc, settings) = one_stub(vec![insecure("corp")]).await;
+                dc.put(Signed::around_now("corp").key_set());
+                let service = DnsService::new().built_with(settings);
+                assert_eq!(service.probe(&name("corp")).await, Probed::Broken);
+                dc.put(corp.key_set());
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+                let policy = service.policy.load_full();
+                let ordinary = &policy.settings.dnssec.as_ref().unwrap().chain;
+                assert!(ordinary.get(&name("corp"), Instant::now()).is_none());
+            }
+
+            /// The probe under a stub that validates drops the links that an earlier failure left in
+            /// the chain store of the stub, so repaired keys lift the entry. Review found the store
+            /// of the stub left out of the flush of the probe.
+            #[tokio::test]
+            async fn a_probe_under_a_stub_reads_repaired_keys() {
+                let (corp, _, dc, settings) = one_stub(Vec::new()).await;
+                dc.put(Signed::around_now("corp").key_set());
+                let service = DnsService::new().built_with(settings);
+                let message = answer_from(&service, &www_corp(true, false)).await;
+                assert_eq!(message.rcode(), Rcode::SERVFAIL, "broken keys");
+                dc.put(corp.key_set());
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
             }
         }
 
