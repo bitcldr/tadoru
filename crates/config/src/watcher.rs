@@ -1869,6 +1869,189 @@ mod tests {
         String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
     }
 
+    /// A hand edit of a static zone whose records changed and whose serial did not move forward is
+    /// taken, with a warning that names the zone: at the same serial, and at a lower one. A zone new
+    /// to the revision, a raised serial, a change of the layout alone, a change of `zone.toml`
+    /// alone, and a zone with an update policy give none.
+    #[test]
+    fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
+        const SAID: &str = "serial did not move forward";
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let home = write_zone(&dir, "home-arpa", "home.arpa");
+        let added = logged(|| assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1));
+        assert!(!added.contains(SAID), "{added}");
+        let added_at = crate::Generations::new(&dir.path().join("state"))
+            .current()
+            .unwrap()
+            .unwrap();
+        let edit = |records: String, now: i64| {
+            logged(|| {
+                std::fs::write(home.join("records.zone"), records).unwrap();
+                assert_eq!(reconciler.reconcile(now).unwrap().applied.len(), 1);
+            })
+        };
+        let kept = edit(
+            format!("{}new IN A 192.168.1.9\n", zone_records("home.arpa", 1)),
+            300,
+        );
+        assert!(
+            kept.contains("WARN") && kept.contains(SAID) && kept.contains("home-arpa"),
+            "{kept}"
+        );
+        // A rollback past the edit changes the records at the same serial, and is no hand edit.
+        let rolled_back = logged(|| {
+            manager
+                .submit(
+                    Command {
+                        id: CommandId::new("back").unwrap(),
+                        origin: ChangeOrigin::Api {
+                            user: "test".into(),
+                        },
+                        revision: None,
+                        payload: Payload::Rollback { to: added_at },
+                    },
+                    350,
+                )
+                .unwrap();
+        });
+        assert!(!rolled_back.contains(SAID), "{rolled_back}");
+        let raised = edit(
+            format!("{}new IN A 192.168.1.8\n", zone_records("home.arpa", 3)),
+            400,
+        );
+        assert!(!raised.contains(SAID), "{raised}");
+        let layout = edit(
+            format!(
+                "; a note\n{}new IN A 192.168.1.8\n",
+                zone_records("home.arpa", 3)
+            ),
+            450,
+        );
+        assert!(!layout.contains(SAID), "{layout}");
+        let lowered = edit(
+            format!("{}new IN A 192.168.1.7\n", zone_records("home.arpa", 2)),
+            470,
+        );
+        assert!(lowered.contains(SAID), "{lowered}");
+        let meta = logged(|| {
+            std::fs::write(home.join("zone.toml"), "# a note\nname = \"home.arpa\"\n").unwrap();
+            assert_eq!(reconciler.reconcile(500).unwrap().applied.len(), 1);
+        });
+        assert!(!meta.contains(SAID), "{meta}");
+
+        // A zone with an update policy is no static zone.
+        let lab = write_zone(&dir, "lab-arpa", "lab.arpa");
+        std::fs::write(
+            lab.join("zone.toml"),
+            "name = \"lab.arpa\"\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+             names = [\"lab.arpa\"]\ntypes = [\"*\"]\n",
+        )
+        .unwrap();
+        reconciler.reconcile(600).unwrap();
+        let dynamic = logged(|| {
+            std::fs::write(
+                lab.join("records.zone"),
+                format!("{}new IN A 192.168.1.9\n", zone_records("lab.arpa", 1)),
+            )
+            .unwrap();
+            reconciler.reconcile(700).unwrap();
+        });
+        assert!(!dynamic.contains(SAID), "{dynamic}");
+
+        // A thaw that changes the records is no hand edit either.
+        let origin = || ChangeOrigin::Api {
+            user: "test".into(),
+        };
+        manager
+            .freeze(
+                &home_arpa(),
+                CommandId::new("freeze").unwrap(),
+                origin(),
+                800,
+            )
+            .unwrap();
+        std::fs::write(
+            home.join("records.zone"),
+            format!("{}new IN A 192.168.1.6\n", zone_records("home.arpa", 4)),
+        )
+        .unwrap();
+        let thawed = logged(|| {
+            manager
+                .thaw(
+                    &home_arpa(),
+                    CommandId::new("thaw").unwrap(),
+                    origin(),
+                    900,
+                    crate::ThawSerial::AsWritten,
+                )
+                .unwrap();
+        });
+        assert!(!thawed.contains(SAID), "{thawed}");
+    }
+
+    /// A hand edit whose generation is refused after the check of its files, here by the
+    /// preflight, gives no warning of its serial, because the edit is not taken. An edit taken
+    /// later warns.
+    #[test]
+    fn a_refused_edit_gives_no_warning_of_its_serial() {
+        let (dir, _manager, _reconciler) = setup();
+        let roots = Roots {
+            config: Decided {
+                path: config(&dir),
+                source: Source::Flag,
+            },
+            state: Decided {
+                path: dir.path().join("state"),
+                source: Source::Flag,
+            },
+            runtime: Decided {
+                path: dir.path().join("run"),
+                source: Source::Flag,
+            },
+        };
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let failing = Arc::clone(&fail);
+        let manager = Arc::new(
+            ConfigManager::open(&roots)
+                .unwrap()
+                .with_preflight(Box::new(move |_snapshot| {
+                    if failing.load(std::sync::atomic::Ordering::SeqCst) {
+                        Err("refused for a test".into())
+                    } else {
+                        Ok(())
+                    }
+                })),
+        );
+        let reconciler = Reconciler::new(Arc::clone(&manager));
+        first_revision(&manager);
+        let home = write_zone(&dir, "home-arpa", "home.arpa");
+        reconciler.reconcile(200).unwrap();
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = logged(|| {
+            std::fs::write(
+                home.join("records.zone"),
+                format!("{}new IN A 192.168.1.9\n", zone_records("home.arpa", 1)),
+            )
+            .unwrap();
+            let pass = reconciler.reconcile(300).unwrap();
+            assert!(pass.applied.is_empty(), "{pass:?}");
+        });
+        assert!(refused.contains("refused for a test"), "{refused}");
+        assert!(!refused.contains("serial did not move"), "{refused}");
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        // The watcher does not take a refused edit again, so another edit at the same serial.
+        let taken = logged(|| {
+            std::fs::write(
+                home.join("records.zone"),
+                format!("{}new IN A 192.168.1.10\n", zone_records("home.arpa", 1)),
+            )
+            .unwrap();
+            assert_eq!(reconciler.reconcile(400).unwrap().applied.len(), 1);
+        });
+        assert!(taken.contains("serial did not move"), "{taken}");
+    }
+
     /// One freeze is logged once in the process, at the info level: by the reconciler of the
     /// start, and not again by the one of the watcher, nor by a later pass. A file of the zone
     /// that is not text waits with the rest, and is not logged as a file that is not text.

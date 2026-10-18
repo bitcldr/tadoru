@@ -1411,6 +1411,14 @@ impl ConfigManager {
             })
             .collect::<Result<std::collections::BTreeMap<zone::ZoneId, bool>, CommandError>>()?;
         let unchanged = |zone: &zone::ZoneId| unchanged_zones.get(zone).copied().unwrap_or(false);
+        // A hand edit of a static zone whose records changed and whose serial is not ahead is
+        // taken, as in phase 04, with a warning once the generation is active: a secondary keeps
+        // the old records (`09-authoritative-zones/06-freeze-thaw.md`).
+        let unmoved = if is_hand_edit(&command.payload) {
+            self.unmoved_serials(&checked, parent.as_ref(), &unchanged)
+        } else {
+            Vec::new()
+        };
         // A first revision that cannot be read is not known, so the journal is not marked.
         let first_revision = |journal: [u8; 16]| {
             self.control
@@ -1547,11 +1555,67 @@ impl ConfigManager {
         //    `staged`. The recovery sees that the pointer already names the
         //    revision, and finishes the command as activated, without the checks.
         self.generations.activate(staged)?;
+        for (zone, before, after) in unmoved {
+            tracing::warn!(
+                zone = %zone,
+                serial = after,
+                before,
+                "the records of the zone changed and its serial did not move forward, so a \
+                 secondary keeps the old records. Raise the serial in the SOA record"
+            );
+        }
         Ok(Flipped {
             generation,
             snapshot,
             replay,
         })
+    }
+
+    /// Each zone of `checked` with no update policy whose records differ from those of the
+    /// generation `parent` that runs while its serial is not ahead of the serial there by RFC 1982,
+    /// with the serial before and after. A secondary transfers a zone only where the serial is
+    /// ahead, so it keeps the old records. Phase 10 makes it a refusal for a zone that a secondary
+    /// transfers. A zone that `unchanged` reads as unchanged, a zone new to this revision and a
+    /// zone of the parent that does not read are passed over, and so is every zone where no
+    /// parent is recorded. Only the files of each zone that can warn are read from the parent.
+    fn unmoved_serials(
+        &self,
+        checked: &crate::Unserved,
+        parent: Option<&ConfigGeneration>,
+        unchanged: &dyn Fn(&zone::ZoneId) -> bool,
+    ) -> Vec<(zone::ZoneId, u32, u32)> {
+        let Some(parent) = parent else {
+            return Vec::new();
+        };
+        let candidates: Vec<&zone::Zone> = checked
+            .zones
+            .iter()
+            .filter(|zone| {
+                zone.origin() == zone::Origin::Operator
+                    && zone.policy().is_none()
+                    && !unchanged(zone.id())
+            })
+            .collect();
+        let root = &self.roots.config.path;
+        let mut unmoved = Vec::new();
+        for zone in candidates {
+            let id = zone.id();
+            let Ok(files) = self.zone_files_in(parent, id) else {
+                continue;
+            };
+            let Some(before) = crate::zones::parts_in_set(root, &files, id)
+                .ok()
+                .filter(|parts| parts.meta.is_some())
+                .and_then(|parts| crate::zones::one(root, id, &parts).ok())
+            else {
+                continue;
+            };
+            let (old, new) = (before.soa().serial, zone.soa().serial);
+            if !zone::is_ahead(new, old) && !crate::zones::same_records(zone, &before) {
+                unmoved.push((id.clone(), old, new));
+            }
+        }
+        unmoved
     }
 
     /// Whether the records and the apex of `zone` in `files` match those of `parent`, so a
@@ -2354,6 +2418,23 @@ fn validate(
     config.patterns =
         crate::patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
     Ok(config)
+}
+
+/// Whether a payload changes files as a person does: a file, a setting, or a batch of them.
+///
+/// A batch is a hand edit only where every member is one. The writers of files, the watcher, the
+/// command line and the API, send batches of files alone. A batch that holds a payload of the
+/// server, such as a rollback or an update of a zone, warns of no serial: the warning is about
+/// what a person wrote, and the server moves the serials of its own changes.
+fn is_hand_edit(payload: &Payload) -> bool {
+    match payload {
+        Payload::ReplaceFile { .. }
+        | Payload::CreateFile { .. }
+        | Payload::DeleteFile { .. }
+        | Payload::Set { .. } => true,
+        Payload::Batch(members) => members.iter().all(is_hand_edit),
+        _ => false,
+    }
 }
 
 /// Whether a payload is, or holds, an update of a zone.
