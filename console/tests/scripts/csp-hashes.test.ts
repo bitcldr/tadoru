@@ -36,6 +36,15 @@ test("each inline script gives its code, and a script with src gives none", () =
   assert.deepEqual(inlineScripts(html), ["self.__next_f = self.__next_f || []", 'self.__next_f.push([1, "a"])'])
 })
 
+test("a script with data-src is inline, and a > in a quoted attribute does not end the tag", () => {
+  const html = [
+    '<script data-src="/a.js">one()</script>',
+    '<script data-note="a > b">two()</script>',
+    "<script data-note='c > d' src=\"/b.js\"></script>",
+  ].join("")
+  assert.deepEqual(inlineScripts(html), ["one()", "two()"])
+})
+
 test("the hashes of a folder hold each inline script of each page", () => {
   assert.deepEqual(
     scriptHashes(PAGES),
@@ -70,4 +79,15 @@ test("the hash of the CSS text of the installed Sonner is the known one", () => 
 test("the style hashes hold the Sonner CSS and the empty <style> element that Sonner adds first", () => {
   assert.equal(EMPTY_STYLE_HASH, "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='")
   assert.deepEqual(cspHashes(PAGES, ROOT)["style-src"], sortedUnique([SONNER_STYLE_HASH, EMPTY_STYLE_HASH]))
+})
+
+test("cspHashes gives both lists for a folder", () => {
+  assert.deepEqual(cspHashes(PAGES, ROOT), {
+    "script-src": sortedUnique([
+      sha256("self.__next_f = self.__next_f || []"),
+      sha256('self.__next_f.push([1, "a"])'),
+      sha256('document.documentElement.classList.add("dark")'),
+    ]),
+    "style-src": sortedUnique([SONNER_STYLE_HASH, EMPTY_STYLE_HASH]),
+  })
 })
