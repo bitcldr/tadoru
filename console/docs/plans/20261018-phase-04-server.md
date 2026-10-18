@@ -1193,16 +1193,16 @@ task 17 is ADR-026.
 - Create: `lib/accounts/view.ts`
 - Create: `tests/lib/accounts/view.test.ts`
 
-- [ ] write tests: `accountRows` sorts by name, marks the user, and gives the word of the server
+- [x] write tests: `accountRows` sorts by name, marks the user, and gives the word of the server
       for an unknown role.
-- [ ] write tests: `historyRows` gives the words of each action, "Setup" and "Command line", and
+- [x] write tests: `historyRows` gives the words of each action, "Setup" and "Command line", and
       the word of the server for an unknown action.
-- [ ] write tests: `tokenRows` names the account of each token or keeps its id, and `ownTokens`
+- [x] write tests: `tokenRows` names the account of each token or keeps its id, and `ownTokens`
       keeps only the tokens of the user.
-- [ ] write tests: `passwordProblem` gives "At least 12 characters" and "The two passwords do not
+- [x] write tests: `passwordProblem` gives "At least 12 characters" and "The two passwords do not
       match", and nothing for a good pair. Assert each time inside `withZone`.
-- [ ] write the helpers. Each one that gives text gives a `Phrase`.
-- [ ] run all five checks, which must pass before task 20.
+- [x] write the helpers. Each one that gives text gives a `Phrase`.
+- [x] run all five checks, which must pass before task 20.
 
 ### Task 20: The Accounts page (draft design)
 

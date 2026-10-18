@@ -134,6 +134,8 @@ script.
   | `revoke-token` | "Revoked a token of bob"            |
 
 - Who: `actor_name`, or "Setup" for `setup` and "Command line" for `cli`.
+- A role in "What" is a phrase of its own, with the word of the server for an unknown role. The
+  component gives the role its text first, then passes that text as `role`.
 - After each change, the page reads the accounts, the tokens and the history again. It does not
   poll (ADR-009).
 - Loading: gray rows. An error: the words of the server and "Try again". An empty tokens table
@@ -273,7 +275,7 @@ script.
 ## Tasks
 
 - [x] Write the nine functions of accounts, passwords and tokens, with their tests (task 4).
-- [ ] Write `accountRows`, `historyRows`, `tokenRows`, `ownTokens` and `passwordProblem`, with
+- [x] Write `accountRows`, `historyRows`, `tokenRows`, `ownTokens` and `passwordProblem`, with
       their tests (task 19).
 - [ ] Build the Accounts page with the accounts table, "New account", "Edit", "Set password" and
       "Remove". Write the words test and `manual/accounts.md` (task 20).
