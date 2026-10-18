@@ -3,19 +3,8 @@
 // are in docs/02-monitor/02-overview.md.
 import type { SourceReport } from "../api/blocklists.ts"
 import type { Result } from "../api/client.ts"
-import type { Problem } from "../api/problem.ts"
 import type { Hour } from "../api/stats.ts"
-
-// A count and its share of the queries, from 0 to 1. No queries give a
-// share of 0.
-export type ShareCard = { count: number; share: number }
-
-// The card "Rules on lists". A server that keeps no lists answers 503, and
-// the card then says "No blocklists".
-export type RulesCard =
-  | { kind: "ready"; rules: number }
-  | { kind: "none"; key: "overview.cards.noLists" }
-  | { kind: "failed"; problem: Problem }
+import type { Outcome } from "../polling/panel.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
 // the card gives the p95 of the newest hour, and the highest p95 of the range
@@ -24,11 +13,11 @@ export type SlowestCard = { newest: number; worst: number; worstHour: number }
 
 // The four cards that come from the hours. The card "Rules on lists" comes
 // from its own read, so it has its own loading and error state: see
-// rulesCard.
+// rulesCard. The component gives the shares of the queries with formatShare.
 export type OverviewCards = {
   queries: number
-  blocked: ShareCard
-  cached: ShareCard
+  blocked: number
+  cached: number
   slowest: SlowestCard | null
 }
 
@@ -44,27 +33,23 @@ export function overviewCards(hours: readonly Hour[]): OverviewCards {
   }
   return {
     queries,
-    blocked: { count: blocked, share: shareOf(blocked, queries) },
-    cached: { count: cached, share: shareOf(cached, queries) },
+    blocked,
+    cached,
     slowest: slowestCard(hours),
   }
 }
 
 // The card "Rules on lists", from the answer of GET /api/blocking/sources:
 // the sum of the rules that each source serves. A source that serves nothing
-// adds 0.
-export function rulesCard(sources: Result<SourceReport[]>): RulesCard {
+// adds 0. A server that keeps no lists answers 503, and gives "none": the
+// card then says "No blocklists". It is not null, because a panel with null
+// data has no read yet. The server names no problem type for that 503,
+// so the status alone decides.
+export function rulesCard(sources: Result<SourceReport[]>): Outcome<number | "none"> {
   if (!sources.ok) {
-    return sources.problem.status === 503
-      ? { kind: "none", key: "overview.cards.noLists" }
-      : { kind: "failed", problem: sources.problem }
+    return sources.problem.status === 503 ? { ok: true, data: "none" } : { ok: false, problem: sources.problem }
   }
-  const rules = sources.data.reduce((sum, source) => sum + (source.serving?.rules ?? 0), 0)
-  return { kind: "ready", rules }
-}
-
-function shareOf(part: number, whole: number): number {
-  return whole === 0 ? 0 : part / whole
+  return { ok: true, data: sources.data.reduce((sum, source) => sum + (source.serving?.rules ?? 0), 0) }
 }
 
 // The hours come oldest first, so the oldest of two equal worst hours wins.

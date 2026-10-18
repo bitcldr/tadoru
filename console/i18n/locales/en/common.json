@@ -124,6 +124,7 @@
       "blocklists": "{{failing}} of {{total}} blocklists serve no rules",
       "blockingOff": "Blocking is off",
       "blockingTill": "Blocking is off until {{time}}",
+      "blockingState": "Blocking is in the state {{state}}",
       "dnssec": "DNSSEC validation fails",
       "clock": "The clock of the server is wrong",
       "discovery": "Encrypted DNS is not advertised",
@@ -169,7 +170,6 @@
     },
     "donut": {
       "answered": "How answered",
-      "other": "Other",
       "waitingParts": "Authoritative, resolved and forwarded arrive with a later Tadoru release."
     },
     "devices": "Active devices per hour",

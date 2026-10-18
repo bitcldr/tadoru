@@ -2,58 +2,62 @@
 
 import { useTranslation } from "react-i18next"
 
-import { Loading, PanelFailure } from "@/components/feedback/states"
+import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
 import type { Hour } from "@/lib/api/stats"
-import { formatCount, formatDuration, formatShare } from "@/lib/format"
-import { overviewCards, type RulesCard } from "@/lib/overview/cards"
+import { formatCount, formatDuration, formatHour, formatHourOfDate, formatShare } from "@/lib/format"
+import { overviewCards } from "@/lib/overview/cards"
+import type { OverviewRange } from "@/lib/overview/range"
 import type { Panel } from "@/lib/polling/panel"
-
-// The card "Rules on lists" once its read worked: a sum, or no lists.
-export type ReadRules = Exclude<RulesCard, { kind: "failed" }>
 
 type CardsProps = {
   hours: Panel<Hour[]>
-  rules: Panel<ReadRules>
+  // The sum of the rules on lists, or "none" for a server that keeps no lists.
+  rules: Panel<number | "none">
+  range: OverviewRange
   // Reads again after a failed first read.
-  onRetry: () => void
+  retry: Retry
 }
 
 // The five cards of the range. Four come from the hours and one from the
 // blocklists, so each read gives its cards their loading and error state.
-export function Cards({ hours, rules, onRetry }: CardsProps) {
+export function Cards({ hours, rules, range, retry }: CardsProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const cards = hours.data === null ? null : overviewCards(hours.data)
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-      <Card title={t("overview.cards.queries")} panel={hours} onRetry={onRetry}>
+      <Card title={t("overview.cards.queries")} panel={hours} retry={retry}>
         {cards ? <Figure>{formatCount(cards.queries, lang)}</Figure> : null}
       </Card>
-      <Card title={t("overview.cards.blocked")} panel={hours} onRetry={onRetry}>
+      <Card title={t("overview.cards.blocked")} panel={hours} retry={retry}>
         {cards ? (
           <div className="flex flex-wrap items-baseline gap-x-2">
-            <Figure>{formatCount(cards.blocked.count, lang)}</Figure>
+            <Figure>{formatCount(cards.blocked, lang)}</Figure>
             <span className="text-muted-foreground tabular-nums">
-              {formatShare(cards.blocked.count, cards.queries, lang)}
+              {formatShare(cards.blocked, cards.queries, lang)}
             </span>
           </div>
         ) : null}
       </Card>
-      <Card title={t("overview.cards.cached")} panel={hours} onRetry={onRetry}>
-        {cards ? <Figure>{formatShare(cards.cached.count, cards.queries, lang)}</Figure> : null}
+      <Card title={t("overview.cards.cached")} panel={hours} retry={retry}>
+        {cards ? <Figure>{formatShare(cards.cached, cards.queries, lang)}</Figure> : null}
       </Card>
-      <Card title={t("overview.cards.rules")} panel={rules} onRetry={onRetry}>
-        {rules.data?.kind === "ready" ? <Figure>{formatCount(rules.data.rules, lang)}</Figure> : null}
-        {rules.data?.kind === "none" ? <p className="text-muted-foreground">{t(rules.data.key)}</p> : null}
+      <Card title={t("overview.cards.rules")} panel={rules} retry={retry}>
+        {typeof rules.data === "number" ? <Figure>{formatCount(rules.data, lang)}</Figure> : null}
+        {rules.data === "none" ? <p className="text-muted-foreground">{t("overview.cards.noLists")}</p> : null}
       </Card>
-      <Card title={t("overview.cards.slowest")} panel={hours} onRetry={onRetry}>
+      <Card title={t("overview.cards.slowest")} panel={hours} retry={retry}>
         {cards?.slowest ? (
           <>
             <Figure>{formatDuration(cards.slowest.newest, lang)}</Figure>
             <p className="text-muted-foreground flex flex-wrap gap-x-2 text-sm">
               <span>{t("overview.cards.worstHour")}</span>
               <span className="tabular-nums">{formatDuration(cards.slowest.worst, lang)}</span>
+              {/* The start of the worst hour. A longer range has more than one day, so it gives the date too. */}
+              <span className="tabular-nums">
+                {range === "24h" ? formatHour(cards.slowest.worstHour) : formatHourOfDate(cards.slowest.worstHour)}
+              </span>
             </p>
           </>
         ) : null}
@@ -66,7 +70,7 @@ export function Cards({ hours, rules, onRetry }: CardsProps) {
 type CardProps = {
   title: string
   panel: Panel<unknown>
-  onRetry: () => void
+  retry: Retry
   // The content, drawn once the panel has data.
   children: React.ReactNode
 }
@@ -74,14 +78,10 @@ type CardProps = {
 // One card. Before the first read, it shows a gray bar. If the first read
 // failed, it names the problem and offers to try again. A later failure keeps the last numbers, and
 // the poll bar names it.
-function Card({ title, panel, onRetry, children }: CardProps) {
+function Card({ title, panel, retry, children }: CardProps) {
   let body = children
   if (panel.data === null) {
-    body = panel.problem ? (
-      <PanelFailure problem={panel.problem} onRetry={onRetry} />
-    ) : (
-      <Loading rows={1} className="h-8" />
-    )
+    body = panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-8" />
   }
   return (
     <section className="flex min-w-0 flex-col gap-1 rounded-lg border p-4">

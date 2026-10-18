@@ -6,14 +6,18 @@ import type { OverviewRange } from "./range.ts"
 
 const HOUR_MS = 3_600_000
 
+// The four parts of a bar.
+export type SeriesKey = "cached" | "answered" | "blocked" | "failed"
+
 // One bar of the chart. `hour` is the start of a UTC hour in epoch
-// milliseconds, as the server keys its buckets.
-export type SeriesPoint = { hour: number; cached: number; answered: number; blocked: number; failed: number }
+// milliseconds, as the server keys its buckets. `queries` is the count of the
+// server, which the tip of the bar gives, as the cards do.
+export type SeriesPoint = { hour: number; queries: number } & Record<SeriesKey, number>
 
 // The four parts of one hour. The server counts them apart, but a cached
 // failure can be in two of them. So `answered` is what is left of the queries,
 // and never below 0.
-export function partsOf(hour: Hour): Omit<SeriesPoint, "hour"> {
+export function partsOf(hour: Hour): Record<SeriesKey, number> {
   const { queries, cached, blocked, failed } = hour
   return { cached, answered: Math.max(0, queries - cached - blocked - failed), blocked, failed }
 }
@@ -26,12 +30,14 @@ export function hourlySeries(hours: readonly Hour[], from: number, to: number): 
   const points: SeriesPoint[] = []
   for (let at = from; at <= to; at += HOUR_MS) {
     const hour = byHour.get(at)
-    points.push(hour ? { hour: at, ...partsOf(hour) } : { hour: at, cached: 0, answered: 0, blocked: 0, failed: 0 })
+    points.push(
+      hour
+        ? { hour: at, queries: hour.queries, ...partsOf(hour) }
+        : { hour: at, queries: 0, cached: 0, answered: 0, blocked: 0, failed: 0 },
+    )
   }
   return points
 }
-
-export type SeriesKey = Exclude<keyof SeriesPoint, "hour">
 
 // The parts of a bar, from the bottom up, with the key of their words and
 // their color. The colors are tokens of app/globals.css (ADR-018): two steps

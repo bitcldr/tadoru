@@ -4,7 +4,7 @@ import { RiCheckboxCircleLine, RiCloseCircleLine, RiErrorWarningLine } from "@re
 import Link from "next/link"
 import { useTranslation } from "react-i18next"
 
-import { Failure, Loading } from "@/components/feedback/states"
+import { Failure, Loading, type Retry } from "@/components/feedback/states"
 import { type HealthLevel, healthLevel, type HealthProblem } from "@/lib/overview/health"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
@@ -19,15 +19,15 @@ const LOOK: Record<HealthLevel, { icon: typeof RiCheckboxCircleLine; text: strin
 
 type HealthLineProps = {
   panel: Panel<HealthProblem[]>
-  onRetry: () => void
+  retry: Retry
 }
 
 // One line above the cards (ADR-014). It says "All systems normal", or it
 // names each problem with a link to the page that fixes it.
-export function HealthLine({ panel, onRetry }: HealthLineProps) {
+export function HealthLine({ panel, retry }: HealthLineProps) {
   const { t } = useTranslation()
   if (panel.data === null) {
-    return panel.problem ? <Failure problem={panel.problem} onRetry={onRetry} /> : <Loading rows={1} className="h-14" />
+    return panel.problem ? <Failure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-14" />
   }
   const problems = panel.data
   const look = LOOK[healthLevel(problems)]
@@ -49,6 +49,8 @@ export function HealthLine({ panel, onRetry }: HealthLineProps) {
               ) : (
                 t(problem.key, problem.values)
               )}
+              {/* The words of the server, such as why a certificate failed. */}
+              {problem.detail ? <span className="text-muted-foreground block text-sm">{problem.detail}</span> : null}
             </li>
           ))}
         </ul>

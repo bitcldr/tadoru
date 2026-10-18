@@ -5,8 +5,9 @@ import Link from "next/link"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Loading, PanelFailure } from "@/components/feedback/states"
+import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
 import { formatCount, formatShare } from "@/lib/format"
+import type { OverviewRange } from "@/lib/overview/range"
 import { deviceHref, type TopRow } from "@/lib/overview/top"
 import type { Panel } from "@/lib/polling/panel"
 
@@ -16,28 +17,25 @@ const helper = createColumnHelper<typeof features, TopRow>()
 type TopTableProps = {
   title: string
   // `names` lists the busiest names. `devices` lists the busiest devices,
-  // and each one links to its queries in the query log.
+  // and each one links to its queries in the query log, over the range.
   list: "names" | "devices"
   panel: Panel<TopRow[]>
+  range: OverviewRange
   // Reads again after a failed first read.
-  onRetry: () => void
+  retry: Retry
 }
 
 // One top list of the overview: the key, its queries, and the share that a
 // blocklist answered. Names and addresses use the mono face.
-export function TopTable({ title, list, panel, onRetry }: TopTableProps) {
+export function TopTable({ title, list, panel, range, retry }: TopTableProps) {
   const { t } = useTranslation()
   let body: React.ReactNode
   if (panel.data === null) {
-    body = panel.problem ? (
-      <PanelFailure problem={panel.problem} onRetry={onRetry} />
-    ) : (
-      <Loading rows={5} className="h-6" />
-    )
+    body = panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : <Loading rows={5} className="h-6" />
   } else if (panel.data.length === 0) {
     body = <p className="text-muted-foreground text-sm">{t("overview.cards.noQueries")}</p>
   } else {
-    body = <Rows list={list} rows={panel.data} />
+    body = <Rows list={list} rows={panel.data} range={range} />
   }
   return (
     <section className="flex min-w-0 flex-col gap-2 rounded-lg border p-4">
@@ -47,7 +45,7 @@ export function TopTable({ title, list, panel, onRetry }: TopTableProps) {
   )
 }
 
-function Rows({ list, rows }: { list: TopTableProps["list"]; rows: TopRow[] }) {
+function Rows({ list, rows, range }: { list: TopTableProps["list"]; rows: TopRow[]; range: OverviewRange }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(
@@ -57,7 +55,7 @@ function Rows({ list, rows }: { list: TopTableProps["list"]; rows: TopRow[] }) {
           header: t(list === "names" ? "overview.top.name" : "overview.top.device"),
           cell: (info) =>
             list === "devices" ? (
-              <Link href={deviceHref(info.getValue())} className="underline-offset-4 hover:underline">
+              <Link href={deviceHref(info.getValue(), range)} className="underline-offset-4 hover:underline">
                 {info.getValue()}
               </Link>
             ) : (
@@ -73,7 +71,7 @@ function Rows({ list, rows }: { list: TopTableProps["list"]; rows: TopRow[] }) {
           cell: (info) => formatShare(info.getValue(), info.row.original.queries, lang),
         }),
       ]),
-    [t, lang, list],
+    [t, lang, list, range],
   )
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.key })
 

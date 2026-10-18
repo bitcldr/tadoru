@@ -3,7 +3,7 @@
 import { useTranslation } from "react-i18next"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
-import { Loading, PanelFailure } from "@/components/feedback/states"
+import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
 import { formatCount, formatDay, formatHour, formatHourOfDate } from "@/lib/format"
 import type { OverviewRange } from "@/lib/overview/range"
 import { axisTicks, hasQueries, SERIES, type SeriesKey, type SeriesPoint } from "@/lib/overview/series"
@@ -22,7 +22,7 @@ type QueriesChartProps = {
   panel: Panel<SeriesPoint[]>
   range: OverviewRange
   // Reads again after a failed first read.
-  onRetry: () => void
+  retry: Retry
 }
 
 // "Queries per hour, by answer": stacked bars with one axis, and a legend
@@ -30,15 +30,11 @@ type QueriesChartProps = {
 // which the content security policy refuses in the HTML (ADR-017). So the
 // chart draws only in the browser, after its data arrives. The prerendered
 // page holds the gray bars of the loading state.
-export function QueriesChart({ panel, range, onRetry }: QueriesChartProps) {
+export function QueriesChart({ panel, range, retry }: QueriesChartProps) {
   const { t } = useTranslation()
   let body: React.ReactNode
   if (panel.data === null) {
-    body = panel.problem ? (
-      <PanelFailure problem={panel.problem} onRetry={onRetry} />
-    ) : (
-      <Loading rows={1} className="h-64" />
-    )
+    body = panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-64" />
   } else if (!hasQueries(panel.data)) {
     body = <p className="text-muted-foreground text-sm">{t("overview.cards.noQueries")}</p>
   } else {
@@ -126,18 +122,19 @@ function Bars({ points, range }: { points: SeriesPoint[]; range: OverviewRange }
 }
 
 // The tip of one bar: the hour, the queries, and each part from the top of
-// the bar down, with its swatch and words.
+// the bar down, with its swatch and words. The queries are the count of the
+// server, as on the cards. A cached failure is in two parts, so the parts can
+// add up to more.
 function Tip({ active, point }: { active: boolean; point: SeriesPoint | undefined }) {
   const { t, i18n } = useTranslation()
   if (!active || !point) return null
   const lang = i18n.language
-  const total = SERIES.reduce((sum, { key }) => sum + point[key], 0)
   return (
     <div className="bg-popover text-popover-foreground flex flex-col gap-1 rounded-md border p-2 text-sm shadow-md">
       <p className="font-medium tabular-nums">{formatHourOfDate(point.hour)}</p>
       <p className="flex justify-between gap-4">
         <span>{t("overview.cards.queries")}</span>
-        <span className="tabular-nums">{formatCount(total, lang)}</span>
+        <span className="tabular-nums">{formatCount(point.queries, lang)}</span>
       </p>
       <ul className="flex flex-col gap-0.5">
         {SERIES.toReversed().map(({ key, label }) => (

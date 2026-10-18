@@ -43,11 +43,13 @@ export function Empty({ title, description, action }: EmptyProps) {
 type FailureProps = {
   problem: Problem
   onRetry?: () => void
+  // A read runs, so "Try again" waits for it.
+  busy?: boolean
 }
 
 // The error state says what happened, in the words of the problem, and
 // offers to try again.
-export function Failure({ problem, onRetry }: FailureProps) {
+export function Failure({ problem, onRetry, busy = false }: FailureProps) {
   const { t } = useTranslation()
   const { title, detail } = problemMessage(problem, t)
   return (
@@ -55,7 +57,7 @@ export function Failure({ problem, onRetry }: FailureProps) {
       <p className="text-crimson font-medium">{title}</p>
       {detail ? <p className="text-muted-foreground max-w-prose text-sm break-words">{detail}</p> : null}
       {onRetry ? (
-        <Button variant="outline" onClick={onRetry}>
+        <Button variant="outline" disabled={busy} onClick={onRetry}>
           {t("feedback.tryAgain")}
         </Button>
       ) : null}
@@ -63,14 +65,18 @@ export function Failure({ problem, onRetry }: FailureProps) {
   )
 }
 
+// "Try again" of a panel: what it runs, and whether a read runs now. While a
+// read runs, the button waits for it, because a click would do nothing.
+export type Retry = { onRetry: () => void; busy: boolean }
+
 // The error state of a small panel, such as one card of a page: the title
 // of the problem in one line, and a small button that tries again.
-export function PanelFailure({ problem, onRetry }: { problem: Problem; onRetry: () => void }) {
+export function PanelFailure({ problem, onRetry, busy }: Retry & { problem: Problem }) {
   const { t } = useTranslation()
   return (
     <div role="alert" className="flex flex-col items-start gap-2">
       <p className="text-crimson text-sm">{problemMessage(problem, t).title}</p>
-      <Button variant="outline" size="sm" onClick={onRetry}>
+      <Button variant="outline" size="sm" disabled={busy} onClick={onRetry}>
         {t("feedback.tryAgain")}
       </Button>
     </div>

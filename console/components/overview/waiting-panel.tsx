@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next"
 
 import { Loading } from "@/components/feedback/states"
 import { useApi } from "@/contexts/api"
-import { type WaitingPanel as Probe, waitingView } from "@/lib/overview/waiting"
+import { probeView } from "@/lib/api/capabilities"
+import { PANEL_PROBES, type WaitingPanel as Probe } from "@/lib/overview/waiting"
 
 type WaitingPanelProps = {
   title: string
@@ -20,7 +21,7 @@ type WaitingPanelProps = {
 // route or its field to the OpenAPI document.
 export function WaitingPanel({ title, probe, children }: WaitingPanelProps) {
   const { t } = useTranslation()
-  const view = waitingView(useApi(), probe)
+  const view = probeView(useApi(), PANEL_PROBES[probe])
   let body: React.ReactNode = <p className="text-muted-foreground text-sm">{t("overview.waiting")}</p>
   if (view === "loading") body = <Loading rows={1} className="h-5" />
   else if (view === "ready" && children) body = children

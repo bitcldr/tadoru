@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { hasField, hasParameter, hasRoute, probeState } from "../../../lib/api/capabilities.ts"
+import { hasField, hasParameter, hasRoute, probeState, probeView } from "../../../lib/api/capabilities.ts"
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
 
 const fixture = JSON.parse(
@@ -100,4 +100,21 @@ test("probeState answers waiting or ready for each kind of probe", () => {
   assert.equal(probeState(fixture, { kind: "field", schema: "Hour", field: "devices" }), "waiting")
   assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "client" }), "ready")
   assert.equal(probeState(fixture, { kind: "parameter", method: "GET", path: "/api/queries", name: "name" }), "waiting")
+})
+
+const WAITING = { kind: "field", schema: "Hour", field: "devices" } as const
+const READY = { kind: "route", method: "POST", path: "/api/session" } as const
+
+test("probeView loads while the OpenAPI document loads", () => {
+  assert.equal(probeView({ kind: "loading" }, READY), "loading")
+})
+
+test("probeView waits when the OpenAPI document cannot be read", () => {
+  const problem = { type: "about:blank", title: "Bad Gateway", status: 502 }
+  assert.equal(probeView({ kind: "error", problem }, READY), "waiting")
+})
+
+test("probeView follows the probe once the OpenAPI document is read", () => {
+  assert.equal(probeView({ kind: "ready", spec: fixture }, WAITING), "waiting")
+  assert.equal(probeView({ kind: "ready", spec: fixture }, READY), "ready")
 })
