@@ -9,7 +9,9 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -47,6 +49,16 @@ export function UserMenu({ identity }: { identity: Identity }) {
     if (!answer.ok && answer.problem.type !== SUPERSEDED_PROBLEM_TYPE) failed(answer.problem, t)
   }
 
+  const themeChoice = (
+    <DropdownMenuRadioGroup value={theme ?? "system"} onValueChange={(value: string) => setTheme(value)}>
+      {THEMES.map((item) => (
+        <DropdownMenuRadioItem key={item.value} value={item.value}>
+          {t(item.label)}
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  )
+
   return (
     <SidebarMenu>
       <SidebarMenuItem>
@@ -68,21 +80,25 @@ export function UserMenu({ identity }: { identity: Identity }) {
               <RiUserLine aria-hidden="true" />
               {t("page.account")}
             </DropdownMenuItem>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>
-                <RiPaletteLine aria-hidden="true" />
-                {t("userMenu.theme")}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                <DropdownMenuRadioGroup value={theme ?? "system"} onValueChange={(value: string) => setTheme(value)}>
-                  {THEMES.map((item) => (
-                    <DropdownMenuRadioItem key={item.value} value={item.value}>
-                      {t(item.label)}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            {/* On a phone, the menu fills the width of the sheet, and a submenu
+                at its side has no room. So the themes show in the menu itself. */}
+            {isMobile ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t("userMenu.theme")}</DropdownMenuLabel>
+                  {themeChoice}
+                </DropdownMenuGroup>
+              </>
+            ) : (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <RiPaletteLine aria-hidden="true" />
+                  {t("userMenu.theme")}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>{themeChoice}</DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onLogOut}>
               <RiLogoutBoxRLine aria-hidden="true" />

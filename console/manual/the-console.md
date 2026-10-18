@@ -42,7 +42,7 @@ The user menu is at the bottom of the sidebar. Its button shows your user name a
 
 - "Your account" opens the page of your own account.
 - "Theme" sets the colors: "Light", "Dark" or "System". "System" follows the setting of your
-  computer.
+  computer. On a phone, the three choices are in the menu itself, under "Theme".
 - "Log out" ends your session. [Logging In and Out](logging-in.md) tells more.
 
 ## Pages that are not ready
