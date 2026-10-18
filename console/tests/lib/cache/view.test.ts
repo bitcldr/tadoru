@@ -6,11 +6,13 @@ import type { Problem } from "../../../lib/api/problem.ts"
 import {
   appendBelow,
   cacheHref,
+  canFlush,
   childName,
   crumbsOf,
   entryWhat,
   flushQuestion,
   flushSummary,
+  flushedMessage,
   isBusy,
   toAsciiName,
   validationOf,
@@ -215,4 +217,29 @@ test("isBusy is true for a 429 only", () => {
   assert.equal(isBusy(problem(429)), true)
   assert.equal(isBusy(problem(500)), false)
   assert.equal(isBusy(problem(503)), false)
+})
+
+test("canFlush is true for an operator and an admin, and false for a viewer", () => {
+  assert.equal(canFlush("admin"), true)
+  assert.equal(canFlush("operator"), true)
+  assert.equal(canFlush("viewer"), false)
+})
+
+// A stub of i18next: the key and its values, so a test sees what the page asks for.
+function stubT(key: string, options?: Record<string, unknown>): string {
+  return options && Object.keys(options).length > 0 ? `${key} ${JSON.stringify(options)}` : key
+}
+
+test("flushedMessage joins the parts of the flush in one line", () => {
+  const message = flushedMessage(counts({ answers: 3, links: 2 }), stubT, "en")
+  assert.equal(
+    message,
+    `cache.flushed ${JSON.stringify({
+      parts: 'cache.flushedPart.answers {"count":3} and cache.flushedPart.links {"count":2}',
+    })}`,
+  )
+})
+
+test("flushedMessage says that nothing was flushed when each part is 0", () => {
+  assert.equal(flushedMessage(counts({}), stubT, "en"), "cache.flushedNone")
 })

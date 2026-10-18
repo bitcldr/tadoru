@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next"
 
 import { Below } from "@/components/cache/below"
 import { Entries } from "@/components/cache/entries"
+import { Flush } from "@/components/cache/flush"
 import { Failure, Loading } from "@/components/feedback/states"
 import {
   Breadcrumb,
@@ -29,7 +30,7 @@ import { formatBytes } from "@/lib/format"
 // The cache page: the name field, the breadcrumb, the totals, the entries of
 // the name and the names below it. The design is a draft in
 // docs/02-monitor/04-cache.md. The page does not poll. It reads on open, on
-// "Read again", and for "Show more".
+// "Read again", for "Show more", and after a flush.
 export function CacheBrowser() {
   const { t } = useTranslation()
   return (
@@ -188,9 +189,12 @@ function CacheName({ name }: { name: string }) {
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Crumbs name={view?.name ?? name} />
-        <Button variant="outline" size="sm" disabled={reading !== null} onClick={readAgain}>
-          {t("cache.readAgain")}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={reading !== null} onClick={readAgain}>
+            {t("cache.readAgain")}
+          </Button>
+          {view ? <Flush view={view} onFlushed={readAgain} /> : null}
+        </div>
       </div>
       {body}
     </>

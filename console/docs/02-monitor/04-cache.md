@@ -104,11 +104,17 @@ The design stays small, so a change after the review is cheap.
 
 - The flush buttons show only for `operator` and `admin`. The server refuses the flush for any
   other role.
+- The three buttons sit in one row with "Read again", above the totals. On a narrow screen, the row
+  wraps. "Flush all" uses the red style of a destructive button.
 - `flushQuestion(target, view)` gives `{ key, values }` for the question and the button. `Ask`
   asks it before the flush.
 - `flushSummary(counts)` gives a list of `{ key, values }` for the toast. A part of 0 is left out.
   Each part has a `count`, so its text has a form for one, such as "1 zone cut".
-- After a flush, the page reads the name again.
+- `flushedMessage(counts, t, language)` joins the parts in the form of the language, such as "3
+  answers and 2 links of trust". A flush that removed nothing says "The cache held nothing to
+  flush.".
+- After a flush, the page reads the name again. It also reads again after a 500 or a 503, because
+  the cache can differ then. A 429 changed nothing, so the page does not read again.
 - A 429, a 500 of type `snapshot-not-removed` and a 503 each give the `failed` toast with the
   words of the server.
 
@@ -162,6 +168,7 @@ The design stays small, so a change after the review is cheap.
 | `cache.askBelow`                 | Flush {{name}} and every name below it from the cache?            |
 | `cache.askAll`                   | Flush the whole cache? It holds {{count, number}} names.          |
 | `cache.flushed`                  | Cache flushed: {{parts}}                                          |
+| `cache.flushedNone`              | The cache held nothing to flush.                                  |
 | `cache.flushedPart.answers`      | {{count, number}} answers                                         |
 | `cache.flushedPart.tailored`     | {{count, number}} answers for client networks                     |
 | `cache.flushedPart.delegations`  | {{count, number}} zone cuts                                       |
@@ -179,7 +186,7 @@ in the form of the language, such as "4,120".
       `flushSummary`, with their tests.
 - [x] Build the page with the name field, the breadcrumb, the totals line, the entries and "Below
       this name". Write `manual/cache.md`.
-- [ ] Write the flush, with its question, its toast and its errors.
+- [x] Write the flush, with its question, its toast and its errors.
 
 ## Testing
 

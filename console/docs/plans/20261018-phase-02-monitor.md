@@ -850,12 +850,12 @@ small, so a change after the review is cheap.
 - Modify: `i18n/locales/en/common.json`
 - Modify: `manual/cache.md`
 
-- [ ] show "Flush this name", "Flush with below" and "Flush all" only to `operator` and `admin`
-- [ ] ask the question of `flushQuestion` with `Ask`, then send `flushCache`
-- [ ] show the toast of `flushSummary`, and read the name again
-- [ ] show a 429, a 500 and a 503 with the `failed` toast and the words of the server
-- [ ] update `manual/cache.md` with the flush, its roles, and its errors
-- [ ] run all five checks, which must pass before task 24
+- [x] show "Flush this name", "Flush with below" and "Flush all" only to `operator` and `admin`
+- [x] ask the question of `flushQuestion` with `Ask`, then send `flushCache`
+- [x] show the toast of `flushSummary`, and read the name again
+- [x] show a 429, a 500 and a 503 with the `failed` toast and the words of the server
+- [x] update `manual/cache.md` with the flush, its roles, and its errors
+- [x] run all five checks, which must pass before task 24
 
 ### Task 24: Check the pages in Chrome against a live Tadoru
 

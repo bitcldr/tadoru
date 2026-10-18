@@ -15,8 +15,8 @@ From top to bottom, the page shows these parts:
 4. The entries of the name.
 5. The list "Below this name".
 
-The page reads the cache at three times: as you open it, as you look up a name, and as you click
-"Read again". It does not read again by itself.
+The page reads the cache at four times: as you open it, as you look up a name, as you click "Read
+again", and after a flush. It does not read again by itself.
 
 ## Look up a name
 
@@ -96,6 +96,54 @@ holds, such as "www 3 names". Click a label to open that name.
 The page shows 100 labels at first. When there are more, click "Show more" to see the next 100.
 
 When the privacy settings of the server keep no names, the list says "Hidden by privacy settings".
+
+## Flush the cache
+
+A flush removes entries from the cache. The server then asks the sources again the next time a
+device asks for the name. Only an `operator` or an `admin` can flush the cache. A `viewer` does
+not see the flush buttons.
+
+The flush buttons are next to "Read again":
+
+- "Flush this name": removes what the cache holds at the name that is open, for every type.
+- "Flush with below": removes the name that is open and every name below it. For `example.com.`,
+  it also removes `www.example.com.` and `mail.example.com.`.
+- "Flush all": removes everything that the cache holds.
+
+To flush:
+
+1. Open the name that you want to flush.
+2. Click one of the flush buttons. The page asks a question first, for example "Flush
+   example.com. from the cache?" or "Flush the whole cache? It holds 4,120 names.".
+3. To flush, click the button in the question. To stop, click "Cancel".
+
+After the flush, a message counts what went, for example "Cache flushed: 3 answers and 2 links of
+trust". If the cache held nothing, the message says "The cache held nothing to flush.". The page
+then reads the name again.
+
+The counts in the message:
+
+- "answers": names that lost their answers, of any type.
+- "answers for client networks": answers that the server keeps for one client network each.
+- "zone cuts": the servers of a zone.
+- "links of trust": DNSSEC keys and their proofs.
+- "zones with proven gaps": zones where DNSSEC proved that some names do not exist.
+
+### Flush errors
+
+When a flush fails, a red message shows the words of the server: a title and a line under it.
+
+- "Another request of this kind is running": the server runs one flush at a time, and another
+  flush runs now. It can come from another tab or another user. Nothing changed. Wait a second,
+  then flush again.
+- "The memory is flushed, and the snapshot on disk is not": the server removed the entries from
+  its memory. The copy of the cache on its disk can still hold them, so the next start of the
+  server can load them again. Flush again. The page reads the name again.
+- "That part of the server is not running": a 503. Read the line under the title:
+  - "the flush outlasted the wait, so whether it ran is unknown": the flush took too long. A
+    second flush is safe. The page reads the name again.
+  - "nothing answers cache requests": the cache of the server does not run.
+- The console cannot reach the server: check that the server runs and that your network works.
 
 ## Errors
 

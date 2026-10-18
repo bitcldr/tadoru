@@ -321,6 +321,7 @@
     "askAll": "Flush the whole cache? It holds {{count, number}} names.",
     "askAll_one": "Flush the whole cache? It holds {{count, number}} name.",
     "flushed": "Cache flushed: {{parts}}",
+    "flushedNone": "The cache held nothing to flush.",
     "flushedPart": {
       "answers": "{{count, number}} answers",
       "answers_one": "{{count, number}} answer",
