@@ -7,15 +7,14 @@ import { isSameDay } from "date-fns"
 import type { Health } from "../api/health.ts"
 import { formatHour, formatHourOfDate } from "../format.ts"
 import { DAY_MS } from "../hours.ts"
+import type { Phrase } from "../phrase.ts"
 
 export type HealthLevel = "failing" | "degraded" | "normal"
 
 // `detail` holds words of the server, such as why a certificate failed. The
 // line shows them as they come, under the words of the console.
-export type HealthProblem = {
-  key: string
+export type HealthProblem = Phrase & {
   level: Exclude<HealthLevel, "normal">
-  values: Record<string, string | number>
   detail?: string
   href?: string
 }

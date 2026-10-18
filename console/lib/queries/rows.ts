@@ -3,12 +3,13 @@
 // 03-query-log.md. The component calls `t`, so this file gives no English.
 import type { Query } from "../api/queries.ts"
 import { formatClock, formatDayClock } from "../format.ts"
-import type { LogRange } from "./paging.ts"
+import type { Phrase } from "../phrase.ts"
+import type { LogRange } from "./filters.ts"
 
 // A color of the design system, or none.
 export type ResultColor = "crimson" | "ochre" | "pine" | null
 
-export type RowResult = { key: string; values: Record<string, string>; color: ResultColor }
+export type RowResult = Phrase & { color: ResultColor }
 
 // The key of the text that stands in for a value that a privacy setting
 // cleared.
@@ -104,6 +105,21 @@ export function rcodeName(rcode: number): string {
   return RCODES[rcode] ?? `RCODE${rcode}`
 }
 
+// A value that is absent, null or empty is no value: a name or an address
+// that a privacy setting cleared, or a part that the log does not hold.
+export function present(text: string | null | undefined): text is string {
+  return text !== undefined && text !== null && text !== ""
+}
+
+// The name that the server gives a device that `clients.toml` does not name.
+const DEFAULT_DEVICE = "default"
+
+// The name of the device of a row, or null for a device with no name of its
+// own.
+export function deviceName(row: Query): string | null {
+  return present(row.client_name) && row.client_name !== DEFAULT_DEVICE ? row.client_name : null
+}
+
 // The device column shows the name of the device, and its address on hover. A
 // device with no name of its own shows its address. The server names such a
 // device `default`. A device that a privacy setting cleared has no label, and
@@ -111,8 +127,8 @@ export function rcodeName(rcode: number): string {
 export type DeviceLabel = { text: string; address: string | null }
 
 export function deviceLabel(row: Query): DeviceLabel | null {
-  const name = row.client_name && row.client_name !== "default" ? row.client_name : null
-  const address = row.client ?? null
+  const name = deviceName(row)
+  const address = present(row.client) ? row.client : null
   if (name !== null) return { text: name, address }
   if (address !== null) return { text: address, address: null }
   return null

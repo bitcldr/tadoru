@@ -2,7 +2,16 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Query } from "../../../lib/api/queries.ts"
-import { deviceLabel, HIDDEN_KEY, rcodeName, resultOf, timeOf, typeName } from "../../../lib/queries/rows.ts"
+import {
+  deviceLabel,
+  deviceName,
+  HIDDEN_KEY,
+  present,
+  rcodeName,
+  resultOf,
+  timeOf,
+  typeName,
+} from "../../../lib/queries/rows.ts"
 import { withZone } from "../../helpers.ts"
 
 function row(parts: Partial<Query> = {}): Query {
@@ -129,6 +138,22 @@ test("a device with no name of its own shows its address", () => {
   assert.deepEqual(deviceLabel(row({ client_name: "default" })), expected)
   assert.deepEqual(deviceLabel(row({ client_name: undefined })), expected)
   assert.deepEqual(deviceLabel(row({ client_name: null })), expected)
+  assert.deepEqual(deviceLabel(row({ client_name: "" })), expected)
+})
+
+// The path panel names the device with the same rule as the table.
+test("deviceName leaves out the name default and an empty name", () => {
+  assert.equal(deviceName(row()), "laptop")
+  for (const client_name of ["default", "", null, undefined]) {
+    assert.equal(deviceName(row({ client_name })), null, String(client_name))
+  }
+})
+
+test("present takes text, and refuses an absent, null or empty value", () => {
+  assert.equal(present("a"), true)
+  assert.equal(present(""), false)
+  assert.equal(present(null), false)
+  assert.equal(present(undefined), false)
 })
 
 test("a name without an address shows the name only", () => {
@@ -138,6 +163,7 @@ test("a name without an address shows the name only", () => {
 test("a device that a privacy setting cleared has no label", () => {
   const cleared = row({ client: undefined, client_name: undefined, via: undefined })
   assert.equal(deviceLabel(cleared), null)
+  assert.equal(deviceLabel(row({ client: "", client_name: undefined })), null)
   assert.equal(HIDDEN_KEY, "queries.hidden")
 })
 

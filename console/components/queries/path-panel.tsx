@@ -7,12 +7,12 @@ import { useTranslation } from "react-i18next"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { type ClientPolicy, readDevices } from "@/lib/api/devices"
+import { type DevicePolicy, readDevices } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime } from "@/lib/format"
-import { type LogRange, logHref } from "@/lib/queries/paging"
+import { type LogRange, logHref } from "@/lib/queries/filters"
 import { markValues, type PathLine, type PathStop, pathOf, splitMarks } from "@/lib/queries/path"
-import { HIDDEN_KEY, type ResultColor, resultOf, typeName } from "@/lib/queries/rows"
+import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/queries/rows"
 
 // The color of the stop of the decision. A state color marks its state, and
 // the word of the stop names it too.
@@ -61,7 +61,7 @@ export function PathPanel({ row, range, onClose, opener }: PathPanelProps) {
   )
 }
 
-function PathBody({ row, range, devices }: { row: Query; range: LogRange; devices: ClientPolicy | null }) {
+function PathBody({ row, range, devices }: { row: Query; range: LogRange; devices: DevicePolicy | null }) {
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
@@ -71,11 +71,7 @@ function PathBody({ row, range, devices }: { row: Query; range: LogRange; device
       <SheetHeader className="pr-12">
         <SheetTitle className="text-lg font-semibold">{t("queries.path.title")}</SheetTitle>
         <SheetDescription className="flex flex-wrap gap-x-3 gap-y-1 wrap-anywhere">
-          {name === undefined || name === null ? (
-            <span>{t(HIDDEN_KEY)}</span>
-          ) : (
-            <span className="text-foreground font-mono">{name}</span>
-          )}
+          {present(name) ? <span className="text-foreground font-mono">{name}</span> : <span>{t(HIDDEN_KEY)}</span>}
           <span className="font-mono">{typeName(row.qtype)}</span>
           <span className="tabular-nums">{formatDateTime(row.at)}</span>
         </SheetDescription>
@@ -86,13 +82,13 @@ function PathBody({ row, range, devices }: { row: Query; range: LogRange; device
         <Stop stop={path.decision} marker={decisionColor === null ? undefined : STOP_CLASS[decisionColor]} />
         <Stop stop={path.answer} last />
       </ol>
-      {row.client === undefined || row.client === null ? null : (
+      {present(row.client) ? (
         <div className="px-4 pb-4">
           <Link href={logHref({ range, device: row.client })} className={buttonVariants({ variant: "outline" })}>
             {t("queries.path.byDevice")}
           </Link>
         </div>
-      )}
+      ) : null}
     </>
   )
 }
@@ -144,8 +140,8 @@ function Line({ line }: { line: PathLine }) {
 // rule blocked. The first open of the panel reads them. A failed read gives
 // null, and the path then leaves out the group it cannot know. The next open
 // of the panel reads them again, until a read works.
-function useDevices(wanted: boolean): ClientPolicy | null {
-  const [devices, setDevices] = useState<ClientPolicy | null>(null)
+function useDevices(wanted: boolean): DevicePolicy | null {
+  const [devices, setDevices] = useState<DevicePolicy | null>(null)
   // The count of reads asked for. Each open of the panel without the devices
   // asks for one more.
   const [attempt, setAttempt] = useState(0)

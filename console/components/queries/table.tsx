@@ -10,8 +10,8 @@ import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime, formatDuration } from "@/lib/format"
-import type { LogRange } from "@/lib/queries/paging"
-import { deviceLabel, HIDDEN_KEY, type ResultColor, resultOf, timeOf, typeName } from "@/lib/queries/rows"
+import type { LogRange } from "@/lib/queries/filters"
+import { deviceLabel, HIDDEN_KEY, present, type ResultColor, resultOf, timeOf, typeName } from "@/lib/queries/rows"
 import { spacerHeights } from "@/lib/virtual"
 
 // The height of one row in pixels. The class h-10 of each row gives the same
@@ -83,12 +83,12 @@ function DeviceCell({ row }: { row: Query }) {
 function NameCell({ row }: { row: Query }) {
   const { t } = useTranslation()
   const name = row.name
-  return name === undefined || name === null ? (
-    <span className="text-muted-foreground">{t(HIDDEN_KEY)}</span>
-  ) : (
+  return present(name) ? (
     <span className="font-mono" title={name}>
       {name}
     </span>
+  ) : (
+    <span className="text-muted-foreground">{t(HIDDEN_KEY)}</span>
   )
 }
 

@@ -3,24 +3,22 @@
 // 03-query-log.md. The log does not record the servers that recursion asked,
 // so a recursed row ends at "resolved". The component calls `t`, so this file
 // gives no English, except the names of the IANA registry.
-import type { ClientPolicy } from "../api/devices.ts"
+import type { DevicePolicy } from "../api/devices.ts"
 import type { Query } from "../api/queries.ts"
 import { formatDuration } from "../format.ts"
-import { HIDDEN_KEY, rcodeName } from "./rows.ts"
+import type { Phrase } from "../phrase.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName } from "./rows.ts"
 
-export type PathValues = Record<string, string | number>
+export type PathValues = Phrase["values"]
 
 // One line under a stop, such as the rule that blocked a name.
-export type PathLine = { key: string; values: PathValues }
+export type PathLine = Phrase
 
 // One stop of the path. `details` holds the lines under it, in the order of
 // the screen. A part that the log does not hold gives no line.
 export type PathStop = PathLine & { details: PathLine[] }
 
 export type AnswerPath = { device: PathStop; group: PathStop; decision: PathStop; answer: PathStop }
-
-// The name that the server gives a device that `clients.toml` does not name.
-const DEFAULT_DEVICE = "default"
 
 const POLICIES = new Set(["applied", "bypassed", "disabled", "group-off"])
 
@@ -79,7 +77,7 @@ export function extendedErrorName(code: number): string | null {
 
 // `devices` is the answer of GET /api/clients, or null if the read failed.
 // `lang` is the language of the console, for the time taken.
-export function pathOf(row: Query, devices: ClientPolicy | null, lang: string): AnswerPath {
+export function pathOf(row: Query, devices: DevicePolicy | null, lang: string): AnswerPath {
   return {
     device: deviceStop(row),
     group: groupStop(row, devices),
@@ -92,14 +90,9 @@ function stop(key: string, values: PathValues = {}, details: PathLine[] = []): P
   return { key, values, details }
 }
 
-// A value that is absent, null or empty gives no line.
-function present(text: string | null | undefined): text is string {
-  return text !== undefined && text !== null && text !== ""
-}
-
 function deviceStop(row: Query): PathStop {
   const details = present(row.via) ? [{ key: "queries.path.via", values: { via: row.via } }] : []
-  const name = present(row.client_name) && row.client_name !== DEFAULT_DEVICE ? row.client_name : null
+  const name = deviceName(row)
   const address = present(row.client) ? row.client : null
   if (name !== null && address !== null) {
     return stop("queries.path.device.named", { device: name, address }, details)
@@ -111,13 +104,13 @@ function deviceStop(row: Query): PathStop {
 
 // The group comes from `block_group`. Without it, the group comes from the
 // device name in GET /api/clients.
-function groupOf(row: Query, devices: ClientPolicy | null): string | null {
+function groupOf(row: Query, devices: DevicePolicy | null): string | null {
   if (present(row.block_group)) return row.block_group
   if (devices === null || !present(row.client_name)) return null
   return devices.clients.find((each) => each.name === row.client_name)?.group ?? null
 }
 
-function groupStop(row: Query, devices: ClientPolicy | null): PathStop {
+function groupStop(row: Query, devices: DevicePolicy | null): PathStop {
   const group = groupOf(row, devices)
   // The policy means nothing for a dynamic update.
   if (row.kind === "update") {

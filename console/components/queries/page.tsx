@@ -13,8 +13,10 @@ import { usePolling } from "@/hooks/use-polling"
 import { type QueryFilter, readQueries } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
 import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
+import { isAddress } from "@/lib/queries/address"
+import { type LogRange, parseFilters } from "@/lib/queries/filters"
 import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
-import { firstPage, isAddress, type LogRange, parseFilters, showPending } from "@/lib/queries/paging"
+import { firstPage, showPending } from "@/lib/queries/paging"
 
 // The query log: the filters, the poll bar, the line of dropped rows and the
 // rows. The design is in docs/02-monitor/03-query-log.md.
