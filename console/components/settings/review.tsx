@@ -19,8 +19,9 @@ import type { SettingsFile } from "@/lib/settings/fields"
 type ReviewProps = {
   file: SettingsFile
   changes: Change[]
-  // A field holds a value that does not parse.
-  errors: boolean
+  // A field holds a value that does not parse, or a conflict waits for a
+  // pick. The button and the save then wait.
+  blocked: boolean
   // The read gave a revision to send in If-Match. Without it the dialog
   // opens, says so, and cannot save.
   tagged: boolean
@@ -34,10 +35,10 @@ type ReviewProps = {
 // only after a restart says so in its row, and the line of restartPhrase is
 // above the list. "Save changes" sends one PATCH (ADR-016). While it runs,
 // the dialog says "Saving", and it does not close.
-export function Review({ file, changes, errors, tagged, saving, onSave }: ReviewProps) {
+export function Review({ file, changes, blocked, tagged, saving, onSave }: ReviewProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const reviewable = changes.length > 0 && !errors
+  const reviewable = changes.length > 0 && !blocked
   const restart = restartPhrase(changes)
 
   async function save() {

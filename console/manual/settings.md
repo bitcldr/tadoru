@@ -146,8 +146,7 @@ them. The console cannot clear the old rows yet.
 - The server refused the changes, but named no field of the form. The words of the server show
   above the tabs.
 - Another change came first. The form reads the file again and keeps your changes on top of the
-  new values, as "Read again" does. A message says "Another change came first." Review and save
-  again.
+  new values. "When another change comes first" below tells what happens next.
 - The server did not answer, or it was still busy. A message shows the error. A line above the
   form says "The server did not say whether it saved your changes. Save them again to ask. The
   same changes cannot apply twice."
@@ -180,8 +179,38 @@ values:
 If the file has a new revision, a message says "Another change came first. Your changes are kept
 on top of revision 43.".
 
-If somebody else changed the same setting to another value, the message
-adds "Pick a value for 1 setting.".
+If somebody else changed the same setting to another value, the message adds "Pick a value for 1
+setting.". "When another change comes first" tells what to do.
+
+### When another change comes first
+
+Somebody can save a change of the same file while you edit it. Then your save does not apply.
+The form reads the file again and puts your changes on top of the new values, by the rules of
+"Read again with changes". A message says "Another change came first. Your changes are kept on
+top of revision 43.".
+
+A change of another setting keeps all your changes. Click "Review and save" again to save them on
+top of the new revision.
+
+If the other change set a setting that you changed too, to another value, that setting has a
+conflict. A conflict is a setting that both changes set to different values. The form then does
+these things:
+
+- It opens the tab of the first setting in conflict, and moves the cursor to that setting.
+- The tab shows a yellow question mark.
+- The setting shows two choices, each with its value: "Your value" and "Value of revision 43".
+  It has a yellow mark at its left edge.
+- The save bar says "Pick a value for 1 setting first". "Review and save" waits.
+
+To settle a conflict:
+
+1. Read the two values.
+2. Click "Your value" to keep your change, or "Value of revision 43" to drop it.
+3. Do the same for each setting in conflict.
+
+With the keyboard, press Tab to move to the choices, and use the arrow keys to pick one. You can
+change your pick until you save. If you type a new value in the field, the form counts
+it as your value. When each conflict has a pick, click "Review and save".
 
 ### What a viewer sees
 

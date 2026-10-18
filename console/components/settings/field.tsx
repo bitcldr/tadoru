@@ -2,6 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
+import { ConflictChoice, conflictId } from "@/components/settings/conflict"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -9,6 +10,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
+import type { Conflict, Choice } from "@/lib/settings/conflicts"
 import type { Phrase } from "@/lib/phrase"
 import { type Field as SettingField, limitsPhrase } from "@/lib/settings/fields"
 import { type Input, valueOf } from "@/lib/settings/values"
@@ -24,10 +26,13 @@ type SettingProps = {
   error: Phrase | undefined
   // The words of the server after it refused the value of this field.
   refusal?: string
+  // Both the user and a newer revision changed this setting.
+  conflict?: Conflict
   // Only an operator and an admin get inputs. A viewer sees the value as
   // text (ADR-007).
   writer: boolean
   onInput: (key: string, input: Input) => void
+  onPick?: (key: string, pick: Choice) => void
 }
 
 // The id of the input of a setting, also for the scroll to a refused field.
@@ -38,20 +43,27 @@ export function settingId(field: Pick<SettingField, "file" | "key">): string {
 // One setting of a form. It shows its label, its input, its help, the line
 // of its limits and its error, in that order (03-design-system.md). A
 // changed field has a mark at its left edge in the color primary, and
-// "Changed" for screen readers.
-export function Setting({ field, value, input, changed, error, refusal, writer, onInput }: SettingProps) {
+// "Changed" for screen readers. A field in conflict shows both values above
+// its input, and its mark is ochre until the user picks one.
+export function Setting(props: SettingProps) {
+  const { field, value, input, changed, error, refusal, conflict, writer, onInput, onPick } = props
   const { t } = useTranslation()
   const id = settingId(field)
   const names = `settingsFields.${field.file}.${field.key}`
   const limits = limitsText(field, t)
   const editable = writer && !field.readOnly
   const describedBy = `${id}-help`
+  const waits = conflict !== undefined && conflict.pick === null
+  const border = waits ? "border-ochre" : changed ? "border-primary" : "border-transparent"
   return (
-    <Field className={cn("border-l-2 pl-3", changed ? "border-primary" : "border-transparent")}>
+    <Field className={cn("border-l-2 pl-3", border)}>
       <FieldLabel htmlFor={editable && field.kind !== "table" ? id : undefined}>
         {t(`${names}.label`)}
         {changed ? <span className="sr-only">{`, ${t("settings.changed")}`}</span> : null}
       </FieldLabel>
+      {editable && conflict !== undefined && onPick !== undefined ? (
+        <ConflictChoice id={conflictId(id)} field={field} conflict={conflict} theirs={value} onPick={onPick} />
+      ) : null}
       {field.kind === "table" ? (
         <TableValue value={value} file={field.file} />
       ) : editable ? (

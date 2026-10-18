@@ -9,6 +9,7 @@ import i18next from "i18next"
 import type { SourceReport } from "../../lib/api/blocklists.ts"
 import { refreshAllSummary } from "../../lib/blocklists/refresh-all.ts"
 import { passPhrase } from "../../lib/blocklists/view.ts"
+import { pickFirstPhrase } from "../../lib/settings/conflicts.ts"
 import { restartPhrase } from "../../lib/settings/draft.ts"
 import { savedPhrase, stillStoredPhrase } from "../../lib/settings/form.ts"
 
@@ -105,6 +106,8 @@ test("the review and the save of a settings form use the form for one with a cou
     [restartPhrase([change(true)]), "1 setting applies only after a restart of the server."],
     [restartPhrase([change(true), change(true)]), "2 settings apply only after a restart of the server."],
     [savedPhrase(42), "Changes saved as revision 42"],
+    [pickFirstPhrase(1), "Pick a value for 1 setting first"],
+    [pickFirstPhrase(3), "Pick a value for 3 settings first"],
     [stillStoredPhrase({ column: "name", rows: 1, clear_with: clear }), "The query log still holds the names of 1 row"],
     [
       stillStoredPhrase({ column: "name", rows: 4120, clear_with: clear }),
