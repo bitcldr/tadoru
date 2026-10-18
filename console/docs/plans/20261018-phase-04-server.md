@@ -230,7 +230,7 @@ actor_name, action, account, name, detail? }`. `action` is `create`, `rename`, `
   ask before they leave such a page, and the browser asks before a reload or a close.
 - The History page reads `GET /api/revisions`. Its rules are in `lib/revisions/view.ts`. The
   running revision is the newest `activated` row, and a rollback sends it in `If-Match`
-  (ADR-025, task 17).
+  (ADR-026, task 17).
 - The Accounts page reads the accounts, the tokens and the account history. Your account reads
   the tokens of the user. Their rules are in `lib/accounts/view.ts`.
 - No page of this phase polls. Each reads on open, on "Read again", and after each change.
@@ -428,6 +428,8 @@ sections are topics. `[zones]` is a section of its own (ADR-022).
   for `filesystem`, "from the cluster" for `cluster`, and the word of the server otherwise.
 - One column under the tabs (ADR-024, task 14a). Each section has a heading and an id. The tabs
   replace the list of section links at the side.
+- On a wide screen, each setting is a row of two columns (ADR-025, task 15a): the label, the
+  help, the limits and the error on the left, and the input on the right.
 - Each field shows its label, its input, its help, the line of its limits and its error, in that
   order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
   and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
@@ -570,7 +572,7 @@ it as a draft for the review of the maintainer.
   and `received` are "Interrupted" in `ochre`. Another state shows the word of the server in
   `ochre`.
 - `runningRevision(revisions)` gives the newest `activated` row. Its state says "Running"
-  (ADR-025).
+  (ADR-026).
 - A `failed` row shows its `problem` under it, in the words of the server.
 - `canRollBack(row, revisions, role)` is true for an `operator` or an `admin`, and for one of the
   10 newest `activated` rows below the running revision. The server keeps only those 10
@@ -1020,7 +1022,7 @@ This design is a draft in `05-accounts.md` too.
 
 ➕ The maintainer asked for this task on 2026-10-18: the settings pages are long, so the form
 groups related sections into tabs. It takes ADR-024, so the ADR of the rollback in task 17 is
-ADR-025.
+ADR-025. Task 15a later takes ADR-025, and the rollback moves to ADR-026.
 
 **Files:**
 
@@ -1082,6 +1084,36 @@ ADR-025.
       when another change comes first.
 - [x] run all five checks, which must pass before task 16.
 
+### Task 15a: Two columns for each setting
+
+➕ The maintainer asked for this task on 2026-10-18: the settings fields are too narrow on a wide
+screen. Each setting becomes a row of two columns. It takes ADR-025, so the ADR of the rollback in
+task 17 is ADR-026.
+
+**Files:**
+
+- Modify: `components/settings/field.tsx`
+- Modify: `components/settings/form.tsx`
+- Modify: `components/settings/conflict.tsx`
+- Modify: `docs/00-project/02-decisions.md`
+- Modify: `docs/00-project/03-design-system.md`
+- Modify: `docs/00-project/05-page-map.md`
+- Modify: `docs/04-server/01-forms.md`
+- Modify: `docs/04-server/04-history.md`
+- Modify: `manual/settings.md`
+
+- [x] when the form is 56rem wide or more, lay out each setting in two columns: the label, the
+      help, the limits and the error on the left, and the input on the right. The input fills
+      the column, a switch keeps its size, and a number field keeps its width. The conflict
+      choice stays in the right column. Under 56rem, keep the one column.
+- [x] give the viewer view the same two columns, with the value as text on the right.
+- [x] append ADR-025, and update `03-design-system.md`, `05-page-map.md`, `01-forms.md` and
+      `manual/settings.md`. Move the rollback ADR to ADR-026 in this plan and in `04-history.md`.
+- [x] check the DNS page live at 1440, 1280, 1024 and 360 px in both themes against a scratch
+      Tadoru: the columns, no sideways scroll, a change mark, a field error, a conflict pick, the
+      viewer view and no CSP violation.
+- [x] run all five checks, which must pass before task 16.
+
 ### Task 16: The This node page
 
 **Files:**
@@ -1119,7 +1151,7 @@ ADR-025.
 - [ ] write tests: the header line of a form for each origin, such as "Running revision 43, by
       dana: set max_retries to 4 in server.toml", and the line with no row.
 - [ ] write the helpers. Each one that gives text gives a `Phrase`.
-- [ ] append ADR-025: the running revision is the newest `activated` row. A rollback sends it in
+- [ ] append ADR-026: the running revision is the newest `activated` row. A rollback sends it in
       `If-Match`. Only the 10 newest `activated` rows below it offer "Roll back to this", and a
       422 of the server stays the fallback.
 - [ ] run all five checks, which must pass before task 18.
@@ -1391,7 +1423,7 @@ ADR-025.
 22. The running revision is the newest `activated` row of the History answer. A rollback sends it
     in `If-Match`. So the user rolls back from the list that they see. A newer change then gets
     a 409. A read of `/api/health` was rejected, because it races with the list. Task 17 writes
-    ADR-025.
+    ADR-026.
 23. "Roll back to this" shows only on the 10 newest `activated` rows below the running one. The
     server keeps only 10 generations, and no route says which (C8). If the server no longer keeps
     a row, it answers 422 with its words, and that stays the fallback. Task 26 asks the server for
@@ -1427,8 +1459,8 @@ ADR-025.
     `TADORU_API_URL` on the command line. Before the first save, it reads `/api/health` through
     the bridge and checks the port 5399. So a save never reaches the server of the maintainer.
 34. Each ADR and each manual page goes into the commit of its change. ADR-022 is in task 5,
-    ADR-023 in task 10, ADR-024 in task 14a, and ADR-025 in task 17. `manual/settings.md` starts
-    in task 13.
+    ADR-023 in task 10, ADR-024 in task 14a, ADR-025 in task 15a, and ADR-026 in task 17.
+    `manual/settings.md` starts in task 13.
 35. Each test of a clock text runs inside `withZone("America/New_York", ...)`, because
     `test:run` sets `TZ=UTC`.
 

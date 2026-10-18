@@ -42,7 +42,7 @@ export function ConflictChoice({ id, field, conflict, theirs, onPick }: Conflict
       aria-label={t(`settingsFields.${field.file}.${field.key}.label`)}
       value={conflict.pick ?? ""}
       onValueChange={(value) => onPick(field.key, value === "theirs" ? "theirs" : "mine")}
-      className="border-ochre max-w-xl gap-3 rounded-lg border p-3"
+      className="border-ochre max-w-xl gap-3 rounded-lg border p-3 @4xl:max-w-none"
     >
       {/* Each choice sits inside its label, as Base UI labels a radio. */}
       {choices.map((choice) => (

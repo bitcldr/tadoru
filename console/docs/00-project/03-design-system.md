@@ -67,6 +67,10 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 - The overview opens with one health line, then cards of numbers (ADR-014). The cards differ by
   content. They do not share one shadow, and they carry no gradient.
 - A form is one column. Each field shows its name, its help text and its error, in that order.
+- A settings form is the exception (ADR-025). When the form is 56rem wide or more, each setting
+  is a row of two columns. The name, the help text and the error are on the left, at most about
+  60 characters wide. The input is on the right and fills the rest of the row. A thin line
+  separates two rows. Under 56rem, the setting is one column.
 
 ## Motion
 

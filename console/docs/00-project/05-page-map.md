@@ -222,6 +222,10 @@ problem document that names the setting.
 - The maintainer changed this part on 2026-10-18 (ADR-024). The sections are in tabs, and each
   tab groups related sections. Inside a tab, each section keeps its heading. A tab with a change,
   an error or a conflict shows a mark. The address keeps the active tab, such as `?tab=privacy`.
+- The maintainer changed this part on 2026-10-18 (ADR-025). On a wide screen, each setting is a
+  row of two columns. The label, the help, the limits and the error are on the left. The input
+  is on the right and fills the rest of the row. On a narrow screen, each setting is one
+  column. A viewer sees the same two columns, with the value as text.
 - A changed field has a mark at its edge. The save bar appears at the bottom with the count of
   changes, and it stays until the user saves or discards.
 - Leaving the page with changes asks first.

@@ -88,6 +88,8 @@ it. The choices below go past the page map, and the maintainer reviews them:
 - The header says "Running revision", with who made it and the summary of the server.
 - The sections are in tabs that group related sections (ADR-024). The maintainer asked for the
   tabs on 2026-10-18.
+- On a wide screen, each setting is a row of two columns (ADR-025). The maintainer asked for
+  them on 2026-10-18. The drawing below shows the narrow layout.
 
 ```
 +----------------------------------------------------------------------------+
@@ -228,8 +230,15 @@ An entry is data:
   "running revision", not "saved". The summary of the server names the file of that revision.
 - The who follows `origin`: "by dana" for `api`, "edited in the file on the server" for
   `filesystem`, "from the cluster" for `cluster`, and the word of the server otherwise.
-- The form is one column under the tabs. Each section has a heading and an id. "The tabs" below
-  gives the rules of the tabs.
+- The sections are one column under the tabs. Each section has a heading and an id. "The tabs"
+  below gives the rules of the tabs.
+- The form is a container (`@container`). When it is 56rem wide or more (`@4xl`), each setting
+  is a grid of two columns (ADR-025). The left column is at most 26rem wide and holds the label,
+  the help, the limits and the error. The right column holds the input and fills the rest. A
+  `text`, a `choice`, a `list`, `ports` and a `table` fill the column. A `switch` keeps its size
+  at the start, and a `whole` field keeps its width with its unit. The conflict choice stays
+  above the input in the right column. A thin line separates two rows. Under 56rem, a setting
+  is one column, as before. The order of the parts in the page is the same in both layouts.
 - Each field shows its label, its input, its help, the line of its limits and its error, in that
   order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
   and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
@@ -247,7 +256,8 @@ An entry is data:
 - "Read again" keeps the edits of the draft. It reads the file and runs `mergeAfterConflict`, as
   after a conflict. If the revision changed, the toast of the merge shows. With no edits, "Read
   again" only replaces `base`.
-- A `viewer` sees each value as text with its label, its help and its limits. A switch says "On"
+- A `viewer` sees each value as text with its label, its help and its limits, in the same
+  columns as an input. A switch says "On"
   or "Off", and a value that the file leaves out says "Not set". The form shows no
   input, no save bar and no "Review and save". Inputs that refuse to type are a disabled
   stand-in, which ADR-007 refuses.
@@ -511,6 +521,8 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Group the sections into tabs, with `TABS`, the rules of `lib/settings/tabs.ts` and their
       tests. Write ADR-024 (task 14a).
 - [x] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
+- [x] Put each setting in two columns on a wide screen, also for a viewer. Write ADR-025
+      (task 15a).
 - [ ] Give the header the who and the summary of the running revision (task 18).
 - [ ] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).

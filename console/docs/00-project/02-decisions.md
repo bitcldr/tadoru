@@ -446,3 +446,34 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - On a phone, the list of tabs scrolls sideways inside its own box.
   - The order of the sections of `node.toml` changes: "Behind a proxy" moves before "Encrypted
     DNS", so that each tab holds its sections in the order of the page.
+
+## ADR-025: Each setting has two columns on a wide screen
+
+- **Context:** The settings forms are one column, at most 48rem wide. On a wide screen, the
+  inputs are narrow and most of the page is empty. On 2026-10-18, the maintainer asked for two
+  columns in each row of a settings form. `03-design-system.md` said that a form is one column.
+- **Decision:** This decision supersedes the rule "a form is one column" for the settings forms.
+  The tabs of ADR-024 stay.
+  1. When the form is 56rem (896 px) wide or more, each setting is a row of two columns. The
+     form is a container, and each row reads its width with the container query `@4xl`. So the
+     rows follow the width of the content, not the width of the screen.
+  2. The left column holds the label, the help, the line of the limits and the error. It is at
+     most 26rem wide, about 60 characters of help text, so a line stays under 80 characters.
+  3. The right column holds the input and fills the rest of the row. A text field, a select, a
+     text area and a read-only table fill the column. A switch keeps its size at the start of the
+     column. A number field keeps its width, with its unit after it. The choice of a conflict
+     ("Your value" or "Value of revision 43") stays above the input, in the right column.
+  4. The viewer view uses the same two columns, with the value as text in the right column.
+  5. A thin line of the color `border` separates two rows. The mark of a change or a conflict
+     stays at the left edge of the whole row.
+  6. Under 56rem, each setting is one column, as before: the label, the input, the help, the
+     limits and the error. The order of the parts in the page is the same in both layouts.
+     So a screen reader and the Tab key meet them in the same order.
+  7. Tailwind classes make the layout. No `style` attribute and no `<style>` element
+     (ADR-017).
+- **Consequences:**
+  - At 1440 px and 1280 px with the sidebar open, the rows have two columns. At 1024 px and on a
+    phone, they have one column.
+  - The help text of a wide row wraps after about 60 characters, so a row with long help is
+    taller than its input.
+  - A form other than the settings forms stays one column.

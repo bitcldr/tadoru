@@ -71,7 +71,7 @@ The design stays small, so a change after the review is cheap.
   and `received` are "Interrupted" in `ochre`. Another state shows the word of the server in
   `ochre`.
 - `runningRevision(revisions)` gives the newest `activated` row, or `null`. Its state says
-  "Running" (ADR-025, written in task 17).
+  "Running" (ADR-026, written in task 17).
 - A `failed` row shows its `problem` under it, in the words of the server.
 - The table uses TanStack Table. On a phone, each row stacks in two lines: the revision, the state
   and the time, then who and the summary.
@@ -140,7 +140,7 @@ The design stays small, so a change after the review is cheap.
 
 - [x] Write `readRevisions` and `rollBack`, with their tests (task 3).
 - [ ] Write `revisionRows`, `runningRevision`, `canRollBack`, the words of the rollback and the
-      header line of a form, with their tests. Write ADR-025 (task 17).
+      header line of a form, with their tests. Write ADR-026 (task 17).
 - [ ] Build the page with "Read again", the table, the phone layout, the rollback, the row of
       `?revision=`, and the loading, empty and error states. Write the words test and
       `manual/history.md` (task 18).
