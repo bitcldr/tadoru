@@ -692,16 +692,16 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `manual/devices.md`
 - Modify: `manual/README.md`
 
-- [ ] build the draft design of `03-devices.md`. The maintainer has not approved it yet, and the
+- [x] build the draft design of `03-devices.md`. The maintainer has not approved it yet, and the
       work goes on (decision 1)
-- [ ] write the page with "Read again", and the loading, empty and error states. An unnamed policy
+- [x] write the page with "Read again", and the loading, empty and error states. An unnamed policy
       shows the empty state above the groups table
-- [ ] write the two tables with TanStack Table. Names, ids and addresses use the mono face
-- [ ] add the strings, remove `emptyPage.devices`, and write the words test that holds the strings
+- [x] write the two tables with TanStack Table. Names, ids and addresses use the mono face
+- [x] add the strings, remove `emptyPage.devices`, and write the words test that holds the strings
       to the table of `03-devices.md`
-- [ ] write `manual/devices.md`: what each column means, that the page is read-only, and what each
+- [x] write `manual/devices.md`: what each column means, that the page is read-only, and what each
       error means. Add it to `manual/README.md`
-- [ ] run all five checks, which must pass before task 15
+- [x] run all five checks, which must pass before task 15
 
 ### Task 15: Check the pages in Chrome against a scratch Tadoru
 

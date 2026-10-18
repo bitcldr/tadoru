@@ -115,7 +115,6 @@
   },
   "emptyPage": {
     "title": "This page is not ready yet",
-    "devices": "It will show the devices that send queries, with their names and groups.",
     "dns": "It will show the settings of server.toml, which every node shares: the resolver, the cache and DNSSEC.",
     "node": "It will show the settings of node.toml for this node: the listeners, TLS, logging and privacy.",
     "accounts": "It will show the accounts, their roles, their tokens and their history.",
@@ -449,5 +448,46 @@
     "refreshed_one": "{{count, number}} list refreshed",
     "refreshStopped": "{{done, number}} of {{count, number}} lists refreshed. {{id}} stopped the run.",
     "refreshStopped_one": "{{done, number}} of {{count, number}} list refreshed. {{id}} stopped the run."
+  },
+  "devices": {
+    "title": "Devices",
+    "intro": "The names and groups of clients.toml. Edit that file on the server.",
+    "readAgain": "Read again",
+    "device": "Device",
+    "group": "Group",
+    "everyOther": "Every other device",
+    "unnamed": "No devices are named yet. Name them in clients.toml on the server.",
+    "groupsTable": "Groups",
+    "groups": {
+      "devices": "Devices",
+      "blocking": "Blocking",
+      "lists": "Lists",
+      "rules": "Own rules",
+      "answer": "Answer"
+    },
+    "blockingOn": "On",
+    "blockingOff": "Off",
+    "allLists": "All lists",
+    "noLists": "No lists",
+    "ownRules": "{{blocks, number}} blocked, {{allows, number}} allowed",
+    "noRules": "None",
+    "mode": {
+      "default": "Default",
+      "zero": "Zero address",
+      "nodata": "No data",
+      "nxdomain": "NXDOMAIN",
+      "address": "Address",
+      "other": "{{mode}}"
+    },
+    "also": "Also:",
+    "part": {
+      "cnameOn": "Tests the names inside an answer.",
+      "cnameOff": "Does not test the names inside an answer.",
+      "canaryOn": "Tells Firefox that this network filters DNS.",
+      "canaryOff": "Does not tell Firefox that this network filters DNS.",
+      "relayBlock": "Blocks Private Relay.",
+      "relayAllow": "Allows Private Relay.",
+      "relayOther": "Private Relay: {{value}}"
+    }
   }
 }

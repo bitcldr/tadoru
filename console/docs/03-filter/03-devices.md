@@ -99,6 +99,7 @@ text is a `Phrase`.
 | `devices.group`           | Group                                                               |
 | `devices.everyOther`      | Every other device                                                  |
 | `devices.unnamed`         | No devices are named yet. Name them in clients.toml on the server.  |
+| `devices.groupsTable`     | Groups                                                              |
 | `devices.groups.devices`  | Devices                                                             |
 | `devices.groups.blocking` | Blocking                                                            |
 | `devices.groups.lists`    | Lists                                                               |
@@ -128,7 +129,7 @@ text is a `Phrase`.
 ## Tasks
 
 - [x] Write `deviceRows`, `groupRows` and `isUnnamed`, with their tests.
-- [ ] Build the page with "Read again", the two tables, and the loading, empty and error states.
+- [x] Build the page with "Read again", the two tables, and the loading, empty and error states.
       Write `manual/devices.md`.
 
 ## Testing
