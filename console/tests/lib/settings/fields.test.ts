@@ -2,7 +2,14 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { FIELDS, type Field, fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/settings/fields.ts"
+import {
+  FIELDS,
+  type Field,
+  fieldsOf,
+  limitsPhrase,
+  SECTIONS,
+  type SettingsFile,
+} from "../../../lib/settings/fields.ts"
 
 type Property = {
   type?: string | string[]
@@ -230,4 +237,113 @@ test("each whole field whose description says `in <unit>` has that unit", () => 
     const said = /\bin (bytes|seconds|milliseconds|minutes|days|percent)\b/.exec(propertyOf(field).description ?? "")
     if (said !== null) assert.equal(field.unit, said[1], field.key)
   }
+})
+
+// A value as a whole word of the text, so 1 is not found inside 10 and
+// 30 is not found inside 300.
+function says(description: string, value: number | string): boolean {
+  const escaped = String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(`(?<![\\w.])${escaped}(?![\\w])`).test(description)
+}
+
+test("each fallback, least and most appears as text in the description of its property", () => {
+  for (const field of FIELDS) {
+    const description = propertyOf(field).description ?? ""
+    for (const value of [field.fallback, field.least, field.most]) {
+      if (value === undefined) continue
+      assert.ok(says(description, value), `${field.key}: ${String(value)}`)
+    }
+  }
+})
+
+test("only a whole field has least or most, and a fallback has the type of its kind", () => {
+  for (const field of FIELDS) {
+    if (field.least !== undefined || field.most !== undefined) assert.equal(field.kind, "whole", field.key)
+    if (field.least !== undefined && field.most !== undefined) assert.ok(field.least <= field.most, field.key)
+    if (field.fallback === undefined) continue
+    if (field.kind === "whole") {
+      assert.ok(Number.isInteger(field.fallback), field.key)
+      if (typeof field.fallback === "number" && field.least !== undefined) assert.ok(field.fallback >= field.least)
+      if (typeof field.fallback === "number" && field.most !== undefined) assert.ok(field.fallback <= field.most)
+    } else {
+      assert.ok(field.kind === "choice" || field.kind === "text", field.key)
+      assert.equal(typeof field.fallback, "string", field.key)
+    }
+    if (field.kind === "choice") assert.ok(field.choices?.includes(String(field.fallback)), field.key)
+  }
+})
+
+test("each whole field whose description says `<least> to <most>` has that range", () => {
+  for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
+    const said = /\b(\d+) to (\d+)\b/.exec(propertyOf(field).description ?? "")
+    if (said === null) continue
+    assert.deepEqual([field.least, field.most], [Number(said[1]), Number(said[2])], field.key)
+  }
+})
+
+test("each whole field whose description says `<value> by default` has that fallback", () => {
+  for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
+    const said = /\b(\d+)(?:, [^,]+,)? by default/.exec(propertyOf(field).description ?? "")
+    if (said !== null) assert.equal(field.fallback, Number(said[1]), field.key)
+  }
+})
+
+test("each choice field has a fallback", () => {
+  const missing = FIELDS.filter((field) => field.kind === "choice" && field.fallback === undefined)
+  assert.deepEqual(
+    missing.map((field) => field.key),
+    [],
+  )
+})
+
+function fieldOf(key: string): Field {
+  const field = FIELDS.find((entry) => entry.key === key)
+  assert.ok(field, key)
+  return field
+}
+
+test("limitsPhrase gives a range with its unit, then the default", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("failure_ttl")), [
+    { key: "settings.limits.rangeUnit", values: { least: 1, most: 300, unit: "seconds" } },
+    { key: "settings.limits.fallback", values: { value: 60 } },
+  ])
+})
+
+test("limitsPhrase gives a range with no unit for a field with none", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("max_retries")), [
+    { key: "settings.limits.range", values: { least: 0, most: 10 } },
+    { key: "settings.limits.fallback", values: { value: 2 } },
+  ])
+})
+
+test("limitsPhrase gives a lower limit alone", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("cache_bytes")), [
+    { key: "settings.limits.leastUnit", values: { least: 32768, unit: "bytes" } },
+    { key: "settings.limits.fallback", values: { value: 67108864 } },
+  ])
+})
+
+test("limitsPhrase gives an upper limit alone", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("zones.expire")), [
+    { key: "settings.limits.mostUnit", values: { most: 2147483647, unit: "seconds" } },
+    { key: "settings.limits.fallback", values: { value: 1209600 } },
+  ])
+})
+
+test("limitsPhrase gives a default alone", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("resolution")), [
+    { key: "settings.limits.fallback", values: { value: "forward" } },
+  ])
+})
+
+test("limitsPhrase gives nothing for a field with no limit and no default", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("zones.name_server")), [])
+  assert.deepEqual(limitsPhrase(fieldOf("forwarders")), [])
+})
+
+test("limitsPhrase gives each part without a unit where the field has none", () => {
+  const field: Field = { ...fieldOf("max_retries"), least: undefined, most: 5 }
+  assert.deepEqual(limitsPhrase(field)[0], { key: "settings.limits.most", values: { most: 5 } })
+  const other: Field = { ...fieldOf("max_retries"), most: undefined }
+  assert.deepEqual(limitsPhrase(other)[0], { key: "settings.limits.least", values: { least: 0 } })
 })
