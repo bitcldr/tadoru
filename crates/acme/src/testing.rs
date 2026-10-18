@@ -355,6 +355,123 @@ pub(crate) fn fixture() -> Fixture {
     }
 }
 
+/// An applier of DNS-01 records in memory, for the tests of the five steps. It places a name at
+/// `_acme-challenge` and its base in `example-net`, keeps the records that stand, gives the
+/// outcomes of `script` first, and records each request with whether `challenges.toml` held its
+/// line when it came.
+#[derive(Default)]
+pub(crate) struct Dns01Fake {
+    /// The records that stand: the owner and the value.
+    pub(crate) records: Vec<(String, String)>,
+    /// Each request, and whether its line held its id when it came.
+    pub(crate) requests: Vec<(crate::run::Dns01Request, bool)>,
+    /// The outcomes to give, the first first. With none left, the applier works.
+    pub(crate) script: std::collections::VecDeque<config::command::acme::AcmeOutcome>,
+}
+
+/// [`fixture`] with the applier of [`Dns01Fake`], which reads the lines under `root`.
+pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01Fake>>) {
+    use crate::run::{Dns01Change, Dns01Placement};
+    use config::command::acme::AcmeOutcome;
+    let mut fixture = fixture();
+    let fake: Arc<Mutex<Dns01Fake>> = Arc::default();
+    fixture.sinks.place_dns01 = Arc::new(|name: &str, _value: &str| {
+        let base = name.strip_prefix("*.").unwrap_or(name);
+        Ok(Dns01Placement {
+            zone: String::from("example-net"),
+            owner: format!("_acme-challenge.{base}."),
+        })
+    });
+    let (applier, store) = (Arc::clone(&fake), crate::store::Store::new(root));
+    fixture.sinks.submit_dns01 = Arc::new(move |request: crate::run::Dns01Request| {
+        let lines = store.challenges().unwrap_or_default();
+        let lined = lines.iter().any(|line| match &request.change {
+            Dns01Change::Add { .. } => line.add == request.id.as_str(),
+            Dns01Change::Remove { add, .. } => {
+                line.add == add.as_str() && line.removal.as_deref() == Some(request.id.as_str())
+            }
+        });
+        applier
+            .lock()
+            .unwrap()
+            .requests
+            .push((request.clone(), lined));
+        let applier = Arc::clone(&applier);
+        Box::pin(async move {
+            let mut fake = applier.lock().unwrap();
+            fake.script
+                .pop_front()
+                .unwrap_or_else(|| match &request.change {
+                    Dns01Change::Add { owner, value, .. } => {
+                        fake.records.push((owner.clone(), value.clone()));
+                        AcmeOutcome::Applied
+                    }
+                    Dns01Change::Remove { owner, value, .. } => {
+                        let before = fake.records.len();
+                        fake.records
+                            .retain(|record| record != &(owner.clone(), value.clone()));
+                        match fake.records.len() < before {
+                            true => AcmeOutcome::Applied,
+                            false => AcmeOutcome::Gone,
+                        }
+                    }
+                })
+        })
+    });
+    (fixture, fake)
+}
+
+/// The answers of a whole DNS-01 order of `example.net` and `*.example.net`, two authorizations
+/// that are pending, each with its own challenge.
+pub(crate) fn dns01_answers(authority: &Authority) -> Vec<Canned> {
+    let url = |path: &str| authority.url(path);
+    let order = |status: &str| {
+        json!({
+            "status": status,
+            "identifiers": [
+                { "type": "dns", "value": "example.net" },
+                { "type": "dns", "value": "*.example.net" },
+            ],
+            "authorizations": [url("/authz/1"), url("/authz/2")],
+            "finalize": url("/order/1/finalize"),
+            "certificate": url("/cert/1"),
+        })
+    };
+    let authorization = |status: &str, at: u8| {
+        json!({
+            "status": status,
+            "identifier": { "type": "dns", "value": "example.net" },
+            "wildcard": at == 2,
+            "challenges": [{
+                "type": "dns-01",
+                "url": url(&format!("/chall/{at}")),
+                "token": format!("tok_{at}"),
+            }],
+        })
+    };
+    let mut directory = canned(
+        200,
+        json!({ "newNonce": url("/nonce"), "newAccount": url("/account"), "newOrder": url("/order") }),
+    );
+    directory.headers.clear();
+    vec![
+        directory,
+        canned(200, json!(null)),
+        canned(200, json!(null)).with("location", &url("/acct/1")),
+        canned(201, order("pending")).with("location", &url("/order/1")),
+        canned(200, authorization("pending", 1)),
+        canned(200, authorization("pending", 2)),
+        canned(200, json!({ "status": "pending" })).with("retry-after", "0"),
+        canned(200, json!({ "status": "processing" })).with("retry-after", "0"),
+        canned(200, authorization("valid", 1)),
+        canned(200, authorization("valid", 2)),
+        canned(200, order("ready")),
+        canned(200, order("valid")),
+        // The chain, which the hook writes when the finalize request arrives.
+        canned(200, json!(null)),
+    ]
+}
+
 /// The generation of the fixture, read as the renewal task reads it with the source.
 pub(crate) fn started(fixture: &Fixture) -> u64 {
     fixture.generation.load(Ordering::SeqCst)

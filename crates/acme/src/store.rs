@@ -18,7 +18,9 @@
 //! write of `current` then makes it the one that serves. A crash before that write leaves the old
 //! certificate serving.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tokio_rustls::rustls::pki_types::CertificateDer;
@@ -97,6 +99,23 @@ pub struct ChallengeLine {
     pub removal: Option<String>,
 }
 
+/// The digest of the placement of a line: SHA-256 in hex of the name of `acme_names`, the id of
+/// the zone and the owner in lower case, each with its length first. A start compares it with the
+/// placement then.
+pub fn placement_digest(name: &str, zone: &str, owner: &str) -> String {
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    for part in [name, zone, &owner.to_ascii_lowercase()] {
+        context.update(&(part.len() as u64).to_le_bytes());
+        context.update(part.as_bytes());
+    }
+    context
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect()
+}
+
 /// What `challenges.toml` holds.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,16 +186,44 @@ pub struct Stored {
     pub leaf: der::Leaf,
 }
 
-/// The ACME tree of one node, under `pki/acme/` of the state root.
+/// The ACME tree of one node, under `pki/acme/` of the state root, and the adds of DNS-01 records
+/// whose tries still run in this process. A clone shares both.
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
+    /// How many tries of each add id run now. A try runs as a task of its own, which a cancel of
+    /// its order does not end, and the sweep leaves the line of such an add alone until it ends.
+    running: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+/// One try of an add that runs, from [`Store::add_runs`] until it drops.
+#[derive(Debug)]
+pub struct RunningAdd {
+    add: String,
+    running: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl Drop for RunningAdd {
+    fn drop(&mut self) {
+        let mut running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = running.get_mut(&self.add) {
+            *count -= 1;
+            if *count == 0 {
+                running.remove(&self.add);
+            }
+        }
+    }
 }
 
 impl Store {
     /// Make `dir` and every directory between `pki/` and it, each a real directory of mode 0700.
     /// A directory that exists gets mode 0700 too, so a tree made by hand with a wider mode is
-    /// narrowed rather than trusted, and a symbolic link anywhere on the way is refused.
+    /// narrowed rather than trusted, and a symbolic link anywhere on the way is refused. The parent
+    /// of every directory on the way is synced at each call, so a call that made a directory and
+    /// then failed to sync its parent leaves the sync to the next call.
     fn make_dir(&self, dir: &Path) -> Result<(), StoreError> {
         let pki = self.root.parent().unwrap_or(&self.root);
         let mut steps: Vec<&Path> = dir
@@ -192,6 +239,12 @@ impl Store {
                 #[cfg(unix)]
                 std::os::unix::fs::DirBuilderExt::mode(&mut builder, DIRECTORY_MODE);
                 builder.create(step).map_err(|error| io(step, &error))?;
+            }
+            // The entry of a directory is durable only once its parent is synced, and a line of
+            // `challenges.toml` must be durable before its add goes. A directory that exists may
+            // be one that an earlier call made and failed to sync, so its parent is synced too.
+            if let Some(parent) = step.parent() {
+                sync_dir(parent)?;
             }
             #[cfg(unix)]
             {
@@ -224,7 +277,30 @@ impl Store {
     pub fn new(state_root: &Path) -> Self {
         Self {
             root: state_root.join("pki").join("acme"),
+            running: Arc::default(),
         }
+    }
+
+    /// Note that a try of the add `add` runs, until the value it gives drops.
+    pub fn add_runs(&self, add: &str) -> RunningAdd {
+        *self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(add.to_owned())
+            .or_default() += 1;
+        RunningAdd {
+            add: add.to_owned(),
+            running: Arc::clone(&self.running),
+        }
+    }
+
+    /// Whether a try of the add `add` runs now in this process.
+    pub fn add_is_running(&self, add: &str) -> bool {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(add)
     }
 
     /// The directory of the account of `directory`: the host name of the URL and the first 8
@@ -371,14 +447,16 @@ impl Store {
     }
 
     /// Write `lines` as the whole of `challenges.toml`, and sync it: the file holds them, all of
-    /// them or none, before this returns.
+    /// them or none, before this returns. The directory is synced too, and a sync that fails is an
+    /// error, because an add goes only once its line is durable (ADR-082).
     pub fn write_challenges(&self, lines: &[ChallengeLine]) -> Result<(), StoreError> {
         self.make_dir(&self.root)?;
         let path = self.root.join("challenges.toml");
         let file = ChallengesFile {
             challenges: lines.to_vec(),
         };
-        write(&path, toml_text(&path, &file)?.as_bytes())
+        write(&path, toml_text(&path, &file)?.as_bytes())?;
+        sync_dir(&self.root)
     }
 
     /// Add `line` at the end of `challenges.toml`, synced, before the add of its record goes.
@@ -388,15 +466,17 @@ impl Store {
         self.write_challenges(&lines)
     }
 
-    /// Write `removal` into the line of the add `add`, synced, before the try of that removal goes.
-    /// A line that is not there writes nothing.
-    pub fn set_removal(&self, add: &str, removal: &str) -> Result<(), StoreError> {
+    /// Write `removal` into the line of the add `add`, synced, before the try of that removal goes,
+    /// and say whether the line was there. A line that is not there writes nothing, and no removal
+    /// goes for it.
+    pub fn set_removal(&self, add: &str, removal: &str) -> Result<bool, StoreError> {
         let mut lines = self.challenges()?;
         let Some(line) = lines.iter_mut().find(|line| line.add == add) else {
-            return Ok(());
+            return Ok(false);
         };
         line.removal = Some(removal.to_owned());
-        self.write_challenges(&lines)
+        self.write_challenges(&lines)?;
+        Ok(true)
     }
 
     /// Take the line of the add `add` out of `challenges.toml`, synced, once its removal settled
@@ -750,6 +830,37 @@ mod tests {
         }
     }
 
+    /// A call that made `pki/` and then failed to sync its parent fails again on a retry while the
+    /// parent cannot be synced, though `pki/` now stands, and passes once it can. The parent
+    /// refuses a sync here by a mode without read, which lets a directory be made in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_retry_syncs_the_parent_of_a_directory_an_earlier_call_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let mode = |bits| std::fs::set_permissions(dir.path(), Permissions::from_mode(bits));
+        use std::fs::Permissions;
+        mode(0o300).unwrap();
+        if std::fs::File::open(dir.path()).is_ok() {
+            // A user that the mode does not hold, such as root, cannot see the fault.
+            mode(0o700).unwrap();
+            return;
+        }
+        assert!(
+            store.write_challenges(&[]).is_err(),
+            "the parent of pki/ did not sync"
+        );
+        assert!(dir.path().join("pki").is_dir(), "the first call made pki/");
+        let retry = store.write_challenges(&[]);
+        mode(0o700).unwrap();
+        assert!(
+            retry.is_err(),
+            "a retry passed with the parent of pki/ never synced"
+        );
+        store.write_challenges(&[]).unwrap();
+    }
+
     /// The lines of `challenges.toml` read back in their order, with mode 0600. No file is no line,
     /// and a field this build does not know is a file that does not read.
     #[test]
@@ -803,8 +914,8 @@ mod tests {
         };
         store.push_challenge(line("acme:1")).unwrap();
         store.push_challenge(line("acme:2")).unwrap();
-        store.set_removal("acme:2", "acme:3").unwrap();
-        store.set_removal("acme:9", "acme:10").unwrap();
+        assert!(store.set_removal("acme:2", "acme:3").unwrap());
+        assert!(!store.set_removal("acme:9", "acme:10").unwrap(), "no line");
         let mut removing = line("acme:2");
         removing.removal = Some(String::from("acme:3"));
         assert_eq!(
