@@ -10,6 +10,7 @@
 //!   certificates/<serial>-<digest>/key.pem     the certificate key, PKCS #8 PEM
 //!   certificates/<serial>-<digest>/order.toml  the names, the directory, the order, the ARI state
 //!   current                                    the name of the certificate directory that serves
+//!   challenges.toml                            the DNS-01 records that may stand in a zone
 //! ```
 //!
 //! Every directory is mode 0700 and every file 0600, because the tree holds keys. A file goes in
@@ -67,6 +68,41 @@ pub struct AccountRecord {
     pub account: String,
     /// When the account was made, in seconds since 1970.
     pub created: i64,
+}
+
+/// One line of `challenges.toml`: the record of a DNS-01 challenge that the server added, or is
+/// about to add, and has not yet removed for good (ADR-082). The line is written and synced before
+/// its command goes, and goes only once the removal settles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChallengeLine {
+    /// The name of `acme_names` that the record answers. A line that the end of a restore wrote
+    /// from the ledger does not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The id of the zone that holds the record.
+    pub zone: String,
+    /// The owner of the record, after the alias where there is one.
+    pub owner: String,
+    /// The value of the record.
+    pub value: String,
+    /// The digest of the placement of the name, which a start compares with the placement then. A
+    /// line that the end of a restore wrote has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+    /// The id of the command that adds the record.
+    pub add: String,
+    /// The id of the try of a removal that goes now, once one is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<String>,
+}
+
+/// What `challenges.toml` holds.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChallengesFile {
+    #[serde(default, rename = "challenge")]
+    challenges: Vec<ChallengeLine>,
 }
 
 /// The account of one directory, as the tree holds it.
@@ -320,6 +356,29 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(io(&path, &error)),
         }
+    }
+
+    /// The lines of `challenges.toml`, in their order, or none where the file is not there.
+    pub fn challenges(&self) -> Result<Vec<ChallengeLine>, StoreError> {
+        if !self.real_tree(&self.root)? {
+            return Ok(Vec::new());
+        }
+        let path = self.root.join("challenges.toml");
+        let Some(text) = read_optional(&path)? else {
+            return Ok(Vec::new());
+        };
+        Ok(read_toml::<ChallengesFile>(&path, &text)?.challenges)
+    }
+
+    /// Write `lines` as the whole of `challenges.toml`, and sync it: the file holds them, all of
+    /// them or none, before this returns.
+    pub fn write_challenges(&self, lines: &[ChallengeLine]) -> Result<(), StoreError> {
+        self.make_dir(&self.root)?;
+        let path = self.root.join("challenges.toml");
+        let file = ChallengesFile {
+            challenges: lines.to_vec(),
+        };
+        write(&path, toml_text(&path, &file)?.as_bytes())
     }
 
     /// Write the record of the account of `record.directory`.
@@ -659,6 +718,42 @@ mod tests {
             order: String::from("https://ca.test/order/1"),
             renewal: None,
         }
+    }
+
+    /// The lines of `challenges.toml` read back in their order, with mode 0600. No file is no line,
+    /// and a field this build does not know is a file that does not read.
+    #[test]
+    fn the_challenges_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert_eq!(store.challenges(), Ok(Vec::new()));
+        let line = |add: &str, removal: Option<&str>| ChallengeLine {
+            name: removal.map(|_| String::from("example.test")),
+            zone: String::from("example-test"),
+            owner: String::from("_acme-challenge.example.test."),
+            value: String::from("JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk"),
+            placement: removal.map(|_| String::from("00ff")),
+            add: add.to_owned(),
+            removal: removal.map(str::to_owned),
+        };
+        let lines = [line("acme:1", Some("acme:2")), line("acme:3", None)];
+        store.write_challenges(&lines).unwrap();
+        assert_eq!(store.challenges().unwrap(), lines);
+        let path = dir.path().join("pki/acme/challenges.toml");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let written = std::fs::read_to_string(&path).unwrap();
+        store.write_challenges(&[]).unwrap();
+        assert_eq!(store.challenges(), Ok(Vec::new()));
+        std::fs::write(&path, format!("{written}surprise = 1\n")).unwrap();
+        assert!(matches!(
+            store.challenges(),
+            Err(StoreError::Unreadable { .. })
+        ));
     }
 
     /// The renewal state goes into `order.toml` of its certificate and reads back, and the rest of
