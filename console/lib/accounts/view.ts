@@ -1,0 +1,137 @@
+// The rules of the Accounts page and of Your account: the rows of the
+// accounts, the tokens and the history, and the check of a new password. The
+// design is in docs/04-server/05-accounts.md. The component calls `t`, so
+// this file gives keys of common.json and no English. The server gives each
+// time in seconds since the Unix epoch, and each account by its id.
+import type { AccountChangeRow, AccountRow } from "../api/accounts.ts"
+import type { TokenRow } from "../api/tokens.ts"
+import { formatDayClock } from "../format.ts"
+import { SECOND_MS } from "../hours.ts"
+import type { Phrase } from "../phrase.ts"
+
+// One row of the accounts table. `label` is the name, or "dana (you)" on the
+// row of the user. `name` and `display` are the words of the server.
+export type AccountViewRow = {
+  id: string
+  name: string
+  label: Phrase | string
+  mine: boolean
+  display: string | null
+  role: Phrase
+  password: Phrase
+  changed: string
+}
+
+// The "What" of a history row. A role in it is a phrase of its own: the
+// component gives `role` its text first, and passes that text as the value
+// `role` of the phrase.
+export type ChangeWhat = Phrase & { role?: Phrase }
+
+// One row of the history table. `who` is the name of the actor as the
+// server gives it, or a text of common.json.
+export type HistoryViewRow = { time: string; who: Phrase | string; what: ChangeWhat }
+
+// One row of a tokens table. `account` is the name of the account, or its id
+// when the accounts do not hold it.
+export type TokenViewRow = { id: string; label: string | null; account: string; made: string }
+
+// The server refuses a shorter password with 422 /problems/weak-password. It
+// counts characters, not bytes (PASSWORD_LENGTH in crates/api/src/routes.rs).
+const PASSWORD_LENGTH = 12
+
+const ROLES: ReadonlySet<string> = new Set(["admin", "operator", "viewer"])
+
+// The word of a role. A role that a newer server sends shows as it comes.
+export function rolePhrase(role: string): Phrase {
+  if (ROLES.has(role)) return { key: `role.${role}`, values: {} }
+  return { key: "accounts.roleOther", values: { role } }
+}
+
+// The rows by name. `me` is the id of the user, as the session holds it.
+export function accountRows(accounts: readonly AccountRow[], me: string): AccountViewRow[] {
+  return [...accounts]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((account) => {
+      const mine = account.id === me
+      return {
+        id: account.id,
+        name: account.name,
+        label: mine ? { key: "accounts.you", values: { name: account.name } } : account.name,
+        mine,
+        display: account.display ?? null,
+        role: rolePhrase(account.role),
+        password: { key: account.can_log_in ? "accounts.passwordSet" : "accounts.passwordNone", values: {} },
+        changed: formatDayClock(account.updated_at * SECOND_MS),
+      }
+    })
+}
+
+// The rows of the history, newest first. The server already gives that
+// order. The sort is stable, so rows of the same second keep it.
+export function historyRows(changes: readonly AccountChangeRow[]): HistoryViewRow[] {
+  return [...changes]
+    .sort((a, b) => b.at - a.at)
+    .map((change) => ({
+      time: formatDayClock(change.at * SECOND_MS),
+      who: whoOf(change),
+      what: whatOf(change),
+    }))
+}
+
+function whoOf(change: AccountChangeRow): Phrase | string {
+  if (change.actor === "setup" || change.actor === "cli") return { key: `accounts.actor.${change.actor}`, values: {} }
+  return change.actor_name
+}
+
+// `detail` is data: the new role, the new name or the label of a token.
+function whatOf(change: AccountChangeRow): ChangeWhat {
+  const { name } = change
+  const detail = change.detail ?? ""
+  switch (change.action) {
+    case "create":
+      return { key: "accounts.action.create", values: { name }, role: rolePhrase(detail) }
+    case "rename":
+      return { key: "accounts.action.rename", values: { name, detail } }
+    case "role":
+      return { key: "accounts.action.role", values: { name }, role: rolePhrase(detail) }
+    case "display":
+      return { key: "accounts.action.display", values: { name } }
+    case "password":
+      return { key: "accounts.action.password", values: { name } }
+    case "delete":
+      return { key: "accounts.action.delete", values: { name } }
+    case "token":
+      return detail === ""
+        ? { key: "accounts.action.tokenNoLabel", values: { name } }
+        : { key: "accounts.action.token", values: { name, detail } }
+    case "revoke-token":
+      return { key: "accounts.action.revokeToken", values: { name } }
+    default:
+      return { key: "accounts.action.other", values: { action: change.action, name } }
+  }
+}
+
+// The rows of the tokens, in the order of the server, which is newest first.
+export function tokenRows(tokens: readonly TokenRow[], accounts: readonly AccountRow[]): TokenViewRow[] {
+  const names = new Map(accounts.map((account) => [account.id, account.name]))
+  return tokens.map((token) => ({
+    id: token.id,
+    label: token.label ?? null,
+    account: names.get(token.account) ?? token.account,
+    made: formatDayClock(token.created_at * SECOND_MS),
+  }))
+}
+
+// The tokens of the user. An admin gets the tokens of every account, so Your
+// account keeps only those of the id of the user.
+export function ownTokens(tokens: readonly TokenRow[], me: string): TokenRow[] {
+  return tokens.filter((token) => token.account === me)
+}
+
+// The problem of a new password and its second copy, or null for a good
+// pair. The form checks this before it sends the request.
+export function passwordProblem(password: string, again: string): Phrase | null {
+  if ([...password].length < PASSWORD_LENGTH) return { key: "accounts.tooShort", values: {} }
+  if (password !== again) return { key: "accounts.noMatch", values: {} }
+  return null
+}
