@@ -13,21 +13,20 @@ blocked query stops at the rule that blocked it. Every other surface stays quiet
 
 ## Color
 
-Japanese indigo dye (ai-iro) is the base. Three state colors carry meaning only.
+The console uses the neutral theme of shadcn: white, black and grays, in light and dark. The
+maintainer chose it on 2026-10-18, in place of the indigo theme of the first draft. The shadcn
+tokens (`background`, `foreground`, `primary`, `muted`, `accent`, `border`, `sidebar` and the
+others) keep their shadcn values. Three state colors carry meaning only.
 
-| Token     | Light     | Dark      | Use                                       |
-| --------- | --------- | --------- | ----------------------------------------- |
-| `paper`   | `#F4F6F8` | `#0E1520` | The page background                       |
-| `surface` | `#FFFFFF` | `#151E2B` | Cards, tables, the sidebar                |
-| `ink`     | `#1A2533` | `#DCE3EB` | Text                                      |
-| `ai`      | `#2D4A78` | `#8FA9D6` | Primary actions, the selected item, links |
-| `pine`    | `#2E7A57` | `#6FC29A` | Answered, secure, healthy                 |
-| `ochre`   | `#A86F12` | `#E0B055` | Stale, waiting, degraded                  |
-| `crimson` | `#B0263B` | `#F07A8A` | Blocked, failed, refused                  |
+| Token     | Light     | Dark      | Use                       |
+| --------- | --------- | --------- | ------------------------- |
+| `pine`    | `#2E7A57` | `#6FC29A` | Answered, secure, healthy |
+| `ochre`   | `#A86F12` | `#E0B055` | Stale, waiting, degraded  |
+| `crimson` | `#B0263B` | `#F07A8A` | Blocked, failed, refused  |
 
 A state color marks its state and nothing else. It is never decoration. A state also has a word or
-an icon, because a color alone fails a reader who cannot see it. Surfaces step from `paper` by
-lightness, not by a new hue.
+an icon, because a color alone fails a reader who cannot see it. Surfaces step from the background
+by lightness, not by a new hue.
 
 ## Type
 
