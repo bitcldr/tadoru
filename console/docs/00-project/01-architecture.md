@@ -92,7 +92,9 @@ dashboard layout opens the login page.
    `next`. After login, the console opens that page. It keeps `next` only for a page of the page
    map, and otherwise opens the overview. On the login and setup pages, a 401 is a wrong
    password or setup token, so the page stays open. After Log out, the login page opens with no
-   `next`. A 403 shows that the role does not allow the action.
+   `next`. A 403 of the type `/problems/forgery-token` means that a login in another tab
+   replaced the session cookie. The console takes it as a 401: it ends the session and opens the
+   login page. Any other 403 shows that the role does not allow the action.
 
 `ApiProvider` in `contexts/api.tsx` reads the OpenAPI document of the server at start, and again
 after each login or logout. It sits inside `SessionProvider` and reads the session through
