@@ -1,0 +1,91 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+
+import { navigation, visibleNavigation } from "../../lib/navigation.ts"
+import type { Role } from "../../lib/session/store.ts"
+
+const ROLES: Role[] = ["admin", "operator", "viewer"]
+
+type Row = { group: string; page: string; path: string }
+
+// Reads the table under "## The sidebar" of the page map, which is the
+// source of truth for the sidebar.
+function pageMapRows(): Row[] {
+  const text = readFileSync(new URL("../../docs/00-project/05-page-map.md", import.meta.url), "utf8")
+  const section = text.split("## The sidebar")[1]?.split("\n## ")[0] ?? ""
+  return section
+    .split("\n")
+    .filter((line) => line.startsWith("|"))
+    .slice(2)
+    .map((line) => {
+      const [group, page, path] = line
+        .split("|")
+        .slice(1, 4)
+        .map((cell) => cell.trim().replaceAll("`", ""))
+      return { group: group ?? "", page: page ?? "", path: path ?? "" }
+    })
+}
+
+function messages(): Record<string, Record<string, string>> {
+  return JSON.parse(readFileSync(new URL("../../i18n/locales/en/common.json", import.meta.url), "utf8"))
+}
+
+// Gives the English text of a key such as "nav.overview".
+function english(key: string): string | undefined {
+  const [section = "", name = ""] = key.split(".")
+  return messages()[section]?.[name]
+}
+
+function flatten(groups: typeof navigation): Row[] {
+  return groups.flatMap((group) =>
+    group.items.map((item) => ({
+      group: english(group.label) ?? group.label,
+      page: english(item.label) ?? item.label,
+      path: item.path,
+    })),
+  )
+}
+
+test("navigation holds the groups, pages and paths of the page map, in order", () => {
+  const rows = pageMapRows()
+  assert.equal(rows.length, 9)
+  assert.deepEqual(flatten(navigation), rows)
+})
+
+test("every label of navigation is an i18next key with English text", () => {
+  for (const group of navigation) {
+    assert.ok(english(group.label), group.label)
+    for (const item of group.items) assert.ok(english(item.label), item.label)
+  }
+})
+
+test("every path of navigation starts and ends in a slash", () => {
+  for (const { path } of flatten(navigation)) {
+    assert.ok(path.startsWith("/"), path)
+    assert.ok(path.endsWith("/"), path)
+  }
+})
+
+test("visibleNavigation shows Accounts to an administrator only", () => {
+  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  assert.ok(paths("admin").includes("/settings/accounts/"))
+  assert.deepEqual(
+    paths("admin"),
+    pageMapRows().map((row) => row.path),
+  )
+  for (const role of ROLES.filter((r) => r !== "admin")) {
+    assert.ok(!paths(role).includes("/settings/accounts/"), role)
+    assert.equal(paths(role).length, 8, role)
+  }
+})
+
+test("visibleNavigation keeps every group, and does not change navigation", () => {
+  for (const role of ROLES) {
+    assert.deepEqual(
+      visibleNavigation(role).map((group) => group.label),
+      navigation.map((group) => group.label),
+    )
+  }
+  assert.ok(flatten(navigation).some((row) => row.path === "/settings/accounts/"))
+})

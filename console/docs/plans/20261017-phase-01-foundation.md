@@ -237,11 +237,11 @@
 - Create: `lib/navigation.ts`
 - Create: `tests/lib/navigation.test.ts`
 
-- [ ] write tests: the groups and paths match the sidebar of `05-page-map.md`, and every path ends
+- [x] write tests: the groups and paths match the sidebar of `05-page-map.md`, and every path ends
       in `/`
-- [ ] write tests: Accounts is in the list for `admin` and not for any other role
-- [ ] write `navigation` and `visibleNavigation(role)`
-- [ ] run tests, which must pass before task 9
+- [x] write tests: Accounts is in the list for `admin` and not for any other role
+- [x] write `navigation` and `visibleNavigation(role)`
+- [x] run tests, which must pass before task 9
 
 ### Task 9: The shell, and a first look at the content security policy
 

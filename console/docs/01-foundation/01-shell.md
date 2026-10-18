@@ -102,7 +102,7 @@ shows nothing while it opens `/login/` for a visitor without a session.
 
 ## Tasks
 
-- [ ] Write `navigation` and `visibleNavigation(role)` in `lib/navigation.ts`.
+- [x] Write `navigation` and `visibleNavigation(role)` in `lib/navigation.ts`.
 - [ ] Add the shadcn `sidebar`, `dropdown-menu` and `sheet` primitives with the shadcn CLI.
 - [ ] Write the sidebar from `visibleNavigation`, with the current page marked.
 - [ ] Write the top bar and the user menu.

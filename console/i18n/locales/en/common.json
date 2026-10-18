@@ -29,5 +29,19 @@
     },
     "network": "The console cannot reach the server.",
     "unknownRole": "The server named a role that this console does not know. Update the console."
+  },
+  "nav": {
+    "monitor": "Monitor",
+    "filter": "Filter",
+    "settings": "Settings",
+    "overview": "Overview",
+    "queries": "Query log",
+    "cache": "Cache",
+    "blocklists": "Blocklists",
+    "devices": "Devices",
+    "dns": "DNS",
+    "node": "This node",
+    "accounts": "Accounts",
+    "history": "History"
   }
 }
