@@ -4,8 +4,13 @@
 //!
 //! The renewal task decides when an order runs. This file runs one.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+use config::command::acme::AcmeOutcome;
+use tadoru_core::CommandId;
 
 use crate::client::{Client, ClientError};
 use crate::der::{self, CertificateKey, DerError};
@@ -39,13 +44,46 @@ pub type Publish = Arc<
         + Sync,
 >;
 
-/// What the binary hands a run: the two challenge tables and the publisher. `acme` does not depend
-/// on `server`, so the TLS side comes in as closures.
+/// A change of the record of one DNS-01 challenge. The command applier of `config` owns the
+/// journal of a zone, so the task hands the change to the binary, which makes the command of it
+/// from the live configuration (ADR-082).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dns01Change {
+    /// Add the record of `name`, a name of `acme_names`, with `value`, the digest of section 8.4.
+    Add { name: String, value: String },
+    /// Remove the record at `owner` in the zone of id `zone` with `value`, which the add of the
+    /// command `add` put there.
+    Remove {
+        zone: String,
+        owner: String,
+        value: String,
+        add: CommandId,
+    },
+}
+
+/// One try of a change, with the id of its command. The task chooses the id and writes it into
+/// its line of `pki/acme/challenges.toml` before the try.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dns01Request {
+    pub id: CommandId,
+    pub change: Dns01Change,
+}
+
+/// Submits one try of a change of a record to the command applier, and answers how it ended, as
+/// `config` types it (ADR-082). The applier syncs a ledger and a journal, so the binary runs it on
+/// a blocking thread, and the future waits for it.
+pub type Dns01Submit =
+    Arc<dyn Fn(Dns01Request) -> Pin<Box<dyn Future<Output = AcmeOutcome> + Send>> + Send + Sync>;
+
+/// What the binary hands a run: the two challenge tables, the channel of DNS-01 records and the
+/// publisher. `acme` does not depend on `server`, and the command applier runs in the binary, so
+/// those sides come in as closures.
 #[derive(Clone)]
 pub struct Sinks {
     pub http01: Http01Tokens,
     pub insert_tls_alpn01: TlsAlpnInsert,
     pub remove_tls_alpn01: TlsAlpnRemove,
+    pub submit_dns01: Dns01Submit,
     pub publish: Publish,
 }
 
