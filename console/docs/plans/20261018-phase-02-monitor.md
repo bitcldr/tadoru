@@ -600,14 +600,14 @@ small, so a change after the review is cheap.
 - Create: `tests/lib/overview/top.test.ts`
 - Create: `tests/lib/overview/donuts.test.ts`
 
-- [ ] write tests: an hour without a bucket gives zeros, and `answered` is never below 0
-- [ ] write tests: under `TZ=Asia/Kolkata`, each bucket of the server meets its point of the
+- [x] write tests: an hour without a bucket gives zeros, and `answered` is never below 0
+- [x] write tests: under `TZ=Asia/Kolkata`, each bucket of the server meets its point of the
       series
-- [ ] write tests: `topRows` leaves out `other` and keeps 10 rows
-- [ ] write tests: `donutParts` keeps 6 parts or fewer as they are. With 7 or more parts, it gives
+- [x] write tests: `topRows` leaves out `other` and keeps 10 rows
+- [x] write tests: `donutParts` keeps 6 parts or fewer as they are. With 7 or more parts, it gives
       the top 5 and "Other", 6 in total. It leaves out 0, and its percents add up to 100
-- [ ] write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts
-- [ ] run all five checks, which must pass before task 12
+- [x] write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts
+- [x] run all five checks, which must pass before task 12
 
 ### Task 12: The overview page, the health line and the cards
 

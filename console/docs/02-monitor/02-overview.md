@@ -156,7 +156,8 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - `donutParts(parts, 6)` in `lib/overview/donuts.ts` gives at most 6 parts, biggest first. With 6
   parts or fewer, it keeps them all. With more than 6, it keeps the top 5 and folds the rest into
   one "Other" part. A part of 0 is left out. Each part has its number and its percent for the
-  legend.
+  legend. The percent has one decimal. The tenths that rounding leaves go to the parts with the
+  biggest remainders, so the percents of one donut add up to 100.
 - The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. A line
   under it names the parts that wait.
 - A donut draws only in the browser, after its data arrives, as the chart does.
@@ -239,7 +240,7 @@ later Tadoru release".
 - [x] Write `hasParameter` and the probes of the waiting panels, with their tests.
 - [x] Write `healthProblems`, with a test for each row of its table.
 - [x] Write `rangeOf` and `overviewCards`, with their tests.
-- [ ] Write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts, with their
+- [x] Write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts, with their
       tests.
 - [ ] Write the scan test that refuses `style=` and `<style` outside `components/ui/`.
 - [ ] Write the page with the range control, the poll bar, the health line and the cards. Write
