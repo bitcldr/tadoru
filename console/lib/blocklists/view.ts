@@ -5,6 +5,7 @@
 // gives keys of common.json and no English. The server gives each time in
 // seconds since the Unix epoch.
 import type { PassAnswer, SourceReport } from "../api/blocklists.ts"
+import type { Result } from "../api/client.ts"
 import type { Problem } from "../api/problem.ts"
 import { formatDayClock } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
@@ -166,9 +167,18 @@ export function acceptOf(source: SourceReport): AcceptOf | null {
 export function acceptQuestion(source: SourceReport): { question: Phrase; detail: Phrase; button: string } {
   return {
     question: { key: "blocklists.askAccept", values: { id: source.id } },
-    detail: { key: "blocklists.askAcceptDetail", values: { problem: source.last_attempt?.problem ?? "" } },
+    detail: { key: "blocklists.askAcceptDetail", values: { problem: sentence(source.last_attempt?.problem ?? "") } },
     button: "blocklists.askAcceptButton",
   }
+}
+
+// The words of the server as a sentence: a capital at the start, and a
+// period at the end when they have no mark of their own. Another sentence
+// follows them in the question of an accept.
+function sentence(text: string): string {
+  if (text === "") return text
+  const start = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(start) ? start : `${start}.`
 }
 
 // The toast after a refresh or an accept of the source `id`. A list that
@@ -194,6 +204,17 @@ export function passPhrase(id: string, answer: PassAnswer): PassPhrase {
     toast: "info",
     problem: source.last_attempt?.problem || null,
   }
+}
+
+// The rows after a refresh or an accept. A `done` answer replaces the row of
+// its source at once, and keeps the order. A failure, a 202, or a report of
+// a source that the page does not show gives null: the state on the server
+// can differ, so the page reads the whole list again.
+export function afterPass(sources: readonly SourceReport[], result: Result<PassAnswer>): SourceReport[] | null {
+  if (!result.ok || result.data.kind !== "done") return null
+  const report = result.data.source
+  if (!sources.some((source) => source.id === report.id)) return null
+  return sources.map((source) => (source.id === report.id ? report : source))
 }
 
 // The server lets an operator and an admin refresh and accept, and refuses a

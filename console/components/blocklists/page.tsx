@@ -1,13 +1,16 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { RefreshAll, RowActions } from "@/components/blocklists/actions"
 import { BlocklistTable } from "@/components/blocklists/table"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { readBlocklists, type SourceReport } from "@/lib/api/blocklists"
-import { isNotRunning, totalsOf } from "@/lib/blocklists/view"
+import { useSession } from "@/contexts/session"
+import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
+import type { Result } from "@/lib/api/client"
+import { afterPass, canChange, isNotRunning, totalsOf } from "@/lib/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
@@ -15,12 +18,25 @@ import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
 // The blocklists page: the header line with the totals, "Read again", and
 // the table of the sources. The design is a draft in
 // docs/03-filter/02-blocklists.md. The page does not poll (ADR-009). It
-// reads on open and on "Read again".
+// reads on open, on "Read again", and after each refresh or accept. Only an
+// operator and an admin see "Refresh", "Refresh all" and "Accept this copy".
 export function Blocklists() {
   const { t } = useTranslation()
+  const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
   const [panel, setPanel] = useState<Panel<SourceReport[]>>(EMPTY_PANEL)
   const [reading, setReading] = useState(true)
+  // The server runs one pass at a time, and answers a second one with a 409.
+  // So while "Refresh all" or the pass of one row runs, the other actions
+  // wait for it.
+  const [allRunning, setAllRunning] = useState(false)
+  const [rowRunning, setRowRunning] = useState<string | null>(null)
+  // The rows when a pass ends. The answer comes after the render that
+  // started the pass, so it reads the rows here.
+  const latest = useRef(panel.data)
+  useEffect(() => {
+    latest.current = panel.data
+  }, [panel.data])
 
   // "Read again" counts up, and each count reads the sources once. A new
   // read and an unmount stop the read before.
@@ -40,6 +56,15 @@ export function Blocklists() {
     setRound((count) => count + 1)
   }
 
+  // A done answer replaces its row at once. A failure or a 202 reads the
+  // whole list again, because the state on the server can differ.
+  const onPass = (result: Result<PassAnswer>) => {
+    const next = latest.current ? afterPass(latest.current, result) : null
+    if (next) setPanel({ data: next, problem: null })
+    else readAgain()
+  }
+
+  const changer = session !== null && canChange(session.identity.role)
   const { data: sources, problem } = panel
   let body: React.ReactNode
   if (sources === null) {
@@ -65,7 +90,22 @@ export function Blocklists() {
             {problemMessage(problem, t).title}
           </p>
         ) : null}
-        <BlocklistTable sources={sources} />
+        <BlocklistTable
+          sources={sources}
+          busy={rowRunning}
+          actions={
+            changer
+              ? (source) => (
+                  <RowActions
+                    source={source}
+                    waiting={allRunning || (rowRunning !== null && rowRunning !== source.id)}
+                    onRunning={setRowRunning}
+                    onPass={onPass}
+                  />
+                )
+              : undefined
+          }
+        />
       </>
     )
   }
@@ -77,9 +117,19 @@ export function Blocklists() {
           <h1 className="text-2xl font-semibold">{t("blocklists.title")}</h1>
           {sources && sources.length > 0 ? <Totals sources={sources} /> : null}
         </div>
-        <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
-          {t("blocklists.readAgain")}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
+            {t("blocklists.readAgain")}
+          </Button>
+          {changer && sources && sources.length > 0 ? (
+            <RefreshAll
+              ids={sources.map((source) => source.id)}
+              waiting={rowRunning !== null}
+              onRunning={setAllRunning}
+              onDone={readAgain}
+            />
+          ) : null}
+        </div>
       </div>
       {body}
     </div>

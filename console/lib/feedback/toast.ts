@@ -17,7 +17,15 @@ export function failed(problem: Problem, t: Translate): void {
   toast.error(title, { description: detail })
 }
 
-// A fact that needs no action.
-export function info(message: string): void {
-  toast.info(message)
+// A run of changes stopped at a failure. The message says what was done,
+// such as "2 of 3 lists refreshed", and the words of the problem go under it.
+export function stopped(message: string, problem: Problem, t: Translate): void {
+  const { title, detail } = problemMessage(problem, t)
+  toast.error(message, { description: detail ?? title })
+}
+
+// A fact that needs no action. The description is a second line, such as
+// the words of the server.
+export function info(message: string, description?: string): void {
+  toast.info(message, description ? { description } : undefined)
 }

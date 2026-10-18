@@ -143,6 +143,8 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 - "Refresh" of one row: the row waits for the answer. A `done` answer replaces the row at once. A
   failure or a 202 makes the page read the whole list again, because the state on the server can
   differ.
+- While the pass of one row runs, the actions of the other rows and "Refresh all" wait for it too.
+  The server runs one pass at a time, so a second pass only gets a 409.
 - When `state` is `refused` and `last_attempt.refused` holds a checksum, "Accept this copy" shows.
   A refused source with no checksum shows the line of `blocklists.noChecksum` in its place. That
   line says that the server cannot accept a copy that it did not read in full.
@@ -252,7 +254,7 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 - [x] Write `refreshAll` and its summary, with their tests. Write ADR-021.
 - [x] Build the page with the header line, the table, the lines under each row and "Details".
       Write `manual/blocklists.md`.
-- [ ] Write "Refresh", "Refresh all" and "Accept this copy", with their toasts and errors.
+- [x] Write "Refresh", "Refresh all" and "Accept this copy", with their toasts and errors.
 
 ## Testing
 

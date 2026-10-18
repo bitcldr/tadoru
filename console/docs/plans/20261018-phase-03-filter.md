@@ -665,20 +665,20 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `tests/lib/plurals.test.ts`
 - Modify: `manual/blocklists.md`
 
-- [ ] show "Refresh", "Refresh all" and "Accept this copy" only to `operator` and `admin`
-- [ ] write "Refresh" of one row: the row waits, takes the report of the answer, and shows the
+- [x] show "Refresh", "Refresh all" and "Accept this copy" only to `operator` and `admin`
+- [x] write "Refresh" of one row: the row waits, takes the report of the answer, and shows the
       toast of `passPhrase`
-- [ ] write "Refresh all" with `refreshAll`: "Refreshing 2 of 3" in the button, one toast at the
+- [x] write "Refresh all" with `refreshAll`: "Refreshing 2 of 3" in the button, one toast at the
       end, then a read of the list. Leaving the page stops the run
-- [ ] while "Refresh all" runs, the "Refresh" and "Accept this copy" of each row wait for it. The
+- [x] while "Refresh all" runs, the "Refresh" and "Accept this copy" of each row wait for it. The
       server runs one pass at a time, so a row action then only gets a 409.
-- [ ] write "Accept this copy" with `Ask` and `acceptQuestion`. After a 409 `another-body`, the
+- [x] write "Accept this copy" with `Ask` and `acceptQuestion`. After a 409 `another-body`, the
       page reads the list again
-- [ ] add the strings of the three actions, such as "Refreshing 2 of 3" and "3 lists refreshed".
+- [x] add the strings of the three actions, such as "Refreshing 2 of 3" and "3 lists refreshed".
       Extend `tests/lib/blocklists/words.test.ts` with them, and check each text with a count for
       its `_one` form in `tests/lib/plurals.test.ts`.
-- [ ] update `manual/blocklists.md` with the three actions, their roles, and their errors
-- [ ] run all five checks, which must pass before task 14
+- [x] update `manual/blocklists.md` with the three actions, their roles, and their errors
+- [x] run all five checks, which must pass before task 14
 
 ### Task 14: The devices page (draft design)
 

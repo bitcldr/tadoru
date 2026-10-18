@@ -1,7 +1,7 @@
 "use client"
 
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useId, useMemo } from "react"
+import { type ReactNode, useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { SourceReport } from "@/lib/api/blocklists"
@@ -42,7 +42,17 @@ const helper = createColumnHelper<typeof features, SourceReport>()
 // The sources of the server, in the order of blocking.toml. Each source is
 // one row with the lines that apply under it, and "Details" with the counts
 // of its body. On a phone, the header goes and each row stacks its parts.
-export function BlocklistTable({ sources }: { sources: SourceReport[] }) {
+// `actions` gives the buttons of a row, for an operator and an admin only.
+// The row of `busy` waits for its pass.
+export function BlocklistTable({
+  sources,
+  actions,
+  busy = null,
+}: {
+  sources: SourceReport[]
+  actions?: (source: SourceReport) => ReactNode
+  busy?: string | null
+}) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   // The id of the name of each source, which its "Details" points to.
@@ -130,9 +140,14 @@ export function BlocklistTable({ sources }: { sources: SourceReport[] }) {
         {table.getRowModel().rows.map((row) => {
           const source = row.original
           const lines = rowLines(source)
-          const under = lines.length > 0 || source.serving !== undefined
+          const under = lines.length > 0 || source.serving !== undefined || actions !== undefined
+          const waits = busy === source.id
           return (
-            <tbody key={row.id} className="border-b last:border-b-0 max-md:block">
+            <tbody
+              key={row.id}
+              aria-busy={waits}
+              className={`border-b last:border-b-0 max-md:block ${waits ? "opacity-60" : ""}`}
+            >
               <tr
                 className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
               >
@@ -148,7 +163,10 @@ export function BlocklistTable({ sources }: { sources: SourceReport[] }) {
               {under ? (
                 <tr className="max-md:block">
                   <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
-                    <Under source={source} lines={lines} describedBy={`${nameId}-${row.index}`} />
+                    <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-4">
+                      <Under source={source} lines={lines} describedBy={`${nameId}-${row.index}`} />
+                      {actions ? actions(source) : null}
+                    </div>
                   </td>
                 </tr>
               ) : null}

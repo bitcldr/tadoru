@@ -1,0 +1,139 @@
+"use client"
+
+import { useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { Ask } from "@/components/feedback/ask"
+import { Button } from "@/components/ui/button"
+import { useUnmountSignal } from "@/hooks/use-unmount-signal"
+import { acceptBlocklist, type PassAnswer, refreshBlocklist, type SourceReport } from "@/lib/api/blocklists"
+import type { Result } from "@/lib/api/client"
+import { refreshAll, refreshAllSummary } from "@/lib/blocklists/refresh-all"
+import { acceptOf, acceptQuestion, passPhrase } from "@/lib/blocklists/view"
+import { failed, info, saved, stopped } from "@/lib/feedback/toast"
+
+type RefreshAllProps = {
+  // The ids of the sources, in the order of the page.
+  ids: string[]
+  // A pass of one row runs. The server runs one pass at a time.
+  waiting: boolean
+  onRunning: (running: boolean) => void
+  // Reads the whole list again at the end of the run.
+  onDone: () => void
+}
+
+// "Refresh all": one refresh after the other, in the order of the page
+// (ADR-021). The button counts the run, such as "Refreshing 2 of 3". At the
+// end, one toast says what the run did, and the page reads the list again.
+// Leaving the page stops the run before the next source, with no toast.
+export function RefreshAll({ ids, waiting, onRunning, onDone }: RefreshAllProps) {
+  const { t } = useTranslation()
+  const [progress, setProgress] = useState<{ current: number; total: number } | null>(null)
+  const alive = useUnmountSignal()
+
+  const run = async () => {
+    const signal = alive()
+    onRunning(true)
+    const outcome = await refreshAll(ids, (id) => refreshBlocklist(id), {
+      signal,
+      onProgress: (current, total) => setProgress({ current, total }),
+    })
+    if (signal.aborted) return
+    setProgress(null)
+    onRunning(false)
+    const summary = refreshAllSummary(outcome, ids.length)
+    if (summary) {
+      const message = t(summary.key, summary.values)
+      if (summary.toast === "saved") saved(message)
+      else if (summary.problem) stopped(message, summary.problem, t)
+      else info(message, summary.detail ? t(summary.detail.key, summary.detail.values) : undefined)
+    }
+    onDone()
+  }
+
+  return (
+    <Button variant="outline" size="sm" disabled={waiting || progress !== null} onClick={() => void run()}>
+      <span aria-live="polite">
+        {progress ? t("blocklists.refreshing", { ...progress }) : t("blocklists.refreshAll")}
+      </span>
+    </Button>
+  )
+}
+
+type RowActionsProps = {
+  source: SourceReport
+  // "Refresh all" or the pass of another row runs.
+  waiting: boolean
+  onRunning: (id: string | null) => void
+  // The page takes the report of the answer, or reads the list again.
+  onPass: (result: Result<PassAnswer>) => void
+}
+
+// "Refresh" of one row, and "Accept this copy" of a refused source with a
+// checksum. A refused source with no checksum shows a line in place of the
+// button. The accept asks first, because the server skips four of its checks
+// for that copy. After the pass, the toast of passPhrase, or the words of the
+// server for a failure.
+export function RowActions({ source, waiting, onRunning, onPass }: RowActionsProps) {
+  const { t } = useTranslation()
+  const [running, setRunning] = useState(false)
+  const [asked, setAsked] = useState(false)
+  const alive = useUnmountSignal()
+  const accept = acceptOf(source)
+  const words = acceptQuestion(source)
+
+  // The pass gets no signal, so it runs to its end after the page closed.
+  // Its toast still says what the server did.
+  const run = async (send: () => Promise<Result<PassAnswer>>) => {
+    const signal = alive()
+    setRunning(true)
+    onRunning(source.id)
+    const result = await send()
+    if (result.ok) {
+      const phrase = passPhrase(source.id, result.data)
+      const message = t(phrase.key, phrase.values)
+      if (phrase.toast === "saved") saved(message)
+      else info(message, phrase.problem ?? undefined)
+    } else {
+      failed(result.problem, t)
+    }
+    if (signal.aborted) return
+    setRunning(false)
+    onRunning(null)
+    onPass(result)
+  }
+
+  const disabled = waiting || running
+  return (
+    <div className="flex flex-col items-start gap-2 md:items-end">
+      <div className="flex flex-wrap gap-2 md:justify-end">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onClick={() => void run(() => refreshBlocklist(source.id))}
+        >
+          {t("blocklists.refresh")}
+        </Button>
+        {accept?.kind === "accept" ? (
+          <Button variant="outline" size="sm" disabled={disabled} onClick={() => setAsked(true)}>
+            {t("blocklists.accept")}
+          </Button>
+        ) : null}
+      </div>
+      {accept?.kind === "no-checksum" ? (
+        <p className="text-muted-foreground max-w-xs text-sm md:text-right">{t(accept.line.key, accept.line.values)}</p>
+      ) : null}
+      {accept?.kind === "accept" ? (
+        <Ask
+          open={asked}
+          onOpenChange={setAsked}
+          question={t(words.question.key, words.question.values)}
+          description={t(words.detail.key, words.detail.values).trim()}
+          action={t(words.button)}
+          onConfirm={() => void run(() => acceptBlocklist(source.id, accept.checksum))}
+        />
+      ) : null}
+    </div>
+  )
+}
