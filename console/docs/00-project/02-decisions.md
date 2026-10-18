@@ -327,3 +327,35 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A pass of the timer of the server can stop a run. The user then presses "Refresh all" again.
   - A route of the server that refreshes every source (in `docs/99-reference/server-requests.md`)
     ends this sequence, and then a new ADR supersedes this one.
+
+## ADR-022: The fields of a settings form come from a table in the console
+
+- **Context:** The DNS page and the This node page are forms for `server.toml` and `node.toml`.
+  The schemas `ServerPatch` and `Node` give the name and the type of each setting. They give no
+  default, no maximum and no closed choices (C4). Their only minimum is the 0 of an unsigned type.
+  The schema does not say which settings wait for a restart (C7). `server.toml` holds the three
+  privacy settings, and the page map puts privacy under This node.
+- **Decision:**
+  1. `lib/settings/fields.ts` holds one entry for each setting of the two files: its key, its
+     file, its section, its kind, its unit, its choices and two flags, `restart` and `readOnly`.
+     The forms draw their fields from this table. The label and the help of a field are keys of
+     `common.json`, not text in the table.
+  2. A test holds the table to `tests/fixtures/openapi.json`. Each property of `ServerPatch` and
+     `Node` has an entry, each entry names a property, and the kind of each entry matches the type
+     of its property.
+  3. The sections are topics, not the tables of the file. `[zones]` is a section of its own, and
+     its settings go by their dotted names, such as `zones.retry`.
+  4. The three privacy settings are on the DNS page, because `server.toml` holds them. The page map
+     is not changed, and the maintainer decides where privacy belongs.
+  5. A setting of the answer that the table does not know shows read-only in a last section,
+     "Other settings", with its name and its value. A newer server can add a setting.
+  6. The table keeps the default of each setting, and a limit only where the description of the
+     server states it. The values are copied by hand from that description, so a test finds each
+     of them as text in the description of its property. The server still checks every range.
+- **Consequences:**
+  - A new setting of the server shows in "Other settings" until the table has its entry. A new
+    fixture with that setting makes the test fail, so the table follows it.
+  - A default or a limit that the server changes in its code and not in its description is not
+    found by the test. The server checks the range, so the form only shows an old line of help.
+  - A schema with defaults, limits and choices (C4) ends most of this table, and then a new ADR
+    supersedes this one.

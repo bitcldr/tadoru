@@ -797,20 +797,20 @@ This design is a draft in `05-accounts.md` too.
 - Create: `tests/lib/settings/fields.test.ts`
 - Modify: `docs/00-project/02-decisions.md`
 
-- [ ] write tests: each property of `ServerPatch` and `Node` in the fixture has an entry, and
+- [x] write tests: each property of `ServerPatch` and `Node` in the fixture has an entry, and
       each entry names a property.
-- [ ] write tests: the kind of each entry matches the type of the schema, and each section of
+- [x] write tests: the kind of each entry matches the type of the schema, and each section of
       the two section tables holds the right keys.
-- [ ] write tests: `restart` is true only for `metrics_listen` and `udp_workers`, and `readOnly`
+- [x] write tests: `restart` is true only for `metrics_listen` and `udp_workers`, and `readOnly`
       only for `forward`, `negative_trust_anchor` and `api_listen`.
-- [ ] write tests: each `choice` field has the choices of the table in "The field table".
-- [ ] write the table with the keys, files, sections, kinds, units, choices and flags. Leave the
+- [x] write tests: each `choice` field has the choices of the table in "The field table".
+- [x] write the table with the keys, files, sections, kinds, units, choices and flags. Leave the
       defaults and limits to task 6.
-- [ ] append ADR-022: the fields of a form come from a table in the console until C4. The
+- [x] append ADR-022: the fields of a form come from a table in the console until C4. The
       sections are topics. Unknown settings show read-only, and the privacy settings are on the
       DNS page. The table keeps each default, and a limit only where the description of the
       server states it. A test holds each of them to that description.
-- [ ] run all five checks, which must pass before task 6.
+- [x] run all five checks, which must pass before task 6.
 
 ### Task 6: The defaults and limits of the field table
 
