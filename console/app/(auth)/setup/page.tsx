@@ -27,12 +27,12 @@ export default function SetupPage() {
   const { t } = useTranslation()
   const router = useRouter()
   return (
-    <main className="mx-auto flex min-h-svh w-full max-w-sm flex-col justify-center gap-6 px-4 py-8">
+    <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-6 px-4 py-8">
       <h1 className="text-2xl font-semibold">{t("setup.title")}</h1>
       <SessionForm
         fields={FIELDS}
         submit="setup.submit"
-        send={(values) => setUp(values)}
+        send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
         onDone={() => {
           saved(t("setup.done"))
           router.replace("/login/")
