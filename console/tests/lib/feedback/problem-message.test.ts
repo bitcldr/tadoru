@@ -1,0 +1,73 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/client.ts"
+import type { Problem } from "../../../lib/api/problem.ts"
+import { UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/session.ts"
+import { problemMessage } from "../../../lib/feedback/problem-message.ts"
+
+// A stub of the i18next function. It gives the key, and the status when the
+// key has one, so a test sees which text the helper asked for.
+function t(key: string, options?: Record<string, unknown>): string {
+  return options?.status === undefined ? key : `${key}:${String(options.status)}`
+}
+
+test("a problem with a title gives its title and detail as they are", () => {
+  const problem: Problem = {
+    type: "/problems/refused",
+    title: "The zone is in use",
+    status: 409,
+    detail: "the zone example.com has 3 records",
+  }
+  assert.deepEqual(problemMessage(problem, t), {
+    title: "The zone is in use",
+    detail: "the zone example.com has 3 records",
+  })
+})
+
+test("a problem with a title and no detail gives no detail", () => {
+  const problem: Problem = { type: "/problems/internal", title: "Internal error", status: 500 }
+  assert.deepEqual(problemMessage(problem, t), { title: "Internal error" })
+})
+
+test("a problem without a title gives the message for its status", () => {
+  for (const status of [400, 401, 403, 404, 409, 429, 500, 503]) {
+    const problem: Problem = { type: "/problems/x", title: "", status }
+    assert.deepEqual(problemMessage(problem, t), { title: `problem.status.${status}` })
+  }
+})
+
+test("a status with no message of its own gives the other message with the status", () => {
+  const problem: Problem = { type: "/problems/x", title: "", status: 418 }
+  assert.deepEqual(problemMessage(problem, t), { title: "problem.status.other:418" })
+})
+
+test("a body that was not a problem document gives the message for its status", () => {
+  // toProblem puts the status text of HTTP in the title. That text is not
+  // words of the server, so the console uses its own message.
+  const problem: Problem = { type: "about:blank", title: "Not Found", status: 404 }
+  assert.deepEqual(problemMessage(problem, t), { title: "problem.status.404" })
+})
+
+test("a network failure gives the network message and keeps the detail", () => {
+  const problem: Problem = {
+    type: NETWORK_PROBLEM_TYPE,
+    title: "Network failure",
+    status: 0,
+    detail: "Failed to fetch",
+  }
+  assert.deepEqual(problemMessage(problem, t), { title: "problem.network", detail: "Failed to fetch" })
+})
+
+test("an unknown role gives the unknown role message and keeps the detail", () => {
+  const problem: Problem = {
+    type: UNKNOWN_ROLE_PROBLEM_TYPE,
+    title: "Unknown role",
+    status: 200,
+    detail: 'the server named the role "owner"',
+  }
+  assert.deepEqual(problemMessage(problem, t), {
+    title: "problem.unknownRole",
+    detail: 'the server named the role "owner"',
+  })
+})

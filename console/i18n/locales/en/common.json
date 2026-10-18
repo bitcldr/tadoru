@@ -9,5 +9,25 @@
   "dashboard": {
     "title": "Overview",
     "pending": "The pages of the console are not designed yet."
+  },
+  "feedback": {
+    "cancel": "Cancel",
+    "tryAgain": "Try again",
+    "loading": "Loading"
+  },
+  "problem": {
+    "status": {
+      "400": "The server cannot read this request.",
+      "401": "Your session ended. Log in again.",
+      "403": "Your role cannot do this.",
+      "404": "The server cannot find this.",
+      "409": "Another change came first. Read the page again.",
+      "429": "Too many attempts. Wait, then try again.",
+      "500": "The server failed. Try again later.",
+      "503": "The server is busy. Try again soon.",
+      "other": "The server answered with status {{status}}."
+    },
+    "network": "The console cannot reach the server.",
+    "unknownRole": "The server named a role that this console does not know. Update the console."
   }
 }
