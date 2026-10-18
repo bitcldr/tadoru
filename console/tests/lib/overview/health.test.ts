@@ -1,0 +1,190 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { Health } from "../../../lib/api/health.ts"
+import { healthLevel, healthProblems } from "../../../lib/overview/health.ts"
+
+// 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
+const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
+const DAY_SECONDS = 86_400
+
+const BASE: Health = { live: true, revision: 7, listen: ["0.0.0.0:53"], upstreams: 2 }
+
+function clock(state: string): NonNullable<Health["clock"]> {
+  return { state, floor: 0, grace: false, graced: 0, now: NOW / 1000, refused: 0, witnessed: true }
+}
+
+function certificate(state: string, expiresAt?: number): NonNullable<Health["certificates"]>[number] {
+  return { file: "certs/dot.pem", ok: state === "ok", state, expires_at: expiresAt }
+}
+
+test("a health answer with no optional part gives no problem", () => {
+  assert.deepEqual(healthProblems(BASE, NOW), [])
+})
+
+test("optional parts that say ok give no problem", () => {
+  const health: Health = {
+    ...BASE,
+    blocking: { ok: true, serving: 3, sources: 3 },
+    blocking_disabled: null,
+    certificates: [certificate("ok", NOW / 1000 + 90 * DAY_SECONDS)],
+    clock: clock("synchronized"),
+    discovery: { ok: true, local_answer: [], name: "dns.example", sets: [] },
+    dnssec: { ok: true },
+    last_failure: null,
+    zones: [],
+  }
+  assert.deepEqual(healthProblems(health, NOW), [])
+})
+
+test("blocklists that serve no rules are failing and link to the blocklists", () => {
+  const problems = healthProblems({ ...BASE, blocking: { ok: false, serving: 1, sources: 3 } }, NOW)
+  assert.deepEqual(problems, [
+    { key: "overview.health.blocklists", level: "failing", values: { failing: 2, total: 3 }, href: "/blocklists/" },
+  ])
+})
+
+test("blocking off with a time gives the end time and no link", () => {
+  const problems = healthProblems({ ...BASE, blocking_disabled: { state: "off", remaining_seconds: 2400 } }, NOW)
+  assert.deepEqual(problems, [{ key: "overview.health.blockingTill", level: "degraded", values: { time: "21:40" } }])
+})
+
+test("blocking off with remaining_seconds null gives no time", () => {
+  const problems = healthProblems({ ...BASE, blocking_disabled: { state: "off", remaining_seconds: null } }, NOW)
+  assert.deepEqual(problems, [{ key: "overview.health.blockingOff", level: "degraded", values: {} }])
+})
+
+test("blocking off with no remaining_seconds gives no time", () => {
+  const problems = healthProblems({ ...BASE, blocking_disabled: { state: "off" } }, NOW)
+  assert.deepEqual(problems, [{ key: "overview.health.blockingOff", level: "degraded", values: {} }])
+})
+
+test("a blocking state that is on gives no problem", () => {
+  assert.deepEqual(healthProblems({ ...BASE, blocking_disabled: { state: "on" } }, NOW), [])
+})
+
+test("an expired certificate is failing and links to the node settings", () => {
+  const problems = healthProblems({ ...BASE, certificates: [certificate("expired", NOW / 1000 - DAY_SECONDS)] }, NOW)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.certificate.expired",
+      level: "failing",
+      values: { file: "certs/dot.pem", count: 0 },
+      href: "/settings/node/",
+    },
+  ])
+})
+
+for (const state of ["expires_soon", "reload_failed", "renewal_failing"]) {
+  test(`a certificate in state ${state} is degraded and gives the days left`, () => {
+    const expiresAt = NOW / 1000 + 5 * DAY_SECONDS + 3600
+    const problems = healthProblems({ ...BASE, certificates: [certificate(state, expiresAt)] }, NOW)
+    assert.deepEqual(problems, [
+      {
+        key: `overview.health.certificate.${state}`,
+        level: "degraded",
+        values: { file: "certs/dot.pem", count: 5 },
+        href: "/settings/node/",
+      },
+    ])
+  })
+}
+
+test("a certificate that waits for ACME is degraded and has no days left", () => {
+  const problems = healthProblems({ ...BASE, certificates: [certificate("waiting_for_acme")] }, NOW)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.certificate.waiting_for_acme",
+      level: "degraded",
+      values: { file: "certs/dot.pem" },
+      href: "/settings/node/",
+    },
+  ])
+})
+
+test("a certificate in a state the console does not know is degraded and names the state", () => {
+  const problems = healthProblems({ ...BASE, certificates: [certificate("revoked")] }, NOW)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.certificate.other",
+      level: "degraded",
+      values: { file: "certs/dot.pem", state: "revoked" },
+      href: "/settings/node/",
+    },
+  ])
+})
+
+test("only the certificates that are not ok give a problem", () => {
+  const problems = healthProblems(
+    { ...BASE, certificates: [certificate("ok"), certificate("expired"), certificate("ok")] },
+    NOW,
+  )
+  assert.equal(problems.length, 1)
+  assert.equal(problems[0]?.key, "overview.health.certificate.expired")
+})
+
+test("DNSSEC validation that fails is failing and links to the DNS settings", () => {
+  const problems = healthProblems({ ...BASE, dnssec: { ok: false } }, NOW)
+  assert.deepEqual(problems, [{ key: "overview.health.dnssec", level: "failing", values: {}, href: "/settings/dns/" }])
+})
+
+test("a wrong clock is failing and has no link", () => {
+  const problems = healthProblems({ ...BASE, clock: clock("wrong") }, NOW)
+  assert.deepEqual(problems, [{ key: "overview.health.clock", level: "failing", values: {} }])
+})
+
+test("a clock in state unconfirmed gives no problem", () => {
+  assert.deepEqual(healthProblems({ ...BASE, clock: clock("unconfirmed") }, NOW), [])
+})
+
+test("discovery that is not ok is degraded and links to the node settings", () => {
+  const problems = healthProblems(
+    { ...BASE, discovery: { ok: false, local_answer: [], name: "dns.example", sets: [] } },
+    NOW,
+  )
+  assert.deepEqual(problems, [
+    { key: "overview.health.discovery", level: "degraded", values: {}, href: "/settings/node/" },
+  ])
+})
+
+test("each zone gives its name and reason as a degraded problem with no link", () => {
+  const zones: Health["zones"] = [
+    { zone: "home.arpa", reason: "The journal is stopped.", state: "stopped" },
+    { zone: "lab.example", reason: "zone.toml turns it off.", state: "off" },
+  ]
+  assert.deepEqual(healthProblems({ ...BASE, zones }, NOW), [
+    {
+      key: "overview.health.zone",
+      level: "degraded",
+      values: { zone: "home.arpa", reason: "The journal is stopped." },
+    },
+    {
+      key: "overview.health.zone",
+      level: "degraded",
+      values: { zone: "lab.example", reason: "zone.toml turns it off." },
+    },
+  ])
+})
+
+test("a last failure above the running revision is degraded and links to the history", () => {
+  const problems = healthProblems({ ...BASE, last_failure: { at: 0, problem: "Bad rule.", revision: 8 } }, NOW)
+  assert.deepEqual(problems, [
+    { key: "overview.health.refused", level: "degraded", values: {}, href: "/settings/history/" },
+  ])
+})
+
+test("a last failure at or below the running revision gives no problem", () => {
+  for (const revision of [6, 7]) {
+    assert.deepEqual(healthProblems({ ...BASE, last_failure: { at: 0, problem: "Bad rule.", revision } }, NOW), [])
+  }
+})
+
+test("healthLevel gives the worst level, and normal for no problem", () => {
+  assert.equal(healthLevel([]), "normal")
+  assert.equal(healthLevel(healthProblems({ ...BASE, dnssec: { ok: false } }, NOW)), "failing")
+  assert.equal(healthLevel(healthProblems({ ...BASE, blocking_disabled: { state: "off" } }, NOW)), "degraded")
+  assert.equal(
+    healthLevel(healthProblems({ ...BASE, blocking_disabled: { state: "off" }, dnssec: { ok: false } }, NOW)),
+    "failing",
+  )
+})
