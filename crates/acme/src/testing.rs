@@ -326,6 +326,12 @@ pub(crate) fn fixture() -> Fixture {
         place_dns01: Arc::new(|_name: &str, _value: &str| {
             Err(String::from("a test serves no zone"))
         }),
+        name_servers_dns01: Arc::new(|_zone: &str| {
+            Box::pin(async { Err(String::from("a test serves no zone")) })
+        }),
+        probe_dns01: Arc::new(|_address, _expect| {
+            Box::pin(async { crate::run::Probed::NoAnswer(String::from("a test serves no zone")) })
+        }),
         submit_dns01: Arc::new(|_request| {
             Box::pin(async {
                 config::command::acme::AcmeOutcome::RefusedFinal(String::from(
@@ -371,6 +377,16 @@ pub(crate) struct Dns01Fake {
     pub(crate) delays: std::collections::VecDeque<std::time::Duration>,
     /// The request at which `challenges.toml` becomes a directory, so the store fails after.
     pub(crate) break_lines_at: Option<usize>,
+    /// The alias that each placement names, where there is one.
+    pub(crate) alias: Option<crate::run::Dns01Alias>,
+    /// The name servers of each zone. A zone not named here has one, `ns.example.net` at
+    /// 192.0.2.53.
+    pub(crate) servers: std::collections::HashMap<String, Vec<crate::run::NameServer>>,
+    /// Each probe, as it came.
+    pub(crate) probes: Vec<(std::net::IpAddr, crate::run::Expect)>,
+    /// The answers of each address to its probes, the first first. With none left, it passes.
+    pub(crate) answers:
+        std::collections::HashMap<std::net::IpAddr, std::collections::VecDeque<crate::run::Probed>>,
 }
 
 /// [`fixture`] with the applier of [`Dns01Fake`], which reads the lines under `root`.
@@ -379,12 +395,44 @@ pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01
     use config::command::acme::AcmeOutcome;
     let mut fixture = fixture();
     let fake: Arc<Mutex<Dns01Fake>> = Arc::default();
-    fixture.sinks.place_dns01 = Arc::new(|name: &str, _value: &str| {
+    let placing = Arc::clone(&fake);
+    fixture.sinks.place_dns01 = Arc::new(move |name: &str, _value: &str| {
         let base = name.strip_prefix("*.").unwrap_or(name);
-        Ok(Dns01Placement {
-            zone: String::from("example-net"),
-            owner: format!("_acme-challenge.{base}."),
+        let alias = placing.lock().unwrap().alias.clone();
+        Ok(match alias {
+            Some(alias) => Dns01Placement {
+                zone: String::from("example-net"),
+                owner: alias.target.clone(),
+                alias: Some(alias),
+            },
+            None => Dns01Placement {
+                zone: String::from("example-net"),
+                owner: format!("_acme-challenge.{base}."),
+                alias: None,
+            },
         })
+    });
+    let serving = Arc::clone(&fake);
+    fixture.sinks.name_servers_dns01 = Arc::new(move |zone: &str| {
+        let servers = serving.lock().unwrap().servers.get(zone).cloned();
+        let servers = servers.unwrap_or_else(|| {
+            vec![crate::run::NameServer {
+                name: String::from("ns.example.net."),
+                addresses: vec![std::net::IpAddr::from([192, 0, 2, 53])],
+            }]
+        });
+        Box::pin(async move { Ok(servers) })
+    });
+    let probing = Arc::clone(&fake);
+    fixture.sinks.probe_dns01 = Arc::new(move |address, expect| {
+        let mut fake = probing.lock().unwrap();
+        fake.probes.push((address, expect));
+        let probed = fake
+            .answers
+            .get_mut(&address)
+            .and_then(std::collections::VecDeque::pop_front)
+            .unwrap_or(crate::run::Probed::Passed);
+        Box::pin(async move { probed })
     });
     let (applier, store) = (Arc::clone(&fake), crate::store::Store::new(root));
     let lines_at = root.join("pki/acme/challenges.toml");

@@ -61,6 +61,8 @@ impl Renewal {
             sinks: listeners.acme_sinks((
                 place(Arc::clone(&live)),
                 dns01(Arc::clone(manager), Arc::clone(&live)),
+                name_servers(),
+                probe(),
             )),
             source: Arc::new(move || {
                 let snapshot = live.snapshot();
@@ -129,6 +131,28 @@ fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
         Ok(acme::run::Dns01Placement {
             zone: record.zone().as_str().to_owned(),
             owner: record.owner().to_string(),
+            alias: None,
+        })
+    })
+}
+
+/// The name servers of a zone, for the wait of a DNS-01 order. This build does not resolve them
+/// yet, and the preflight refuses dns-01, so no order waits.
+fn name_servers() -> acme::run::Dns01NameServers {
+    Arc::new(|_zone: &str| {
+        Box::pin(async {
+            Err(String::from(
+                "this build does not wait for the name servers of a zone yet",
+            ))
+        })
+    })
+}
+
+/// The probe of the wait of a DNS-01 order, which this build does not send yet.
+fn probe() -> acme::run::Dns01Probe {
+    Arc::new(|_address, _expect| {
+        Box::pin(async {
+            acme::run::Probed::NoAnswer(String::from("this build sends no probe yet"))
         })
     })
 }
@@ -350,6 +374,7 @@ mod tests {
             acme::run::Dns01Placement {
                 zone: String::from("example-test"),
                 owner: String::from("_acme-challenge.example.test."),
+                alias: None,
             }
         );
         let adding = Dns01Request {
@@ -497,6 +522,8 @@ mod tests {
             remove_tls_alpn01: Arc::new(|_name: &str| {}),
             place_dns01: place(Arc::clone(live)),
             submit_dns01: dns01(Arc::clone(manager), Arc::clone(live)),
+            name_servers_dns01: name_servers(),
+            probe_dns01: probe(),
             publish: Arc::new(|_generation, _issuance, _write| Ok(false)),
         }
     }
