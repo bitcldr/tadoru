@@ -130,6 +130,10 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
   again" button. `pollFailure` gives the problem that the poll bar names.
 - A read outside the poll, such as "Load older queries", has its own `AbortController`. It aborts
   on unmount.
+- `BlockingProvider` in `contexts/blocking.tsx` polls `GET /api/blocking/state` on every page, with
+  `usePolling` (ADR-020). Its poll has no pause and no poll bar. The rules of each read and each
+  change are in `lib/blocking/state.ts`. `useNow` in `hooks/use-now.ts` renders the countdown of
+  the switch again each second, only while a timed off runs.
 
 ## Panels and filters that wait for the server
 
@@ -166,6 +170,10 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   `useSyncExternalStore`. A reload loses the store, so a reload opens the login page. The server
   has no route yet that tells the console who is logged in (E3 in
   `99-reference/server-requests.md`).
+- `BlockingProvider` in `contexts/blocking.tsx` holds the state of the blocking switch. It sits in
+  the dashboard layout, around the top bar and the page, so they share one copy. `useBlocking()`
+  gives the state, the problem of the last read, `readNow` and `change`. A change takes the answer
+  of the `PUT` as the new state, with no second read.
 - Setup starts no session. The server sends no cookie and no forgery token after setup, so the
   setup page opens the login page.
 - `localStorage` holds one preference: the theme, which `next-themes` writes. The pause of polling

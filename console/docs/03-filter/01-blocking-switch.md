@@ -100,6 +100,8 @@ The choices are data, in the order of the page map:
 - `useBlocking()` gives `{ current, problem, reading, readNow, change }`. `change(choice)` sends
   `setBlockingState`. If the change works, the provider takes `switchOf(answer, Date.now())` as the
   new state, with no second read. `change` gives the `Result`, so the caller shows the toast.
+- A read that started before a change works drops its answer, because that answer is older. The
+  rules of each read and each change are `takeRead` and `takeChange` in `lib/blocking/state.ts`.
 - When a timed off ends, the switch calls `readNow`. So the state comes from the server, not from
   the clock of the browser alone.
 - `useNow(active)` in `hooks/use-now.ts` gives the time of the browser. It renders again each
@@ -175,7 +177,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - [x] Write `readBlockingState` and `setBlockingState`, with their tests.
 - [x] Write the rules of `lib/blocking/switch.ts`, with their tests.
 - [x] Give `healthProblems` the optional `Switch`, with its tests.
-- [ ] Write `BlockingProvider`, `useBlocking` and `useNow`, and put the provider in the dashboard
+- [x] Write `BlockingProvider`, `useBlocking` and `useNow`, and put the provider in the dashboard
       layout. Write ADR-020.
 - [ ] Build the switch in the top bar, with its words test. Write the switch into
       `manual/the-console.md`.
@@ -190,6 +192,8 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
   `countdownOf` of "4:32", "0:01" and "1:00:00", `endPhrase` inside
   `withZone("America/New_York", ...)`, the choices and their bodies, `changedPhrase` of each
   change, and `canSwitch` of each role.
+- `tests/lib/blocking/state.test.ts`: a read that works, a failed read with and without a state, a
+  read that started before a change, and a change that works or fails.
 - `tests/lib/overview/health.test.ts`: the problem of blocking with a `Switch` of `on`, with an
   off `Switch`, and without a `Switch`.
 - `tests/lib/blocking/words.test.ts`: holds `common.json` to the table above.

@@ -276,3 +276,28 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A slow answer that the server writes after a newer row can have an older `at`. The poll does
     not see it until the next first page. A cursor of the server (D5) ends both limits, and then
     this ADR is superseded.
+
+## ADR-020: The blocking switch polls on every page (extends ADR-009)
+
+- **Context:** The blocking switch is in the top bar of every page (ADR-012). Its state can change
+  without the user: a timed off ends, another user changes it, or a restart of the server turns
+  blocking on. ADR-009 names only the overview and the query log as pages that poll.
+- **Decision:**
+  1. `BlockingProvider` in `contexts/blocking.tsx` sits in the dashboard layout, around the top bar
+     and the page. It reads `GET /api/blocking/state` every 15 seconds while the tab is visible,
+     on every page. So every page shares one copy of the state.
+  2. A change takes the answer of the `PUT` as the new state, with no second read. A read that
+     started before the change drops its answer, because that answer is older.
+  3. If the provider has a state, the health line of the overview uses it. Else the health line
+     uses `blocking_disabled` of `/api/health`. So a change of the switch shows in the health line
+     at once.
+  4. The switch poll has no pause and no `PollBar`, unlike the polls of ADR-009. The top bar has no
+     room for a `PollBar`. A paused switch also shows a stale state of a control that changes what
+     the server blocks.
+  5. Deviation from ADR-014: "Blocking is off" in the health line has no link. The switch that
+     fixes it is in the top bar of the same page.
+- **Consequences:**
+  - Each open tab sends one small read every 15 seconds, also on a page with no other poll.
+  - The state of the switch is never more than about 15 seconds old while the tab is visible.
+  - The overview reads the state twice in each cycle: once in `/api/health`, and once in the
+    switch poll. The console does not compare the times of the two reads.

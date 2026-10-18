@@ -503,20 +503,20 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `docs/00-project/02-decisions.md`
 - Modify: `docs/00-project/01-architecture.md`
 
-- [ ] write `BlockingProvider` and `useBlocking`. The provider reads with `usePolling`, and
+- [x] write `BlockingProvider` and `useBlocking`. The provider reads with `usePolling`, and
       `change` takes the answer of the `PUT` as the new state.
-- [ ] write `useNow`, which renders again each second only while it is active
-- [ ] put the provider in the dashboard layout, around the top bar and the page
-- [ ] append ADR-020: the switch reads its state every 15 seconds on every page while the tab is
+- [x] write `useNow`, which renders again each second only while it is active
+- [x] put the provider in the dashboard layout, around the top bar and the page
+- [x] append ADR-020: the switch reads its state every 15 seconds on every page while the tab is
       visible (extends ADR-009). If the provider has a state, the health line of the overview
       uses it. Else the health line uses `blocking_disabled`
-- [ ] in ADR-020, say that the switch poll has no pause and no `PollBar`, unlike ADR-009. The top
+- [x] in ADR-020, say that the switch poll has no pause and no `PollBar`, unlike ADR-009. The top
       bar has no room for a `PollBar`, and a paused switch shows a stale state of a control that
       changes what the server blocks.
-- [ ] in ADR-020, record a deviation from ADR-014: "Blocking is off" in the health line has no
+- [x] in ADR-020, record a deviation from ADR-014: "Blocking is off" in the health line has no
       link, because the switch that fixes it is in the top bar of the same page.
-- [ ] add the provider to "Polling" and "State" in `01-architecture.md`
-- [ ] run all five checks, which must pass before task 6
+- [x] add the provider to "Polling" and "State" in `01-architecture.md`
+- [x] run all five checks, which must pass before task 6
 
 ### Task 6: The switch in the top bar
 
