@@ -3,7 +3,7 @@
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, TextField } from "@/components/accounts/fields"
+import { type Busy, NewPasswordFields } from "@/components/accounts/form"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import {
@@ -14,11 +14,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { passwordProblem } from "@/lib/accounts/view"
+import { type PasswordProblem, passwordProblem } from "@/lib/accounts/view"
 import { type AccountRow, setPassword } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
 import { saved } from "@/lib/feedback/toast"
-import type { Phrase } from "@/lib/phrase"
 
 type PasswordProps = {
   // The account whose password the admin sets, or null while the dialog is
@@ -65,7 +64,7 @@ function PasswordForm({ account, busy, setBusy, onClose, onDone }: PasswordFormP
   const { t } = useTranslation()
   const [password, setPasswordText] = useState("")
   const [again, setAgain] = useState("")
-  const [check, setCheck] = useState<Phrase | null>(null)
+  const [check, setCheck] = useState<PasswordProblem | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -90,23 +89,12 @@ function PasswordForm({ account, busy, setBusy, onClose, onDone }: PasswordFormP
     <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
       <ProblemLines problem={problem} />
       <fieldset disabled={busy} className="flex flex-col gap-4">
-        <TextField
-          label="accounts.newPassword"
-          type="password"
-          value={password}
-          onChange={setPasswordText}
-          autoComplete="new-password"
-          required
-          error={check?.key === "accounts.tooShort" ? check : null}
-        />
-        <TextField
-          label="accounts.passwordAgain"
-          type="password"
-          value={again}
-          onChange={setAgain}
-          autoComplete="new-password"
-          required
-          error={check?.key === "accounts.noMatch" ? check : null}
+        <NewPasswordFields
+          password={password}
+          again={again}
+          onPassword={setPasswordText}
+          onAgain={setAgain}
+          check={check}
         />
       </fieldset>
       <DialogFooter>

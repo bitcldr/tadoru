@@ -259,7 +259,7 @@ An entry is data:
   again" only replaces `base`.
 - A `viewer` sees each value as text with its label, its help and its limits, in the same
   columns as an input. `ValueView` in `components/settings/value.tsx` shows the value by
-  `reviewShape`, as the review list and a field in conflict do. A switch says "On" or "Off", and
+  `valueShape`, as the review list and a field in conflict do. A switch says "On" or "Off", and
   a value that the file leaves out, an empty list and an empty text say "Not set". A select of
   a setting with no value starts on "Not set", so the first word is a real choice. The form shows no
   input, no save bar and no "Review and save". Inputs that refuse to type are a disabled
@@ -317,12 +317,12 @@ at the side.
 
 - "Review and save" opens a dialog with one row for each change: the label of the setting, the
   old value and the new value. A list shows its entries, one on each line, in the mono face.
-  `reviewShape` in `lib/settings/form.ts` gives the shape of each value. A switch says "On" or
+  `valueShape` in `lib/settings/values.ts` gives the shape of each value. A switch says "On" or
   "Off". No value, an empty list and an empty text say "Not set": an empty `metrics_listen`
   turns the metrics off.
 - A setting that applies only after a restart has "Applies after a restart" in its row. The line
   of `restartPhrase` is above the list.
-- "Save changes" takes the key of `keyFor` through `saveRequest` and runs `saveSettings`. While it runs, the dialog says
+- "Save changes" takes the key of `keyFor` through `saveRequest` and runs `sendGuarded`. While it runs, the dialog says
   "Saving", and its buttons wait.
 - "Review and save" and "Save changes" wait while a field has an error. A read with no `ETag`
   cannot save, because `If-Match` needs the revision of the read. The dialog then says "The server
@@ -344,8 +344,8 @@ at the side.
 
 ### When the server refuses
 
-`saveSettings(change, body, etag, key, options)` in `lib/settings/save.ts` gives one outcome
-(ADR-023):
+`sendGuarded(change, etag, key, options)` in `lib/settings/save.ts` gives one outcome (ADR-023).
+The change function holds the body, so each resend sends the same body:
 
 | Outcome    | When                                                                         |
 | ---------- | ---------------------------------------------------------------------------- |
@@ -438,78 +438,78 @@ new read:
 These are the words of the frame of the form. The words of each page, section and field are in
 `02-dns.md` and `03-this-node.md`.
 
-| Key                                 | Text                                                                                                               |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `settings.readAgain`                | Read again                                                                                                         |
-| `settings.header.revision`          | Running revision {{revision}}                                                                                      |
-| `settings.header.byActor`           | Running revision {{revision}}, by {{actor}}: {{summary}}                                                           |
-| `settings.header.byFile`            | Running revision {{revision}}, edited in the file on the server: {{summary}}                                       |
-| `settings.header.byCluster`         | Running revision {{revision}}, from the cluster: {{summary}}                                                       |
-| `settings.header.byOther`           | Running revision {{revision}}, {{origin}}: {{summary}}                                                             |
-| `settings.tabs`                     | Groups of settings                                                                                                 |
-| `settings.tabMark.changed`          | Has changes                                                                                                        |
-| `settings.tabMark.error`            | Has an error                                                                                                       |
-| `settings.tabMark.conflict`         | Has a conflict                                                                                                     |
-| `settings.notSet`                   | Not set                                                                                                            |
-| `settings.changed`                  | Changed                                                                                                            |
-| `settings.on`                       | On                                                                                                                 |
-| `settings.off`                      | Off                                                                                                                |
-| `settings.otherSettings`            | Other settings                                                                                                     |
-| `settings.otherHelp`                | The console does not know these settings yet. Edit them in the file on the server.                                 |
-| `settings.tableReadOnly`            | Edit these in {{file}} on the server. The console cannot change them yet.                                          |
-| `settings.wholeNumber`              | Enter a whole number                                                                                               |
-| `settings.wholeTooLarge`            | This number is too large                                                                                           |
-| `settings.limits.range`             | From {{least}} to {{most}}.                                                                                        |
-| `settings.limits.rangeUnit`         | From {{least}} to {{most}} {{unit}}.                                                                               |
-| `settings.limits.least`             | At least {{least}}.                                                                                                |
-| `settings.limits.leastUnit`         | At least {{least}} {{unit}}.                                                                                       |
-| `settings.limits.most`              | At most {{most}}.                                                                                                  |
-| `settings.limits.mostUnit`          | At most {{most}} {{unit}}.                                                                                         |
-| `settings.limits.fallback`          | Default: {{value}}.                                                                                                |
-| `settings.unit.bytes`               | bytes                                                                                                              |
-| `settings.unit.seconds`             | seconds                                                                                                            |
-| `settings.unit.milliseconds`        | milliseconds                                                                                                       |
-| `settings.unit.minutes`             | minutes                                                                                                            |
-| `settings.unit.days`                | days                                                                                                               |
-| `settings.unit.percent`             | percent                                                                                                            |
-| `settings.changes_one`              | {{count, number}} change                                                                                           |
-| `settings.changes_other`            | {{count, number}} changes                                                                                          |
-| `settings.discard`                  | Discard                                                                                                            |
-| `settings.discardAsk_one`           | Discard {{count, number}} change?                                                                                  |
-| `settings.discardAsk_other`         | Discard {{count, number}} changes?                                                                                 |
-| `settings.discardDescription`       | The form goes back to the values of the server.                                                                    |
-| `settings.review`                   | Review and save                                                                                                    |
-| `settings.reviewTitle`              | Review your changes                                                                                                |
-| `settings.reviewSetting`            | Setting                                                                                                            |
-| `settings.reviewOld`                | Old value                                                                                                          |
-| `settings.reviewNew`                | New value                                                                                                          |
-| `settings.restartRow`               | Applies after a restart                                                                                            |
-| `settings.restartLine_one`          | {{count, number}} setting applies only after a restart of the server.                                              |
-| `settings.restartLine_other`        | {{count, number}} settings apply only after a restart of the server.                                               |
-| `settings.save`                     | Save changes                                                                                                       |
-| `settings.saving`                   | Saving                                                                                                             |
-| `settings.savedAs`                  | Changes saved as revision {{revision}}                                                                             |
-| `settings.showInHistory`            | Show in History                                                                                                    |
-| `settings.stillStored.name_one`     | The query log still holds the names of {{count, number}} row                                                       |
-| `settings.stillStored.name_other`   | The query log still holds the names of {{count, number}} rows                                                      |
-| `settings.stillStored.nameSome`     | The query log still holds the names of some rows                                                                   |
-| `settings.stillStored.client_one`   | The query log still holds the addresses of {{count, number}} row                                                   |
-| `settings.stillStored.client_other` | The query log still holds the addresses of {{count, number}} rows                                                  |
-| `settings.stillStored.clientSome`   | The query log still holds the addresses of some rows                                                               |
-| `settings.stillStored.other`        | The query log still holds {{column}} in some rows                                                                  |
-| `settings.unknown`                  | The server did not say whether it saved your changes. Save them again to ask. The same changes cannot apply twice. |
-| `settings.noRevision`               | The server sent no revision with this read, so the form cannot save. Click "Read again" first.                     |
-| `settings.merged`                   | Another change came first. Your changes are kept on top of revision {{revision}}.                                  |
-| `settings.pickCount_one`            | Pick a value for {{count, number}} setting.                                                                        |
-| `settings.pickCount_other`          | Pick a value for {{count, number}} settings.                                                                       |
-| `settings.pickFirst_one`            | Pick a value for {{count, number}} setting first                                                                   |
-| `settings.pickFirst_other`          | Pick a value for {{count, number}} settings first                                                                  |
-| `settings.yourValue`                | Your value                                                                                                         |
-| `settings.theirValue`               | Value of revision {{revision}}                                                                                     |
-| `unsaved.title`                     | Leave this page?                                                                                                   |
-| `unsaved.description_one`           | Your {{count, number}} change is not saved.                                                                        |
-| `unsaved.description_other`         | Your {{count, number}} changes are not saved.                                                                      |
-| `unsaved.leave`                     | Leave                                                                                                              |
+| Key                               | Text                                                                                                               |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `settings.readAgain`              | Read again                                                                                                         |
+| `settings.header.revision`        | Running revision {{revision}}                                                                                      |
+| `settings.header.byActor`         | Running revision {{revision}}, by {{actor}}: {{summary}}                                                           |
+| `settings.header.byFile`          | Running revision {{revision}}, edited in the file on the server: {{summary}}                                       |
+| `settings.header.byCluster`       | Running revision {{revision}}, from the cluster: {{summary}}                                                       |
+| `settings.header.byOther`         | Running revision {{revision}}, {{origin}}: {{summary}}                                                             |
+| `settings.tabs`                   | Groups of settings                                                                                                 |
+| `settings.tabMark.changed`        | Has changes                                                                                                        |
+| `settings.tabMark.error`          | Has an error                                                                                                       |
+| `settings.tabMark.conflict`       | Has a conflict                                                                                                     |
+| `settings.notSet`                 | Not set                                                                                                            |
+| `settings.changed`                | Changed                                                                                                            |
+| `settings.on`                     | On                                                                                                                 |
+| `settings.off`                    | Off                                                                                                                |
+| `settings.otherSettings`          | Other settings                                                                                                     |
+| `settings.otherHelp`              | The console does not know these settings yet. Edit them in the file on the server.                                 |
+| `settings.tableReadOnly`          | Edit these in {{file}} on the server. The console cannot change them yet.                                          |
+| `settings.wholeNumber`            | Enter a whole number                                                                                               |
+| `settings.wholeTooLarge`          | This number is too large                                                                                           |
+| `settings.limits.range`           | From {{least}} to {{most}}.                                                                                        |
+| `settings.limits.rangeUnit`       | From {{least}} to {{most}} {{unit}}.                                                                               |
+| `settings.limits.least`           | At least {{least}}.                                                                                                |
+| `settings.limits.leastUnit`       | At least {{least}} {{unit}}.                                                                                       |
+| `settings.limits.most`            | At most {{most}}.                                                                                                  |
+| `settings.limits.mostUnit`        | At most {{most}} {{unit}}.                                                                                         |
+| `settings.limits.fallback`        | Default: {{value}}.                                                                                                |
+| `settings.unit.bytes`             | bytes                                                                                                              |
+| `settings.unit.seconds`           | seconds                                                                                                            |
+| `settings.unit.milliseconds`      | milliseconds                                                                                                       |
+| `settings.unit.minutes`           | minutes                                                                                                            |
+| `settings.unit.days`              | days                                                                                                               |
+| `settings.unit.percent`           | percent                                                                                                            |
+| `settings.changes_one`            | {{count, number}} change                                                                                           |
+| `settings.changes`                | {{count, number}} changes                                                                                          |
+| `settings.discard`                | Discard                                                                                                            |
+| `settings.discardAsk_one`         | Discard {{count, number}} change?                                                                                  |
+| `settings.discardAsk`             | Discard {{count, number}} changes?                                                                                 |
+| `settings.discardDescription`     | The form goes back to the values of the server.                                                                    |
+| `settings.review`                 | Review and save                                                                                                    |
+| `settings.reviewTitle`            | Review your changes                                                                                                |
+| `settings.reviewSetting`          | Setting                                                                                                            |
+| `settings.reviewOld`              | Old value                                                                                                          |
+| `settings.reviewNew`              | New value                                                                                                          |
+| `settings.restartRow`             | Applies after a restart                                                                                            |
+| `settings.restartLine_one`        | {{count, number}} setting applies only after a restart of the server.                                              |
+| `settings.restartLine`            | {{count, number}} settings apply only after a restart of the server.                                               |
+| `settings.save`                   | Save changes                                                                                                       |
+| `settings.saving`                 | Saving                                                                                                             |
+| `settings.savedAs`                | Changes saved as revision {{revision}}                                                                             |
+| `settings.showInHistory`          | Show in History                                                                                                    |
+| `settings.stillStored.name_one`   | The query log still holds the names of {{count, number}} row                                                       |
+| `settings.stillStored.name`       | The query log still holds the names of {{count, number}} rows                                                      |
+| `settings.stillStored.nameSome`   | The query log still holds the names of some rows                                                                   |
+| `settings.stillStored.client_one` | The query log still holds the addresses of {{count, number}} row                                                   |
+| `settings.stillStored.client`     | The query log still holds the addresses of {{count, number}} rows                                                  |
+| `settings.stillStored.clientSome` | The query log still holds the addresses of some rows                                                               |
+| `settings.stillStored.other`      | The query log still holds {{column}} in some rows                                                                  |
+| `settings.unknown`                | The server did not say whether it saved your changes. Save them again to ask. The same changes cannot apply twice. |
+| `settings.noRevision`             | The server sent no revision with this read, so the form cannot save. Click "Read again" first.                     |
+| `settings.merged`                 | Another change came first. Your changes are kept on top of revision {{revision}}.                                  |
+| `settings.pickCount_one`          | Pick a value for {{count, number}} setting.                                                                        |
+| `settings.pickCount`              | Pick a value for {{count, number}} settings.                                                                       |
+| `settings.pickFirst_one`          | Pick a value for {{count, number}} setting first                                                                   |
+| `settings.pickFirst`              | Pick a value for {{count, number}} settings first                                                                  |
+| `settings.yourValue`              | Your value                                                                                                         |
+| `settings.theirValue`             | Value of revision {{revision}}                                                                                     |
+| `unsaved.title`                   | Leave this page?                                                                                                   |
+| `unsaved.description_one`         | Your {{count, number}} change is not saved.                                                                        |
+| `unsaved.description`             | Your {{count, number}} changes are not saved.                                                                      |
+| `unsaved.leave`                   | Leave                                                                                                              |
 
 ## Tasks
 
@@ -524,6 +524,7 @@ These are the words of the frame of the form. The words of each page, section an
       `revisionOf`, with their tests (task 8).
 - [x] Write `mergeAfterConflict` and the words of its toast, with their tests (task 9).
 - [x] Write `saveSettings`, `newKey` and `keyFor`, with their tests. Write ADR-023 (task 10).
+      Note: `saveSettings` is now `sendGuarded`, because the rollback uses it too.
 - [x] Add the `native-select`, `switch`, `textarea` and `dialog` primitives. Give `saved` its
       action. Write the leave guard, also for "Log out" and `beforeunload` (task 11).
 - [x] Write `useSettingsForm`, the form, each kind of field, the view of a `viewer` and the save
@@ -612,7 +613,9 @@ These are the words of the frame of the form. The words of each page, section an
   only the expected 422 and 503 answers.
 - The check of task 24 found that the review list showed an empty old value of `metrics_listen`
   as an empty cell. It now says "Not set". `tests/lib/settings/form.test.ts` checks
-  `reviewShape` of no value, an empty list, an empty text, a switch, a list and a text.
+  `reviewShape` of no value, an empty list, an empty text, a switch, a list and a text. Note:
+  that function is now `valueShape` in `lib/settings/values.ts`, and
+  `tests/lib/settings/values.test.ts` checks it.
 - The check found that a toast covered "Review and save" in the save bar. Sonner keeps a toast
   while the pointer is on it, so a pointer on the button kept the toast. The toasts now sit above
   the save bar.

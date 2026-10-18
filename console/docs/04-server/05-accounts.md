@@ -173,7 +173,10 @@ script.
 
 - Every role opens the page. The name and the role come from the session store.
 - "Change password" checks with `passwordProblem` that the new password holds at least 12
-  characters and that the two match. Then it sends `setPassword` with `current`.
+  characters and that the two match. Its problem names the field that it shows under. Then
+  `changeOwnPassword` in `lib/accounts/own-password.ts` sends `setPassword` with `current`. After
+  a 204, it ends the session of the console. After a 401, it reads the tokens once, as the next
+  points say.
 - A 401 puts the words of the server under "Current password". A 422 puts them under "New
   password". A 429 and a 503 show the `failed` toast. `ownPasswordPlace(problem)` in
   `lib/accounts/view.ts` holds this rule: "current", "new" or "toast" for every other problem.

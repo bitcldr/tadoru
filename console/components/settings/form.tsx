@@ -15,15 +15,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useLeaveGuard } from "@/contexts/unsaved"
 import { useSettingsForm } from "@/hooks/use-settings-form"
-import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
-import type { Conflict, Choice } from "@/lib/settings/conflicts"
+import { problemText } from "@/lib/feedback/problem-message"
+import { canWrite } from "@/lib/session/store"
+import type { Choice, Conflict } from "@/lib/settings/conflicts"
 import type { Changes, Draft } from "@/lib/settings/draft"
 import { fieldsOf, type SettingsFile } from "@/lib/settings/fields"
-import { historyHref, otherSettings } from "@/lib/settings/form"
+import { historyHref, type OtherSetting, otherSettings } from "@/lib/settings/form"
 import type { Refusal } from "@/lib/settings/outcome"
 import { OTHER_TAB, parseTab, type TabMark, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
-import { inputOf, type Input } from "@/lib/settings/values"
-import { canWrite } from "@/lib/session/store"
+import { type Input, inputOf } from "@/lib/settings/values"
 
 // The words of the header of each file: settings.dns and settings.node.
 const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node" }
@@ -35,10 +35,10 @@ const REFUSAL_ID = "settings-refusal"
 
 // A settings form: the header with the running revision and "Read again",
 // the tabs with their sections, and the save bar. The form keeps one draft
-// for all its tabs (ADR-024). The DNS page
-// and the This node page are this form with another file. The design is in
-// docs/04-server/01-forms.md, under "The form". A viewer sees each value as
-// text, with no input and no save bar (ADR-007).
+// for all its tabs (ADR-024). The DNS page and the This node page are this
+// form with another file. The design is in docs/04-server/01-forms.md, under
+// "The form". A viewer sees each value as text, with no input and no save
+// bar (ADR-007).
 export function SettingsForm({ file }: { file: SettingsFile }) {
   const { t } = useTranslation()
   const session = useSession()
@@ -236,7 +236,7 @@ function FormTabs(props: FormTabsProps) {
                         input={edited ?? inputOf(field, value)}
                         changed={edited !== undefined}
                         error={changes.errors[field.key]}
-                        refusal={refusal?.field === field.key ? refusalText(refusal, t) : undefined}
+                        refusal={refusal?.field === field.key ? problemText(refusal.problem, t) : undefined}
                         conflict={conflicts.find((conflict) => conflict.key === field.key)}
                         writer={writer}
                         onInput={onInput}
@@ -270,7 +270,7 @@ function Mark({ mark }: { mark: TabMark | undefined }) {
 }
 
 // The settings of the answer that the table does not know, read-only.
-function OtherSettings({ others }: { others: { key: string; value: unknown }[] }) {
+function OtherSettings({ others }: { others: OtherSetting[] }) {
   const { t } = useTranslation()
   return (
     <Section id="other" title={t("settings.otherSettings")}>
@@ -285,12 +285,6 @@ function OtherSettings({ others }: { others: { key: string; value: unknown }[] }
       </dl>
     </Section>
   )
-}
-
-// The words of the server for a refused save: its detail, or its title.
-function refusalText(refusal: Refusal, t: Translate): string {
-  const { title, detail } = problemMessage(refusal.problem, t)
-  return detail ?? title
 }
 
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {

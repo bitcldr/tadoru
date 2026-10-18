@@ -4,10 +4,9 @@ import { useTranslation } from "react-i18next"
 
 import { formatBytes } from "@/lib/format"
 import type { Field } from "@/lib/settings/fields"
-import { reviewShape } from "@/lib/settings/form"
-import { type Input, valueOf } from "@/lib/settings/values"
+import { type Input, valueOf, valueShape } from "@/lib/settings/values"
 
-// One value of a setting as text, by the shape of reviewShape: "On" or
+// One value of a setting as text, by the shape of valueShape: "On" or
 // "Off", "Not set" for no value, an empty list and an empty text, each entry
 // of a list on its own line, or the text in the mono face. The view of a
 // viewer, the review list and a field in conflict all use it, so the same
@@ -15,7 +14,7 @@ import { type Input, valueOf } from "@/lib/settings/values"
 // unit. Each part is a span, so it fits inside a label too.
 export function ValueView({ value, field }: { value: unknown; field?: Field }) {
   const { t } = useTranslation()
-  const shape = reviewShape(value)
+  const shape = valueShape(value)
   switch (shape.kind) {
     case "switch":
       return <span>{t(shape.on ? "settings.on" : "settings.off")}</span>

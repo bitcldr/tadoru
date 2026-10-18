@@ -4,7 +4,7 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { type ReactNode, useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
-import type { Phrase } from "@/lib/phrase"
+import { textOf } from "@/lib/phrase"
 import type { RevisionRow, StateWord } from "@/lib/revisions/view"
 
 const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
@@ -51,7 +51,6 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
   const { t } = useTranslation()
   // The id of the revision number of each row, which its button points to.
   const numberId = useId()
-  const say = useMemo(() => (who: Phrase | string) => (typeof who === "string" ? who : t(who.key, who.values)), [t])
   const columns = useMemo(
     () =>
       helper.columns([
@@ -70,7 +69,7 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
           header: t("revisions.who"),
           cell: ({ row }) => (
             <div className="max-md:flex max-md:flex-wrap max-md:gap-x-2">
-              <span className="font-medium md:font-normal">{say(row.original.who)}</span>
+              <span className="font-medium md:font-normal">{textOf(row.original.who, t)}</span>
               {/* On a phone, the summary follows who on the second line. */}
               <span className="text-muted-foreground min-w-0 break-words md:hidden">{row.original.summary}</span>
             </div>
@@ -90,7 +89,7 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
           },
         }),
       ]),
-    [t, say, numberId],
+    [t, numberId],
   )
   // The server gives each revision once, so its number names the row.
   const table = useTable({ features, columns, data: rows, getRowId: (row) => String(row.revision) })

@@ -175,11 +175,12 @@ The DNS page and the This node page are one form, `SettingsForm` in
   not know shows read-only in "Other settings".
 - The draft (`lib/settings/draft.ts`) holds the answer of the read, its `ETag`, the edits and the
   pending save. The body of a `PATCH` holds only the changed settings, and never `null`.
-- `saveSettings` in `lib/settings/save.ts` is the save sequence (ADR-023). It sends one `PATCH`
+- `sendGuarded` in `lib/settings/save.ts` is the save sequence (ADR-023). It sends one `PATCH`
   with `If-Match` and an `Idempotency-Key`. Each try has a deadline of 25 seconds. A 503
   `still-writing`, a network problem or the deadline makes the outcome unknown. Then the sequence
   waits 2 seconds and sends the same body with the same key, at most twice. It takes the change
-  function as a parameter, so a test gives a stub. The outcome is `saved`, `refused`, `conflict`,
+  function as a parameter, with the body closed over, so a test gives a stub and a rollback sends
+  no body. The outcome is `saved`, `refused`, `conflict`,
   `unknown`, `failed` or `aborted`.
 - The key belongs to the draft, not to one click (`lib/settings/key.ts`). `keyFor` gives the key
   of the pending save while its body stays the same, and otherwise a new key. `pendingAfter`
@@ -192,7 +193,7 @@ The DNS page and the This node page are one form, `SettingsForm` in
 - After a 409 `stale-revision`, the form reads the file again. `mergeAfterConflict` in
   `lib/settings/merge.ts` keeps each edit of another setting, and shows both values of a setting
   that the other change also changed (ADR-016).
-- The History page uses `saveSettings` for a rollback too, with the running revision in
+- The History page uses `sendGuarded` for a rollback too, with the running revision in
   `If-Match` (ADR-026). So a rollback has the same resends. It uses `keyFor` and `pendingAfter`
   with the revision as the body, so it has the same rule of the key. `afterRollBack` in
   `lib/revisions/view.ts` gives its pending key and its toasts.

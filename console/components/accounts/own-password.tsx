@@ -3,15 +3,14 @@
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { TextField } from "@/components/accounts/fields"
+import { NewPasswordFields, TextField } from "@/components/accounts/form"
 import { Button } from "@/components/ui/button"
-import { ownPasswordPlace, passwordProblem } from "@/lib/accounts/view"
+import { changeOwnPassword } from "@/lib/accounts/own-password"
+import { type PasswordProblem, passwordProblem } from "@/lib/accounts/view"
 import { setPassword } from "@/lib/api/accounts"
 import { readTokens } from "@/lib/api/tokens"
-import { problemMessage } from "@/lib/feedback/problem-message"
+import { problemText } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
-import type { Phrase } from "@/lib/phrase"
-import * as store from "@/lib/session/store"
 
 // The password form of Your account: the current password, the new password
 // and the new password again. The passwords live in the state of this form
@@ -23,7 +22,7 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
   const [password, setPasswordText] = useState("")
   const [again, setAgain] = useState("")
   // The check of the console, under "New password" or "New password again".
-  const [check, setCheck] = useState<Phrase | null>(null)
+  const [check, setCheck] = useState<PasswordProblem | null>(null)
   // The words of the server, under "Current password" or "New password".
   const [currentProblem, setCurrentProblem] = useState<string | null>(null)
   const [newProblem, setNewProblem] = useState<string | null>(null)
@@ -37,29 +36,18 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
     setNewProblem(null)
     if (found) return
     setBusy(true)
-    // The session that sent the change. A newer session must not end.
-    const sentUnder = store.generation()
-    const answer = await setPassword(id, { password, current })
+    const outcome = await changeOwnPassword(id, { password, current }, setPassword, readTokens)
     setBusy(false)
-    if (answer.ok) {
-      // The server ended every session of this account, this one too. The
-      // reason "logout" opens the login page with no next.
+    // After a change, the session has ended, and the login page opens.
+    if (outcome.kind === "changed") {
       saved(t("yourAccount.changed"))
-      store.clear(sentUnder, "logout")
       return
     }
-    const { title, detail } = problemMessage(answer.problem, t)
-    const words = detail ?? title
-    // A 401 can also be a session that ended. Its words show under "Current
-    // password". This page reads nothing on a timer, so one read of the
-    // tokens follows: if the session ended, its 401 ends the session of the
-    // console, and with a live session it changes nothing.
-    const place = ownPasswordPlace(answer.problem)
-    if (place === "current") {
-      setCurrentProblem(words)
-      void readTokens()
-    } else if (place === "new") setNewProblem(words)
-    else failed(answer.problem, t)
+    // A 401 shows under "Current password", and a 422 under "New password".
+    const { problem, place } = outcome
+    if (place === "current") setCurrentProblem(problemText(problem, t))
+    else if (place === "new") setNewProblem(problemText(problem, t))
+    else failed(problem, t)
   }
 
   return (
@@ -77,24 +65,14 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
           required
           error={currentProblem}
         />
-        <TextField
-          label="yourAccount.new"
-          help="yourAccount.newHelp"
-          type="password"
-          value={password}
-          onChange={setPasswordText}
-          autoComplete="new-password"
-          required
-          error={check?.key === "accounts.tooShort" ? check : newProblem}
-        />
-        <TextField
-          label="yourAccount.again"
-          type="password"
-          value={again}
-          onChange={setAgain}
-          autoComplete="new-password"
-          required
-          error={check?.key === "accounts.noMatch" ? check : null}
+        <NewPasswordFields
+          password={password}
+          again={again}
+          onPassword={setPasswordText}
+          onAgain={setAgain}
+          check={check}
+          problem={newProblem}
+          labels={{ password: "yourAccount.new", again: "yourAccount.again", help: "yourAccount.newHelp" }}
         />
       </fieldset>
       <div className="flex flex-wrap items-center gap-3">

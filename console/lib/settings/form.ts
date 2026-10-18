@@ -3,10 +3,11 @@
 // table does not know. The design is in docs/04-server/01-forms.md, under
 // "The form".
 
+import type { Notice } from "../feedback/toast.ts"
 import type { Phrase } from "../phrase.ts"
 import { type Changes, type Draft, newDraft, revisionOf } from "./draft.ts"
 import { fieldsOf, type SettingsFile } from "./fields.ts"
-import { mergeAfterConflict, type MergePhrase, mergePhrase } from "./merge.ts"
+import { mergeAfterConflict, mergeNotice } from "./merge.ts"
 import type { StillStored } from "./save.ts"
 import { type Answer, flatten } from "./values.ts"
 
@@ -16,8 +17,8 @@ export type AfterRead = {
   // for a pick of the user.
   conflicts: string[]
   // The toast of the merge, when the read gave a newer revision and the
-  // draft has edits.
-  toast: MergePhrase | null
+  // draft has edits. Else none.
+  notices: Notice[]
 }
 
 // A setting of the answer that the table does not know, with its value.
@@ -33,7 +34,7 @@ export type OtherSetting = { key: string; value: unknown }
 export function afterRead(draft: Draft | null, answer: Answer, etag: string | undefined): AfterRead {
   const theirs = flatten(answer)
   if (draft === null || Object.keys(draft.edits).length === 0) {
-    return { draft: newDraft(theirs, etag), conflicts: [], toast: null }
+    return { draft: newDraft(theirs, etag), conflicts: [], notices: [] }
   }
   const merged = mergeAfterConflict(draft.base, theirs, draft.edits)
   const hasEdits = Object.keys(merged.edits).length > 0
@@ -44,7 +45,7 @@ export function afterRead(draft: Draft | null, answer: Answer, etag: string | un
   return {
     draft: next,
     conflicts: merged.conflicts,
-    toast: changed ? mergePhrase(revision, merged.conflicts.length) : null,
+    notices: changed ? [mergeNotice(revision, merged.conflicts.length)] : [],
   }
 }
 
@@ -94,23 +95,4 @@ export function stillStoredPhrase(entry: StillStored): Phrase {
     return { key: `settings.stillStored.${entry.column}Some`, values: {} }
   }
   return { key: `settings.stillStored.${entry.column}`, values: { count: entry.rows } }
-}
-
-// How the review list shows one value. A switch says "On" or "Off". No
-// value, an empty list and an empty text say "Not set": an empty address,
-// such as metrics_listen = "", turns the setting off. A list shows its
-// entries, one on each line.
-export type ReviewShape =
-  | { kind: "switch"; on: boolean }
-  | { kind: "notSet" }
-  | { kind: "list"; entries: string[] }
-  | { kind: "text"; text: string }
-
-export function reviewShape(value: unknown): ReviewShape {
-  if (typeof value === "boolean") return { kind: "switch", on: value }
-  if (value === null || value === undefined || value === "") return { kind: "notSet" }
-  if (Array.isArray(value)) {
-    return value.length === 0 ? { kind: "notSet" } : { kind: "list", entries: value.map((entry) => String(entry)) }
-  }
-  return { kind: "text", text: String(value) }
 }

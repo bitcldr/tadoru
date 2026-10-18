@@ -6,6 +6,7 @@ import {
   changesOf,
   type Draft,
   editDraft,
+  etagOf,
   fieldOfProblem,
   newDraft,
   restartPhrase,
@@ -142,6 +143,11 @@ test("fieldOfProblem finds only a field of the file of the form", () => {
   assert.equal(fieldOfProblem("server", crossFile)?.key, "forwarders")
   assert.equal(fieldOfProblem("server", { setting: "forwarders", file: "/etc/tadoru/server.toml" })?.key, "forwarders")
   assert.equal(fieldOfProblem("server", { setting: "forwarders", file: "/etc/tadoru/node.toml" }), null)
+})
+
+test("etagOf gives the ETag of a revision, which revisionOf reads back", () => {
+  assert.equal(etagOf(43), '"43"')
+  assert.equal(revisionOf(etagOf(43)), 43)
 })
 
 test("revisionOf reads the number of an ETag", () => {

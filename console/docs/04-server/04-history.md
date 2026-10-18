@@ -85,7 +85,7 @@ The design stays small, so a change after the review is cheap.
   are undone. Accounts do not change." The action is "Roll back".
 - The rollback sends `rollBack` with `If-Match` of the running revision and a key. So the user
   rolls back from the list that they see. If a newer change came first, the server answers 409.
-- The rollback uses the resend rule and the outcomes of `saveSettings` in `01-forms.md`. The toast
+- The rollback uses the resend rule and the outcomes of `sendGuarded` in `01-forms.md`. The toast
   says "Rolled back to revision 38 as revision 44". Then the page reads the list again.
 - The key follows the rule of the form. After an `unknown` outcome, the page keeps the key for
   that revision. A second "Roll back" of the same revision then sends the same key.

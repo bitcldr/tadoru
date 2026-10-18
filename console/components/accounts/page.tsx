@@ -8,15 +8,15 @@ import { HistoryTable } from "@/components/accounts/history"
 import { NewAccountDialog } from "@/components/accounts/new-form"
 import { PasswordDialog } from "@/components/accounts/password-form"
 import { AccountTable, type RowActions } from "@/components/accounts/table"
-import { TokenTable } from "@/components/accounts/tokens"
+import { TokenTable, useRevoke } from "@/components/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
 import { Failure, Loading, PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
-import { accountRows, historyRows, tokenRows, type TokenViewRow } from "@/lib/accounts/view"
+import { accountRows, historyRows, tokenRows } from "@/lib/accounts/view"
 import { readAccountHistory, readAccounts, removeAccount } from "@/lib/api/accounts"
-import { readTokens, revokeToken } from "@/lib/api/tokens"
+import { readTokens } from "@/lib/api/tokens"
 import { failed, saved } from "@/lib/feedback/toast"
 
 // The Accounts page of an admin: the accounts table, "New account", and
@@ -58,15 +58,12 @@ export function Accounts() {
   const [settingPassword, setSettingPassword] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [removeBusy, setRemoveBusy] = useState(false)
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
   const toRemove = byId(removing)
-  const [revoking, setRevoking] = useState<TokenViewRow | null>(null)
-  const [askingRevoke, setAskingRevoke] = useState(false)
-  const askRevoke = (row: TokenViewRow) => {
-    setRevoking(row)
-    setAskingRevoke(true)
-  }
+  // An admin revokes the token of any account.
+  const revoke = useRevoke(readAgain)
+  const busy = removeBusy || revoke.busy
 
   const actions = useMemo<RowActions>(
     () => ({
@@ -84,20 +81,10 @@ export function Accounts() {
   // The tokens and the sessions of the account end with it. The server
   // refuses to remove the last administrator who can log in.
   const remove = async (id: string, name: string) => {
-    setBusy(true)
+    setRemoveBusy(true)
     const answer = await removeAccount(id)
-    setBusy(false)
+    setRemoveBusy(false)
     if (answer.ok) saved(t("accounts.removed", { name }))
-    else failed(answer.problem, t)
-    readAgain()
-  }
-
-  // An admin revokes the token of any account. The server answers 204.
-  const revoke = async (id: string) => {
-    setBusy(true)
-    const answer = await revokeToken(id)
-    setBusy(false)
-    if (answer.ok) saved(t("tokens.revoked", { id }))
     else failed(answer.problem, t)
     readAgain()
   }
@@ -147,7 +134,7 @@ export function Accounts() {
           loadingClass="h-10"
           empty={{ when: (list) => list.length === 0, text: t("tokens.empty") }}
         >
-          {(list) => <TokenTable rows={list} onRevoke={askRevoke} waiting={reading || busy} />}
+          {(list) => <TokenTable rows={list} onRevoke={revoke.ask} waiting={reading || busy} />}
         </PanelState>
       </section>
       <section className="flex flex-col gap-3" aria-labelledby="accounts-history">
@@ -178,15 +165,7 @@ export function Accounts() {
           onConfirm={() => void remove(toRemove.id, toRemove.name)}
         />
       ) : null}
-      {revoking ? (
-        <Ask
-          open={askingRevoke}
-          onOpenChange={setAskingRevoke}
-          question={t("tokens.revokeTitle", { id: revoking.id })}
-          action={t("tokens.revokeAction")}
-          onConfirm={() => void revoke(revoking.id)}
-        />
-      ) : null}
+      {revoke.dialog}
     </div>
   )
 }

@@ -101,6 +101,12 @@ export function fieldOfProblem(file: SettingsFile, problem: Pick<Problem, "setti
   return field !== undefined && field.file === file ? field : null
 }
 
+// The ETag of a revision, as the server gives it and as If-Match sends it:
+// 41 gives "41".
+export function etagOf(revision: number): string {
+  return `"${revision}"`
+}
+
 // The revision of an ETag: "41" gives 41. A tag that is not a number gives
 // null.
 export function revisionOf(etag: string | undefined): number | null {

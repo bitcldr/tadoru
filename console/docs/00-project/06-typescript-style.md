@@ -95,8 +95,8 @@ do not.
 - A change with an `Idempotency-Key` keeps its key until the outcome is known (ADR-023). The key
   belongs to the draft, not to one click. `keyFor` and `pendingAfter` in `lib/settings/key.ts`
   hold the rule for the save of a form and for a rollback, whose body is its revision. `newKey`
-  makes 16 random bytes in hexadecimal with `crypto.getRandomValues`.
-  Never use `crypto.randomUUID`, because it needs a secure context.
+  makes 16 random bytes in hexadecimal with `crypto.getRandomValues`. Never use
+  `crypto.randomUUID`, because it needs a secure context.
 - A problem that the console makes itself has a type that starts with `console/`, exported as a
   constant from `lib/api/problem.ts`: `NETWORK_PROBLEM_TYPE`, `BAD_BODY_PROBLEM_TYPE`,
   `UNKNOWN_ROLE_PROBLEM_TYPE`. `consoleProblem(type, detail)` makes it. Its status is 0, so no
@@ -112,7 +112,8 @@ do not.
   gave one.
 - `problemMessage(problem, t)` in `lib/feedback/problem-message.ts` turns a problem into
   `{ title, detail? }`. A problem of the console and a problem without words of the server get a
-  message from `common.json`.
+  message from `common.json`. `problemText(problem, t)` gives one line: the detail, or the title
+  when there is no detail.
 - A helper in `lib/` that needs i18next takes `t` as a parameter and does not import i18next. So a
   test gives a stub, and Node never loads i18next.
 
@@ -133,7 +134,7 @@ do not.
 - A sequence of requests takes the request function as a parameter, so a test gives a stub.
   Example: `refreshAll(ids, refresh, signal, onProgress)` in `lib/blocklists/refresh-all.ts`.
   A sequence that waits or has a deadline takes those as options too, so a test runs with no
-  timer. Example: `saveSettings(change, body, etag, key, { signal, wait, deadline })` in
+  timer. Example: `sendGuarded(change, etag, key, { signal, wait, deadline })` in
   `lib/settings/save.ts`.
 - A table of data that copies the server is held to the server by a test. `FIELDS` in
   `lib/settings/fields.ts` copies each setting of `server.toml` and `node.toml` (ADR-022).
@@ -145,8 +146,9 @@ do not.
 - `pnpm test:run` sets `TZ=UTC`. A test that reads a time of day still sets its zone itself with
   `withZone` of `tests/helpers.ts`. A person can then run the file alone, and the test still
   passes.
-- A text with a count has a form for one, in the key that ends in `_one`.
-  `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
+- A text with a count has a form for one in the key that ends in `_one`, and its form for more in
+  the key with no ending, such as `settings.changes_one` and `settings.changes`. Do not use
+  `_other`. `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
   `tests/lib/overview/`, `tests/lib/queries/`, `tests/lib/cache/`, `tests/lib/blocking/`,
   `tests/lib/blocklists/`, `tests/lib/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
@@ -158,8 +160,8 @@ do not.
   finds `style=` and `<style` outside `components/ui/`. The fourth is in
   `tests/lib/accounts/words.test.ts`. It finds the keys of the Accounts page and Your account in
   their source with no comments. It also finds any storage or log call in the code of a new
-  token. A scan finds a name, so it cannot find
-  `fetch` that a variable holds under another name. A review checks that.
+  token. A scan finds a name, so it cannot find `fetch` that a variable holds under another name.
+  A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:
   `buildId(readCommit)` in `scripts/build-id.ts`.
 

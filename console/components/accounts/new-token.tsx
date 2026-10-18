@@ -3,7 +3,7 @@
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, TextField } from "@/components/accounts/fields"
+import { type Busy, TextField } from "@/components/accounts/form"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import {

@@ -97,7 +97,7 @@
   "unsaved": {
     "title": "Leave this page?",
     "description_one": "Your {{count, number}} change is not saved.",
-    "description_other": "Your {{count, number}} changes are not saved.",
+    "description": "Your {{count, number}} changes are not saved.",
     "leave": "Leave"
   },
   "settings": {
@@ -142,10 +142,10 @@
       "percent": "percent"
     },
     "changes_one": "{{count, number}} change",
-    "changes_other": "{{count, number}} changes",
+    "changes": "{{count, number}} changes",
     "discard": "Discard",
     "discardAsk_one": "Discard {{count, number}} change?",
-    "discardAsk_other": "Discard {{count, number}} changes?",
+    "discardAsk": "Discard {{count, number}} changes?",
     "discardDescription": "The form goes back to the values of the server.",
     "review": "Review and save",
     "reviewTitle": "Review your changes",
@@ -154,17 +154,17 @@
     "reviewNew": "New value",
     "restartRow": "Applies after a restart",
     "restartLine_one": "{{count, number}} setting applies only after a restart of the server.",
-    "restartLine_other": "{{count, number}} settings apply only after a restart of the server.",
+    "restartLine": "{{count, number}} settings apply only after a restart of the server.",
     "save": "Save changes",
     "saving": "Saving",
     "savedAs": "Changes saved as revision {{revision}}",
     "showInHistory": "Show in History",
     "stillStored": {
       "name_one": "The query log still holds the names of {{count, number}} row",
-      "name_other": "The query log still holds the names of {{count, number}} rows",
+      "name": "The query log still holds the names of {{count, number}} rows",
       "nameSome": "The query log still holds the names of some rows",
       "client_one": "The query log still holds the addresses of {{count, number}} row",
-      "client_other": "The query log still holds the addresses of {{count, number}} rows",
+      "client": "The query log still holds the addresses of {{count, number}} rows",
       "clientSome": "The query log still holds the addresses of some rows",
       "other": "The query log still holds {{column}} in some rows"
     },
@@ -172,9 +172,9 @@
     "noRevision": "The server sent no revision with this read, so the form cannot save. Click \"Read again\" first.",
     "merged": "Another change came first. Your changes are kept on top of revision {{revision}}.",
     "pickCount_one": "Pick a value for {{count, number}} setting.",
-    "pickCount_other": "Pick a value for {{count, number}} settings.",
+    "pickCount": "Pick a value for {{count, number}} settings.",
     "pickFirst_one": "Pick a value for {{count, number}} setting first",
-    "pickFirst_other": "Pick a value for {{count, number}} settings first",
+    "pickFirst": "Pick a value for {{count, number}} settings first",
     "yourValue": "Your value",
     "theirValue": "Value of revision {{revision}}",
     "dns": {

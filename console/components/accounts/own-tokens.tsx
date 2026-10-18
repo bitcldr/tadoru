@@ -4,14 +4,12 @@ import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NewTokenDialog } from "@/components/accounts/new-token"
-import { TokenTable } from "@/components/accounts/tokens"
-import { Ask } from "@/components/feedback/ask"
+import { TokenTable, useRevoke } from "@/components/accounts/tokens"
 import { PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { useRead } from "@/hooks/use-read"
-import { ownTokens, tokenRows, type TokenViewRow } from "@/lib/accounts/view"
-import { readTokens, revokeToken } from "@/lib/api/tokens"
-import { failed, saved } from "@/lib/feedback/toast"
+import { ownTokens, tokenRows } from "@/lib/accounts/view"
+import { readTokens } from "@/lib/api/tokens"
 
 // The tokens part of Your account: the tokens of the user, "New token" and
 // "Revoke". The server gives an admin the tokens of every account, so the
@@ -24,23 +22,7 @@ export function OwnTokens({ id }: { id: string }) {
   // The account of each token is the user, so the rows need no names.
   const rows = useMemo(() => (list ? tokenRows(ownTokens(list, id), []) : null), [list, id])
   const [making, setMaking] = useState(false)
-  const [revoking, setRevoking] = useState<TokenViewRow | null>(null)
-  const [asking, setAsking] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const askRevoke = (row: TokenViewRow) => {
-    setRevoking(row)
-    setAsking(true)
-  }
-
-  // The server answers 204, and 404 for a token that is already gone.
-  const revoke = async (token: string) => {
-    setBusy(true)
-    const answer = await revokeToken(token)
-    setBusy(false)
-    if (answer.ok) saved(t("tokens.revoked", { id: token }))
-    else failed(answer.problem, t)
-    readAgain()
-  }
+  const revoke = useRevoke(readAgain)
 
   return (
     <section className="flex flex-col gap-3" aria-labelledby="your-account-tokens">
@@ -61,18 +43,12 @@ export function OwnTokens({ id }: { id: string }) {
         loadingClass="h-10"
         empty={{ when: (shown) => shown.length === 0, text: t("yourAccount.noTokens") }}
       >
-        {(shown) => <TokenTable rows={shown} onRevoke={askRevoke} waiting={reading || busy} withAccount={false} />}
+        {(shown) => (
+          <TokenTable rows={shown} onRevoke={revoke.ask} waiting={reading || revoke.busy} withAccount={false} />
+        )}
       </PanelState>
       <NewTokenDialog open={making} onOpenChange={setMaking} onDone={readAgain} />
-      {revoking ? (
-        <Ask
-          open={asking}
-          onOpenChange={setAsking}
-          question={t("tokens.revokeTitle", { id: revoking.id })}
-          action={t("tokens.revokeAction")}
-          onConfirm={() => void revoke(revoking.id)}
-        />
-      ) : null}
+      {revoke.dialog}
     </section>
   )
 }

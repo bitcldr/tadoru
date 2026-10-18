@@ -3,7 +3,7 @@
 // edits. The design is in docs/04-server/01-forms.md, under "The merge after
 // a conflict".
 
-import type { Phrase } from "../phrase.ts"
+import type { Notice } from "../feedback/toast.ts"
 import { editDraft, newDraft } from "./draft.ts"
 import { FIELDS } from "./fields.ts"
 import { type Input, sameValue } from "./values.ts"
@@ -16,10 +16,6 @@ export type Merged = {
   // of the table. Each keeps its edit until the user picks a value.
   conflicts: string[]
 }
-
-// The toast of a merge: the first line, and a second line when some
-// settings wait for a pick.
-export type MergePhrase = { message: Phrase; description: Phrase | null }
 
 // Puts the edits on top of theirs, by the four rows of the merge table. A
 // setting with no edit takes the value of theirs. An edit stays when the
@@ -41,10 +37,10 @@ export function mergeAfterConflict(
   return { edits: draft.edits, conflicts }
 }
 
-// The words of the toast after a merge on top of the given revision.
-export function mergePhrase(revision: number, conflicts: number): MergePhrase {
-  return {
-    message: { key: "settings.merged", values: { revision } },
-    description: conflicts === 0 ? null : { key: "settings.pickCount", values: { count: conflicts } },
-  }
+// The info toast after a merge on top of the given revision, with a second
+// line when some settings wait for a pick.
+export function mergeNotice(revision: number, conflicts: number): Notice {
+  const phrase = { key: "settings.merged", values: { revision } }
+  if (conflicts === 0) return { kind: "info", phrase }
+  return { kind: "info", phrase, description: { key: "settings.pickCount", values: { count: conflicts } } }
 }

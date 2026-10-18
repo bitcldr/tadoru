@@ -97,3 +97,23 @@ function linesOf(text: string): string[] {
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
+
+// How the console shows one value: in the view of a viewer, the review list
+// and a field in conflict. A switch says "On" or "Off". No value, an empty
+// list and an empty text say "Not set": an empty address, such as
+// metrics_listen = "", turns the setting off. A list shows its entries, one
+// on each line.
+export type ValueShape =
+  | { kind: "switch"; on: boolean }
+  | { kind: "notSet" }
+  | { kind: "list"; entries: string[] }
+  | { kind: "text"; text: string }
+
+export function valueShape(value: unknown): ValueShape {
+  if (typeof value === "boolean") return { kind: "switch", on: value }
+  if (value === null || value === undefined || value === "") return { kind: "notSet" }
+  if (Array.isArray(value)) {
+    return value.length === 0 ? { kind: "notSet" } : { kind: "list", entries: value.map((entry) => String(entry)) }
+  }
+  return { kind: "text", text: String(value) }
+}

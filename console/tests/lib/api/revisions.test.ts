@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { readRevisions, type Revision, rollBack } from "../../../lib/api/revisions.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
+import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 const GUARD = { ifMatch: '"41"', idempotencyKey: "key-1" }
@@ -12,18 +12,6 @@ const GUARD = { ifMatch: '"41"', idempotencyKey: "key-1" }
 afterEach(() => {
   session.clear()
 })
-
-function problem(status: number, body: Record<string, unknown>): Response {
-  return new Response(JSON.stringify({ status, ...body }), {
-    status,
-    headers: { "content-type": "application/problem+json" },
-  })
-}
-
-function headersOf(call: Call | undefined): Headers {
-  assert.ok(call, "fetch was not called")
-  return new Headers(call.init.headers)
-}
 
 // The server gives each time in seconds since the Unix epoch.
 const ROWS: Revision[] = [

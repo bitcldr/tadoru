@@ -37,6 +37,13 @@ export function problemMessage(problem: Problem, t: Translate): Message {
   return withDetail(statusMessage(problem.status, t), problem.detail)
 }
 
+// The problem as one line, such as under a field: its detail, or its title
+// when it has no detail.
+export function problemText(problem: Problem, t: Translate): string {
+  const { title, detail } = problemMessage(problem, t)
+  return detail ?? title
+}
+
 function statusMessage(status: number, t: Translate): string {
   if (KNOWN_STATUSES.has(status)) return t(`problem.status.${status}`)
   return t("problem.status.other", { status })

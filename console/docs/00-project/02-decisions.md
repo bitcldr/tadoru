@@ -416,6 +416,9 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     in the meantime, the new one meets a 409 `stale-revision`, and the merge shows it.
   - The rows that a privacy setting leaves in the log show no `info` toast after a replayed
     success. The History page still shows the revision.
+  - Note, from the second review of phase 04: `saveSettings` is now `sendGuarded`. It takes one
+    change function that holds the body, so a rollback (ADR-026) sends no stand-in body. The rule
+    of this ADR stays the same.
 
 ## ADR-024: The settings pages group their sections into tabs
 
@@ -538,3 +541,5 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     outcome. So the hook and its tests cannot drift apart.
   - If the server changes a value as it saves it, the form shows the sent value until the read
     again answers.
+  - Note, from the second review of phase 04: point 5 names `saveSettings`, which is now
+    `sendGuarded` (ADR-023). The merge toast after a read is a notice too, from `afterRead`.

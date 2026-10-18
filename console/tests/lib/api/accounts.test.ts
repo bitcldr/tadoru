@@ -12,7 +12,7 @@ import {
 import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
+import { type Call, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const ADMIN = { id: "1", user: "dana", role: "admin" as const }
 
@@ -20,18 +20,6 @@ afterEach(() => {
   session.clear()
   setUnauthorizedHandler(null)
 })
-
-function problem(status: number, body: Record<string, unknown>): Response {
-  return new Response(JSON.stringify({ status, ...body }), {
-    status,
-    headers: { "content-type": "application/problem+json" },
-  })
-}
-
-function headersOf(call: Call | undefined): Headers {
-  assert.ok(call, "fetch was not called")
-  return new Headers(call.init.headers)
-}
 
 function bodyOf(call: Call | undefined): unknown {
   assert.ok(call, "fetch was not called")
