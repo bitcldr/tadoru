@@ -9,12 +9,16 @@ import { TopBar } from "@/components/shell/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { useSessionState } from "@/contexts/session"
 import { loginAddress } from "@/lib/session/login-address"
+import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
 // The frame of every page: the sidebar, the top bar and the contract line.
 // A visitor without a session goes to the login page, with this page in
 // next. The session lives in memory, so a reload goes there too. This layout
 // is the one place that opens the login page when a session ends: after a
 // 401, and after Log out, which opens it with no next.
+// The sidebar shows only with a session, which exists only in the browser.
+// So the layout can read the sidebar cookie here, before the first paint of
+// the sidebar, and the static HTML never holds it.
 export default function DashboardLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const state = useSessionState()
   const router = useRouter()
@@ -28,7 +32,7 @@ export default function DashboardLayout({ children }: Readonly<{ children: React
   if (state.kind === "none") return null
 
   return (
-    <SidebarProvider>
+    <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
       <ShellSidebar identity={state.session.identity} />
       <SidebarInset>
         <ContractLine />
