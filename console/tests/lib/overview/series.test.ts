@@ -4,6 +4,7 @@ import { test } from "node:test"
 import type { Hour } from "../../../lib/api/stats.ts"
 import { rangeOf } from "../../../lib/overview/range.ts"
 import { axisTicks, hasQueries, hourlySeries, SERIES } from "../../../lib/overview/series.ts"
+import { withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000
 const START = Date.UTC(2026, 9, 18, 0, 0, 0)
@@ -94,18 +95,22 @@ test("hasQueries is true when one hour has a query of any part", () => {
 })
 
 test("axisTicks of 24 hours marks every third hour", () => {
-  const points = hourlySeries([], START + HOUR_MS, START + 24 * HOUR_MS)
-  assert.deepEqual(
-    axisTicks(points, "24h"),
-    [3, 6, 9, 12, 15, 18, 21, 24].map((hours) => START + hours * HOUR_MS),
-  )
+  withZone("UTC", () => {
+    const points = hourlySeries([], START + HOUR_MS, START + 24 * HOUR_MS)
+    assert.deepEqual(
+      axisTicks(points, "24h"),
+      [3, 6, 9, 12, 15, 18, 21, 24].map((hours) => START + hours * HOUR_MS),
+    )
+  })
 })
 
 test("axisTicks of 7 and 30 days marks the first hour of each day", () => {
-  const points = hourlySeries([], START - 5 * HOUR_MS, START + 50 * HOUR_MS)
-  const days = [START, START + 24 * HOUR_MS, START + 48 * HOUR_MS]
-  assert.deepEqual(axisTicks(points, "7d"), days)
-  assert.deepEqual(axisTicks(points, "30d"), days)
+  withZone("UTC", () => {
+    const points = hourlySeries([], START - 5 * HOUR_MS, START + 50 * HOUR_MS)
+    const days = [START, START + 24 * HOUR_MS, START + 48 * HOUR_MS]
+    assert.deepEqual(axisTicks(points, "7d"), days)
+    assert.deepEqual(axisTicks(points, "30d"), days)
+  })
 })
 
 test("axisTicks marks the first hour of each local day under TZ=Asia/Kolkata", () => {
