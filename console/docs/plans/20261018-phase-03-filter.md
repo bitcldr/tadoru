@@ -743,16 +743,16 @@ it as a draft for the review of the maintainer. The page map does not change.
 
 ### Task 16: Verify acceptance criteria
 
-- [ ] make sure that each exit criterion of `docs/03-filter/00-phase.md` is met
-- [ ] make sure that the loading, empty and error states exist on each page of this phase, and on
+- [x] make sure that each exit criterion of `docs/03-filter/00-phase.md` is met
+- [x] make sure that the loading, empty and error states exist on each page of this phase, and on
       the switch
-- [ ] make sure that no control edits a device, a group or a rule, and that no control is a
+- [x] make sure that no control edits a device, a group or a rule, and that no control is a
       disabled stand-in (ADR-007)
-- [ ] make sure that no bare string is in JSX, no `style` prop is outside `components/ui/`, and
+- [x] make sure that no bare string is in JSX, no `style` prop is outside `components/ui/`, and
       no helper in `lib/` gives words
-- [ ] make sure that `manual/the-console.md`, `manual/overview.md`, `manual/blocklists.md` and
+- [x] make sure that `manual/the-console.md`, `manual/overview.md`, `manual/blocklists.md` and
       `manual/devices.md` match the screens
-- [ ] run all five checks: `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`
+- [x] run all five checks: `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`
       and `pnpm build`
 
 ### Task 17: [Final] Update documentation

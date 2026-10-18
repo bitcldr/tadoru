@@ -5,7 +5,7 @@
 
 The blocklists page shows each blocklist that the server reads, in the order of `blocking.toml`.
 For each list, it shows the state of the list, its rules, its size and its last read. Did the
-overview say "1 blocklist failing"? Then use this page to find the list and the cause. To open the
+overview say "1 of 3 blocklists serve no rules"? Then use this page to find the list and the cause. To open the
 page, click "Blocklists" in the sidebar.
 
 The page reads the lists at two times: when you open the page, and when you click "Read again". It
@@ -135,11 +135,13 @@ the screen and shows the error above the table.
 - The console cannot reach the server: check that the server runs and that your network works.
 - Your session ended: the console opens the login page. Log in again.
 
+If a read takes longer than 20 seconds, the server goes on with it. A message then says
+"The read of ... goes on. Read again in a minute.", and the page reads the lists again. Click "Read
+again" after a minute to see the result.
+
 When "Refresh", "Refresh all" or "Accept this copy" fails, a red message gives the words of the
 server, and the page reads the lists again:
 
-- "The read of ... goes on. Read again in a minute.": the read takes longer than 20 seconds. The
-  server goes on with it. Click "Read again" after a minute to see the result.
 - The server runs another read: the server reads one list at a time, and its timer also starts
   reads. Wait a moment, then try again.
 - The server read another copy: the list changed after the page showed it. Look at the row again
