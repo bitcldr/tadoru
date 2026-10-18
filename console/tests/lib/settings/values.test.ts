@@ -1,0 +1,142 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { FIELDS, type Field } from "../../../lib/settings/fields.ts"
+import { flatten, inputOf, sameValue, valueOf } from "../../../lib/settings/values.ts"
+
+function field(key: string): Field {
+  const found = FIELDS.find((entry) => entry.key === key)
+  assert.ok(found, `no field ${key}`)
+  return found
+}
+
+const ZONES = {
+  default_ttl: 3600,
+  expire: 1209600,
+  minimum: 300,
+  name_server: null,
+  query_from: ["192.0.2.1"],
+  refresh: 3600,
+  responsible: "hostmaster",
+  retry: 900,
+  serial: "increment",
+  soa_ttl: 3600,
+}
+
+test("flatten turns zones into ten dotted keys and keeps the other keys", () => {
+  const flat = flatten({ max_retries: 2, forwarders: ["1.1.1.1"], root_hints: null, zones: ZONES })
+  const zoneKeys = Object.keys(flat).filter((key) => key.startsWith("zones."))
+  assert.equal(zoneKeys.length, 10)
+  assert.equal(flat["zones.retry"], 900)
+  assert.equal(flat["zones.name_server"], null)
+  assert.deepEqual(flat["zones.query_from"], ["192.0.2.1"])
+  assert.equal("zones" in flat, false)
+  assert.equal(flat.max_retries, 2)
+  assert.deepEqual(flat.forwarders, ["1.1.1.1"])
+  assert.equal(flat.root_hints, null)
+})
+
+test("flatten drops a null zones and keeps the rest", () => {
+  assert.deepEqual(flatten({ zones: null, log_level: "info" }), { log_level: "info" })
+})
+
+test("a switch gives a boolean, both ways", () => {
+  const local = field("local_zones")
+  assert.equal(inputOf(local, true), true)
+  assert.equal(inputOf(local, false), false)
+  assert.equal(inputOf(local, null), false)
+  assert.deepEqual(valueOf(local, true), { ok: true, value: true })
+  assert.deepEqual(valueOf(local, false), { ok: true, value: false })
+})
+
+test("a whole number gives its text, both ways", () => {
+  const retries = field("max_retries")
+  assert.equal(inputOf(retries, 4), "4")
+  assert.equal(inputOf(retries, null), "")
+  assert.deepEqual(valueOf(retries, "4"), { ok: true, value: 4 })
+  assert.deepEqual(valueOf(retries, " 12 "), { ok: true, value: 12 })
+  assert.deepEqual(valueOf(retries, "-3"), { ok: true, value: -3 })
+})
+
+test("a text and a choice keep the text as it is", () => {
+  const responsible = field("zones.responsible")
+  assert.equal(inputOf(responsible, "hostmaster"), "hostmaster")
+  assert.equal(inputOf(responsible, null), "")
+  assert.deepEqual(valueOf(responsible, "dns admin"), { ok: true, value: "dns admin" })
+  const level = field("log_level")
+  assert.equal(inputOf(level, "debug"), "debug")
+  assert.equal(inputOf(level, null), "")
+  assert.deepEqual(valueOf(level, "debug"), { ok: true, value: "debug" })
+})
+
+test("a list joins its entries with a line break, both ways", () => {
+  const forwarders = field("forwarders")
+  assert.equal(inputOf(forwarders, ["1.1.1.1", "9.9.9.9"]), "1.1.1.1\n9.9.9.9")
+  assert.equal(inputOf(forwarders, null), "")
+  assert.equal(inputOf(forwarders, []), "")
+  assert.deepEqual(valueOf(forwarders, "1.1.1.1\n9.9.9.9"), { ok: true, value: ["1.1.1.1", "9.9.9.9"] })
+  assert.deepEqual(valueOf(forwarders, ""), { ok: true, value: [] })
+})
+
+test("ports joins numbers and ranges with a line break, both ways", () => {
+  const ports = field("exclude_ports")
+  assert.equal(inputOf(ports, [53, "8000-8100"]), "53\n8000-8100")
+  assert.equal(inputOf(ports, null), "")
+  assert.deepEqual(valueOf(ports, "53\n8000-8100"), { ok: true, value: [53, "8000-8100"] })
+})
+
+test("a table gives no input and no value", () => {
+  const forward = field("forward")
+  assert.equal(inputOf(forward, [{ zone: "lan", to: ["192.0.2.1"] }]), "")
+  assert.equal(inputOf(forward, null), "")
+  assert.deepEqual(valueOf(forward, ""), {
+    ok: false,
+    problem: { key: "settings.tableReadOnly", values: { file: "server.toml" } },
+  })
+})
+
+test("a whole field refuses text that is not a whole number", () => {
+  const retries = field("max_retries")
+  const problem = { ok: false, problem: { key: "settings.wholeNumber", values: {} } }
+  assert.deepEqual(valueOf(retries, "12a"), problem)
+  assert.deepEqual(valueOf(retries, "1.5"), problem)
+  assert.deepEqual(valueOf(retries, ""), problem)
+  assert.deepEqual(valueOf(retries, "-"), problem)
+})
+
+test("a list drops blank lines and trims each entry", () => {
+  const forwarders = field("forwarders")
+  assert.deepEqual(valueOf(forwarders, "\n 1.1.1.1 \n\n   \n9.9.9.9\r\n"), {
+    ok: true,
+    value: ["1.1.1.1", "9.9.9.9"],
+  })
+})
+
+test("ports reads 8000-8100 as text and 53 as a number", () => {
+  const ports = field("exclude_ports")
+  assert.deepEqual(valueOf(ports, "8000-8100"), { ok: true, value: ["8000-8100"] })
+  assert.deepEqual(valueOf(ports, "53"), { ok: true, value: [53] })
+  assert.deepEqual(valueOf(ports, " 53 \n\n8000-8100\n"), { ok: true, value: [53, "8000-8100"] })
+})
+
+test("sameValue compares lists entry by entry, in order", () => {
+  assert.equal(sameValue(["1.1.1.1", "9.9.9.9"], ["1.1.1.1", "9.9.9.9"]), true)
+  assert.equal(sameValue(["1.1.1.1", "9.9.9.9"], ["9.9.9.9", "1.1.1.1"]), false)
+  assert.equal(sameValue(["1.1.1.1"], ["1.1.1.1", "9.9.9.9"]), false)
+  assert.equal(sameValue([53, "8000-8100"], [53, "8000-8100"]), true)
+})
+
+test("sameValue tells a number from its text", () => {
+  assert.equal(sameValue(53, "53"), false)
+  assert.equal(sameValue([53], ["53"]), false)
+  assert.equal(sameValue(53, 53), true)
+})
+
+test("sameValue compares null, booleans and tables", () => {
+  assert.equal(sameValue(null, null), true)
+  assert.equal(sameValue(null, ""), false)
+  assert.equal(sameValue(true, true), true)
+  assert.equal(sameValue(true, false), false)
+  assert.equal(sameValue([{ zone: "lan", to: ["192.0.2.1"] }], [{ zone: "lan", to: ["192.0.2.1"] }]), true)
+  assert.equal(sameValue([{ zone: "lan" }], [{ zone: "lan", to: [] }]), false)
+})
