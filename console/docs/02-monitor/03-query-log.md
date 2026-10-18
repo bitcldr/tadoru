@@ -185,7 +185,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 
 ## Tasks
 
-- [ ] Write `readQueries` and `readDevices`, with their tests.
+- [x] Write `readQueries` and `readDevices`, with their tests.
 - [ ] Write the probes of the waiting filters, with their tests.
 - [ ] Write `resultOf`, `typeName`, `rcodeName` and the device label, with their tests.
 - [ ] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging

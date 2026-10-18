@@ -513,11 +513,11 @@ small, so a change after the review is cheap.
 - Create: `tests/lib/api/queries.test.ts`
 - Create: `tests/lib/api/devices.test.ts`
 
-- [ ] write tests: `readQueries` sends `device` as `client`, and leaves out what the caller does
+- [x] write tests: `readQueries` sends `device` as `client`, and leaves out what the caller does
       not give, `to` included
-- [ ] write tests: a 400 and a 503 each give the problem of the server
-- [ ] write `readQueries` and `readDevices`
-- [ ] run all five checks, which must pass before task 7
+- [x] write tests: a 400 and a 503 each give the problem of the server
+- [x] write `readQueries` and `readDevices`
+- [x] run all five checks, which must pass before task 7
 
 ### Task 7: The cache routes
 

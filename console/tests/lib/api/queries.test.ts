@@ -1,0 +1,80 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { readQueries } from "../../../lib/api/queries.ts"
+import { heldFetch, json, stubFetch } from "../../helpers.ts"
+
+const FROM = 1789134000000
+const TO = 1789137600000
+
+const ROW = {
+  at: TO,
+  client: "192.0.2.10",
+  name: "example.com.",
+  qtype: 1,
+  rcode: 0,
+  answers: 1,
+  elapsed_us: 800,
+  source: "cache",
+  policy: "allowed",
+  extended_errors: [],
+  kind: "answered",
+}
+
+function problem(status: number, title: string, detail: string): Response {
+  return new Response(JSON.stringify({ type: `/problems/${status}`, title, status, detail }), {
+    status,
+    headers: { "content-type": "application/problem+json" },
+  })
+}
+
+test("readQueries sends GET /api/queries with device as client, and gives the rows", async () => {
+  const answer = { rows: [ROW], dropped_in_range: 0 }
+  const { calls, send } = stubFetch(() => json(answer))
+  const result = await readQueries({ from: FROM, to: TO, device: "192.0.2.10", limit: 100 }, undefined, send)
+  assert.equal(calls[0]?.url, `/api/queries?from=${FROM}&to=${TO}&client=192.0.2.10&limit=100`)
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.deepEqual(result, { ok: true, data: answer, etag: undefined })
+})
+
+test("readQueries encodes an IPv6 device", async () => {
+  const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
+  await readQueries({ device: "2001:db8::1" }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/queries?client=2001%3Adb8%3A%3A1")
+})
+
+test("readQueries leaves out what the caller does not give, to included", async () => {
+  const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
+  await readQueries({ from: FROM, limit: 50 }, undefined, send)
+  assert.equal(calls[0]?.url, `/api/queries?from=${FROM}&limit=50`)
+})
+
+test("readQueries with no parameter sends the bare path", async () => {
+  const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
+  await readQueries({}, undefined, send)
+  assert.equal(calls[0]?.url, "/api/queries")
+})
+
+test("readQueries passes its signal to fetch", async () => {
+  const { calls, send } = heldFetch()
+  const controller = new AbortController()
+  void readQueries({ from: FROM }, controller.signal, send)
+  await Promise.resolve()
+  assert.equal(calls[0]?.init.signal, controller.signal)
+})
+
+test("readQueries gives the problem of a 400", async () => {
+  const { send } = stubFetch(() => problem(400, "Bad range", "from is after to"))
+  const result = await readQueries({ from: TO, to: FROM }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 400)
+  assert.equal(result.problem.detail, "from is after to")
+})
+
+test("readQueries gives the problem of a 503", async () => {
+  const { send } = stubFetch(() => problem(503, "No query log", "the query log does not run"))
+  const result = await readQueries({}, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 503)
+  assert.equal(result.problem.title, "No query log")
+})
