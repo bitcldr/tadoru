@@ -14,8 +14,15 @@ import { useApi } from "@/contexts/api"
 import { probeView } from "@/lib/api/capabilities"
 import { readTop } from "@/lib/api/stats"
 import { topRows } from "@/lib/overview/top"
-import { FILTER_PROBES, type WaitingFilter } from "@/lib/queries/filters"
-import { LOG_RANGES, type LogFilters, type LogRange, logHref, logSpan } from "@/lib/queries/paging"
+import {
+  FILTER_PROBES,
+  LOG_RANGES,
+  type LogFilters,
+  type LogRange,
+  logHref,
+  logSpan,
+  type WaitingFilter,
+} from "@/lib/queries/filters"
 
 // The devices that the device field offers: the busiest of the range.
 const OFFERED_DEVICES = 10

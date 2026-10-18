@@ -6,12 +6,11 @@ import type { CacheView, FlushCounts, FlushTarget } from "../api/cache.ts"
 import type { Problem } from "../api/problem.ts"
 import type { components } from "../api/schema.d.ts"
 import type { Translate } from "../feedback/problem-message.ts"
+import type { Phrase } from "../phrase.ts"
 import type { Role } from "../session/store.ts"
 
 type EntryKind = components["schemas"]["EntryKind"]
 type ValidationState = components["schemas"]["ValidationState"]
-
-export type Phrase = { key: string; values: Record<string, string | number> }
 
 export type AsciiName = { ok: true; name: string } | { ok: false; error: Phrase }
 

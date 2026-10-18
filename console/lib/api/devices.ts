@@ -4,8 +4,10 @@
 import { type Result, request } from "./client.ts"
 import type { components } from "./schema.d.ts"
 
-export type ClientPolicy = components["schemas"]["ClientPolicy"]
+// The console says "device" where the API says "client", so the type takes
+// the word of the console.
+export type DevicePolicy = components["schemas"]["ClientPolicy"]
 
-export function readDevices(signal?: AbortSignal, send?: typeof fetch): Promise<Result<ClientPolicy>> {
-  return request<ClientPolicy>("GET", "/api/clients", { signal }, send)
+export function readDevices(signal?: AbortSignal, send?: typeof fetch): Promise<Result<DevicePolicy>> {
+  return request<DevicePolicy>("GET", "/api/clients", { signal }, send)
 }

@@ -50,9 +50,9 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
 ### The filters
 
 - `?range=` is `1h` (the default), `24h`, `7d` or `all`. Another value gives `1h`.
-- `?device=` is one IP address. `isAddress(text)` checks IPv4 and IPv6 before a read. An IPv6
-  address can end with an IPv4 address, but only at its end, never before its `::`. The device
-  field offers the top devices of the range.
+- `?device=` is one IP address. `isAddress(text)` in `lib/queries/address.ts` checks IPv4 and
+  IPv6 before a read. An IPv6 address can end with an IPv4 address, but only at its end, never
+  before its `::`. The device field offers the top devices of the range.
 - `logSpan(range, now)` gives the span of the read of the top devices. The server counts whole
   hours, from the first bucket that starts at or after `from`. So `from` goes down to the start of
   its UTC hour, and the devices of the whole range count.
@@ -60,6 +60,7 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
 - The name, type and result filters wait for the server (D4). Each one keeps its place in the
   bar. It is not a control, and its tooltip says "Arrives with a later Tadoru release"
   (ADR-015). The console does not filter the loaded rows in the browser.
+- `parseFilters(params)`, `logSpan` and `logHref(filters)` live in `lib/queries/filters.ts`.
 - The probes of the waiting filters are data, in `lib/queries/filters.ts`. They use
   `hasParameter` of `02-overview.md`.
 
@@ -83,8 +84,8 @@ The rules live in `lib/queries/paging.ts`, and ADR-019 records them.
 - `newerRead(rows)` gives the poll for new rows. `from` is the `at` of the newest row, with no
   `to`. `skip` counts the known rows at that millisecond. Those rows come last in the answer.
 - `takeOlder(answer, read)` and `takeNewer(answer, read)` drop the known rows from an answer.
-- `parseFilters(params)` reads `?range=` and `?device=`. `firstPage(filters, now)` gives the first
-  read.
+- `firstPage(filters, now)` gives the first read of the filters that `parseFilters(params)` reads
+  from `?range=` and `?device=`.
 - A slow answer that the server writes after a newer row can be missed until the next first page.
   A cursor (D5) ends this.
 
@@ -295,12 +296,15 @@ Focus goes back to the row when the panel closes.
 - `tests/lib/api/queries.test.ts` and `devices.test.ts`: the parameters sent, and the problem of
   a 400 and of a 503.
 - `tests/lib/queries/filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
-  for a copy of the fixture with its parameter added.
+  for a copy of the fixture with its parameter added. The filters of the query string, `logSpan`
+  and `logHref`.
+- `tests/lib/queries/address.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one
+  address.
 - `tests/lib/queries/rows.test.ts`: each row of the result table, the names of known and unknown
   numbers, and a row that a privacy setting cleared.
 - `tests/lib/queries/paging.test.ts`: the first page and the poll send no `to`. `olderPage` keeps
   the oldest millisecond inside and skips the known rows. `mergeNewRows` at the top, further
-  down, and with a full page. `isAddress` and the filters of the query string.
+  down, and with a full page.
 - `tests/lib/queries/log.test.ts`: the first page, the poll at the top, further down and with a
   full page, the older read inside the range, and an answer that no longer fits. The rows that the
   range no longer holds, `pollPlan` and `applyPoll`.

@@ -4,7 +4,7 @@ import { test } from "node:test"
 
 import i18next from "i18next"
 
-import type { ClientPolicy } from "../../../lib/api/devices.ts"
+import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import type { Query } from "../../../lib/api/queries.ts"
 import { extendedErrorName, markValues, pathOf, splitMarks } from "../../../lib/queries/path.ts"
 
@@ -26,11 +26,11 @@ function row(parts: Partial<Query> = {}): Query {
   }
 }
 
-function group(name: string): ClientPolicy["groups"][number] {
-  return { name, allows: 0, blocks: 0, blocking: true } as ClientPolicy["groups"][number]
+function group(name: string): DevicePolicy["groups"][number] {
+  return { name, allows: 0, blocks: 0, blocking: true } as DevicePolicy["groups"][number]
 }
 
-const devices: ClientPolicy = {
+const devices: DevicePolicy = {
   clients: [
     { name: "default", group: "default" },
     { name: "laptop", group: "family" },
@@ -152,7 +152,7 @@ test("a group that the console cannot find gives the policy alone", () => {
     [{ client_name: "printer" }, devices],
     [{ client_name: undefined }, devices],
     [{}, null],
-  ] as [Partial<Query>, ClientPolicy | null][]) {
+  ] as [Partial<Query>, DevicePolicy | null][]) {
     const path = pathOf(row(parts), list, "en")
     assert.deepEqual(path.group, { key: "queries.path.groupUnknown.applied", values: {}, details: [] })
   }

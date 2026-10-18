@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { probeView } from "../../../lib/api/capabilities.ts"
-import { FILTER_PROBES, type WaitingFilter } from "../../../lib/queries/filters.ts"
+import { FILTER_PROBES, logHref, logSpan, parseFilters, type WaitingFilter } from "../../../lib/queries/filters.ts"
 import { readFixture, withProbe } from "../../helpers.ts"
 
 const fixture = readFixture()
@@ -28,3 +28,55 @@ for (const filter of filters) {
     assert.equal(probeView({ kind: "ready", spec }, FILTER_PROBES[filter]), "ready")
   })
 }
+
+const NOW = 1_760_000_000_000
+
+test("parseFilters reads the range and the device of the query string", () => {
+  const params = new URLSearchParams("range=7d&device=192.168.1.20")
+  assert.deepEqual(parseFilters(params), { range: "7d", device: "192.168.1.20" })
+})
+
+test("parseFilters gives the last hour and any device by default", () => {
+  assert.deepEqual(parseFilters(new URLSearchParams("")), { range: "1h", device: null })
+})
+
+test("parseFilters gives the last hour for an unknown range", () => {
+  for (const text of ["30d", "1H", "", "all "]) {
+    assert.equal(parseFilters(new URLSearchParams({ range: text })).range, "1h", text)
+  }
+  assert.equal(parseFilters(new URLSearchParams("range=all")).range, "all")
+})
+
+test("parseFilters keeps a device that is not an address, so the field can name it", () => {
+  assert.deepEqual(parseFilters(new URLSearchParams("device=laptop")), {
+    range: "1h",
+    device: "laptop",
+  })
+  assert.equal(parseFilters(new URLSearchParams("device=")).device, null)
+})
+
+// The server counts whole hours, from the bucket that starts at or after
+// `from`. So `from` goes down to the start of its UTC hour, and the counts
+// hold the whole range.
+test("logSpan gives the range from the start of its first hour up to now", () => {
+  const hour = 3_600_000
+  const floor = (at: number) => Math.floor(at / hour) * hour
+  assert.deepEqual(logSpan("1h", NOW), { from: floor(NOW - hour), to: NOW })
+  assert.deepEqual(logSpan("24h", NOW), { from: floor(NOW - 86_400_000), to: NOW })
+  assert.deepEqual(logSpan("7d", NOW), { from: floor(NOW - 604_800_000), to: NOW })
+  assert.deepEqual(logSpan("all", NOW), { from: 0, to: NOW })
+  assert.ok(logSpan("1h", NOW).from < NOW - hour)
+})
+
+test("logHref keeps the filters in the query string, and leaves out the defaults", () => {
+  assert.equal(logHref({ range: "1h", device: null }), "/queries/")
+  assert.equal(logHref({ range: "24h", device: null }), "/queries/?range=24h")
+  assert.equal(logHref({ range: "1h", device: "10.0.0.7" }), "/queries/?device=10.0.0.7")
+  assert.equal(logHref({ range: "all", device: "fd00::1" }), "/queries/?range=all&device=fd00%3A%3A1")
+})
+
+test("logHref gives back the filters that parseFilters reads", () => {
+  const filters = { range: "7d", device: "2001:db8::7" } as const
+  const query = logHref(filters).split("?")[1] ?? ""
+  assert.deepEqual(parseFilters(new URLSearchParams(query)), filters)
+})
