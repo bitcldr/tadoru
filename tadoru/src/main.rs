@@ -933,10 +933,22 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
     // the source is ACME and no certificate serves, and renews before the end of the one that does
     // (`08-encrypted-transports/06-acme.md`).
+    // The probes of the wait of dns-01 count against the sockets of the run, and share the case
+    // marks, as every other client does.
+    let shared = {
+        let walking = reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        dns01_wait::Shared {
+            marks: Arc::clone(&walking.case_marks),
+            sockets: walking.sockets.clone(),
+        }
+    };
     reload.renewal.spawn(
         runtime.handle(),
         &listeners,
-        (&manager, &service),
+        (&manager, &service, shared),
         Arc::clone(&live),
         Arc::clone(&clock),
         reload.trust.roots(),
