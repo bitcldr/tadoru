@@ -7,8 +7,13 @@
 //   browser checks the empty element once. An empty element does nothing.
 // Each list is sorted and has no duplicates.
 import { createHash } from "node:crypto"
-import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+
+import { filesUnder } from "./files.ts"
+
+// The name of the file in out/ that holds the hashes.
+export const HASHES_FILE = "csp-hashes.json"
 
 export type CspHashes = { "script-src": string[]; "style-src": string[] }
 
@@ -38,9 +43,8 @@ export function sortedUnique(values: Iterable<string>): string[] {
 
 // Every .html file under the folder, at any depth.
 export function htmlFiles(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".html"))
-    .map((entry) => join(entry.parentPath, entry.name))
+  return filesUnder(dir)
+    .filter((file) => file.endsWith(".html"))
     .sort()
 }
 
@@ -77,8 +81,8 @@ if (import.meta.main) {
   const root = resolve(import.meta.dirname, "..")
   const outDir = join(root, "out")
   const hashes = cspHashes(outDir, root)
-  writeFileSync(join(outDir, "csp-hashes.json"), `${JSON.stringify(hashes, null, 2)}\n`)
+  writeFileSync(join(outDir, HASHES_FILE), `${JSON.stringify(hashes, null, 2)}\n`)
   console.log(
-    `Wrote out/csp-hashes.json: ${hashes["script-src"].length} script hashes, ${hashes["style-src"].length} style hashes`,
+    `Wrote out/${HASHES_FILE}: ${hashes["script-src"].length} script hashes, ${hashes["style-src"].length} style hashes`,
   )
 }

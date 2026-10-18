@@ -8,6 +8,8 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import { createServer } from "node:http"
 import { extname, join, normalize, resolve, sep } from "node:path"
 
+import { type CspHashes, HASHES_FILE } from "./csp-hashes.ts"
+
 const ROOT = resolve(import.meta.dirname, "..", "out")
 const PORT = Number(process.env.PORT ?? 3100)
 
@@ -28,10 +30,7 @@ const TYPES: Record<string, string> = {
 
 // The policy with the hashes that `pnpm build` wrote. A missing file throws.
 export function policy(root: string = ROOT): string {
-  const hashes = JSON.parse(readFileSync(join(root, "csp-hashes.json"), "utf8")) as {
-    "script-src": string[]
-    "style-src": string[]
-  }
+  const hashes = JSON.parse(readFileSync(join(root, HASHES_FILE), "utf8")) as CspHashes
   const scripts = ["'self'", ...hashes["script-src"]].join(" ")
   const styles = ["'self'", ...hashes["style-src"]].join(" ")
   return `${BASE_POLICY}; script-src ${scripts}; style-src ${styles}`

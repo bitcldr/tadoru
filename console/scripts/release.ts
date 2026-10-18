@@ -5,9 +5,11 @@
 // one zip. Every entry has the time 1980-01-01 00:00, the entries are sorted by
 // path, and no entry has an extra field.
 import { createHash } from "node:crypto"
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
 import { crc32, deflateRawSync } from "node:zlib"
+
+import { filesUnder } from "./files.ts"
 
 // 1980-01-01 00:00 in the MS-DOS format of the zip: the date is
 // (year - 1980) << 9 | month << 5 | day, and the time is 0.
@@ -20,16 +22,19 @@ const DEFLATED = 8
 const MAX_ENTRIES = 0xffff
 const MAX_SIZE = 0xffffffff
 
+// The signature and the fixed size of each record of the zip format.
+const LOCAL_SIGNATURE = 0x04034b50
+const LOCAL_SIZE = 30
+const CENTRAL_SIGNATURE = 0x02014b50
+const CENTRAL_SIZE = 46
+const END_SIGNATURE = 0x06054b50
+const END_SIZE = 22
+
 export type ZipFile = { path: string; data: Buffer }
 
 // Every file under the folder, at any depth, with a path that uses "/".
 export function folderFiles(dir: string): ZipFile[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => {
-      const file = join(entry.parentPath, entry.name)
-      return { path: relative(dir, file).split(sep).join("/"), data: readFileSync(file) }
-    })
+  return filesUnder(dir).map((file) => ({ path: relative(dir, file).split(sep).join("/"), data: readFileSync(file) }))
 }
 
 function compare(a: ZipFile, b: ZipFile): number {
@@ -50,8 +55,8 @@ export function zip(files: ZipFile[]): Buffer {
     const crc = crc32(file.data)
     if (file.data.length > MAX_SIZE || offset > MAX_SIZE) throw new Error("A zip without zip64 holds at most 4 GiB")
 
-    const local = Buffer.alloc(30)
-    local.writeUInt32LE(0x04034b50, 0)
+    const local = Buffer.alloc(LOCAL_SIZE)
+    local.writeUInt32LE(LOCAL_SIGNATURE, 0)
     local.writeUInt16LE(VERSION, 4)
     local.writeUInt16LE(UTF8_NAMES, 6)
     local.writeUInt16LE(method, 8)
@@ -64,8 +69,8 @@ export function zip(files: ZipFile[]): Buffer {
     local.writeUInt16LE(0, 28)
     locals.push(local, name, body)
 
-    const central = Buffer.alloc(46)
-    central.writeUInt32LE(0x02014b50, 0)
+    const central = Buffer.alloc(CENTRAL_SIZE)
+    central.writeUInt32LE(CENTRAL_SIGNATURE, 0)
     central.writeUInt16LE(VERSION, 4)
     central.writeUInt16LE(VERSION, 6)
     central.writeUInt16LE(UTF8_NAMES, 8)
@@ -84,8 +89,8 @@ export function zip(files: ZipFile[]): Buffer {
   }
   const directory = Buffer.concat(centrals)
   if (offset > MAX_SIZE) throw new Error("A zip without zip64 holds at most 4 GiB")
-  const end = Buffer.alloc(22)
-  end.writeUInt32LE(0x06054b50, 0)
+  const end = Buffer.alloc(END_SIZE)
+  end.writeUInt32LE(END_SIGNATURE, 0)
   end.writeUInt16LE(files.length, 8)
   end.writeUInt16LE(files.length, 10)
   end.writeUInt32LE(directory.length, 12)
