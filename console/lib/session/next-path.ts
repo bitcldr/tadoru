@@ -1,14 +1,29 @@
 // Reads next from the address of the login page, and gives the page to open
 // after login. Only a page of the page map is kept: the paths of the
-// navigation, and Your account. Any other value becomes "/". So another
-// origin, a path that starts with "//", and a path with a query or a "..",
+// navigation, and Your account. The query string of the page stays, so a
+// link to a range, a filter or a cache name opens the same view after login.
+// The fragment goes. Any other value becomes "/". So another origin, a path
+// that starts with "//" or holds a "\", and a path with a "." or ".." part,
 // can never be opened from a link to the login page.
 import { ACCOUNT_PATH, navigation } from "../navigation.ts"
 
 const PAGES = new Set([...navigation.flatMap((group) => group.items.map((item) => item.path)), ACCOUNT_PATH])
 
+// A base that no real address has. A value that leaves it is another origin.
+const BASE = "http://console.invalid"
+
 export function nextPath(value: string | null | undefined): string {
-  if (!value) return "/"
-  const path = value.endsWith("/") ? value : `${value}/`
-  return PAGES.has(path) ? path : "/"
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/"
+  let url: URL
+  try {
+    url = new URL(value, BASE)
+  } catch {
+    return "/"
+  }
+  if (url.origin !== BASE) return "/"
+  // The parser removes "." and ".." parts. A path that it changed had one.
+  const written = value.split(/[?#]/, 1)[0]
+  if (url.pathname !== written) return "/"
+  const path = url.pathname.endsWith("/") ? url.pathname : `${url.pathname}/`
+  return PAGES.has(path) ? `${path}${url.search}` : "/"
 }

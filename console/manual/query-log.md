@@ -32,7 +32,8 @@ such as `192.168.1.0/24`. If the text is not an address, the field turns red and
 IPv4 or IPv6 address.". The page then reads nothing until you fix the address.
 
 The address of the page keeps the filters, for example `/queries/?range=24h&device=192.168.1.20`.
-A link or a bookmark to that address opens the same filters. On the overview, a click on a device
+A link or a bookmark to that address opens the same filters. A link, a bookmark or a reload first
+asks you to log in. After the login, the page opens with the same filters. On the overview, a click on a device
 in "Top devices" opens the query log with that device.
 
 ## Filters that arrive later

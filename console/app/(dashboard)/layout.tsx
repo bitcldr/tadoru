@@ -12,8 +12,8 @@ import { loginAddress } from "@/lib/session/login-address"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
 // The frame of every page: the sidebar, the top bar and the contract line.
-// A visitor without a session goes to the login page, with this page in
-// next. The session lives in memory, so a reload goes there too. This layout
+// A visitor without a session goes to the login page, with this page and its
+// query string in next. The session lives in memory, so a reload goes there too. This layout
 // is the one place that opens the login page when a session ends: after a
 // 401, and after Log out, which opens it with no next.
 // The sidebar shows only with a session, which exists only in the browser.
@@ -26,7 +26,9 @@ export default function DashboardLayout({ children }: Readonly<{ children: React
 
   useEffect(() => {
     if (state.kind !== "none") return
-    router.replace(loginAddress(pathname, state.reason))
+    // The effect runs only in the browser, so window is there. useSearchParams
+    // would need a Suspense boundary around the whole frame.
+    router.replace(loginAddress(`${pathname}${window.location.search}`, state.reason))
   }, [state, router, pathname])
 
   if (state.kind === "none") return null

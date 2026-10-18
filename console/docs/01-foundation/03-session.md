@@ -139,15 +139,21 @@ wrong setup token. Those requests do not call the handler, and the page shows th
 
 When the store becomes empty, the dashboard layout of `01-shell.md` opens the login page. No other
 place opens it. It uses `router.replace`, so the Back button does not return to a closed page.
-`loginAddress(pathname, reason)` in `lib/session/login-address.ts` gives the address. For the
-reason `logout`, the address is `/login/` with no `next`, so the next user does not land on the page of the
-last one. Otherwise, it is `/login/?next=<path>`.
+`loginAddress(page, reason)` in `lib/session/login-address.ts` gives the address. The page is
+the path and the query string of the current address. For the reason `logout`, the address is
+`/login/` with no `next`, so the next user does not land on the page of the last one. Otherwise,
+it is `/login/?next=<page>`.
 
 ### The next path
 
 `lib/session/next-path.ts` reads `next` from the address of the login page. It keeps a path of
-the console. It refuses another origin, a path that starts with `//`, and a path outside the page
-map. A refused `next` becomes `/`.
+the console and its query string, so a link to a range, a filter or a cache name opens the same
+view after login. It drops the fragment. It refuses another origin, a path that starts with `//`
+or holds a `\`, a path with a `.` or `..` part, and a path outside the page map. A refused `next`
+becomes `/`.
+
+A reload still opens the login page, because the console cannot read the session back without
+`GET /api/session` (E3). After the login, the same address opens again.
 
 ### The pages
 
@@ -228,9 +234,11 @@ map. A refused `next` becomes `/`.
   one runs sends no request. A logout that answers after a newer login keeps the newer session. A login or setup clears a
   stored session before its request goes out, so a stopped or failed login leaves the store
   empty. `logOut` takes a 403 that refuses the forgery token as done.
-- `tests/lib/session/login-address.test.ts`: the address holds the current path in `next`, and
-  has no `next` after a logout. For each page, `next` comes back through `nextPath` as the page.
-- `tests/lib/session/next-path.test.ts`: `next` keeps a path of the console. It refuses another
-  origin, `//host` and a path outside the map.
+- `tests/lib/session/login-address.test.ts`: the address holds the current path and query string
+  in `next`, and has no `next` after a logout. For each page, with and without a query string,
+  `next` comes back through `nextPath` as the same page.
+- `tests/lib/session/next-path.test.ts`: `next` keeps a path of the console and its query string,
+  such as `/queries/?range=24h`. It refuses another origin, `//evil.com/?x`, `/queries/../x` and a
+  path outside the map.
 - By hand, against a running server: setup, login, a reload, logout, and a 401. Both forms at
   360 px and wide, in both themes, and with the keyboard only.

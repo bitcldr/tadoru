@@ -35,8 +35,8 @@ When the server no longer accepts your session, the console opens the "Log in to
 example, the server ends your session after an administrator removes your account, or after a
 restore of a backup.
 
-After you log in again, the console opens the page that you were on. If that page is not a page of
-the console, it opens the overview.
+After you log in again, the console opens the page that you were on, with the same range, filters
+or name. If that page is not a page of the console, it opens the overview.
 
 A reload of the page also opens the login page. The console keeps your session in the open page
 only, and the server cannot give it back yet. So after each reload, you must log in again.

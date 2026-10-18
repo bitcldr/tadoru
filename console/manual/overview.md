@@ -16,7 +16,8 @@ is open is shaded.
 The server counts whole hours. So the range starts at the start of an hour, and ends now.
 
 The address of the page keeps the range, for example `/?range=7d`. A link or a bookmark to that
-address opens the same range.
+address opens the same range. A link, a bookmark or a reload first asks you to log in. After the
+login, the page opens with the same range.
 
 ## The health line
 
