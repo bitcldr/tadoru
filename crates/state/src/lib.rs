@@ -32,8 +32,8 @@ pub use auth::{
     Token, TokenKind,
 };
 pub use control::{
-    ControlStore, JournalCommand, JournalPlace, JournalRow, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES,
-    MAX_TEXT, Outcome, Recorded, Replacement, ZoneJournal,
+    AcmeAction, AcmeEntry, ControlStore, JournalCommand, JournalPlace, JournalRow, MAX_AUDIT_ROWS,
+    MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded, Replacement, ZoneJournal,
 };
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
