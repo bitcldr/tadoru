@@ -227,6 +227,43 @@ const MIGRATIONS: &[Migration] = &[
               WHERE revision IS NOT NULL OR origin <> 'dynamic-update';
         ",
     },
+    // The records of ACME challenges (ADR-082). One row for each command of the record of a
+    // challenge, written in the transaction of the row of the command: whether it adds or removes,
+    // the digest of the zone, the owner and the value, which an add and its removal share, and for
+    // a removal the add it removes. `held` says that the record of an add can stand, so its row
+    // stays: until a removal of it settles as applied, gone or final.
+    //
+    // A removal that finishes `activated` lets its add go in a trigger, so every path that settles
+    // one does it in the same commit: the applier, a removal that finds the record gone, and the
+    // recovery of a start, which never rebuilds the command. A final refusal lets it go through
+    // `ControlStore::fail_releasing`. Only an add of the same digest goes. An add known to have
+    // written no transaction lets itself go through `ControlStore::fail_unwritten`. A failure of
+    // another kind keeps it, such as a transaction that the recovery found at the place of another
+    // command. The foreign key has no cascade, so nothing deletes the row of a command while it has
+    // one here.
+    Migration {
+        version: 7,
+        statements: "
+            CREATE TABLE acme_records (
+                command  TEXT    NOT NULL PRIMARY KEY,
+                action   TEXT    NOT NULL CHECK (action IN ('add', 'remove')),
+                digest   BLOB    NOT NULL CHECK (length(digest) = 32),
+                removes  TEXT    CHECK ((action = 'remove') = (removes IS NOT NULL)),
+                held     INTEGER NOT NULL CHECK (held IN (0, 1)),
+                CHECK (action = 'add' OR held = 0),
+                FOREIGN KEY (command) REFERENCES commands (id)
+            ) STRICT;
+            CREATE TRIGGER acme_removal_settles AFTER UPDATE OF state ON commands
+              WHEN NEW.state = 'activated'
+            BEGIN
+              UPDATE acme_records SET held = 0
+               WHERE action = 'add'
+                 AND command = (SELECT removes FROM acme_records
+                                 WHERE command = NEW.id AND action = 'remove')
+                 AND digest = (SELECT digest FROM acme_records WHERE command = NEW.id);
+            END;
+        ",
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -407,6 +444,36 @@ impl ControlStore {
         zones: &[&str],
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
+        self.record_change(id, origin, summary, zones, None, now)
+    }
+
+    /// Record the command of the record of an ACME challenge, as
+    /// [`ControlStore::record_without_revision`] records a change of the zone `zone`, with its
+    /// entry in the same transaction (ADR-082). The entry of an add is held. A repeated identifier
+    /// writes nothing and answers with its row.
+    pub fn record_acme(
+        &self,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        summary: &str,
+        zone: &str,
+        entry: &AcmeEntry,
+        now: i64,
+    ) -> Result<Outcome<()>, StoreError> {
+        self.record_change(id, origin, summary, &[zone], Some(entry), now)
+    }
+
+    /// The transaction of [`ControlStore::record_without_revision`], with the entry of an ACME
+    /// record where there is one.
+    fn record_change(
+        &self,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        summary: &str,
+        zones: &[&str],
+        entry: Option<&AcmeEntry>,
+        now: i64,
+    ) -> Result<Outcome<()>, StoreError> {
         if zones.is_empty() || zones.iter().any(|zone| zone.is_empty()) {
             return Err(StoreError::refused(
                 &"a command without a revision names the zones it writes to",
@@ -443,10 +510,159 @@ impl ControlStore {
                 )
                 .map_err(|error| StoreError::failed("recording the zones of a command", &error))?;
         }
+        if let Some(entry) = entry {
+            let (action, removes) = match &entry.action {
+                AcmeAction::Add => ("add", None),
+                AcmeAction::Remove { add } => ("remove", Some(add.as_str())),
+            };
+            transaction
+                .execute(
+                    "INSERT INTO acme_records (command, action, digest, removes, held)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        id.as_str(),
+                        action,
+                        entry.digest.as_slice(),
+                        removes,
+                        removes.is_none()
+                    ],
+                )
+                .map_err(|error| StoreError::failed("recording an ACME record", &error))?;
+        }
         transaction
             .commit()
             .map_err(|error| StoreError::failed("committing a command", &error))?;
         Ok(Outcome::Recorded(()))
+    }
+
+    /// The entry of the ACME record of command `id`, and whether it is held, or `None` where the
+    /// command is of another kind or the ledger holds no row of it.
+    pub fn acme_entry(&self, id: &CommandId) -> Result<Option<(AcmeEntry, bool)>, StoreError> {
+        let raw: Option<(String, Vec<u8>, Option<String>, bool)> = self
+            .lock()
+            .query_row(
+                "SELECT action, digest, removes, held FROM acme_records WHERE command = ?1",
+                params![id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading an ACME record", &error))?;
+        let Some((action, digest, removes, held)) = raw else {
+            return Ok(None);
+        };
+        Ok(Some((acme_entry_of(id, &action, digest, removes)?, held)))
+    }
+
+    /// The row of command `id` and the entry of its ACME record, in one read, or `None` where the
+    /// ledger holds no row of it. The entry is `None` for a command of another kind.
+    pub fn acme_row(
+        &self,
+        id: &CommandId,
+    ) -> Result<Option<(Recorded, Option<AcmeEntry>)>, StoreError> {
+        let connection = self.lock();
+        let found = connection
+            .query_row(
+                "SELECT c.id, c.revision, c.origin, c.actor, c.summary, c.state, c.problem,
+                        c.generation, c.received_at, c.finished_at,
+                        a.action, a.digest, a.removes
+                 FROM commands c LEFT JOIN acme_records a ON a.command = c.id
+                 WHERE c.id = ?1",
+                params![id.as_str()],
+                |row| {
+                    let raw: Option<(String, Vec<u8>, Option<String>)> =
+                        match row.get::<_, Option<String>>(10)? {
+                            Some(action) => Some((action, row.get(11)?, row.get(12)?)),
+                            None => None,
+                        };
+                    Ok((row_to_recorded(row)?, raw))
+                },
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a command", &error))?;
+        let Some((recorded, raw)) = found else {
+            return Ok(None);
+        };
+        let entry = raw
+            .map(|(action, digest, removes)| acme_entry_of(id, &action, digest, removes))
+            .transpose()?;
+        Ok(Some((recorded?, entry)))
+    }
+
+    /// Fail the removal `id` with `problem`, as [`ControlStore::set_state`] does, and let its add
+    /// go in the same transaction: a removal refused for good settles, and its record has no line
+    /// left to remove it (ADR-082). An add of another digest stays held. A command that is no
+    /// removal fails alone.
+    pub fn fail_releasing(
+        &self,
+        id: &CommandId,
+        problem: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.fail_letting_go(
+            id,
+            problem,
+            now,
+            "UPDATE acme_records SET held = 0
+             WHERE action = 'add'
+               AND command = (SELECT removes FROM acme_records
+                               WHERE command = ?1 AND action = 'remove')
+               AND digest = (SELECT digest FROM acme_records WHERE command = ?1)",
+        )
+    }
+
+    /// Fail the command `id` with `problem`, as [`ControlStore::set_state`] does, where it is known
+    /// to have written no transaction: refused before its append, or discarded by the recovery
+    /// because no journal holds it. An add lets itself go in the same transaction, because its
+    /// record never stood (ADR-082). A command of another kind fails alone.
+    pub fn fail_unwritten(
+        &self,
+        id: &CommandId,
+        problem: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.fail_letting_go(
+            id,
+            problem,
+            now,
+            "UPDATE acme_records SET held = 0 WHERE command = ?1 AND action = 'add'",
+        )
+    }
+
+    /// Fail `id` and run `release`, which names it as `?1`, in one transaction.
+    fn fail_letting_go(
+        &self,
+        id: &CommandId,
+        problem: &str,
+        now: i64,
+        release: &str,
+    ) -> Result<(), StoreError> {
+        let mut connection = self.lock();
+        let failed = |error: rusqlite::Error| StoreError::failed("failing a removal", &error);
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        let changed = transaction
+            .execute(
+                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4 WHERE id = ?1",
+                params![
+                    id.as_str(),
+                    CommandState::Failed.label(),
+                    truncated(problem, MAX_TEXT),
+                    now
+                ],
+            )
+            .map_err(failed)?;
+        if changed == 0 {
+            return Err(StoreError::unreadable(
+                "commands",
+                id.as_str(),
+                "no such command, so its state cannot be moved",
+            ));
+        }
+        transaction
+            .execute(release, params![id.as_str()])
+            .map_err(failed)?;
+        transaction.commit().map_err(failed)
     }
 
     /// Mark a command staged, with what was staged.
@@ -1467,6 +1683,45 @@ pub enum Outcome<T = u64> {
     AlreadyRecorded(Recorded),
 }
 
+/// The entry of command `id` from the columns of its row of `acme_records`.
+fn acme_entry_of(
+    id: &CommandId,
+    action: &str,
+    digest: Vec<u8>,
+    removes: Option<String>,
+) -> Result<AcmeEntry, StoreError> {
+    let unreadable = |why: &str| StoreError::unreadable("acme_records", id.as_str(), why);
+    let action = match (action, removes) {
+        ("add", None) => AcmeAction::Add,
+        ("remove", Some(add)) => AcmeAction::Remove {
+            add: CommandId::new(add).ok_or_else(|| unreadable("an empty add"))?,
+        },
+        _ => return Err(unreadable("an action that does not match its add")),
+    };
+    let digest = digest
+        .try_into()
+        .map_err(|_| unreadable("a digest of the wrong size"))?;
+    Ok(AcmeEntry { action, digest })
+}
+
+/// What a command of the record of an ACME challenge does, as the ledger keeps it (ADR-082).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcmeAction {
+    /// It adds the record.
+    Add,
+    /// It removes the record that the command `add` added.
+    Remove { add: CommandId },
+}
+
+/// The entry of a command of the record of an ACME challenge, which the ledger writes with its row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcmeEntry {
+    pub action: AcmeAction,
+    /// The SHA-256 of the zone, the owner and the value of the record, which an add and each
+    /// removal of it share. The proof of a removal compares it.
+    pub digest: [u8; 32],
+}
+
 /// The audit row of a journal command, such as `tadoru zone journal remake`, which the ledger
 /// writes in the transaction that records its journal (ADR-079).
 #[derive(Debug, Clone, Copy)]
@@ -1603,6 +1858,138 @@ where
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The entry of an ACME record is written with its row, and a repeat writes nothing. The add is
+    /// held until a removal of the same digest settles: `activated` lets it go, through any
+    /// writer, in the commit of the state. A removal that fails stays apart from it, unless it
+    /// fails for good. A removal of another digest lets nothing go. An add that wrote nothing lets
+    /// itself go, and a removal that wrote nothing keeps its add. An add that fails another way
+    /// stays held. A commit that cannot let the add go keeps the state of the removal too. The row
+    /// and its entry read in one.
+    #[test]
+    fn an_acme_add_is_held_until_a_removal_of_it_settles() {
+        let (_dir, store) = store();
+        let origin = ChangeOrigin::Acme {
+            zone: "example-test".into(),
+        };
+        let digest = [7; 32];
+        let record = |name: &str, action: AcmeAction, digest: [u8; 32]| {
+            let entry = AcmeEntry { action, digest };
+            store
+                .record_acme(&id(name), &origin, name, "example-test", &entry, 100)
+                .unwrap()
+        };
+        let held = |name: &str| store.acme_entry(&id(name)).unwrap().unwrap().1;
+        let removal = |add: &str| AcmeAction::Remove { add: id(add) };
+        for add in ["a1", "a2", "a3", "a4", "a5"] {
+            assert_eq!(record(add, AcmeAction::Add, digest), Outcome::Recorded(()));
+            assert!(held(add), "{add}");
+        }
+        store.fail_unwritten(&id("a5"), "refused", 105).unwrap();
+        assert!(!held("a5"), "an add that failed wrote nothing");
+        record("a6", AcmeAction::Add, digest);
+        store
+            .set_state(&id("a6"), CommandState::Failed, Some("place held"), 105)
+            .unwrap();
+        assert!(held("a6"), "a failure of another kind keeps the add");
+        record("r6", removal("a6"), digest);
+        store.fail_unwritten(&id("r6"), "discarded", 106).unwrap();
+        assert!(held("a6"), "a removal that wrote nothing keeps its add");
+        let (row, entry) = store.acme_row(&id("r6")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed);
+        assert_eq!(entry.unwrap().action, removal("a6"));
+        record_plain(&store, "plain");
+        assert_eq!(store.acme_row(&id("plain")).unwrap().unwrap().1, None);
+        assert_eq!(store.acme_row(&id("nobody")).unwrap(), None);
+        assert!(matches!(
+            record("a1", AcmeAction::Add, digest),
+            Outcome::AlreadyRecorded(_)
+        ));
+        assert_eq!(
+            store.acme_entry(&id("a1")).unwrap().unwrap().0,
+            AcmeEntry {
+                action: AcmeAction::Add,
+                digest
+            }
+        );
+        assert_eq!(store.acme_entry(&id("nobody")).unwrap(), None);
+
+        // Applied: the finish in the journal lets the add go.
+        record("r1", removal("a1"), digest);
+        let place = JournalPlace {
+            journal: [1; 16],
+            sequence: 1,
+        };
+        store
+            .finish_in_journals(&id("r1"), CommandState::Activated, None, 110, &[place])
+            .unwrap();
+        assert!(!held("a1"));
+        // Gone: a removal that finds nothing is activated with no place, and lets its add go.
+        record("r2", removal("a2"), digest);
+        store
+            .set_state(&id("r2"), CommandState::Activated, None, 110)
+            .unwrap();
+        assert!(!held("a2"));
+        // Refused, to try again: the add stays. Refused for good: it goes.
+        record("r3", removal("a3"), digest);
+        store
+            .set_state(&id("r3"), CommandState::Failed, Some("frozen"), 110)
+            .unwrap();
+        assert!(held("a3"));
+        record("r3b", removal("a3"), digest);
+        store.fail_releasing(&id("r3b"), "not held", 120).unwrap();
+        assert!(!held("a3"));
+        assert_eq!(
+            store.get(&id("r3b")).unwrap().unwrap().state,
+            CommandState::Failed
+        );
+        // Another digest lets nothing go, applied or refused.
+        record("r4", removal("a4"), [8; 32]);
+        store
+            .set_state(&id("r4"), CommandState::Activated, None, 110)
+            .unwrap();
+        record("r4b", removal("a4"), [8; 32]);
+        store.fail_releasing(&id("r4b"), "not proved", 120).unwrap();
+        assert!(held("a4"));
+
+        // A commit that cannot let the add go keeps the removal received, and the add held.
+        record("r5", removal("a4"), digest);
+        store
+            .lock_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER no_release BEFORE UPDATE ON acme_records \
+                 BEGIN SELECT RAISE(ABORT, 'no release'); END;",
+            )
+            .unwrap();
+        assert!(
+            store
+                .set_state(&id("r5"), CommandState::Activated, None, 130)
+                .is_err()
+        );
+        assert!(store.fail_releasing(&id("r5"), "not held", 130).is_err());
+        assert_eq!(
+            store.get(&id("r5")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+        assert!(held("a4"));
+        // The row of a command with an entry is not deleted.
+        assert!(
+            store
+                .lock_for_tests()
+                .execute("DELETE FROM commands WHERE id = 'a1'", [])
+                .is_err()
+        );
+    }
+
+    /// Record `name` as a change of a zone of no ACME record.
+    fn record_plain(store: &ControlStore, name: &str) {
+        let origin = ChangeOrigin::DynamicUpdate {
+            zone: "example-test".into(),
+        };
+        store
+            .record_without_revision(&id(name), &origin, name, &["example-test"], 100)
+            .unwrap();
+    }
 
     /// The witness of a place raises the highest sequence of its journal and never lowers it.
     #[test]
