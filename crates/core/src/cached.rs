@@ -145,14 +145,18 @@ pub struct NameDenied {
 }
 
 /// How much the answer cache holds, whole.
+///
+/// The names count the shared part alone, as the browse lists it. The bytes count the whole cache,
+/// the parts of the stubs included, because the memory bound holds the whole cache, and each shard
+/// measures its tables rather than tracking them per part (`09-authoritative-zones/07-zone-types.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnswerTotals {
-    /// Names of the current generation.
+    /// Names of the current generation in the shared part.
     pub names: usize,
-    /// Names of an older generation. No query reaches them, and they stay until eviction or
-    /// their time to live removes them.
+    /// Names of an older generation in the shared part. No query reaches them, and they stay until
+    /// eviction or their time to live removes them.
     pub older: usize,
-    /// The bytes the cache accounts for.
+    /// The bytes the whole cache accounts for, the parts of the stubs included.
     pub bytes: usize,
 }
 

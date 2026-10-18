@@ -403,7 +403,10 @@ impl Shard {
         tick: u64,
     ) {
         for (key, held) in &self.names {
-            if key.generation != generation {
+            // The snapshot form has no place for the route of a stub, so its entries stay out, and
+            // come back after a restart through the walk of the stub
+            // (`09-authoritative-zones/07-zone-types.md`).
+            if key.generation != generation || key.stub.is_some() {
                 continue;
             }
             let values = held.entry.saved(&mut kept);
@@ -540,8 +543,11 @@ impl Shard {
         window: Duration,
         out: &mut BelowNames,
     ) {
+        // The entries of a stub are left out, as the snapshot leaves them out: the browse names a
+        // name of the shared part (`09-authoritative-zones/07-zone-types.md`).
         for (key, held) in &self.names {
             if key.generation == generation
+                && key.stub.is_none()
                 && key.class == Class::IN
                 && held.entry.shows(now, window)
             {
@@ -550,14 +556,17 @@ impl Shard {
         }
     }
 
-    /// How many names are of `generation`, and how many of another.
+    /// How many names of the shared part are of `generation`, and how many of another. The
+    /// entries of a stub are left out, as the browse leaves them out.
     pub(crate) fn generations(&self, generation: tadoru_core::Generation) -> (usize, usize) {
-        let current = self
-            .names
-            .keys()
-            .filter(|key| key.generation == generation)
-            .count();
-        (current, self.names.len() - current)
+        let shared = self.names.keys().filter(|key| key.stub.is_none());
+        let (current, older) = shared.fold((0, 0), |(current, older), key| {
+            match key.generation == generation {
+                true => (current + 1, older),
+                false => (current, older + 1),
+            }
+        });
+        (current, older)
     }
 
     /// The entry under `rtype` at a name, live or not, for the prefetch claim.

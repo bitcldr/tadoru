@@ -34,8 +34,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dns_proto::{Class, Name, RecordType};
 use tadoru_core::{
-    BadAnswer, CacheKey, Denial, Fault, Generation, Kept, NegativeAnswer, RecordSet, Validation,
-    Value,
+    BadAnswer, CacheKey, Denial, Fault, Generation, Kept, NegativeAnswer, Partition, RecordSet,
+    Validation, Value,
 };
 
 use shard::{Denied, Failure, Incoming, Moment, Shard};
@@ -1362,7 +1362,16 @@ impl Cache {
     /// unless `kept` marks it as a CNAME that a DNAME made. The lifetime the chase allows caps the
     /// TTL after the clamp, so no minimum lifts a set past its signatures, and an Indeterminate set
     /// lives [`INDETERMINATE_TTL`] at most.
-    pub fn insert(&self, generation: Generation, set: RecordSet, kept: Kept, now: Instant) -> bool {
+    ///
+    /// `partition` is the generation, and the route of the stub that answered where a stub did.
+    pub fn insert(
+        &self,
+        partition: impl Into<Partition>,
+        set: RecordSet,
+        kept: Kept,
+        now: Instant,
+    ) -> bool {
+        let partition = partition.into();
         // Before the clamp, not after. A TTL of zero is an instruction rather
         // than a small number: use this answer for the transaction in hand and
         // do not remember it (RFC 2181 section 8). Clamping first would let a
@@ -1385,7 +1394,7 @@ impl Cache {
         // A set is stored at the name its records are at, which is also what
         // makes an alias chain work: the target's records live under the
         // target's name.
-        let key = CacheKey::new(set.name().clone(), set.class(), generation);
+        let key = CacheKey::within(set.name().clone(), set.class(), &partition);
 
         // A lock that is poisoned means another thread panicked while holding
         // it. The cache is a copy of somebody else's data, so the answer is to
@@ -1459,17 +1468,18 @@ impl Cache {
     /// clamp as it does for [`Cache::insert`].
     pub fn deny(
         &self,
-        generation: Generation,
+        partition: impl Into<Partition>,
         answer: &NegativeAnswer,
         kept: Kept,
         now: Instant,
     ) -> bool {
+        let partition = partition.into();
         if answer.ttl == Ttl::ZERO {
             return false;
         }
         let ttl = kept_ttl(self.limits().clamp(answer.ttl), kept);
         let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
-        let key = CacheKey::new(answer.name.clone(), answer.class, generation);
+        let key = CacheKey::within(answer.name.clone(), answer.class, &partition);
 
         let mut shard = match self.shard_for(&key).write() {
             Ok(shard) => shard,
@@ -1507,7 +1517,7 @@ impl Cache {
     /// does not exist.
     pub fn fail(
         &self,
-        generation: Generation,
+        partition: impl Into<Partition>,
         name: Name<'static>,
         class: Class,
         rtype: RecordType,
@@ -1520,7 +1530,7 @@ impl Cache {
             qclass: class,
         };
         self.fail_with(
-            generation,
+            partition.into(),
             question,
             Value::Failed,
             Validation::Unchecked,
@@ -1536,7 +1546,7 @@ impl Cache {
     /// the bounds of a failure, and the entry has no stale window.
     pub fn fail_bogus(
         &self,
-        generation: Generation,
+        partition: impl Into<Partition>,
         question: &dns_proto::Question<'_>,
         bad: BadAnswer,
         fault: Fault,
@@ -1546,7 +1556,7 @@ impl Cache {
         let question = question.clone().into_owned();
         let value = Value::Bogus(Box::new(bad));
         self.fail_with(
-            generation,
+            partition.into(),
             question,
             value,
             Validation::Bogus(fault),
@@ -1558,7 +1568,7 @@ impl Cache {
     /// The one write of a failure, held or not.
     fn fail_with(
         &self,
-        generation: Generation,
+        partition: Partition,
         question: dns_proto::Question<'static>,
         value: Value,
         validation: Validation,
@@ -1577,7 +1587,7 @@ impl Cache {
         // five minutes and a low ceiling collapse it to nothing.
         let ttl = ttl.max(Self::MIN_FAILURE).min(Self::MAX_FAILURE);
         let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
-        let key = CacheKey::new(name, class, generation);
+        let key = CacheKey::within(name, class, &partition);
 
         let mut shard = match self.shard_for(&key).write() {
             Ok(shard) => shard,
@@ -2008,9 +2018,17 @@ impl Cache {
     /// Mixed rather than hashed again, because the name is the long part and it
     /// has already been hashed.
     fn counted(&self, key: &CacheKey) -> u64 {
+        // The route of a stub is folded in too, so the count of a private answer does not raise
+        // the count of the public one of the same name.
+        let stub = key.stub.as_ref().map_or(0, |apex| {
+            self.hasher
+                .hash_one(apex)
+                .wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        });
         self.hash(key)
             ^ key.generation.value().wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ u64::from(key.class.value()).wrapping_mul(0xFF51_AFD7_ED55_8CCD)
+            ^ stub
     }
 }
 
@@ -5822,6 +5840,154 @@ mod tests {
                 cache.len()
             );
             assert!(cache.accounted_bytes() <= 128 * 1024);
+        }
+    }
+
+    /// The route of a stub (`09-authoritative-zones/07-zone-types.md`).
+    mod stub_route {
+        use super::*;
+
+        fn apex() -> Name<'static> {
+            name(b"\x07example\x03com\x00")
+        }
+
+        fn in_stub(wire: &[u8]) -> CacheKey {
+            CacheKey::in_stub(name(wire), Class::IN, Generation::INITIAL, apex())
+        }
+
+        fn stub() -> Partition {
+            Partition::in_stub(Generation::INITIAL, apex())
+        }
+
+        /// A public set and a set of a stub at one name are two entries, and a key of one route
+        /// reads the entry of that route alone.
+        #[test]
+        fn a_stub_entry_and_a_public_one_do_not_meet() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(cache.insert(stub(), addresses(EXAMPLE, 300, 2), Kept::UNCHECKED, now));
+            let public = cache
+                .get(&key(EXAMPLE), RecordType::A, now)
+                .expect("the public set");
+            let private = cache
+                .get(&in_stub(EXAMPLE), RecordType::A, now)
+                .expect("the stub set");
+            assert_eq!(public.set().map(RecordSet::count), Some(1));
+            assert_eq!(private.set().map(RecordSet::count), Some(2));
+            assert_eq!(cache.len(), 2);
+            // A failure of the stub does not answer the public route.
+            let failed = host(7);
+            assert!(cache.fail(
+                stub(),
+                name(&failed),
+                Class::IN,
+                RecordType::A,
+                Ttl::new(30).unwrap(),
+                now
+            ));
+            assert!(cache.get(&key(&failed), RecordType::A, now).is_none());
+            assert!(cache.get(&in_stub(&failed), RecordType::A, now).is_some());
+        }
+
+        /// A snapshot leaves the entries of a stub out: its form has no place for the route.
+        #[test]
+        fn a_snapshot_leaves_the_entries_of_a_stub_out() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(cache.insert(stub(), addresses(EXAMPLE, 300, 2), Kept::UNCHECKED, now));
+            let only = host(8);
+            assert!(cache.insert(stub(), addresses(&only, 300, 2), Kept::UNCHECKED, now));
+            let bytes =
+                cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
+            let read = snapshot::decode(&bytes).expect("a file this build wrote");
+            let names: Vec<&Name<'static>> = read.blocks.iter().map(|block| &block.name).collect();
+            assert_eq!(names, [&name(EXAMPLE)]);
+            let sizes: Vec<usize> = read
+                .blocks
+                .iter()
+                .flat_map(|block| block.values.iter())
+                .filter_map(|saved| match &saved.held {
+                    snapshot::Held::Records(set) => Some(set.count()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sizes, [1], "the public set alone");
+        }
+
+        /// A flush of a name, or of the names below one, reaches the entries of every route.
+        #[test]
+        fn a_flush_of_a_name_reaches_every_route() {
+            for below in [false, true] {
+                let cache = stale_cache();
+                let now = Instant::now();
+                assert!(cache.insert(
+                    Generation::INITIAL,
+                    addresses(EXAMPLE, 300, 1),
+                    Kept::UNCHECKED,
+                    now
+                ));
+                assert!(cache.insert(stub(), addresses(EXAMPLE, 300, 2), Kept::UNCHECKED, now));
+                let flush = match below {
+                    true => tadoru_core::cached::Flush::Below(name(EXAMPLE)),
+                    false => tadoru_core::cached::Flush::Name(name(EXAMPLE)),
+                };
+                cache.flush(&flush);
+                assert!(
+                    cache.get(&key(EXAMPLE), RecordType::A, now).is_none(),
+                    "{below}"
+                );
+                assert!(
+                    cache.get(&in_stub(EXAMPLE), RecordType::A, now).is_none(),
+                    "{below}"
+                );
+            }
+        }
+
+        /// The browse of a name lists the shared part alone: a name of a stub below it is not
+        /// counted, nor in the totals of the names.
+        #[test]
+        fn a_browse_leaves_the_entries_of_a_stub_out() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+            let only = host(9);
+            assert!(cache.insert(stub(), addresses(&only, 300, 2), Kept::UNCHECKED, now));
+            let mut counted = tadoru_core::cached::BelowNames::new();
+            let answers = cache.survey(&apex(), Generation::INITIAL, now, Some(&mut counted));
+            assert_eq!(answers.totals.names, 1);
+            assert_eq!(answers.totals.older, 0);
+            // The bytes are those of the whole cache, which the memory bound holds.
+            assert_eq!(answers.totals.bytes, cache.accounted_bytes());
+            let label = name(&only);
+            let label = label.labels().next().expect("a label");
+            let label = tadoru_core::cached::Label::new(label).expect("a label");
+            assert_eq!(counted.names_under(&label), 0, "a name of a stub listed");
+        }
+
+        /// A key of a stub counts its apex in the bytes it owns.
+        #[test]
+        fn a_key_of_a_stub_counts_its_apex() {
+            assert_eq!(
+                in_stub(EXAMPLE).heap_size(),
+                key(EXAMPLE).heap_size() + apex().wire_len()
+            );
         }
     }
 }
