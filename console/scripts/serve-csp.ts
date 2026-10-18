@@ -55,6 +55,16 @@ export function fileFor(pathname: string, root: string = ROOT): string | null {
   return existsSync(path) ? path : null
 }
 
+// The path of the request target, or null when it is not a URL. A target
+// such as //[ makes new URL throw, and the server answers 400 for it.
+export function pathOf(target: string | undefined): string | null {
+  try {
+    return new URL(target ?? "/", "http://localhost").pathname
+  } catch {
+    return null
+  }
+}
+
 function serve(): void {
   if (!existsSync(ROOT)) {
     console.error("out/ does not exist. Run pnpm build first.")
@@ -64,14 +74,20 @@ function serve(): void {
   const header = policy()
 
   createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://localhost")
-    const file = fileFor(url.pathname)
+    response.setHeader("Content-Security-Policy", header)
+    const pathname = pathOf(request.url)
+    if (pathname === null) {
+      response.statusCode = 400
+      response.setHeader("Content-Type", TYPES[".txt"] ?? "text/plain")
+      response.end("Bad request")
+      return
+    }
+    const file = fileFor(pathname)
     const notFound = join(ROOT, "404.html")
     const status = file ? 200 : 404
     const body = file ?? (existsSync(notFound) ? notFound : null)
 
     response.statusCode = status
-    response.setHeader("Content-Security-Policy", header)
     response.setHeader("Content-Type", TYPES[extname(body ?? ".txt")] ?? "application/octet-stream")
     response.end(body ? readFileSync(body) : "Not found")
   }).listen(PORT, "127.0.0.1", () => {

@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { after, test } from "node:test"
 
-import { fileFor, policy } from "../../scripts/serve-csp.ts"
+import { fileFor, pathOf, policy } from "../../scripts/serve-csp.ts"
 
 const PAGES = fileURLToPath(new URL("../fixtures/pages", import.meta.url))
 const TEMP = mkdtempSync(join(tmpdir(), "tadoru-serve-csp-"))
@@ -40,4 +40,13 @@ test("policy adds the hashes of csp-hashes.json to script-src and style-src", ()
 
 test("policy fails when csp-hashes.json is missing", () => {
   assert.throws(() => policy(join(TEMP, "missing")), /ENOENT/)
+})
+
+test("pathOf gives the path of a request target", () => {
+  assert.equal(pathOf("/nested/?a=1"), "/nested/")
+  assert.equal(pathOf(undefined), "/")
+})
+
+test("pathOf gives null for a target that is not a URL, and does not throw", () => {
+  assert.equal(pathOf("//["), null)
 })
