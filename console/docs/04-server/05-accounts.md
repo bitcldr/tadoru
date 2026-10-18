@@ -272,7 +272,7 @@ script.
 
 ## Tasks
 
-- [ ] Write the nine functions of accounts, passwords and tokens, with their tests (task 4).
+- [x] Write the nine functions of accounts, passwords and tokens, with their tests (task 4).
 - [ ] Write `accountRows`, `historyRows`, `tokenRows`, `ownTokens` and `passwordProblem`, with
       their tests (task 19).
 - [ ] Build the Accounts page with the accounts table, "New account", "Edit", "Set password" and

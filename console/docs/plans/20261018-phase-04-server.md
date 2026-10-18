@@ -780,14 +780,14 @@ This design is a draft in `05-accounts.md` too.
 - Create: `tests/lib/api/accounts.test.ts`
 - Create: `tests/lib/api/tokens.test.ts`
 
-- [ ] write tests: each account route sends its method, its path with the id encoded, and its
+- [x] write tests: each account route sends its method, its path with the id encoded, and its
       body, and gives its answer. A 201 and a 204 are successes.
-- [ ] write tests: `setPassword` sends `ignoreUnauthorized`, so a 401 does not call the handler of
+- [x] write tests: `setPassword` sends `ignoreUnauthorized`, so a 401 does not call the handler of
       an ended session.
-- [ ] write tests: `createToken` with no label sends no body, and with a label sends `{ label }`.
-- [ ] write tests: a 403, a 404, a 409 of each type and a 422 each give the problem of the server.
-- [ ] write the eight functions, typed from `schema.d.ts`.
-- [ ] run all five checks, which must pass before task 5.
+- [x] write tests: `createToken` with no label sends no body, and with a label sends `{ label }`.
+- [x] write tests: a 403, a 404, a 409 of each type and a 422 each give the problem of the server.
+- [x] write the eight functions, typed from `schema.d.ts`.
+- [x] run all five checks, which must pass before task 5.
 
 ### Task 5: The field table: names, kinds and sections
 

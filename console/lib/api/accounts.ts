@@ -1,0 +1,46 @@
+// The account routes: list, make, change and remove accounts, read the history
+// of the account changes, and set a password. Every route but the password
+// route needs an admin. Tests give their own fetch as the last parameter.
+import { type Result, request } from "./client.ts"
+import type { components } from "./schema.d.ts"
+
+export type AccountRow = components["schemas"]["AccountRow"]
+export type AccountChangeRow = components["schemas"]["AccountChangeRow"]
+export type NewAccount = components["schemas"]["NewAccount"]
+export type ChangeAccount = components["schemas"]["ChangeAccount"]
+export type NewPassword = components["schemas"]["NewPassword"]
+
+export function readAccounts(signal?: AbortSignal, send?: typeof fetch): Promise<Result<AccountRow[]>> {
+  return request<AccountRow[]>("GET", "/api/accounts", { signal }, send)
+}
+
+// The server answers 201 with the new row. The account has no password yet.
+export function createAccount(account: NewAccount, send?: typeof fetch): Promise<Result<AccountRow>> {
+  return request<AccountRow>("POST", "/api/accounts", { body: account }, send)
+}
+
+// Send only the changed fields. An empty display clears it.
+export function changeAccount(id: string, change: ChangeAccount, send?: typeof fetch): Promise<Result<AccountRow>> {
+  return request<AccountRow>("PATCH", accountPath(id), { body: change }, send)
+}
+
+// The server answers 204. The tokens and the sessions of the account go too.
+export function removeAccount(id: string, send?: typeof fetch): Promise<Result<undefined>> {
+  return request<undefined>("DELETE", accountPath(id), {}, send)
+}
+
+// The newest 200 changes only.
+export function readAccountHistory(signal?: AbortSignal, send?: typeof fetch): Promise<Result<AccountChangeRow[]>> {
+  return request<AccountChangeRow[]>("GET", "/api/accounts/history", { signal }, send)
+}
+
+// The server answers 204 and ends every session of the account. A wrong
+// current password answers 401, which must not end the session of the
+// console, so the 401 handler does not run.
+export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<undefined>> {
+  return request<undefined>("PUT", `${accountPath(id)}/password`, { body: password, ignoreUnauthorized: true }, send)
+}
+
+function accountPath(id: string): string {
+  return `/api/accounts/${encodeURIComponent(id)}`
+}
