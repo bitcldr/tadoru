@@ -1,8 +1,8 @@
 // Holds the words of the Accounts page to the table "Words on the screen" of
 // docs/04-server/05-accounts.md. Each key of the table that starts with
 // "accounts." has its text in common.json, and each key that the helpers of
-// lib/accounts/ can give has a text. The tokens and Your account add their
-// keys in later tasks.
+// lib/accounts/ can give has a text. The keys of the tokens follow the same
+// rule. Your account adds its keys in later tasks.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -18,9 +18,21 @@ function accountRowsOfTable(): [string, string][] {
   return wordsTable(FEATURE).filter(([key]) => key.startsWith("accounts."))
 }
 
+function tokenRowsOfTable(): [string, string][] {
+  return wordsTable(FEATURE).filter(([key]) => key.startsWith("tokens."))
+}
+
 test("each accounts key of the table has the text of the table", () => {
   const rows = accountRowsOfTable()
   assert.ok(rows.length >= 50, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+test("each tokens key of the table has the text of the table", () => {
+  const rows = tokenRowsOfTable()
+  assert.ok(rows.length >= 10, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
   }
@@ -45,6 +57,8 @@ test("the page and its dialogs use the keys of the table", () => {
     "components/accounts/new-form.tsx",
     "components/accounts/edit-form.tsx",
     "components/accounts/password-form.tsx",
+    "components/accounts/tokens.tsx",
+    "components/accounts/history.tsx",
   ]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
@@ -78,6 +92,21 @@ test("the page and its dialogs use the keys of the table", () => {
     "accounts.removeDescription",
     "accounts.removeAction",
     "accounts.removed",
+    "accounts.history",
+    "accounts.historyWhen",
+    "accounts.historyWho",
+    "accounts.historyWhat",
+    "accounts.historyEmpty",
+    "tokens.title",
+    "tokens.token",
+    "tokens.label",
+    "tokens.account",
+    "tokens.made",
+    "tokens.empty",
+    "tokens.revoke",
+    "tokens.revokeTitle",
+    "tokens.revokeAction",
+    "tokens.revoked",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
