@@ -100,6 +100,47 @@
     "description_other": "Your {{count, number}} changes are not saved.",
     "leave": "Leave"
   },
+  "settings": {
+    "readAgain": "Read again",
+    "header": {
+      "revision": "Running revision {{revision}}"
+    },
+    "sectionLinks": "On this page",
+    "notSet": "Not set",
+    "changed": "Changed",
+    "on": "On",
+    "off": "Off",
+    "otherSettings": "Other settings",
+    "otherHelp": "The console does not know these settings yet. Edit them in the file on the server.",
+    "tableReadOnly": "Edit these in {{file}} on the server. The console cannot change them yet.",
+    "wholeNumber": "Enter a whole number",
+    "limits": {
+      "range": "From {{least}} to {{most}}.",
+      "rangeUnit": "From {{least}} to {{most}} {{unit}}.",
+      "least": "At least {{least}}.",
+      "leastUnit": "At least {{least}} {{unit}}.",
+      "most": "At most {{most}}.",
+      "mostUnit": "At most {{most}} {{unit}}.",
+      "fallback": "Default: {{value}}."
+    },
+    "unit": {
+      "bytes": "bytes",
+      "seconds": "seconds",
+      "milliseconds": "milliseconds",
+      "minutes": "minutes",
+      "days": "days",
+      "percent": "percent"
+    },
+    "changes_one": "{{count, number}} change",
+    "changes_other": "{{count, number}} changes",
+    "discard": "Discard",
+    "discardAsk_one": "Discard {{count, number}} change?",
+    "discardAsk_other": "Discard {{count, number}} changes?",
+    "discardDescription": "The form goes back to the values of the server.",
+    "merged": "Another change came first. Your changes are kept on top of revision {{revision}}.",
+    "pickCount_one": "Pick a value for {{count, number}} setting.",
+    "pickCount_other": "Pick a value for {{count, number}} settings."
+  },
   "contract": {
     "mismatch": "This console supports API contract {{supported}}. The server sends contract {{actual}}.",
     "missing": "This console supports API contract {{supported}}. The server sends no contract number.",
