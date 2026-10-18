@@ -1354,7 +1354,9 @@ impl Policy {
             return Route::Zone(zone);
         }
         // DS is data of the parent zone (RFC 4035 section 5). The DS question at the apex of a stub
-        // goes to the route of the name above, as the chain of trust asks it there.
+        // goes to the route of the name above, as the chain of trust asks it there. That name is
+        // routed for a type other than DS, so no rule for DS moves it up once more: the DS set of
+        // a stub inside another stub is the outer stub's. Review found it moved twice.
         if question.qtype == RecordType::DS
             && let Route::Stub(stub) = self.elsewhere(name)
             && stub.apex == *name
@@ -1362,7 +1364,7 @@ impl Policy {
         {
             let above = Question {
                 name: parent.into_owned(),
-                qtype: RecordType::DS,
+                qtype: RecordType::NS,
                 qclass: question.qclass,
             };
             return self.route(&above, dnssec_ok);
@@ -1502,8 +1504,10 @@ impl Policy {
         }
     }
 
-    /// Every chain store this policy holds: the ordinary route's, and one per `[[forward]]` that
-    /// validates (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// Every chain store this policy holds: the ordinary route's, one per `[[forward]]` that
+    /// validates, and one per stub that validates (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// A flush and the probe of a negative trust anchor reach each one. Review found the stores
+    /// of the stubs left out.
     fn chain_stores(&self) -> impl Iterator<Item = &resolver::Chain> {
         let ordinary = self
             .settings
@@ -1513,36 +1517,45 @@ impl Policy {
         let forwards = self
             .by_suffix
             .iter()
-            .filter_map(|(_, forwarder)| forwarder.validator.as_ref())
-            .map(|validator| &*validator.chain);
-        ordinary.into_iter().chain(forwards)
+            .filter_map(|(_, forwarder)| forwarder.validator.as_ref());
+        let stubs = self
+            .stubs
+            .iter()
+            .filter_map(|stub| stub.forwarder.as_ref()?.validator.as_ref());
+        ordinary
+            .into_iter()
+            .chain(forwards.chain(stubs).map(|validator| &*validator.chain))
     }
 
     /// The route of one chain question: [`Policy::route`] read for its owner, or for a DS question
     /// for the name one label above it, because DS is data of the parent (RFC 4035 section
-    /// 3.1.4.1). The two differ only where the owner is the suffix of a `[[forward]]`. So a DS
-    /// question for that apex goes to the ordinary route, and a DNSKEY question for it goes to the
-    /// forward's destination. That is the one split that proves a private zone under a signed
-    /// public name. `None` where a zone this server holds answers the name.
-    fn chain_route(&self, question: &Question<'_>) -> Option<&Arc<Forwarder>> {
-        let name = match question.qtype == RecordType::DS {
-            true => question
-                .name
-                .parent()
-                .map_or_else(Name::root, Name::into_owned),
-            false => question.name.clone().into_owned(),
+    /// 3.1.4.1). The two differ only where the owner is the suffix of a `[[forward]]` or the apex
+    /// of a stub. So a DS question for that apex goes to the route above, and a DNSKEY question for
+    /// it goes to the forward's destination or the servers of the stub. That is the one split that
+    /// proves a private zone under a signed public name.
+    ///
+    /// The name above is routed for NS, a type with no rule of its own, so the move to the parent
+    /// happens here once. The DS question of a zone one label below a stub then goes to the stub,
+    /// which holds the cut. Review found it moved twice, to the public route.
+    fn chain_route(&self, question: &Question<'_>) -> ChainRoute<'_> {
+        let routed = match question.qtype == RecordType::DS {
+            true => Question {
+                name: question
+                    .name
+                    .parent()
+                    .map_or_else(Name::root, Name::into_owned),
+                qtype: RecordType::NS,
+                qclass: question.qclass,
+            },
+            false => question.clone().into_owned(),
         };
-        let routed = Question {
-            name,
-            qtype: question.qtype,
-            qclass: question.qclass,
-        };
-        match self.route(&routed, true) {
+        let asked = match self.route(&routed, true) {
             Route::Forwarded(forwarder) => Some(forwarder),
             Route::Stub(stub) => stub.forwarder.as_ref(),
             Route::Upstream => self.forwarder.as_ref(),
-            Route::Zone(_) => None,
-        }
+            Route::Zone(_) => return ChainRoute::Local,
+        };
+        asked.map_or(ChainRoute::Unreachable, ChainRoute::Ask)
     }
 
     /// The chain store of the route that holds the zone at `apex`, which is the route of its
@@ -1557,10 +1570,28 @@ impl Policy {
             qtype: RecordType::DNSKEY,
             qclass: Class::IN,
         };
-        self.chain_route(&question)
-            .and_then(|forwarder| forwarder.validator.as_deref())
-            .map_or(fallback, |validator| &*validator.chain)
+        match self.chain_route(&question) {
+            ChainRoute::Ask(forwarder) => forwarder
+                .validator
+                .as_deref()
+                .map_or(fallback, |validator| &*validator.chain),
+            ChainRoute::Local | ChainRoute::Unreachable => fallback,
+        }
     }
+}
+
+/// Where one chain question goes ([`Policy::chain_route`]).
+#[derive(Debug)]
+enum ChainRoute<'p> {
+    /// A zone this server holds answers the name. It is unsigned until phase 11, and it takes the
+    /// place of a signed parent, so the zone the question is about reads Insecure.
+    Local,
+    /// This route answers it.
+    Ask(&'p Arc<Forwarder>),
+    /// The route of the name has nobody to ask: no ordinary upstream, or a stub with no servers to
+    /// start at. The chain cannot be built, so a route that validates answers SERVFAIL. Review
+    /// found it read as a zone of this server, Insecure, so a tampered answer passed.
+    Unreachable,
 }
 
 /// What answers one name.
@@ -1778,8 +1809,8 @@ fn build_stub_routes(
             let protected = rule.is_none_or(tadoru_core::StubRule::rebind_protection);
             // A stub that validates checks its answers by the chain of trust, with a chain store of
             // its own, because a link one route proved says nothing true about another route's
-            // zone. A stub that is `insecure`, or that sits inside an insecure forward, checks
-            // nothing (`09-authoritative-zones/07-zone-types.md`). A stub at a cut of a zone
+            // zone. A stub that is `insecure`, or that sits inside an insecure forward or stub,
+            // checks nothing (`09-authoritative-zones/07-zone-types.md`). A stub at a cut of a zone
             // of this server validates: the unsigned zone above takes the place of a signed parent,
             // so its answers read Insecure, as those of a forward there do.
             let validates = rule.is_none_or(|rule| *rule.dnssec() == tadoru_core::Dnssec::Validate)
@@ -2056,18 +2087,32 @@ fn start_of(stub: &zone::StubZone) -> Option<resolver::StubStart> {
         .ok()
 }
 
-/// Whether a `[[forward]]` at `suffix` sits inside another one the operator took out of validation.
+/// Whether a `[[forward]]` or a stub at `suffix` sits inside another `[[forward]]` or stub that the
+/// operator took out of validation.
 ///
-/// Every other entry that covers the suffix counts, at any depth. A chain that runs through a name
-/// outside validation cannot be built (`07-dnssec-validation/01-chain-of-trust.md`). Review found
-/// the longest covering entry alone deciding: with `a.lan` insecure and `b.a.lan` validating, a
-/// forward for `c.b.a.lan` validated, although its chain runs through `a.lan`.
+/// Every other entry that covers the suffix counts, at any depth, and every stub that is on with a
+/// rule that is not `validate`. A chain that runs through a name outside validation cannot be
+/// built (`07-dnssec-validation/01-chain-of-trust.md`). Review found the longest covering entry
+/// alone deciding: with `a.lan` insecure and `b.a.lan` validating, a forward for `c.b.a.lan`
+/// validated, although its chain runs through `a.lan`. Review found the stubs left out too.
 fn inside_insecure(settings: &Settings, suffix: &Name<'_>) -> bool {
-    settings.forwards.iter().any(|other| {
-        other.suffix() != suffix
-            && suffix.is_subdomain_of(other.suffix())
-            && *other.dnssec() != tadoru_core::Dnssec::Validate
-    })
+    let inside = |apex: &Name<'_>| apex != suffix && suffix.is_subdomain_of(apex);
+    let forward = settings
+        .forwards
+        .iter()
+        .any(|other| inside(other.suffix()) && *other.dnssec() != tadoru_core::Dnssec::Validate);
+    let stub = settings
+        .stubs
+        .iter()
+        .filter(|stub| stub.enabled() && inside(stub.apex()))
+        .any(|stub| {
+            settings
+                .stub_rules
+                .iter()
+                .find(|rule| rule.apex() == stub.apex())
+                .is_some_and(|rule| *rule.dnssec() != tadoru_core::Dnssec::Validate)
+        });
+    forward || stub
 }
 
 /// Everything the forwarding path is configured with.
@@ -2919,7 +2964,7 @@ impl DnsService {
         };
         // The same route as the chain of trust takes. A root zone this server holds answers the
         // root, and its keys are the operator's.
-        let Some(forwarder) = policy.chain_route(&question) else {
+        let ChainRoute::Ask(forwarder) = policy.chain_route(&question) else {
             return RootKeys::Skipped;
         };
         let Some(reply) = forwarder.ask_with_dnssec(&question).await else {
@@ -6793,10 +6838,15 @@ impl Forwarder {
             };
             // A zone this server holds answers no chain question. It is unsigned until phase 12,
             // and it takes the place of a signed parent, so the zone the question is about reads
-            // Insecure rather than unresolvable (`09-authoritative-zones/01-zone-lookup.md`).
-            let Some(route) = policy.chain_route(&question) else {
-                chase.hear_local(&question);
-                continue;
+            // Insecure rather than unresolvable (`09-authoritative-zones/01-zone-lookup.md`). A
+            // route with nobody to ask leaves the chain unbuilt.
+            let route = match policy.chain_route(&question) {
+                ChainRoute::Ask(route) => route,
+                ChainRoute::Local => {
+                    chase.hear_local(&question);
+                    continue;
+                }
+                ChainRoute::Unreachable => return None,
             };
             let asked = || async {
                 tokio::time::timeout_at(deadline, route.ask_chain(&question))
@@ -20755,8 +20805,10 @@ mod tests {
         };
         let ordinary = policy.forwarder.clone().unwrap();
         let forward = Arc::clone(&policy.by_suffix[0].1);
-        let route =
-            |name: &str, qtype| policy.chain_route(&question(name, qtype)).cloned().unwrap();
+        let route = |name: &str, qtype| match policy.chain_route(&question(name, qtype)) {
+            ChainRoute::Ask(forwarder) => Arc::clone(forwarder),
+            other => panic!("{other:?}"),
+        };
         assert!(Arc::ptr_eq(
             &route("corp.example", RecordType::DS),
             &ordinary
@@ -33707,6 +33759,191 @@ mod tests {
                 assert_eq!(types(&message), [RecordType::DS]);
                 assert_eq!(public.heard("corp", RecordType::DS), 1);
                 assert_eq!(dc.heard_under("corp"), 0);
+            }
+
+            /// A signed zone one label below a stub takes its DS set from the servers of the stub,
+            /// which hold the cut, and the public route hears nothing of it. Review found the DS
+            /// question moved up twice, to the public route.
+            #[tokio::test]
+            async fn a_zone_below_a_stub_takes_its_ds_from_the_stub() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp", &[&dc]);
+                let _sub = delegated(&corp, &dc, "sub.corp", &[&dc]);
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&dc])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(settings);
+                let query = query_with_dnssec_ok(b"\x03www\x03sub\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert!(message.flags.authentic_data(), "AD");
+                assert_eq!(dc.heard("sub.corp", RecordType::DS), 1);
+                assert_eq!(public.heard_under("sub.corp"), 0, "a private name went out");
+            }
+
+            /// A stub inside another one takes its DS set from the outer stub, on the chain of trust
+            /// and for a client, and the public route hears nothing of it.
+            #[tokio::test]
+            async fn a_stub_inside_a_stub_takes_its_ds_from_the_outer_one() {
+                let root = Signed::around_now(".");
+                let (public, outer, inner) = (Served::at(60), Served::at(61), Served::at(62));
+                let corp = delegated(&root, &public, "corp", &[&outer]);
+                let _lab = delegated(&corp, &outer, "lab.corp", &[&inner]);
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&outer]), ("lab.corp", &[&inner])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(settings);
+                let query = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert!(message.flags.authentic_data(), "AD");
+                assert_eq!(outer.heard("lab.corp", RecordType::DS), 1);
+                let message =
+                    answer_from(&service, &query_for(b"\x03lab\x04corp\x00", RecordType::DS)).await;
+                assert_eq!(types(&message), [RecordType::DS]);
+                assert_eq!(outer.heard("lab.corp", RecordType::DS), 2);
+                assert_eq!(inner.heard("lab.corp", RecordType::DS), 0);
+                assert_eq!(public.heard_under("lab.corp"), 0, "a private name went out");
+            }
+
+            /// A stub or a forward inside an `insecure` stub validates nothing, because its chain
+            /// runs through a name the operator took out of validation. Review found it checking a
+            /// chain through the insecure stub.
+            #[tokio::test]
+            async fn a_route_inside_an_insecure_stub_validates_nothing() {
+                let root = Signed::around_now(".");
+                let (public, outer, inner) = (Served::at(60), Served::at(61), Served::at(62));
+                let corp = delegated(&root, &public, "corp", &[&outer]);
+                let lab = delegated(&corp, &outer, "lab.corp", &[&inner]);
+                inner.put(tampered(lab.sign(vec![host_in("www", &lab.apex)])));
+                let mut settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&outer]), ("lab.corp", &[&inner])],
+                    vec![insecure("corp")],
+                    Arc::default(),
+                )
+                .await;
+                settings.forwards = tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                    name("dev.corp"),
+                    tadoru_core::Forwarder::Plain("127.0.0.1:9".parse().unwrap()),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Validate,
+                    true,
+                )]);
+                let service = DnsService::new().built_with(settings);
+                let policy = service.policy.load_full();
+                assert!(policy.by_suffix[0].1.validator.is_none(), "the forward");
+                let query = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert!(!message.flags.authentic_data());
+                assert_eq!(outer.heard_under("corp"), 0);
+                assert_eq!(public.heard_under("corp"), 0);
+            }
+
+            /// A stub inside a learned stub with no servers to start at has nobody to ask the DS
+            /// question above it. The chain cannot be built, so a signature that does not hold
+            /// answers SERVFAIL. Review found such a route read as a zone of this server, Insecure,
+            /// so the answer passed.
+            #[tokio::test]
+            async fn a_stub_under_a_stub_with_no_servers_fails_closed() {
+                let root = Signed::around_now(".");
+                let (public, inner) = (Served::at(60), Served::at(62));
+                let corp = Signed::around_now("corp");
+                let lab = delegated(&corp, &inner, "lab.corp", &[&inner]);
+                inner.put(tampered(lab.sign(vec![host_in("www", &lab.apex)])));
+                let mut nested = signed_settings(
+                    &root,
+                    &public,
+                    &[("lab.corp", &[&inner])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let learned = zone::StubZone::new(
+                    zone::ZoneId::new("corp").expect("an id"),
+                    name("corp"),
+                    true,
+                    zone::StubSource::Learned {
+                        primaries: vec!["127.0.0.1:9".parse().unwrap()],
+                    },
+                )
+                .expect("a stub zone");
+                let mut all: Vec<zone::StubZone> = nested.stubs.iter().cloned().collect();
+                all.push(learned);
+                nested.stubs = Arc::new(zone::Stubs::new(all, &nested.zones).expect("stubs"));
+                let service = DnsService::new().built_with(nested);
+                let query = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            }
+
+            /// A forward on a server with no ordinary upstream has nobody to ask the DS question
+            /// above its suffix, so a signature that does not hold answers SERVFAIL there too.
+            #[tokio::test]
+            async fn a_forward_with_no_ordinary_upstream_fails_closed() {
+                let root = Signed::around_now(".");
+                let dc = Served::at(61);
+                let corp = Signed::around_now("corp");
+                dc.put_zone(&corp);
+                dc.put(tampered(corp.sign(vec![host_in("www", &corp.apex)])));
+                let address = dc.serve().await;
+                let service = DnsService::new().built_with(Settings {
+                    forwarding: Forwarding::to(Vec::new()),
+                    forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                        name("corp"),
+                        tadoru_core::Forwarder::Plain(address),
+                        Vec::new(),
+                        tadoru_core::Dnssec::Validate,
+                        true,
+                    )]),
+                    dnssec: Some(validating(root.anchor())),
+                    ..settings()
+                });
+                let message = answer_from(&service, &www_corp(true, false)).await;
+                assert_eq!(message.rcode(), Rcode::SERVFAIL);
+                assert!(
+                    dc.heard("www.corp", RecordType::A) >= 1,
+                    "the forward was asked"
+                );
+            }
+
+            /// A flush of every name, and of the names below the apex, reaches the chain store of
+            /// a stub, so its keys are proved again, as the change of a trust anchor and a negative
+            /// trust anchor flush them. Review found the stores of the stubs left out.
+            #[tokio::test]
+            async fn a_flush_reaches_the_chain_store_of_a_stub() {
+                let (_, _, dc, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings);
+                assert!(
+                    answer_from(&service, &www_corp(true, false))
+                        .await
+                        .flags
+                        .authentic_data()
+                );
+                assert_eq!(dc.heard("corp", RecordType::DNSKEY), 1);
+                let flushes = [
+                    tadoru_core::cached::Flush::All,
+                    tadoru_core::cached::Flush::Below(name("corp")),
+                ];
+                for (at, flush) in flushes.iter().enumerate() {
+                    service.flush(flush);
+                    let message = answer_from(&service, &www_corp(true, false)).await;
+                    assert!(message.flags.authentic_data(), "{flush:?}");
+                    assert_eq!(dc.heard("corp", RecordType::DNSKEY), at + 2, "{flush:?}");
+                }
             }
         }
 
