@@ -1,15 +1,14 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceTable, GroupTable } from "@/components/devices/tables"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { type DevicePolicy, readDevices } from "@/lib/api/devices"
+import { useRead } from "@/hooks/use-read"
+import { readDevices } from "@/lib/api/devices"
 import { deviceRows, groupRows, isUnnamed } from "@/lib/devices/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
-import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
 
 // The devices page: the devices that clients.toml names, with their groups,
 // and the policy of each group. The design is a draft in
@@ -19,26 +18,7 @@ import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
 export function Devices() {
   const { t } = useTranslation()
   // A failed read keeps the policy that the page had, with its problem.
-  const [panel, setPanel] = useState<Panel<DevicePolicy>>(EMPTY_PANEL)
-  const [reading, setReading] = useState(true)
-
-  // "Read again" counts up, and each count reads the policy once. A new
-  // read and an unmount stop the read before.
-  const [round, setRound] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    void readDevices(controller.signal).then((result) => {
-      if (controller.signal.aborted) return
-      setPanel((old) => nextPanel(old, result))
-      setReading(false)
-    })
-    return () => controller.abort()
-  }, [round])
-
-  const readAgain = () => {
-    setReading(true)
-    setRound((count) => count + 1)
-  }
+  const { panel, reading, readAgain } = useRead(readDevices)
 
   const { data: policy, problem } = panel
   let body: React.ReactNode
