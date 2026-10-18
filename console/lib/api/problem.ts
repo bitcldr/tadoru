@@ -22,18 +22,27 @@ const PROBLEM_CONTENT_TYPE = "application/problem+json"
 // - Bad body: the server answers a success, but the console cannot read its
 //   body. The JSON is broken, or the connection drops in the middle of the
 //   body.
+//   The body can also be empty, or have no identity where the console needs
+//   one.
 // - Unknown role: the server names a role that the console does not know.
+// - Superseded: a newer request of the same kind started before the answer
+//   came, so the console drops the answer.
 export const NETWORK_PROBLEM_TYPE = "console/network"
 export const BAD_BODY_PROBLEM_TYPE = "console/bad-body"
 export const UNKNOWN_ROLE_PROBLEM_TYPE = "console/unknown-role"
+export const SUPERSEDED_PROBLEM_TYPE = "console/superseded"
 
 export type ConsoleProblemType =
-  typeof NETWORK_PROBLEM_TYPE | typeof BAD_BODY_PROBLEM_TYPE | typeof UNKNOWN_ROLE_PROBLEM_TYPE
+  | typeof NETWORK_PROBLEM_TYPE
+  | typeof BAD_BODY_PROBLEM_TYPE
+  | typeof UNKNOWN_ROLE_PROBLEM_TYPE
+  | typeof SUPERSEDED_PROBLEM_TYPE
 
 const CONSOLE_TITLES: Record<ConsoleProblemType, string> = {
   [NETWORK_PROBLEM_TYPE]: "Network failure",
   [BAD_BODY_PROBLEM_TYPE]: "Unreadable answer",
   [UNKNOWN_ROLE_PROBLEM_TYPE]: "Unknown role",
+  [SUPERSEDED_PROBLEM_TYPE]: "Superseded",
 }
 
 // A problem of the console. Its status is 0, so no caller takes it for a

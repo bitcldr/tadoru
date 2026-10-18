@@ -5,6 +5,7 @@ import {
   BAD_BODY_PROBLEM_TYPE,
   NETWORK_PROBLEM_TYPE,
   type Problem,
+  SUPERSEDED_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "../../../lib/api/problem.ts"
 import { problemMessage } from "../../../lib/feedback/problem-message.ts"
@@ -91,4 +92,18 @@ test("a problem of the type about:blank keeps the detail of the server", () => {
 test("a problem with an empty title gives the message for its status and keeps the detail", () => {
   const problem: Problem = { type: "/problems/x", title: "", status: 500, detail: "the disk is full" }
   assert.deepEqual(problemMessage(problem, t), { title: "problem.status.500", detail: "the disk is full" })
+})
+
+// The type comes from the server. A name that an object has from its
+// prototype is not a problem of the console.
+test("a problem type such as toString or __proto__ gives the title of the server", () => {
+  for (const type of ["toString", "__proto__", "constructor", "hasOwnProperty"]) {
+    const problem: Problem = { type, title: "Odd type", status: 400, detail: "a detail" }
+    assert.deepEqual(problemMessage(problem, t), { title: "Odd type", detail: "a detail" })
+  }
+})
+
+test("a superseded request gives its own message", () => {
+  const problem: Problem = { type: SUPERSEDED_PROBLEM_TYPE, title: "Superseded", status: 0 }
+  assert.deepEqual(problemMessage(problem, t), { title: "problem.superseded" })
 })

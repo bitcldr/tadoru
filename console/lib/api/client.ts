@@ -9,6 +9,9 @@ export type RequestOptions = {
   ifMatch?: string
   idempotencyKey?: string
   accept?: string
+  // A 401 to this request means wrong credentials, not an ended session. So
+  // the 401 handler does not run. The login and setup routes set it.
+  ignoreUnauthorized?: boolean
 }
 
 export type Result<T> = { ok: true; data: T; etag: string | undefined } | { ok: false; problem: Problem }
@@ -54,7 +57,7 @@ export async function request<T = unknown>(
 
   if (!response.ok) {
     const problem = await toProblem(response)
-    if (response.status === 401) onUnauthorized?.()
+    if (response.status === 401 && !options.ignoreUnauthorized) onUnauthorized?.()
     return { ok: false, problem }
   }
   let data: T

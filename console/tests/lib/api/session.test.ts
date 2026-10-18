@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
 import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
-import { UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import { BAD_BODY_PROBLEM_TYPE, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { logIn, logOut, setUp } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
 import { type Call, json, stubFetch } from "../../helpers.ts"
@@ -173,4 +173,95 @@ test("a 401 to another request through the handler ends with the reason expired"
   const { send } = stubFetch(() => problem(401, "Not logged in", "no session"))
   await request("GET", "/api/health", {}, send)
   assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
+})
+
+// A fetch that answers only when the test calls the function it gives back.
+function heldFetch(): { send: typeof fetch; answer: (response: Response) => void } {
+  let answer: (response: Response) => void = () => {}
+  const held = new Promise<Response>((resolve) => {
+    answer = resolve
+  })
+  return { send: (async () => held) as typeof fetch, answer }
+}
+
+const BOB = { id: "c581e0f4b7e12c03", user: "bob", role: "viewer" as const }
+
+// The user sends a login, goes to setup and back, and logs in again. The
+// first answer comes last. It must not clear or replace the newer session.
+test("a failed login that answers after a newer login keeps the newer session", async () => {
+  setUnauthorizedHandler(session.clear)
+  const first = heldFetch()
+  const older = logIn({ user: "alice", password: "wrong password!" }, first.send)
+  const newer = await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
+    json({ ...BOB, csrf: "token-2" })) as typeof fetch)
+  assert.equal(newer.ok, true)
+  first.answer(problem(401, "Not a login", "those are not credentials this server knows"))
+  const result = await older
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
+})
+
+test("a successful login that answers after a newer login does not replace the newer session", async () => {
+  const first = heldFetch()
+  const older = logIn({ user: "alice", password: "a long enough passphrase" }, first.send)
+  await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
+    json({ ...BOB, csrf: "token-2" })) as typeof fetch)
+  first.answer(json({ ...ADMIN, csrf: "token-1" }))
+  const result = await older
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
+})
+
+test("a login that answers after a newer setup is superseded", async () => {
+  const first = heldFetch()
+  const older = logIn({ user: "alice", password: "a long enough passphrase" }, first.send)
+  await setUp({ token: "aa11.bb22", user: "bob", password: "a long enough passphrase" }, (async () =>
+    json(BOB)) as typeof fetch)
+  first.answer(json({ ...ADMIN, csrf: "token-1" }))
+  const result = await older
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
+  assert.equal(session.get(), null)
+})
+
+// A 401 to the login or to setup means wrong words, not an ended session.
+test("a 401 to the login does not call the 401 handler", async () => {
+  let called = false
+  setUnauthorizedHandler(() => {
+    called = true
+  })
+  await logIn({ user: "alice", password: "wrong password!" }, (async () =>
+    problem(401, "Not a login", "no")) as typeof fetch)
+  await setUp({ token: "bad", user: "alice", password: "a long enough passphrase" }, (async () =>
+    problem(401, "Bad token", "no")) as typeof fetch)
+  assert.equal(called, false)
+})
+
+test("a success without an identity is a problem, and the store stays empty", async () => {
+  const bodies: (() => Response)[] = [
+    () => json(null),
+    () => new Response(null, { status: 200 }),
+    () => new Response("", { status: 200, headers: { "content-type": "application/json" } }),
+    () => json({ id: "x", role: "admin" }),
+    () => json({ id: "x", user: 7, role: "admin" }),
+    () => json({ user: "alice", role: "admin" }),
+    () => json({ id: "x", user: "alice" }),
+    () => json("alice"),
+  ]
+  for (const body of bodies) {
+    for (const call of [
+      () => logIn({ user: "alice", password: "a long enough passphrase" }, (async () => body()) as typeof fetch),
+      () =>
+        setUp({ token: "t", user: "alice", password: "a long enough passphrase" }, (async () =>
+          body()) as typeof fetch),
+    ]) {
+      const result = await call()
+      assert.ok(!result.ok)
+      assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
+      assert.equal(result.problem.status, 0)
+      assert.equal(session.get(), null)
+    }
+  }
 })
