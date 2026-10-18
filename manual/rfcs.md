@@ -106,7 +106,7 @@ DNS over an encrypted connection.
 | [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) | Defines ALPN, with which a TLS client and server choose the protocol.                 | Partial |
 | [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077) | Defines TLS session resumption without state on the server.                           | Partial |
 | [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325) | Gives recommendations for the safe use of TLS.                                        | Partial |
-| [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) | Defines ACME, with which a server orders and renews a certificate from an authority.  | Partial |
+| [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) | Defines ACME, with which a server orders and renews a certificate from an authority. The server answers the `http-01` challenge. The `dns-01` challenge and wildcard names are built, and this release refuses them before it orders. | Partial |
 | [RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648) | Defines the Base16, Base32 and Base64 encodings.                                      | Partial |
 
 ## Local zones and special names
