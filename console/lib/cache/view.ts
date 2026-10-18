@@ -5,6 +5,8 @@
 import type { CacheView, FlushCounts, FlushTarget } from "../api/cache.ts"
 import type { Problem } from "../api/problem.ts"
 import type { components } from "../api/schema.d.ts"
+import type { Translate } from "../feedback/problem-message.ts"
+import type { Role } from "../session/store.ts"
 
 type EntryKind = components["schemas"]["EntryKind"]
 type ValidationState = components["schemas"]["ValidationState"]
@@ -134,6 +136,22 @@ export function flushSummary(counts: FlushCounts): Phrase[] {
     key: `cache.flushedPart.${part}`,
     values: { count: counts[part] },
   }))
+}
+
+// The words of the toast after a flush, such as "Cache flushed: 3 answers
+// and 2 links of trust". The parts join in the form of the language. A flush
+// that removed nothing says so.
+export function flushedMessage(counts: FlushCounts, t: Translate, language: string): string {
+  const parts = flushSummary(counts).map((part) => t(part.key, part.values))
+  if (parts.length === 0) return t("cache.flushedNone")
+  const joined = new Intl.ListFormat(language, { style: "long", type: "conjunction" }).format(parts)
+  return t("cache.flushed", { parts: joined })
+}
+
+// The server lets an operator and an admin flush the cache, and refuses a
+// viewer. The page shows the flush buttons to the first two only.
+export function canFlush(role: Role): boolean {
+  return role === "operator" || role === "admin"
 }
 
 // The address of the cache page for a name. The root needs no query string.
