@@ -279,13 +279,19 @@ impl Forwards {
 ///
 /// A span answers names nobody asked about. Take a `[[forward]]` for `corp.example.com` to a
 /// server inside the network. The public `example.com` can deny that name, and its span must not
-/// answer it. So `cache` keeps the spans of each route apart, and `pipeline` names the route.
+/// answer it. So `cache` keeps the spans of each route apart, and `pipeline` names the route. A
+/// stub is a route of its own too: a span that the public root proves for `local.` must not answer
+/// NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local` under a stub of an Active Directory domain
+/// (`09-authoritative-zones/07-zone-types.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Via {
     /// The ordinary upstream list, or the recursive walk.
     Upstream,
     /// A `[[forward]]` entry, named by its suffix.
     Forward(Name<'static>),
+    /// The walk of a stub zone, named by its apex. Apart from a forward at the same name, because
+    /// the two are two routes.
+    Stub(Name<'static>),
 }
 
 #[cfg(test)]

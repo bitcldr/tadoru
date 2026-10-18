@@ -188,7 +188,7 @@ impl Zone {
     fn measure(&self, apex: usize) -> usize {
         let via = match &self.via {
             Via::Upstream => 0,
-            Via::Forward(suffix) => suffix.wire_len(),
+            Via::Forward(name) | Via::Stub(name) => name.wire_len(),
         };
         let soa = self.soa.as_ref().map_or(0, |entry| entry.measure(0));
         let nsec: usize = self
@@ -620,6 +620,15 @@ impl Spans {
         removed
     }
 
+    /// Drop every zone proven on the route `via`, and answer how many. A reload that gives a stub
+    /// a new chain store calls it, because the spans rest on the links of the old one.
+    pub(crate) fn forget(&self, via: &Via) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| self.remove_where(shard, |_, zone| zone.via == *via))
+            .sum()
+    }
+
     /// Drop every zone of a generation other than `current`, and answer how many. A reload that
     /// moves the generation leaves those zones unreachable, and the store is small enough to walk.
     pub(crate) fn retire(&self, current: Generation) -> usize {
@@ -1031,6 +1040,26 @@ mod tests {
         );
         assert_eq!(found, Some(true));
         store.fill(&[nsec("x.example.", "example.", 3600)]);
+        assert_eq!(store.spans.zones(), 2);
+    }
+
+    /// A stub and a forward at one apex are two routes, so they keep two zones, and the zone of a
+    /// stub accounts for the name of its route as the zone of a forward does.
+    #[test]
+    fn a_stub_and_a_forward_at_one_name_keep_two_zones() {
+        let accounted = |via: &Via| {
+            let store = Store::new(0);
+            store.fill_via(via, 1, &[nsec("b.example.", "d.example.", 3600)], None, 1);
+            store.spans.accounted_bytes()
+        };
+        let route = name("corp.example.");
+        let stub = accounted(&Via::Stub(route.clone()));
+        assert_eq!(stub, accounted(&Via::Forward(route.clone())));
+        assert_eq!(stub, accounted(&Via::Upstream) + route.wire_len());
+        let store = Store::new(0);
+        let nsec = [nsec("b.example.", "d.example.", 3600)];
+        store.fill_via(&Via::Stub(route.clone()), 1, &nsec, None, 1);
+        store.fill_via(&Via::Forward(route.clone()), 1, &nsec, None, 1);
         assert_eq!(store.spans.zones(), 2);
     }
 

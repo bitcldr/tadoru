@@ -244,10 +244,15 @@ stub reads as the outside (below, "Rebinding"). The browse of the cache API read
 alone. It lists no entry of a stub, and its counts of names leave them out. Its bytes stay those of
 the whole cache, which the memory bound holds.
 
-The spans of aggressive NSEC (ADR-049) are keyed by zone and `Via`, and `Via` has two variants today:
-`Upstream` and `Forward(suffix)`. A stub gets a third, `Via::Stub(apex)`. Without it, a span that the
-public root proves for `local.` answers NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local`. That name
-sits under a stub of an Active Directory domain, and its domain controllers never hear the question.
+The spans of aggressive NSEC (ADR-049) are keyed by zone and `Via`. `Via` has three variants:
+`Upstream`, `Forward(suffix)` and `Stub(apex)`. Without the third, a span that the public root proves
+for `local.` answers NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local`. That name sits under a stub of
+an Active Directory domain, and its domain controllers never hear the question.
+
+As built, `Forwarder::via` gives `Via::Stub` for the walk of a stub, so a stub and a forward at one
+apex keep two zones of spans. The read of the spans also stops at the apex of the stub, which its
+walk holds as a cut. A reload that gives a stub a new chain store drops its spans
+(`Cache::forget_spans`).
 
 The cache moves its generation where a forward changes `rebind_protection` or `dnssec`
 (`Policy::cache_generation_after`, through `AnswerIdentity` in `crates/pipeline/src/identity.rs`).
@@ -500,7 +505,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       into a protected stub serves its address (below, "Rebinding").
 - [ ] The browse of the cache API reads the part of the stub of each name, so it lists the entries
       and the cuts of a stub.
-- [ ] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
+- [x] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
 - [ ] Each stub in `AnswerIdentity`, so a change of its `rebind_protection` or `dnssec` moves the
       cache generation, and the snapshot form moves. Its `rebind_protection` also joins the rule of
       `dropped_after` in the pipeline, so a change drops the flattened sets of ANAME owners
