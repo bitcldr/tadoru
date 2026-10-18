@@ -64,7 +64,9 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   `lib/sidebar-state.ts`, and gives the result to `SidebarProvider` as `defaultOpen`. The
   sidebar shows only with a session, so the static HTML never holds it, and there is no flash.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
-  Its button shows the first letter of the user name, the name and the role.
+  Its button shows the first letter of the user name, the name and the role. On a wide screen, the
+  theme is a submenu at the side. On a phone, the menu fills the sheet, and a submenu at its side
+  has no room. So there the three themes show in the menu itself, under the label "Theme".
 - The top bar holds the button of the sidebar, and the group and name of the current page.
   `findPage(path)` in `lib/navigation.ts` finds them. The blocking switch arrives in phase 03. The
   node selector arrives in phase 05.
