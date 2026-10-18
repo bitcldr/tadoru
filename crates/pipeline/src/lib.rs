@@ -1202,8 +1202,10 @@ impl Policy {
 
     /// Whether an answer of `forwarder` may put what it says about `owner` in the cache: the route
     /// of a stub keeps the names of that stub, and every other route keeps no name of a stub. The
-    /// cache key holds no route yet, so the sets of two routes for one name would meet there. A
-    /// public answer that leads back under a stub then answered for the stub. Found by review.
+    /// route of a stub is part of the cache key ([`Forwarder::partition`]), so the sets of two
+    /// routes for one name never meet there. This keeps what another route says about a name of a
+    /// stub out of the cache all the same, because no question of that route reads it back. Found
+    /// by review.
     fn caches_at(&self, forwarder: &Forwarder, owner: &Name<'_>) -> bool {
         let route = match &forwarder.walk {
             Some(RouteWalk::Stub(walk)) => Some(walk.start().apex()),
@@ -5730,10 +5732,10 @@ impl DnsService {
                     // A client asked for this name in the entry's life, which the late counter of
                     // `02-prefetch.md` reads. Only here, after a client's hit.
                     if policy.settings.prefetch.is_some() && client.is_some() {
-                        let key = tadoru_core::CacheKey::new(
+                        let key = tadoru_core::CacheKey::within(
                             request.question.name.clone().into_owned(),
                             request.question.qclass,
-                            policy.cache_generation,
+                            &forwarder.partition(policy.cache_generation),
                         );
                         self.cache.mark_asked(
                             &key,
@@ -5747,7 +5749,7 @@ impl DnsService {
                 // refresh: that is the failure recheck timer of RFC 8767 section 5.
                 Some(failure) => {
                     if client.is_some()
-                        && let Some(old) = self.stale(request, policy)
+                        && let Some(old) = self.stale(request, policy, forwarder)
                     {
                         counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
                         return from_cache(old, Source::Stale);
@@ -5758,8 +5760,8 @@ impl DnsService {
                 // client's, and one that then finds no place would count a miss for every retry.
                 None if client.is_none() => {}
                 None => {
-                    self.note_late(request, policy);
-                    stale = self.stale(request, policy);
+                    self.note_late(request, policy, forwarder);
+                    stale = self.stale(request, policy, forwarder);
                     if stale.is_none() {
                         counter!(cache::telemetry::MISSES).increment(1);
                     }
@@ -5867,7 +5869,7 @@ impl DnsService {
                     if found.negative() != Some("failed") {
                         return read_answer(found);
                     }
-                    if let Some(old) = self.stale(&request, policy) {
+                    if let Some(old) = self.stale(&request, policy, forwarder) {
                         counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
                         return from_cache(old, Source::Stale);
                     }
@@ -6015,14 +6017,14 @@ impl DnsService {
     /// Count a miss auto prefetch would have prevented, where prefetch is on
     /// (`06-advanced-cache/02-prefetch.md`). The cache still holds the expired entry of such a
     /// miss, because expiry is lazy and serve-stale keeps it for the stale window.
-    fn note_late(&self, request: &Request<'_>, policy: &Policy) {
+    fn note_late(&self, request: &Request<'_>, policy: &Policy, forwarder: &Forwarder) {
         let Some(rule) = policy.settings.prefetch else {
             return;
         };
         let late = resolver::due_at(
             &self.cache,
             &request.question,
-            policy.cache_generation,
+            forwarder.partition(policy.cache_generation),
             rule,
             Instant::now(),
         )
@@ -6038,14 +6040,19 @@ impl DnsService {
     /// The plain cache alone. The network-aware store of `05-recursive-resolver/08-ecs.md` keeps no
     /// stale window, so a stale answer covers every client and goes out with SCOPE 0. An answer
     /// whose every link is fresh is not stale, so it is `None` here: the fresh reads own it.
-    fn stale(&self, request: &Request<'_>, policy: &Policy) -> Option<resolver::CachedAnswer> {
+    fn stale(
+        &self,
+        request: &Request<'_>,
+        policy: &Policy,
+        forwarder: &Forwarder,
+    ) -> Option<resolver::CachedAnswer> {
         if self.cache.stale_limits().window() == Ttl::ZERO {
             return None;
         }
         resolver::assemble_stale(
             &self.cache,
             &request.question,
-            policy.cache_generation,
+            forwarder.partition(policy.cache_generation),
             wall_seconds(),
             Instant::now(),
         )
@@ -6326,7 +6333,7 @@ impl DnsService {
             Some(delegations) => resolver::assemble_reaching(
                 &self.cache,
                 &request.question,
-                policy.cache_generation,
+                forwarder.partition(policy.cache_generation),
                 delegations,
                 prefetch,
                 aggressive,
@@ -6335,7 +6342,7 @@ impl DnsService {
             None => assemble(
                 &self.cache,
                 &request.question,
-                policy.cache_generation,
+                forwarder.partition(policy.cache_generation),
                 prefetch,
                 aggressive,
                 now,
@@ -6426,6 +6433,11 @@ impl DnsService {
         // asked still get it, and the SCOPE they are told is the same either way.
         // Asked again before each write, so the time between two writes is not a window as well.
         let unflushed = || !self.flushes.since(seen);
+        // The part of the cache of the route that answered: the route of a stub keeps its answers
+        // apart, so a lookup of another route never reads them (`09-authoritative-zones/07-zone-types.md`).
+        // The spans of a proof are kept apart by `Forwarder::via` instead, and the route of a stub
+        // shares its `Via` with a `[[forward]]` at the same apex until `Via::Stub` lands.
+        let partition = forwarder.partition(policy.cache_generation);
         // An answer a server tailored to the client's network goes to the network-aware store,
         // under the network the rules of RFC 7871 section 7.3.1 decide, and not to the plain cache.
         // A denial is not network-specific, which section 7.4 asks a resolver to assume, so it goes
@@ -6498,12 +6510,11 @@ impl DnsService {
                     answer.kept(set.name(), set.class(), Some(set.rtype()), unsigned)
                 {
                     self.cache
-                        .insert(policy.cache_generation, answer.proved(set), kept, arrived);
+                        .insert(partition.clone(), answer.proved(set), kept, arrived);
                     if kept.validation() == tadoru_core::Validation::Secure
                         && let Some(source) = set.clone().into_source()
                     {
-                        self.cache
-                            .insert(policy.cache_generation, source, kept, arrived);
+                        self.cache.insert(partition.clone(), source, kept, arrived);
                     }
                 }
             }
@@ -6513,8 +6524,7 @@ impl DnsService {
             && policy.caches_at(forwarder, &denial.name)
             && let Some(kept) = answer.kept(&denial.name, denial.class, denial.rtype, false)
         {
-            self.cache
-                .deny(policy.cache_generation, denial, kept, arrived);
+            self.cache.deny(partition.clone(), denial, kept, arrived);
         }
         // The NSEC and NSEC3 sets that proved a denial answer later names of their zone. The chase
         // gives them only for a proof that held against a trusted clock. With `aggressive_nsec`
@@ -6556,7 +6566,7 @@ impl DnsService {
         if let tadoru_core::Validation::Bogus(fault) = answer.validation()
             && !tailored_answer
         {
-            let lifetime = match self.stale(request, &policy).is_some() {
+            let lifetime = match self.stale(request, &policy, forwarder).is_some() {
                 true => Some(policy.settings.stale_reset_ttl),
                 false => (!prefetching).then_some(policy.settings.failure_ttl),
             };
@@ -6568,7 +6578,7 @@ impl DnsService {
             if let Some(lifetime) = lifetime
                 && unflushed()
                 && self.cache.fail_bogus(
-                    policy.cache_generation,
+                    partition.clone(),
                     &request.question,
                     bad,
                     fault,
@@ -6580,7 +6590,10 @@ impl DnsService {
             }
         }
         // A Bogus answer has its own failure entry above, and this one would replace it.
-        let lifetime = match (self.stale(request, &policy).is_some(), answer.costly) {
+        let lifetime = match (
+            self.stale(request, &policy, forwarder).is_some(),
+            answer.costly,
+        ) {
             _ if bogus => None,
             (true, Some(Cost::Machine)) => None,
             (true, _) => (!refreshes(&answer)).then_some(policy.settings.stale_reset_ttl),
@@ -6590,7 +6603,7 @@ impl DnsService {
         if let Some(lifetime) = lifetime
             && unflushed()
             && self.cache.fail(
-                policy.cache_generation,
+                partition,
                 request.question.name.clone().into_owned(),
                 request.question.qclass,
                 request.question.qtype,
@@ -6740,6 +6753,19 @@ impl DnsService {
 }
 
 impl Forwarder {
+    /// The part of the cache this route reads and writes under `generation`: the part of its stub
+    /// for the route of a stub, and the shared part for every other route. A private answer under a
+    /// stub and a public one for the same name are two entries, and neither route reads the other
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    fn partition(&self, generation: Generation) -> tadoru_core::Partition {
+        match &self.walk {
+            Some(RouteWalk::Stub(walk)) => {
+                tadoru_core::Partition::in_stub(generation, walk.start().apex().clone())
+            }
+            Some(RouteWalk::Root(_)) | None => generation.into(),
+        }
+    }
+
     /// The route of the names this destination answers, which keeps the spans of one route from
     /// answering a name of another (`07-dnssec-validation/03-denial-of-existence.md`).
     /// `Policy::route` picks the destination, so its suffix is the route.
@@ -35610,11 +35636,87 @@ mod tests {
             }
         }
 
-        /// QC2-05, for the task of the route in the cache key. A cached CNAME of the ordinary route
-        /// that leads under a stub is not served with the set that the stub put in the cache for its
-        /// target. Today the cache joins the two under the name alone.
+        /// The answer of a stub is kept in the part of the cache of its stub, and the next question
+        /// of the route reads it there, so the servers of the stub hear one question. The shared
+        /// part holds nothing at the name (`09-authoritative-zones/07-zone-types.md`).
         #[tokio::test]
-        #[ignore = "the route of a stub in the cache key (07) makes this pass"]
+        async fn a_stub_answer_is_kept_in_the_part_of_its_stub() {
+            let (server, asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            for _ in 0..2 {
+                let message = answer_from(&service, &query).await;
+                assert!(private_in(
+                    &message,
+                    std::net::Ipv4Addr::new(203, 0, 113, 80)
+                ));
+            }
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "the second answer was not cached"
+            );
+            let generation = service.cache_generation();
+            let owner = name("www.corp.example");
+            let private = tadoru_core::CacheKey::in_stub(
+                owner.clone(),
+                Class::IN,
+                generation,
+                name("corp.example"),
+            );
+            let shared = tadoru_core::CacheKey::new(owner, Class::IN, generation);
+            let now = Instant::now();
+            assert!(service.cache().get(&private, RecordType::A, now).is_some());
+            assert!(service.cache().get(&shared, RecordType::A, now).is_none());
+        }
+
+        /// A failure of a stub is held in the part of the cache of its stub, where the next question
+        /// of the route reads it, and the shared part holds nothing at the name.
+        #[tokio::test]
+        async fn a_failure_of_a_stub_is_held_in_the_part_of_its_stub() {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let server = socket.local_addr().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while socket.recv_from(&mut buffer).await.is_ok() {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::SERVFAIL);
+            assert!(asked.load(Ordering::SeqCst) >= 1);
+            let generation = service.cache_generation();
+            let owner = name("www.corp.example");
+            let private = tadoru_core::CacheKey::in_stub(
+                owner.clone(),
+                Class::IN,
+                generation,
+                name("corp.example"),
+            );
+            let shared = tadoru_core::CacheKey::new(owner, Class::IN, generation);
+            let now = Instant::now();
+            assert!(
+                service.cache().get(&private, RecordType::A, now).is_some(),
+                "no hold"
+            );
+            assert!(service.cache().get(&shared, RecordType::A, now).is_none());
+        }
+
+        /// A cached CNAME of the ordinary route that leads under a stub is not served with the set
+        /// that the stub put in the cache for its target, because the route of the stub is part of
+        /// the cache key. Review found the two joined under the name alone (QC2-05).
+        #[tokio::test]
         async fn a_cached_public_alias_is_not_joined_with_a_set_of_a_stub() {
             let (server, _) = dc1().await;
             let (public, _) = answering(aliasing_with_data("back.corp.example")).await;

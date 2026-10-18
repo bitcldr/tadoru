@@ -13,7 +13,7 @@ use std::time::{Instant, SystemTime};
 use cache::{Cache, Freshness};
 use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 use tadoru_core::{
-    CacheKey, Generation, NegativeAnchors, Prefetch, RecordSet, Validation, Value, Via,
+    CacheKey, NegativeAnchors, Partition, Prefetch, RecordSet, Validation, Value, Via,
 };
 
 use crate::delegations::Delegations;
@@ -92,7 +92,7 @@ impl CachedAnswer {
 pub fn assemble(
     cache: &Cache,
     question: &Question<'_>,
-    generation: Generation,
+    partition: impl Into<Partition>,
     prefetch: Option<Prefetch>,
     aggressive: Option<Aggressive<'_>>,
     now: Instant,
@@ -100,7 +100,7 @@ pub fn assemble(
     lookup(
         cache,
         question,
-        generation,
+        &partition.into(),
         Read::Fresh {
             reach: None,
             prefetch,
@@ -119,7 +119,7 @@ pub fn assemble(
 pub fn assemble_reaching(
     cache: &Cache,
     question: &Question<'_>,
-    generation: Generation,
+    partition: impl Into<Partition>,
     delegations: &Delegations,
     prefetch: Option<Prefetch>,
     aggressive: Option<Aggressive<'_>>,
@@ -128,7 +128,7 @@ pub fn assemble_reaching(
     lookup(
         cache,
         question,
-        generation,
+        &partition.into(),
         Read::Fresh {
             reach: Some(delegations),
             prefetch,
@@ -151,11 +151,17 @@ pub fn assemble_reaching(
 pub fn assemble_stale(
     cache: &Cache,
     question: &Question<'_>,
-    generation: Generation,
+    partition: impl Into<Partition>,
     wall: u32,
     now: Instant,
 ) -> Option<CachedAnswer> {
-    lookup(cache, question, generation, Read::Stale { wall }, now)
+    lookup(
+        cache,
+        question,
+        &partition.into(),
+        Read::Stale { wall },
+        now,
+    )
 }
 
 /// What a read needs to answer a miss from the spans of proven denials, which is the aggressive use
@@ -196,10 +202,11 @@ pub struct Due {
 pub fn due_at(
     cache: &Cache,
     question: &Question<'_>,
-    generation: Generation,
+    partition: impl Into<Partition>,
     rule: Prefetch,
     now: Instant,
 ) -> Option<Due> {
+    let partition = partition.into();
     let mut wanted = question.name.clone().into_owned();
     let mut due = Due {
         at: None,
@@ -226,7 +233,7 @@ pub fn due_at(
         }
     };
     for _ in 0..=MAX_HOPS {
-        let key = CacheKey::new(wanted.clone(), question.qclass, generation);
+        let key = CacheKey::within(wanted.clone(), question.qclass, &partition);
         if let Some(peeked) = cache.peek(&key, question.qtype, now) {
             note(&peeked, first, &mut due);
             return Some(due);
@@ -273,7 +280,7 @@ enum Read<'a> {
 fn lookup(
     cache: &Cache,
     question: &Question<'_>,
-    generation: Generation,
+    partition: &Partition,
     read: Read<'_>,
     now: Instant,
 ) -> Option<CachedAnswer> {
@@ -310,7 +317,7 @@ fn lookup(
     // gets the lookup that answers it. Counting the terminal lookup as a hop
     // would make the limit one shorter than it says.
     for _ in 0..=MAX_HOPS {
-        let key = CacheKey::new(wanted.clone(), question.qclass, generation);
+        let key = CacheKey::within(wanted.clone(), question.qclass, partition);
 
         // Once per name, before either lookup. The admission policy is asking
         // "was this name wanted", and a name is wanted once per query however
@@ -442,15 +449,7 @@ fn lookup(
                 return None;
             };
             let found = aggressive.and_then(|aggressive| {
-                from_spans(
-                    cache,
-                    question,
-                    &wanted,
-                    generation,
-                    reach,
-                    &aggressive,
-                    now,
-                )
+                from_spans(cache, question, &wanted, partition, reach, &aggressive, now)
             });
             match found {
                 Some(Synthesis::Denied(denied)) => {
@@ -468,7 +467,7 @@ fn lookup(
                 // A wildcard the answer cache cannot complete gives nothing, as a miss of the
                 // spans does, so the denial above still answers. Found by review.
                 Some(Synthesis::Wildcard(wildcard)) => {
-                    if let Some(set) = expanded(cache, &wildcard, question, generation, now) {
+                    if let Some(set) = expanded(cache, &wildcard, question, partition, now) {
                         records.extend(set.to_records(set.ttl()));
                         records.extend(set.signature_records(set.ttl()));
                         proofs.extend(set.proof_records(set.ttl()));
@@ -486,7 +485,7 @@ fn lookup(
                 }
                 None => {}
             }
-            let (proof, state) = denial_above(cache, &wanted, question, generation, reach?, now)?;
+            let (proof, state) = denial_above(cache, &wanted, question, partition, reach?, now)?;
             return Some(CachedAnswer {
                 rcode: Rcode::NXDOMAIN,
                 records,
@@ -536,10 +535,10 @@ fn expanded(
     cache: &Cache,
     wildcard: &Wildcard,
     question: &Question<'_>,
-    generation: Generation,
+    partition: &Partition,
     now: Instant,
 ) -> Option<RecordSet> {
-    let key = CacheKey::new(wildcard.source().clone(), question.qclass, generation);
+    let key = CacheKey::within(wildcard.source().clone(), question.qclass, partition);
     let hit = cache.get(&key, question.qtype, now)?;
     wildcard.answer(hit.set()?, hit.validation, hit.ttl)
 }
@@ -575,7 +574,7 @@ fn denial_above(
     cache: &Cache,
     name: &Name<'_>,
     question: &Question<'_>,
-    generation: Generation,
+    partition: &Partition,
     delegations: &Delegations,
     now: Instant,
 ) -> Option<(Vec<Record<'static>>, Validation)> {
@@ -587,7 +586,7 @@ fn denial_above(
         if delegations.is_cut(&at) {
             return None;
         }
-        let key = CacheKey::new(at.clone(), question.qclass, generation);
+        let key = CacheKey::within(at.clone(), question.qclass, partition);
         if cache
             .get(&key, RecordType::DNAME, now)
             .is_some_and(|hit| hit.set().is_some())
@@ -623,7 +622,7 @@ fn from_spans(
     cache: &Cache,
     question: &Question<'_>,
     name: &Name<'static>,
-    generation: Generation,
+    partition: &Partition,
     reach: Option<&Delegations>,
     aggressive: &Aggressive<'_>,
     now: Instant,
@@ -643,7 +642,7 @@ fn from_spans(
     };
     loop {
         if &at != name {
-            let key = CacheKey::new(at.clone(), question.qclass, generation);
+            let key = CacheKey::within(at.clone(), question.qclass, partition);
             if cache
                 .get(&key, RecordType::DNAME, now)
                 .is_some_and(|hit| hit.set().is_some())
@@ -654,7 +653,7 @@ fn from_spans(
         let found = cache.read_spans(
             &at,
             aggressive.via,
-            generation,
+            partition.generation,
             now,
             aggressive.wall,
             |spans| synthesis::synthesize(&spans, &at, name, question.qtype),
@@ -700,6 +699,7 @@ mod tests {
     use dns_proto::{Class, Name, Ttl};
     use std::net::Ipv4Addr;
     use std::time::Duration;
+    use tadoru_core::Generation;
     use tadoru_core::{Kept, RecordSet};
 
     /// The wall clock a stale read judges a signature against.
@@ -758,6 +758,76 @@ mod tests {
     }
 
     const WWW: &[u8] = b"\x03www\x07example\x03com\x00";
+
+    /// A chain is read in one part of the cache, the part of the route of the question. The alias
+    /// `www CNAME back` sits in the part of a stub and in the shared part, and each part holds an
+    /// address of its own for the target. Each route reads its own address, a target that its part
+    /// lacks is a miss rather than the address of the other part, and the stale read takes the part
+    /// too (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_chain_is_read_in_the_part_of_its_route() {
+        let now = Instant::now();
+        let stub =
+            tadoru_core::Partition::in_stub(Generation::INITIAL, name(b"\x07example\x03com\x00"));
+        let shared = tadoru_core::Partition::from(Generation::INITIAL);
+        let target = b"\x04back\x07example\x03com\x00";
+        let set = |record| RecordSet::new(vec![record]).expect("a set");
+        // The chain of `www` in each part, with the target there where `targets` names the part.
+        let filled = |targets: &[&tadoru_core::Partition]| {
+            let cache = cache();
+            for (part, last) in [(&stub, 1), (&shared, 2)] {
+                assert!(cache.insert(
+                    part.clone(),
+                    set(alias(WWW, target, 300)),
+                    Kept::UNCHECKED,
+                    now
+                ));
+                if targets.contains(&part) {
+                    let address = set(address(target, last, 300));
+                    assert!(cache.insert(part.clone(), address, Kept::UNCHECKED, now));
+                }
+            }
+            cache
+        };
+        let read = |cache: &Cache, part: &tadoru_core::Partition| {
+            let found = assemble(
+                cache,
+                &question(WWW, RecordType::A),
+                part.clone(),
+                None,
+                None,
+                now,
+            )?;
+            Some(found.records.last()?.rdata.clone())
+        };
+        let a = |last| RData::A(Ipv4Addr::new(192, 0, 2, last));
+        let both = filled(&[&stub, &shared]);
+        assert_eq!(read(&both, &stub), Some(a(1)), "the stub");
+        assert_eq!(read(&both, &shared), Some(a(2)), "the shared part");
+        let stale = assemble_stale(
+            &both,
+            &question(WWW, RecordType::A),
+            stub.clone(),
+            WALL,
+            now,
+        )
+        .expect("the stale read of the stub");
+        assert_eq!(
+            stale.records.last().map(|record| record.rdata.clone()),
+            Some(a(1))
+        );
+        assert_eq!(
+            read(&filled(&[&shared]), &stub),
+            None,
+            "the stub read the shared target"
+        );
+        assert_eq!(
+            read(&filled(&[&stub]), &shared),
+            None,
+            "the shared part read the stub"
+        );
+    }
+
     const CDN: &[u8] = b"\x03cdn\x05other\x03com\x00";
     const EDGE: &[u8] = b"\x04edge\x05other\x03com\x00";
 
