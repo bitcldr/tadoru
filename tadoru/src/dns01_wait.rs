@@ -1,16 +1,26 @@
 //! The binary's end of the wait for the name servers of a DNS-01 record (step 3 of
-//! `09-authoritative-zones/09-acme-dns01.md`): the name servers of a zone with their addresses.
+//! `09-authoritative-zones/09-acme-dns01.md`): the name servers of a zone with their addresses,
+//! and the probe of one address.
 //!
 //! The names of the NS set at the apex resolve through the internal path of the flattening task,
 //! [`pipeline::DnsService::flatten_lookup`], as the server itself. Such a lookup writes no row of
-//! the query log and counts as no client's query. The addresses of `acme_dns01_skip` stay out.
+//! the query log and counts as no client's query. The addresses of `acme_dns01_skip` stay out. A
+//! probe asks one address with RD clear through an upstream client with the outbound rules of the
+//! revision that runs, over UDP and over TCP after a truncated answer. It passes on an answer
+//! with AA set that holds what the wait expects, in class IN.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use acme::run::{Dns01NameServers, NameServer};
-use dns_proto::{Name, RData, Rcode, RecordType};
+use acme::run::{Dns01NameServers, Dns01Probe, Expect, NameServer, Probed};
+use dns_proto::{Class, Name, Question, RData, Rcode, RecordType};
 use pipeline::{DnsService, Lookup};
+use resolver::client::{OnMismatch, UpstreamClient};
+use resolver::request::{Recursion, Request};
+use resolver::upstream::{UpstreamAddress, UpstreamProtocol};
+
+/// How long one probe waits for its answer, over UDP and TCP together.
+const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The name servers of a zone, from the configuration that runs and through `service`.
 pub(crate) fn name_servers(service: DnsService, live: Arc<config::Live>) -> Dns01NameServers {
@@ -93,13 +103,131 @@ async fn servers_of(
     Ok(servers)
 }
 
+/// What the probes share with the other clients of the run: the servers known to rewrite the case
+/// of a name, and the budget of sockets that every query of the run counts against.
+#[derive(Clone, Default)]
+pub(crate) struct Shared {
+    pub(crate) marks: Arc<resolver::CaseMarks>,
+    pub(crate) sockets: resolver::SocketBudget,
+}
+
+/// The probe of one address on `port`, 53 where the server runs, through a client with the
+/// outbound rules of the revision that runs when the probe goes, and with `shared`.
+pub(crate) fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Dns01Probe {
+    probe_with(
+        move || {
+            let snapshot = live.snapshot();
+            client_of(&snapshot.server, &snapshot.node, &shared)
+        },
+        port,
+    )
+}
+
+/// The probe of one address on `port` through the client that `client` makes for it.
+fn probe_with(
+    client: impl Fn() -> UpstreamClient + Send + Sync + 'static,
+    port: u16,
+) -> Dns01Probe {
+    Arc::new(move |address: IpAddr, expect: Expect| {
+        let client = client();
+        Box::pin(async move { probe_one(&client, SocketAddr::new(address, port), &expect).await })
+    })
+}
+
+/// A client with the outbound rules of `node` and the case of `server`, as the binary builds the
+/// clients of the resolver: the source ports it never uses, the addresses it sends from, the
+/// budget of sockets of the run, and the random case of each name where `server.toml` asks for
+/// it, with the marks of `shared`.
+fn client_of(server: &config::Server, node: &config::Node, shared: &Shared) -> UpstreamClient {
+    let client = UpstreamClient::new()
+        .with_excluded_ports(node.exclude_ports())
+        .with_sources(node.outbound_addresses())
+        .with_budget(shared.sockets.clone());
+    match server.case_randomization() {
+        true => client.with_case_marks(Arc::clone(&shared.marks)),
+        false => client,
+    }
+}
+
+/// Ask `address` what `expect` names, with RD clear, and say how it answered.
+async fn probe_one(client: &UpstreamClient, address: SocketAddr, expect: &Expect) -> Probed {
+    let (owner, qtype) = match expect {
+        Expect::Txt { owner, .. } => (owner, RecordType::TXT),
+        Expect::Cname { owner, .. } => (owner, RecordType::CNAME),
+    };
+    let Some(name) = Name::from_text(owner) else {
+        return Probed::Wrong(format!("{owner:?} is not a name"));
+    };
+    let request = Request::new(Question {
+        name,
+        qtype,
+        qclass: Class::IN,
+    });
+    let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+    let exchange = client
+        .exchange(
+            &request,
+            UpstreamProtocol::Udp,
+            &UpstreamAddress::plain(address),
+            deadline,
+            Recursion::Clear,
+            OnMismatch::Escalate,
+        )
+        .await;
+    match exchange.reply {
+        Ok(reply) => checked(&reply, expect),
+        Err(error) => Probed::NoAnswer(error.to_string()),
+    }
+}
+
+/// Whether `reply` holds what `expect` names, with AA set.
+fn checked(reply: &dns_proto::Message<'_>, expect: &Expect) -> Probed {
+    if !reply.flags.authoritative() {
+        return Probed::Wrong(String::from(
+            "the answer has no AA bit, so it comes from a resolver rather than from the zone",
+        ));
+    }
+    if reply.rcode() != Rcode::NOERROR {
+        return Probed::Wrong(format!("the answer is {}", reply.rcode()));
+    }
+    let same =
+        |name: &Name<'_>, text: &str| Name::from_text(text).is_some_and(|other| *name == other);
+    let found = reply
+        .answers
+        .iter()
+        .filter(|record| record.class == Class::IN)
+        .any(|record| match (expect, &record.rdata) {
+            // A TXT record holds its value as one string or split into several, so the strings
+            // are read as one.
+            (Expect::Txt { owner, value }, RData::Txt(text)) => {
+                same(&record.name, owner) && text.strings().flatten().copied().eq(value.bytes())
+            }
+            (Expect::Cname { owner, target }, RData::Cname(name)) => {
+                same(&record.name, owner) && same(name, target)
+            }
+            _ => false,
+        });
+    match found {
+        true => Probed::Passed,
+        false => Probed::Wrong(match expect {
+            Expect::Txt { owner, .. } => {
+                format!("the answer holds no TXT record with the value at {owner}")
+            }
+            Expect::Cname { owner, target } => {
+                format!("the answer holds no CNAME at {owner} to {target}")
+            }
+        }),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use dns_proto::{Class, Message, Opcode, Question};
+    use dns_proto::{Message, Opcode, Record, Ttl, TxtData};
     use pipeline::{QueryContext, Relays, Response, Transport};
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::Ipv4Addr;
+    use std::sync::Mutex;
 
     /// The zone `example.test`, whose NS set names two servers in it, `ns` with an IPv4 address
     /// and `ns2` with one of each family.
@@ -212,6 +340,145 @@ mod tests {
         );
     }
 
+    /// How the responder of a test answers: with AA or not, with these records, and truncated over
+    /// UDP where `truncate` is set, so the full answer comes over TCP.
+    #[derive(Clone, Default)]
+    struct Answering {
+        authoritative: bool,
+        records: Vec<Record<'static>>,
+        truncate: bool,
+        /// The address that each query over UDP came from.
+        sources: Vec<IpAddr>,
+    }
+
+    /// The answer of `answering` to the query `bytes`, over UDP or not.
+    fn answer(answering: &Answering, bytes: &[u8], udp: bool) -> Vec<u8> {
+        let query = Message::parse(bytes).unwrap();
+        let mut reply = Message::response_to(&query, 1232);
+        reply.flags = reply.flags.with_authoritative(answering.authoritative);
+        if udp && answering.truncate {
+            reply.flags = reply.flags.with_truncated(true);
+        } else {
+            reply.answers = answering.records.clone();
+        }
+        let mut out = Vec::new();
+        reply.write(&mut out).unwrap();
+        out
+    }
+
+    /// A name server on loopback, over UDP and TCP on one port, that answers as `answering` says.
+    async fn responder(answering: Arc<Mutex<Answering>>) -> u16 {
+        let udp = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = udp.local_addr().unwrap().port();
+        let tcp = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let by_udp = Arc::clone(&answering);
+        tokio::spawn(async move {
+            let mut buffer = vec![0; 4096];
+            while let Ok((len, from)) = udp.recv_from(&mut buffer).await {
+                let answering = {
+                    let mut answering = by_udp.lock().unwrap();
+                    answering.sources.push(from.ip());
+                    answering.clone()
+                };
+                let reply = answer(&answering, &buffer[..len], true);
+                let _ = udp.send_to(&reply, from).await;
+            }
+        });
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut stream, _)) = tcp.accept().await {
+                let answering = answering.lock().unwrap().clone();
+                tokio::spawn(async move {
+                    let mut length = [0; 2];
+                    if stream.read_exact(&mut length).await.is_err() {
+                        return;
+                    }
+                    let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
+                    if stream.read_exact(&mut bytes).await.is_err() {
+                        return;
+                    }
+                    let reply = answer(&answering, &bytes, false);
+                    let mut framed = u16::try_from(reply.len()).unwrap().to_be_bytes().to_vec();
+                    framed.extend_from_slice(&reply);
+                    let _ = stream.write_all(&framed).await;
+                });
+            }
+        });
+        port
+    }
+
+    fn txt(owner: &str, value: &str) -> Record<'static> {
+        let mut data = vec![u8::try_from(value.len()).unwrap()];
+        data.extend_from_slice(value.as_bytes());
+        Record::new(
+            Name::from_text(owner).unwrap(),
+            Class::IN,
+            Ttl::new(60).unwrap(),
+            RData::Txt(TxtData::new(&data).unwrap().into_owned()),
+        )
+    }
+
+    /// A probe passes on an answer with AA set that holds the exact TXT at the exact owner, or the
+    /// exact CNAME, and over TCP after a truncated answer. It fails on an answer without AA, on
+    /// another value or owner, and on an address that answers nothing.
+    #[tokio::test]
+    async fn a_probe_passes_on_the_exact_authoritative_answer_alone() {
+        let answering = Arc::new(Mutex::new(Answering::default()));
+        let port = responder(Arc::clone(&answering)).await;
+        let probe = probe_with(UpstreamClient::new, port);
+        let here = IpAddr::from(Ipv4Addr::LOCALHOST);
+        let owner = "_acme-challenge.example.test.";
+        let wanted = || Expect::Txt {
+            owner: owner.to_owned(),
+            value: String::from("the-value"),
+        };
+        let set = |authoritative: bool, records: Vec<Record<'static>>, truncate: bool| {
+            *answering.lock().unwrap() = Answering {
+                authoritative,
+                records,
+                truncate,
+                sources: Vec::new(),
+            };
+        };
+
+        set(true, vec![txt(owner, "the-value")], false);
+        assert_eq!(probe(here, wanted()).await, Probed::Passed);
+        set(true, vec![txt(owner, "the-value")], true);
+        assert_eq!(probe(here, wanted()).await, Probed::Passed, "over TCP");
+        set(false, vec![txt(owner, "the-value")], false);
+        let Probed::Wrong(why) = probe(here, wanted()).await else {
+            panic!("an answer without AA passed");
+        };
+        assert!(why.contains("AA"), "{why}");
+        set(true, vec![txt(owner, "other-value")], false);
+        assert!(matches!(probe(here, wanted()).await, Probed::Wrong(_)));
+        set(true, vec![txt("other.example.test.", "the-value")], false);
+        assert!(matches!(probe(here, wanted()).await, Probed::Wrong(_)));
+
+        let alias = Record::new(
+            Name::from_text(owner).unwrap(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Cname(Name::from_text("_acme-challenge.challenges.example.org").unwrap()),
+        );
+        set(true, vec![alias], false);
+        let cname = Expect::Cname {
+            owner: owner.to_owned(),
+            target: String::from("_acme-challenge.challenges.example.org."),
+        };
+        assert_eq!(probe(here, cname).await, Probed::Passed);
+
+        let closed = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let silent_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let silent = probe_with(UpstreamClient::new, silent_port);
+        assert!(matches!(silent(here, wanted()).await, Probed::NoAnswer(_)));
+    }
+
     /// The node settings that `text` gives, read as a start reads `node.toml`.
     fn node_of(text: &str) -> config::Node {
         let dir = tempfile::tempdir().unwrap();
@@ -256,5 +523,93 @@ mod tests {
                 "{spelling}"
             );
         }
+    }
+
+    /// A probe goes out from the addresses of `outbound_addresses`, as every other query does.
+    #[tokio::test]
+    async fn a_probe_goes_out_from_the_outbound_addresses() {
+        let answering = Arc::new(Mutex::new(Answering {
+            authoritative: true,
+            ..Answering::default()
+        }));
+        let port = responder(Arc::clone(&answering)).await;
+        let node = node_of("outbound_addresses = [\"127.0.0.2\"]\n");
+        let server = config::Server::default();
+        let shared = Shared::default();
+        let probe = probe_with(move || client_of(&server, &node, &shared), port);
+        let wanted = Expect::Txt {
+            owner: String::from("_acme-challenge.example.test."),
+            value: String::from("the-value"),
+        };
+        let _ = probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await;
+        let sources = answering.lock().unwrap().sources.clone();
+        assert_eq!(sources, [IpAddr::from([127, 0, 0, 2])]);
+    }
+
+    /// A TXT record split into strings holds the value they make together, and a record of class
+    /// CH holds nothing for a question of class IN.
+    #[test]
+    fn a_txt_record_reads_as_its_strings_together_in_class_in() {
+        let owner = "_acme-challenge.example.test.";
+        let wanted = Expect::Txt {
+            owner: owner.to_owned(),
+            value: String::from("the-value"),
+        };
+        let question = Question {
+            name: Name::from_text(owner).unwrap(),
+            qtype: RecordType::TXT,
+            qclass: Class::IN,
+        };
+        let reply_with = |record: Record<'static>| {
+            let query = Message::query(1, Opcode::QUERY, question.clone());
+            let mut reply = Message::response_to(&query, 1232);
+            reply.flags = reply.flags.with_authoritative(true);
+            reply.answers = vec![record];
+            reply
+        };
+        let split = Record::new(
+            Name::from_text(owner).unwrap(),
+            Class::IN,
+            Ttl::new(60).unwrap(),
+            RData::Txt(TxtData::new(b"\x04the-\x05value").unwrap().into_owned()),
+        );
+        assert_eq!(checked(&reply_with(split), &wanted), Probed::Passed);
+        let mut chaos = txt(owner, "the-value");
+        chaos.class = Class::CH;
+        assert!(matches!(
+            checked(&reply_with(chaos), &wanted),
+            Probed::Wrong(_)
+        ));
+    }
+
+    /// A probe counts against the budget of sockets of the run: with no place left, it sends no
+    /// packet, and reads as no answer that names the budget.
+    #[tokio::test]
+    async fn a_probe_takes_its_socket_from_the_budget_of_the_run() {
+        let answering = Arc::new(Mutex::new(Answering {
+            authoritative: true,
+            ..Answering::default()
+        }));
+        let port = responder(Arc::clone(&answering)).await;
+        let node = node_of("# nothing\n");
+        let server = config::Server::default();
+        let shared = Shared {
+            sockets: resolver::SocketBudget::new(0),
+            ..Shared::default()
+        };
+        let probe = probe_with(move || client_of(&server, &node, &shared), port);
+        let wanted = Expect::Txt {
+            owner: String::from("_acme-challenge.example.test."),
+            value: String::from("the-value"),
+        };
+        let Probed::NoAnswer(why) = probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await else {
+            panic!("a probe with no socket left got an answer");
+        };
+        assert!(why.contains("socket"), "{why}");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            answering.lock().unwrap().sources.is_empty(),
+            "a packet went out"
+        );
     }
 }
