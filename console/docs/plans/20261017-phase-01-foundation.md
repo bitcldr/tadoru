@@ -152,16 +152,16 @@
 - Create: `lib/api/client.ts`
 - Create: `tests/lib/api/client.test.ts`
 
-- [ ] write tests: a read sends `Accept: application/json` and sends no forgery token
-- [ ] write tests: if the caller gives them, a change sends `x-csrf-token` from the store,
+- [x] write tests: a read sends `Accept: application/json` and sends no forgery token
+- [x] write tests: if the caller gives them, a change sends `x-csrf-token` from the store,
       `If-Match` and `Idempotency-Key`
-- [ ] write tests: the `ETag` of an answer comes back as `etag`
-- [ ] write tests: a 401 runs the registered handler once and answers the problem, a cleared
+- [x] write tests: the `ETag` of an answer comes back as `etag`
+- [x] write tests: a 401 runs the registered handler once and answers the problem, a cleared
       handler does not run, and a network failure answers a problem with its own type
-- [ ] write `request` and `setUnauthorizedHandler` in `lib/api/client.ts`. A key generator waits
+- [x] write `request` and `setUnauthorizedHandler` in `lib/api/client.ts`. A key generator waits
       for its first user in phase 04
-- [ ] write a test that no file outside `lib/api/` calls `fetch`
-- [ ] run tests, which must pass before task 5
+- [x] write a test that no file outside `lib/api/` calls `fetch`
+- [x] run tests, which must pass before task 5
 
 ### Task 5: Generated types, the contract check and the capability helper
 

@@ -85,7 +85,7 @@ The client shows nothing on the screen. The contract line of `01-shell.md` shows
 ## Tasks
 
 - [x] Write `toProblem(response)` in `lib/api/problem.ts`.
-- [ ] Write `request` and `setUnauthorizedHandler` in `lib/api/client.ts`.
+- [x] Write `request` and `setUnauthorizedHandler` in `lib/api/client.ts`.
 - [ ] Save the schema of a running server to `tests/fixtures/openapi.json`.
 - [ ] Generate `lib/api/schema.d.ts` from the fixture.
 - [ ] Write `readOpenApi`, `readContract`, `hasRoute` and `hasField`.
