@@ -8138,19 +8138,47 @@ mod tests {
             assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
         }
 
-        /// The DO and CD bits of the client do not go out either. A DO bit stops the retry without
-        /// OPT, so a client that sets it would fail against a server that does not know EDNS.
-        /// Review found the bits of the request kept.
+        /// A walk that asks for no DNSSEC sends the DO and CD bits of the client as they are, as a
+        /// forward that validates nothing does, so a client that sets DO gets the signatures.
+        /// Review found them cleared.
         #[tokio::test]
-        async fn the_walk_of_a_stub_drops_the_dnssec_bits_of_the_client() {
-            let seen: Arc<std::sync::Mutex<Vec<(bool, bool)>>> = Arc::default();
-            let heard = Arc::clone(&seen);
+        async fn the_walk_of_a_stub_sends_the_dnssec_bits_of_the_client() {
+            for (dnssec_ok, checking_disabled) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let seen: Arc<std::sync::Mutex<Vec<(bool, bool)>>> = Arc::default();
+                let heard = Arc::clone(&seen);
+                let dc1 = FakeServer::serve(Box::new(move |query| {
+                    let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                    heard
+                        .lock()
+                        .unwrap()
+                        .push((dnssec_ok, query.flags.checking_disabled()));
+                    Some(answer(query, vec![a("www.corp.example", ip(80))]))
+                }))
+                .await;
+                let namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
+                let walk = StubWalk::new(&namespace.iteration, dc1_start(), None).expect("a walk");
+                let mut asked = request("www.corp.example");
+                asked.dnssec_ok = dnssec_ok;
+                asked.checking_disabled = checking_disabled;
+                let walked = walk.resolve(&asked, deadline()).await.unwrap();
+                assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
+                let seen = seen.lock().unwrap();
+                assert!(!seen.is_empty());
+                assert!(
+                    seen.iter()
+                        .all(|&seen| seen == (dnssec_ok, checking_disabled)),
+                    "{dnssec_ok} {checking_disabled}: {seen:?}"
+                );
+            }
+        }
+
+        /// A client without DO still gets the retry without OPT against a server that does not
+        /// know EDNS.
+        #[tokio::test]
+        async fn the_walk_of_a_stub_retries_without_opt_for_a_client_without_dnssec() {
             let dc1 = FakeServer::serve(Box::new(move |query| {
-                let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
-                heard
-                    .lock()
-                    .unwrap()
-                    .push((dnssec_ok, query.flags.checking_disabled()));
                 if query.edns.is_some() {
                     let mut refused = reply(query, true);
                     refused.edns = None;
@@ -8162,16 +8190,42 @@ mod tests {
             .await;
             let namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
             let walk = StubWalk::new(&namespace.iteration, dc1_start(), None).expect("a walk");
-            let mut asked = request("www.corp.example");
-            asked.dnssec_ok = true;
-            asked.checking_disabled = true;
-            let walked = walk.resolve(&asked, deadline()).await.unwrap();
+            let walked = walk
+                .resolve(&request("www.corp.example"), deadline())
+                .await
+                .unwrap();
+            assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
+        }
+
+        /// A walk of a stub that asks for DNSSEC sends DO and CD on every query, for a route that
+        /// judges its answers by the chain of trust, whatever the request holds.
+        #[tokio::test]
+        async fn a_walk_of_a_stub_that_asks_for_dnssec_sends_the_bits() {
+            let seen: Arc<std::sync::Mutex<Vec<(bool, bool)>>> = Arc::default();
+            let heard = Arc::clone(&seen);
+            let dc1 = FakeServer::serve(Box::new(move |query| {
+                let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                heard
+                    .lock()
+                    .unwrap()
+                    .push((dnssec_ok, query.flags.checking_disabled()));
+                Some(answer(query, vec![a("www.corp.example", ip(80))]))
+            }))
+            .await;
+            let namespace = Namespace::new(&[(ip(53), &dc1)], Limits::default());
+            let walk = StubWalk::new(&namespace.iteration, dc1_start(), None)
+                .expect("a walk")
+                .with_dnssec(true);
+            // A request with neither bit: the walk sets them itself.
+            let walked = walk
+                .resolve(&request("www.corp.example"), deadline())
+                .await
+                .unwrap();
             assert_eq!(walked.reply.answers, vec![a("www.corp.example", ip(80))]);
             let seen = seen.lock().unwrap();
             assert!(!seen.is_empty());
             assert!(
-                seen.iter()
-                    .all(|&(dnssec_ok, checking_disabled)| !dnssec_ok && !checking_disabled),
+                seen.iter().all(|&(dnssec_ok, cd)| dnssec_ok && cd),
                 "{seen:?}"
             );
         }

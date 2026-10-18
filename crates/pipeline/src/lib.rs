@@ -486,8 +486,7 @@ pub struct Settings {
     pub stubs: Arc<zone::Stubs>,
     /// What each stub says about the answers of its route, its `rebind_protection` and its
     /// `dnssec`, matched to the stub by apex. A stub with no rule takes the defaults of a
-    /// `[[forward]]`: protection on, and validated. Nothing reads the `dnssec` of a rule yet: the
-    /// validation of a stub is a task of its own (`09-authoritative-zones/07-zone-types.md`).
+    /// `[[forward]]`: protection on, and validated.
     pub stub_rules: Vec<tadoru_core::StubRule>,
     /// The networks whose clients get answers from a zone an operator wrote, from `query_from` of
     /// `[zones]` in `server.toml` (`09-authoritative-zones/08-zone-defaults.md`). Every other
@@ -1354,6 +1353,20 @@ impl Policy {
             }
             return Route::Zone(zone);
         }
+        // DS is data of the parent zone (RFC 4035 section 5). The DS question at the apex of a stub
+        // goes to the route of the name above, as the chain of trust asks it there.
+        if question.qtype == RecordType::DS
+            && let Route::Stub(stub) = self.elsewhere(name)
+            && stub.apex == *name
+            && let Some(parent) = name.parent()
+        {
+            let above = Question {
+                name: parent.into_owned(),
+                qtype: RecordType::DS,
+                qclass: question.qclass,
+            };
+            return self.route(&above, dnssec_ok);
+        }
         // A stub or a forward beats a zone this build serves, as an operator's route does.
         let elsewhere = self.elsewhere(name);
         if !matches!(elsewhere, Route::Upstream) {
@@ -1759,13 +1772,18 @@ fn build_stub_routes(
         .filter(|stub| stub.enabled())
         .map(|stub| {
             let apex = stub.apex().clone();
+            let rule = settings.stub_rules.iter().find(|rule| rule.apex() == &apex);
             // A stub with its protection off answers private addresses for the names under its
             // apex, as a forward to a router on this network does.
-            let protected = settings
-                .stub_rules
-                .iter()
-                .find(|rule| rule.apex() == &apex)
-                .is_none_or(tadoru_core::StubRule::rebind_protection);
+            let protected = rule.is_none_or(tadoru_core::StubRule::rebind_protection);
+            // A stub that validates checks its answers by the chain of trust, with a chain store of
+            // its own, because a link one route proved says nothing true about another route's
+            // zone. A stub that is `insecure`, or that sits inside an insecure forward, checks
+            // nothing (`09-authoritative-zones/07-zone-types.md`). A stub at a cut of a zone
+            // of this server validates: the unsigned zone above takes the place of a signed parent,
+            // so its answers read Insecure, as those of a forward there do.
+            let validates = rule.is_none_or(|rule| *rule.dnssec() == tadoru_core::Dnssec::Validate)
+                && !inside_insecure(settings, &apex);
             let walk = settings
                 .stub_base()
                 .zip(start_of(stub))
@@ -1790,12 +1808,24 @@ fn build_stub_routes(
                 (Some(walk), Some(held)) => Some(walk.keeping(held)),
                 (walk, _) => walk,
             };
+            // A chain store of its own, new at each reload: a link proved before can rest on
+            // servers, or on a route above the apex, that changed.
+            let validator = settings
+                .dnssec
+                .as_ref()
+                .filter(|_| validates)
+                .map(|validator| {
+                    Arc::new(resolver::Validator {
+                        chain: Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
+                        ..resolver::Validator::clone(validator)
+                    })
+                });
             let forwarder = walk.map(|walk| {
                 Arc::new(Forwarder {
                     suffix: Some(apex.clone()),
                     exempt: (!protected).then(|| apex.clone()),
-                    walk: Some(RouteWalk::Stub(walk)),
-                    validator: None,
+                    walk: Some(RouteWalk::Stub(walk.with_dnssec(validator.is_some()))),
+                    validator,
                     resolution: settings.forwarding.resolution.clone(),
                     upstreams: Vec::new(),
                     health: Arc::new(UpstreamHealth::new(&[])),
@@ -2734,7 +2764,7 @@ impl DnsService {
             // An entry over a zone this server holds changes no answer.
             Route::Zone(_) => return Probed::Skipped,
             Route::Forwarded(forwarder) => forwarder,
-            // The walk of a stub validates nothing, so its probe would read every chain as failed.
+            // The probe under a stub is a task of its own, so an entry there is not probed yet.
             Route::Stub(_) => return Probed::Skipped,
             Route::Upstream => match &policy.forwarder {
                 Some(forwarder) => forwarder,
@@ -6585,7 +6615,7 @@ impl Forwarder {
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
     ) -> Answer<'static> {
         if let Some(walk) = &self.walk {
-            return self.recurse(walk, request).await;
+            return self.recurse(walk, request, policy, seen).await;
         }
         // One deadline for the resolution and the chase of its reply.
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
@@ -6599,8 +6629,13 @@ impl Forwarder {
                 // A failure code carries nothing to judge.
                 let verdict = match &self.validator {
                     Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
+                        let chase = resolver::Chase::new(
+                            &reply,
+                            &request.question,
+                            resolver::Speaker::Resolver,
+                        );
                         match self
-                            .chase(validator, &reply, request, policy, seen, deadline)
+                            .chase(validator, chase, request, policy, seen, deadline)
                             .await
                         {
                             Some(verdict) => Some(verdict),
@@ -6696,7 +6731,7 @@ impl Forwarder {
     async fn chase(
         &self,
         validator: &Arc<resolver::Validator>,
-        reply: &Message<'_>,
+        mut chase: resolver::Chase,
         request: &Request<'_>,
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
@@ -6708,7 +6743,6 @@ impl Forwarder {
         let anchors = validator.anchors.load();
         // One reading of the list for the whole answer, as of the anchors.
         let negative = validator.negative.load_full();
-        let mut chase = resolver::Chase::new(reply, &request.question, resolver::Speaker::Resolver);
         // Each step runs on the blocking pool, so it owns what it reads
         // (`resolver::Chase::next_blocking`).
         let step = |chase: resolver::Chase| {
@@ -6881,7 +6915,7 @@ impl Forwarder {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         match &self.walk {
             Some(RouteWalk::Root(walk)) => return walk.probe(&question.name, deadline).await,
-            // The walk of a stub validates nothing, so it has no state to give.
+            // No probe reaches a stub: the probe under a stub is skipped before it gets here.
             Some(RouteWalk::Stub(_)) => return vec![None],
             None => {}
         }
@@ -6893,8 +6927,9 @@ impl Forwarder {
             dnssec_ok: true,
             ..Request::new(question.clone())
         };
+        let chase = resolver::Chase::new(&reply, question, resolver::Speaker::Resolver);
         let verdict = self
-            .chase(&validator, &reply, &request, policy, None, deadline)
+            .chase(&validator, chase, &request, policy, None, deadline)
             .await;
         vec![verdict.map(|verdict| verdict.validation)]
     }
@@ -6909,7 +6944,13 @@ impl Forwarder {
     /// a full socket budget and a root that could not be primed say nothing about the name, and
     /// caching one denies a name that works (RFC 9520 section 3,
     /// `05-recursive-resolver/01-iterative-resolution.md`).
-    async fn recurse(&self, walk: &RouteWalk, request: &Request<'_>) -> Answer<'static> {
+    async fn recurse(
+        &self,
+        walk: &RouteWalk,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
+    ) -> Answer<'static> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         let walked = match walk {
             RouteWalk::Root(walk) => walk.resolve(request, deadline).await,
@@ -6917,7 +6958,28 @@ impl Forwarder {
         };
         match walked {
             Ok(walked) => {
-                let verdict = walked.verdict;
+                // The walk from the root judges its answer itself. The walk of a stub cannot reach
+                // the parent of its apex, so the route judges its reply by the chain of trust, as it
+                // judges the reply of a forward, with each chain question on the route of its name.
+                let verdict = match (walk, &self.validator) {
+                    (RouteWalk::Stub(_), Some(validator))
+                        if !resolver::is_failure_code(walked.reply.rcode()) =>
+                    {
+                        let chase = resolver::Chase::new(
+                            &walked.reply,
+                            &request.question,
+                            resolver::Speaker::Resolver,
+                        );
+                        match self
+                            .chase(validator, chase, request, policy, seen, deadline)
+                            .await
+                        {
+                            Some(verdict) => Some(verdict),
+                            None => return unvalidated(),
+                        }
+                    }
+                    _ => walked.verdict,
+                };
                 let failed = bogus(verdict.as_ref());
                 let reply = walked.reply;
                 // The client counts a time to live from when it gets the answer, so the seconds the
@@ -33222,8 +33284,8 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 0);
         }
 
-        /// The probe of a negative trust anchor under a stub is skipped: the walk of a stub
-        /// validates nothing, so it would read every chain as failed. Review found it Failed.
+        /// The probe of a negative trust anchor under a stub is skipped, until the probe under a
+        /// stub lands. Review found it Failed.
         #[tokio::test]
         async fn a_probe_under_a_stub_is_skipped() {
             let (server, asked) = dc1().await;
