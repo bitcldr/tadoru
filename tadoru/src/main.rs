@@ -12,6 +12,7 @@ mod challenges;
 mod cli;
 mod clock;
 mod designation;
+mod dns01_wait;
 mod listeners;
 mod logging;
 mod negative;
@@ -935,7 +936,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     reload.renewal.spawn(
         runtime.handle(),
         &listeners,
-        &manager,
+        (&manager, &service),
         Arc::clone(&live),
         Arc::clone(&clock),
         reload.trust.roots(),

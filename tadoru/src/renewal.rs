@@ -42,12 +42,12 @@ impl Renewal {
 
     /// Spawn the task on `runtime`. It reads the ACME entries of the revision that runs, and does
     /// nothing while the source of the certificate is files. Its records of DNS-01 go to
-    /// `manager`.
+    /// `manager`, and the name servers of a zone come through `service`.
     pub(crate) fn spawn(
         &self,
         runtime: &tokio::runtime::Handle,
         listeners: &Arc<Listeners>,
-        manager: &Arc<ConfigManager>,
+        (manager, service): (&Arc<ConfigManager>, &pipeline::DnsService),
         live: Arc<config::Live>,
         clock: Arc<tadoru_core::ClockGate>,
         roots: rustls::RootCertStore,
@@ -61,7 +61,7 @@ impl Renewal {
             sinks: listeners.acme_sinks((
                 place(Arc::clone(&live)),
                 dns01(Arc::clone(manager), Arc::clone(&live)),
-                name_servers(),
+                crate::dns01_wait::name_servers(service.clone(), Arc::clone(&live)),
                 probe(),
             )),
             source: Arc::new(move || {
@@ -132,18 +132,6 @@ fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
             zone: record.zone().as_str().to_owned(),
             owner: record.owner().to_string(),
             alias: None,
-        })
-    })
-}
-
-/// The name servers of a zone, for the wait of a DNS-01 order. This build does not resolve them
-/// yet, and the preflight refuses dns-01, so no order waits.
-fn name_servers() -> acme::run::Dns01NameServers {
-    Arc::new(|_zone: &str| {
-        Box::pin(async {
-            Err(String::from(
-                "this build does not wait for the name servers of a zone yet",
-            ))
         })
     })
 }
@@ -522,7 +510,10 @@ mod tests {
             remove_tls_alpn01: Arc::new(|_name: &str| {}),
             place_dns01: place(Arc::clone(live)),
             submit_dns01: dns01(Arc::clone(manager), Arc::clone(live)),
-            name_servers_dns01: name_servers(),
+            name_servers_dns01: crate::dns01_wait::name_servers(
+                pipeline::DnsService::new(),
+                Arc::clone(live),
+            ),
             probe_dns01: probe(),
             publish: Arc::new(|_generation, _issuance, _write| Ok(false)),
         }
