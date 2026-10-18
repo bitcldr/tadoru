@@ -1,0 +1,111 @@
+"use client"
+
+import { RiLoader4Line } from "@remixicon/react"
+import { type FormEvent, useId, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { Failure } from "@/components/feedback/states"
+import { Button } from "@/components/ui/button"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import type { Result } from "@/lib/api/client"
+import type { Problem } from "@/lib/api/problem"
+import { problemField } from "@/lib/feedback/problem-field"
+import { type Message, problemMessage } from "@/lib/feedback/problem-message"
+
+export type FieldSpec<Name extends string> = {
+  name: Name
+  // The i18next keys of the name and the help text of the field.
+  label: string
+  help?: string
+  type?: "text" | "password"
+  autoComplete: string
+}
+
+type SessionFormProps<Name extends string> = {
+  fields: readonly FieldSpec<Name>[]
+  // The i18next key of the button.
+  submit: string
+  send: (values: Record<Name, string>) => Promise<Result<unknown>>
+  // Runs after the server accepts the form.
+  onDone: () => void
+}
+
+// The one-column form of the login and setup pages. While the server
+// works, the button is busy and the fields do not change. A refusal shows
+// the problem of the server under the refused field, or above the form. The
+// form keeps what the user typed, except the passwords.
+export function SessionForm<Name extends string>({ fields, submit, send, onDone }: SessionFormProps<Name>) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<Problem | null>(null)
+  const refused = problemField(
+    problem,
+    fields.map((field) => field.name),
+  )
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const data = new FormData(form)
+    const values = Object.fromEntries(fields.map((field) => [field.name, String(data.get(field.name) ?? "")]))
+    setBusy(true)
+    setProblem(null)
+    const answer = await send(values as Record<Name, string>)
+    setBusy(false)
+    if (answer.ok) {
+      onDone()
+      return
+    }
+    setProblem(answer.problem)
+    for (const input of form.querySelectorAll<HTMLInputElement>("input[type=password]")) input.value = ""
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="flex flex-col gap-6">
+      {problem && !refused ? <Failure problem={problem} /> : null}
+      <fieldset disabled={busy} className="flex flex-col gap-5">
+        {fields.map((field) => (
+          <TextField
+            key={field.name}
+            field={field}
+            error={problem && refused === field.name ? problemMessage(problem, t) : undefined}
+          />
+        ))}
+        <Button type="submit" aria-busy={busy} className="self-start">
+          {busy ? <RiLoader4Line aria-hidden="true" className="animate-spin" /> : null}
+          {t(submit)}
+        </Button>
+      </fieldset>
+    </form>
+  )
+}
+
+function TextField<Name extends string>({ field, error }: { field: FieldSpec<Name>; error?: Message }) {
+  const { t } = useTranslation()
+  const id = useId()
+  const helpId = `${id}-help`
+  const errorId = `${id}-error`
+  const describedBy = [field.help ? helpId : "", error ? errorId : ""].filter(Boolean).join(" ")
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id}>{t(field.label)}</FieldLabel>
+      <Input
+        id={id}
+        name={field.name}
+        type={field.type ?? "text"}
+        autoComplete={field.autoComplete}
+        required
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy || undefined}
+      />
+      {field.help ? <FieldDescription id={helpId}>{t(field.help)}</FieldDescription> : null}
+      {error ? (
+        <FieldError id={errorId}>
+          {error.title}
+          {error.detail ? `: ${error.detail}` : null}
+        </FieldError>
+      ) : null}
+    </Field>
+  )
+}
