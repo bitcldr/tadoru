@@ -1,5 +1,5 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { SettingsForm } from "@/components/settings/form"
 
 export default function DnsPage() {
-  return <EmptyPage title="nav.dns" description="emptyPage.dns" />
+  return <SettingsForm file="server" />
 }

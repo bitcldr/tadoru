@@ -22,5 +22,7 @@ and what an error means. It assumes that you have a Tadoru server with its conso
 - [The Devices](devices.md): each device that the server names, its group, and what each group
   blocks. The page only shows them, because the server cannot change devices from the console
   yet. This page is a first draft.
+- [The Settings](settings.md): how a settings form works, "Read again" with changes, and the DNS
+  page with the settings of `server.toml`, the privacy settings among them.
 
 A page joins this list in the release that adds the part of the console it describes.
