@@ -41,7 +41,8 @@
       "other": "The server answered with status {{status}}."
     },
     "network": "The console cannot reach the server.",
-    "unknownRole": "The server named a role that this console does not know. Update the console."
+    "unknownRole": "The server named a role that this console does not know. Update the console.",
+    "badBody": "The server sent an answer that the console cannot read."
   },
   "nav": {
     "monitor": "Monitor",
@@ -70,7 +71,8 @@
   },
   "contract": {
     "mismatch": "This console supports API contract {{supported}}. The server sends contract {{actual}}.",
-    "missing": "This console supports API contract {{supported}}. The server sends no contract number."
+    "missing": "This console supports API contract {{supported}}. The server sends no contract number.",
+    "unreadable": "The console cannot read the API contract of the server. It reads it again after the next login."
   },
   "notFound": {
     "title": "This page does not exist",
