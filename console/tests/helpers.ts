@@ -36,3 +36,18 @@ export function sourceFiles(folder: string = ROOT): string[] {
     return /\.(ts|tsx|mts|js|mjs)$/.test(entry.name) ? [path] : []
   })
 }
+
+// A stub of fetch that answers only when the test calls answer. It keeps the
+// options of each call, so a test can read the abort signal.
+export function heldFetch(): { calls: Call[]; send: typeof fetch; answer: (response: Response) => void } {
+  const calls: Call[] = []
+  let answer: (response: Response) => void = () => {}
+  const held = new Promise<Response>((resolve) => {
+    answer = resolve
+  })
+  const send = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    calls.push({ url: String(input), init })
+    return held
+  }
+  return { calls, send: send as typeof fetch, answer }
+}

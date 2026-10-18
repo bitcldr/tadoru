@@ -29,6 +29,7 @@ export type SessionState =
 type Listener = () => void
 
 let current: SessionState = { kind: "none", reason: "start" }
+let currentGeneration = 0
 const listeners = new Set<Listener>()
 
 // Answers the same object until the next change, so React can compare it.
@@ -41,16 +42,28 @@ export function get(): Session | null {
   return current.kind === "none" ? null : current.session
 }
 
+// A number that changes on each set and each clear, but not on the logout
+// mark. A request keeps the number of the session that sent it, so a late
+// answer can tell that a newer session came after it.
+export function generation(): number {
+  return currentGeneration
+}
+
 export function set(session: Session): void {
+  currentGeneration += 1
   change({ kind: "active", session })
 }
 
 // Ends the session. If the user asked to log out, the reason is "logout".
 // Otherwise the server ended it, and the reason is "expired". The dashboard
 // opens the login page with no next after a logout, so the next user does
-// not land on the page of the last one.
-export function clear(): void {
+// not land on the page of the last one. With a generation, clear ends the
+// session only if it is still that generation. So a late answer to an older
+// session does not end a newer one.
+export function clear(sentUnder?: number): void {
   if (current.kind === "none") return
+  if (sentUnder !== undefined && sentUnder !== currentGeneration) return
+  currentGeneration += 1
   change({ kind: "none", reason: current.kind === "leaving" ? "logout" : "expired" })
 }
 

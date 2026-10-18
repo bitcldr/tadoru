@@ -7,6 +7,7 @@ import {
   beginLogout,
   cancelLogout,
   clear,
+  generation,
   get,
   type Session,
   set,
@@ -145,6 +146,28 @@ test("a new session after a logout is active", () => {
   clear()
   set(SESSION)
   assert.deepEqual(state(), { kind: "active", session: SESSION })
+})
+
+test("set and clear change the generation, and the logout mark does not", () => {
+  const start = generation()
+  set(SESSION)
+  const first = generation()
+  assert.notEqual(first, start)
+  beginLogout()
+  cancelLogout()
+  assert.equal(generation(), first)
+  clear()
+  assert.notEqual(generation(), first)
+})
+
+test("clear with an older generation keeps the newer session", () => {
+  set(SESSION)
+  const older = generation()
+  set({ identity: { id: "u-2", user: "bob", role: "viewer" } })
+  clear(older)
+  assert.equal(get()?.identity.user, "bob")
+  clear(generation())
+  assert.equal(get(), null)
 })
 
 // ADR-003: the session lives in memory only. The scan covers the same tree

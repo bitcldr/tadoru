@@ -10,6 +10,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import type { Result } from "@/lib/api/client"
 import { type Problem, SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
+import { stopSessionCalls } from "@/lib/api/session"
 import { type Message, problemMessage } from "@/lib/feedback/problem-message"
 import { latest } from "@/lib/latest"
 
@@ -38,13 +39,21 @@ type SessionFormProps<Name extends string> = {
 // the problem of the server under the refused field, or above the form. The
 // form keeps what the user typed, except the passwords. An answer that comes
 // after the page closed, or after a newer login or setup, changes nothing
-// and opens no page.
+// and opens no page. When the page closes, it stops the running request.
 export function SessionForm<Name extends string>({ fields, submit, send, onDone }: SessionFormProps<Name>) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
   const [submits] = useState(latest)
-  useEffect(() => () => submits.stop(), [submits])
+  // When the page closes, the running request stops, so the browser drops
+  // its answer and its cookie.
+  useEffect(
+    () => () => {
+      submits.stop()
+      stopSessionCalls()
+    },
+    [submits],
+  )
   // The field that the server refused, when the problem names one of the
   // form in setting. Otherwise the problem shows above the fields.
   const refused = fields.find((field) => field.name === problem?.setting)?.name
