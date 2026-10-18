@@ -21,7 +21,7 @@ const FIELDS: readonly FieldSpec<"user" | "password">[] = [
 export default function LoginPage() {
   const { t } = useTranslation()
   return (
-    <main className="mx-auto flex min-h-svh w-full max-w-sm flex-col justify-center gap-6 px-4 py-8">
+    <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-6 px-4 py-8">
       <h1 className="text-2xl font-semibold">{t("login.title")}</h1>
       {/* The static export needs a Suspense boundary around useSearchParams. */}
       <Suspense fallback={<Loading rows={3} className="h-10" />}>
@@ -41,7 +41,7 @@ function LoginForm() {
     <SessionForm
       fields={FIELDS}
       submit="login.submit"
-      send={(values) => logIn(values)}
+      send={(value) => logIn({ user: value("user"), password: value("password") })}
       onDone={() => router.replace(nextPath(searchParams.get("next")))}
     />
   )

@@ -10,7 +10,6 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import type { Result } from "@/lib/api/client"
 import type { Problem } from "@/lib/api/problem"
-import { problemField } from "@/lib/feedback/problem-field"
 import { type Message, problemMessage } from "@/lib/feedback/problem-message"
 
 export type FieldSpec<Name extends string> = {
@@ -26,7 +25,9 @@ type SessionFormProps<Name extends string> = {
   fields: readonly FieldSpec<Name>[]
   // The i18next key of the button.
   submit: string
-  send: (values: Record<Name, string>) => Promise<Result<unknown>>
+  // Gets the value of each field by its name, so the page builds its body
+  // with the right types.
+  send: (value: (name: Name) => string) => Promise<Result<unknown>>
   // Runs after the server accepts the form.
   onDone: () => void
 }
@@ -39,20 +40,23 @@ export function SessionForm<Name extends string>({ fields, submit, send, onDone 
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const refused = problemField(
-    problem,
-    fields.map((field) => field.name),
-  )
+  // The field that the server refused, when the problem names one of the
+  // form in setting. Otherwise the problem shows above the fields.
+  const refused = fields.find((field) => field.name === problem?.setting)?.name
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
     const data = new FormData(form)
-    const values = Object.fromEntries(fields.map((field) => [field.name, String(data.get(field.name) ?? "")]))
+    const value = (name: Name) => String(data.get(name) ?? "")
     setBusy(true)
     setProblem(null)
-    const answer = await send(values as Record<Name, string>)
-    setBusy(false)
+    let answer: Result<unknown>
+    try {
+      answer = await send(value)
+    } finally {
+      setBusy(false)
+    }
     if (answer.ok) {
       onDone()
       return
