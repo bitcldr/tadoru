@@ -5,7 +5,7 @@ how many queries it answered. To open it, click "Overview" in the sidebar.
 
 From top to bottom, the page shows the time range, the poll bar, the health line and five cards.
 Under the cards are the chart "Queries per hour, by answer" and the panel "Active devices per
-hour".
+hour". Under them are three top lists, and at the bottom three round charts.
 
 ## Choose the time range
 
@@ -88,6 +88,46 @@ this range".
 This panel says "Arrives with a later Tadoru release". The server does not count the devices of
 each hour yet. The panel keeps its place, and a later release of Tadoru fills it.
 
+## The top lists
+
+Three panels side by side list what was busiest in the time range. On a phone, they show one
+under the other.
+
+- "Top names" lists the 10 names that devices asked for most.
+- "Top devices" lists the 10 devices that sent the most queries. Click the address of a device to
+  open the query log with the queries of that device only.
+- "Top blocked names" says "Arrives with a later Tadoru release". The server cannot list the
+  blocked names yet.
+
+Each list has three columns:
+
+- "Name" or "Device": the name, or the IP address of the device.
+- "Queries": the number of queries.
+- "Blocked": the percent of those queries that a blocklist blocked.
+
+A long name ends with "…". To see the full name, put the pointer on it. If the range has no
+queries, the list says "No queries in this range".
+
+## How answered
+
+The panel "How answered" shows a ring with the parts of all queries in the time range. The parts
+and their colors are the same as in the chart of queries: "Cached", "Answered", "Blocked" and
+"Failed". The list beside the ring gives each part with its number of queries and its percent.
+The biggest part comes first. The percents add up to 100%.
+
+Under the list, a line says "Authoritative, resolved and forwarded arrive with a later Tadoru
+release.". The server cannot yet tell these parts of "Answered" apart.
+
+## Panels that arrive later
+
+The panels "Record types" and "Transports" say "Arrives with a later Tadoru release":
+
+- "Record types" will show the types of the questions, such as A, AAAA and HTTPS.
+- "Transports" will show how the queries came: UDP, TCP, or one of the encrypted ways.
+
+The server does not count these yet. Each panel keeps its place, and a later release of Tadoru
+fills it.
+
 ## The reads of the page
 
 The page reads the server again every 15 seconds while the browser tab shows it. When the tab is
@@ -101,11 +141,12 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
 
 ## Errors
 
-- While the page reads for the first time, the line, the cards and the chart show gray bars.
+- While the page reads for the first time, the line, the cards, the chart, the top lists and the
+  ring show gray bars.
 - If the first read of the health line fails, the line names the problem and shows "Try again".
   Click it to read again.
-- If the first read of a card or of the chart fails, it names the problem in red, for example "The
-  console cannot reach the server.". The next read tries again.
+- If the first read of a card, the chart, a top list or the ring fails, it names the problem in
+  red, for example "The console cannot reach the server.". The next read tries again.
 - If a later read fails, the page keeps the last numbers. The poll bar then says "The last read
   failed:" and names the problem.
 - The cards of queries can say "The server is busy. Try again soon.". The usual cause is a query

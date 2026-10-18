@@ -12,7 +12,7 @@ import type { Panel } from "@/lib/polling/panel"
 
 // The swatch of each part, for the legend and the tip. Tailwind finds each
 // class name only when it is written in full.
-const SWATCH: Record<SeriesKey, string> = {
+export const SWATCH: Record<SeriesKey, string> = {
   cached: "bg-series-cached",
   answered: "bg-series-answered",
   blocked: "bg-series-blocked",

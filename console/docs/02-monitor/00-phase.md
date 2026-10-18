@@ -7,7 +7,7 @@ asked and what was blocked.
 
 ## Exit criteria
 
-- [ ] The overview shows the health line, the query rate and the blocked share, and the top lists.
+- [x] The overview shows the health line, the query rate and the blocked share, and the top lists.
 - [ ] The query log reads page by page, filters by time and device, and draws the path of one
       answer.
 - [ ] The cache page browses entries and flushes them.

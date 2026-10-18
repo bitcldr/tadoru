@@ -673,17 +673,22 @@ small, so a change after the review is cheap.
 - Modify: `components/overview/page.tsx`
 - Modify: `i18n/locales/en/common.json`
 - Modify: `manual/overview.md`
+- ➕ Modify: `lib/overview/top.ts` (`deviceHref`), `components/overview/queries-chart.tsx` (exports
+  `SWATCH`), `tests/lib/overview/top.test.ts`, `tests/lib/overview/words.test.ts`,
+  `docs/02-monitor/00-phase.md` and `docs/02-monitor/02-overview.md`
 
-- [ ] write the top tables of names and devices with TanStack Table. Names and addresses use the
+- [x] write the top tables of names and devices with TanStack Table. Names and addresses use the
       mono face. A device links to `/queries/?device=<address>`
-- [ ] show "Top blocked names" as a waiting panel
-- [ ] write the donut with a legend that gives the number and the percent of each part. It draws
+- [x] show "Top blocked names" as a waiting panel
+- [x] write the donut with a legend that gives the number and the percent of each part. It draws
       only in the browser, after its data arrives
-- [ ] show "How answered" with its waiting parts named, and "Record types" and "Transports" as
+- [x] show "How answered" with its waiting parts named, and "Record types" and "Transports" as
       waiting panels
-- [ ] update `manual/overview.md` with the top lists, the donut, and the panels that arrive with
+- [x] update `manual/overview.md` with the top lists, the donut, and the panels that arrive with
       a later Tadoru release
-- [ ] run all five checks, which must pass before task 15
+- [x] check both themes at 360 px and wide, with data and with an empty range (headless Chrome
+      against a fresh scratch Tadoru. The hours and the top lists came from the CDP Fetch domain)
+- [x] run all five checks, which must pass before task 15
 
 ### Task 15: The keys of a query log row
 

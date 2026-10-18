@@ -159,14 +159,21 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 
 - `topRows(ranks, 10)` in `lib/overview/top.ts` leaves out the `other` row and keeps the first 10. Each row has the key, the queries and the blocked share.
 - The top tables use TanStack Table. Names and addresses use the mono face. A device links to
-  `/queries/?device=<address>`.
+  `/queries/?device=<address>`. `deviceHref(address)` in `lib/overview/top.ts` builds the link,
+  and encodes the colons of an IPv6 address.
+- Each table has three columns: the name or the device, the queries, and the blocked share. A
+  long name is cut with an ellipsis, and its full text is in the `title` of its cell.
+- One poll cycle reads the two top lists with `limit=10`, beside the other routes. Each list has
+  its own loading and error state. A list with no rows says "No queries in this range".
 - `donutParts(parts, 6)` in `lib/overview/donuts.ts` gives at most 6 parts, biggest first. With 6
   parts or fewer, it keeps them all. With more than 6, it keeps the top 5 and folds the rest into
   one "Other" part. A part of 0 is left out. Each part has its number and its percent for the
   legend. The percent has one decimal. The tenths that rounding leaves go to the parts with the
   biggest remainders, so the percents of one donut add up to 100.
-- The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. A line
-  under it names the parts that wait.
+- The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. Its parts
+  take the colors of the parts of the chart (ADR-018). A line under it names the parts that wait.
+  The console cannot draw those parts yet. So the line stays, also with a ready probe.
+- The legend sits beside the ring. In a narrow panel, it moves under the ring.
 - A donut draws only in the browser, after its data arrives, as the chart does.
 
 ### Waiting panels
@@ -239,6 +246,10 @@ a ready probe.
 | `overview.top.names`                           | Top names                                                                 |
 | `overview.top.blocked`                         | Top blocked names                                                         |
 | `overview.top.devices`                         | Top devices                                                               |
+| `overview.top.name`                            | Name                                                                      |
+| `overview.top.device`                          | Device                                                                    |
+| `overview.top.queries`                         | Queries                                                                   |
+| `overview.top.blockedShare`                    | Blocked                                                                   |
 | `overview.donut.answered`                      | How answered                                                              |
 | `overview.donut.other`                         | Other                                                                     |
 | `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release. |
@@ -261,7 +272,7 @@ a ready probe.
 - [x] Write the page with the range control, the poll bar, the health line and the cards. Write
       `manual/overview.md`.
 - [x] Write the chart and the waiting panel. Append the ADR for the colors of the series.
-- [ ] Write the top lists and the donut.
+- [x] Write the top lists and the donut.
 
 ## Testing
 
