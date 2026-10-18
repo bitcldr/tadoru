@@ -17,7 +17,8 @@
 - Tests import the source with relative paths that end in `.ts`, because `node --test` does not
   know the `@/` alias. Code that a test loads uses the same import style.
 - Server routes used in this phase (read in `crates/api/src/routes.rs` of the server):
-  - `POST /api/setup`: makes the first administrator.
+  - `POST /api/setup`: makes the first administrator. It answers `{ id, user, role }`, with no
+    cookie and no `csrf`, so it starts no session.
   - `POST /api/session`: logs in. It answers `{ id, user, role, csrf }` and sets the cookie.
   - `DELETE /api/session`: logs out. It needs `x-csrf-token`.
   - `GET /api/openapi.json`: the schema, with the contract number in `info.version`.
@@ -194,18 +195,21 @@
 - Create: `contexts/session.tsx`
 - Create: `contexts/api.tsx`
 - Create: `tests/lib/api/session.test.ts`
+- ➕ Create: `lib/session/login-address.ts`
+- ➕ Create: `tests/lib/session/login-address.test.ts`
 - Modify: `components/providers.tsx`
 
-- [ ] write tests: `logIn` and `setUp` call the right method and path, and both fill the store
-      with the identity and the token of the answer
-- [ ] write tests: `logOut` sends the token and clears the store, and a refusal answers the
+- [x] write tests: `logIn` and `setUp` call the right method and path. `logIn` fills the store
+      with the identity and the token of the answer. `setUp` leaves the store empty, because
+      the server answers setup with no cookie and no token
+- [x] write tests: `logOut` sends the token and clears the store, and a refusal answers the
       problem of the server
-- [ ] write tests: `setUp` sends `token`, `user` and `password`
-- [ ] write the three route functions
-- [ ] write the session context, which registers the 401 handler on mount and removes it on
+- [x] write tests: `setUp` sends `token`, `user` and `password`
+- [x] write the three route functions
+- [x] write the session context, which registers the 401 handler on mount and removes it on
       unmount, and the `ApiProvider`, which reads the schema once.
-- [ ] write a test that no code in `lib/` uses `localStorage`, `sessionStorage` or `indexedDB`
-- [ ] run tests, which must pass before task 7
+- [x] write a test that no code in `lib/` uses `localStorage`, `sessionStorage` or `indexedDB`
+- [x] run tests, which must pass before task 7
 
 ### Task 7: Feedback helpers
 
@@ -299,7 +303,8 @@
 - [ ] write the login form, which goes to `next` after login, and links to setup. The form reads
       `next` with `useSearchParams` inside a `<Suspense>` boundary, which the static export needs.
 - [ ] write the setup form with the setup token, the user name and the password. If an
-      administrator exists, it shows the refusal of the server
+      administrator exists, it shows the refusal of the server. After a setup, it opens the
+      login page, because setup starts no session
 - [ ] make Log out call `logOut` and open the login page
 - [ ] test by hand against a running server: setup, login, a reload, logout, and a 401
 - [ ] run all checks, which must pass before task 12

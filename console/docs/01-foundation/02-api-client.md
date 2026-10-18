@@ -93,7 +93,7 @@ The client shows nothing on the screen. The contract line of `01-shell.md` shows
 - [x] Save the schema of a running server to `tests/fixtures/openapi.json`.
 - [x] Generate `lib/api/schema.d.ts` from the fixture.
 - [x] Write `readOpenApi`, `readContract`, `hasRoute` and `hasField`.
-- [ ] Write the `ApiProvider`, which reads the schema once.
+- [x] Write the `ApiProvider`, which reads the schema once.
 
 ## Testing
 

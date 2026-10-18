@@ -13,15 +13,15 @@ any page of the console, and a new server has no administrator.
 
 ## Routes
 
-| Route                 | Role                       | What the console does with the answer                                                                                             |
-| --------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/setup`     | Open, with the setup token | Sends `token`, `user` and `password`. Puts the identity in the store. If the answer has a forgery token, puts it in the store too |
-| `POST /api/session`   | Open                       | Sends `user` and `password`. Puts the identity and the forgery token `csrf` in the store. The server sets the cookie              |
-| `DELETE /api/session` | Any role, own session      | Sends `x-csrf-token`. Clears the store on success. Shows the problem of the server on a refusal                                   |
+| Route                 | Role                       | What the console does with the answer                                                                                        |
+| --------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/setup`     | Open, with the setup token | Sends `token`, `user` and `password`. The answer is the identity, with no cookie and no forgery token. The store stays empty |
+| `POST /api/session`   | Open                       | Sends `user` and `password`. Puts the identity and the forgery token `csrf` in the store. The server sets the cookie         |
+| `DELETE /api/session` | Any role, own session      | Sends `x-csrf-token`. Clears the store on success. Shows the problem of the server on a refusal                              |
 
 `POST /api/session` answers `{ id, user, role, csrf }`. The role is `admin`, `operator` or
-`viewer`. In the manual of the server, the answer of `POST /api/setup` has no `csrf`. So after a
-setup without a forgery token, the setup page opens the login page.
+`viewer`. `POST /api/setup` answers `{ id, user, role }`. It sets no cookie and sends no `csrf`, so
+it does not start a session. After a setup, the setup page opens the login page.
 
 Two routes do not exist yet:
 
@@ -43,11 +43,20 @@ leaves. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB` (ADR-003
 `logIn`, `setUp` and `logOut` are in `lib/api/session.ts`. Each one calls `request` of
 `02-api-client.md`.
 
+- `logIn` puts the identity and the forgery token in the store.
+- `setUp` answers the identity and puts nothing in the store, because the server starts no
+  session.
+- When the server ends the session, `logOut` clears the store. On a refusal, the store stays.
+- A role that is not `admin`, `operator` or `viewer` gives a problem of the type
+  `console/unknown-role`, and the store stays empty.
+
 ### The session context
 
 `contexts/session.tsx` gives the store to the components. On mount, it registers the 401 handler
 with `setUnauthorizedHandler`. On unmount, it removes the handler. The handler clears the store
-and opens `/login/?next=<path>`.
+and opens `/login/?next=<path>`. On the login and setup pages, a 401 is the answer to a wrong
+password or a wrong setup token, so the handler only clears the store, and the page shows the
+problem. `loginAddress(pathname)` in `lib/session/login-address.ts` makes this choice.
 
 ### The next path
 
@@ -92,8 +101,8 @@ map. A refused `next` becomes `/`.
 ## Tasks
 
 - [x] Write the session store in `lib/session/store.ts`.
-- [ ] Write `logIn`, `setUp` and `logOut` in `lib/api/session.ts`.
-- [ ] Write the session context, which registers the 401 handler on mount and removes it on
+- [x] Write `logIn`, `setUp` and `logOut` in `lib/api/session.ts`.
+- [x] Write the session context, which registers the 401 handler on mount and removes it on
       unmount.
 - [ ] Write the next path in `lib/session/next-path.ts`.
 - [ ] Write the login form.
@@ -104,10 +113,12 @@ map. A refused `next` becomes `/`.
 
 - `tests/lib/session/store.test.ts`: the store keeps the identity and the token after a login,
   and clears both. A subscriber hears each change, and stops hearing after it leaves.
-- `tests/lib/api/session.test.ts`: `logIn` and `setUp` call the right method and path, and fill
-  the store. `setUp` sends `token`, `user` and `password`. `logOut` sends the token and clears the
-  store. A refusal answers the problem of the server. No code in `lib/` uses `localStorage`,
+- `tests/lib/api/session.test.ts`: `logIn` and `setUp` call the right method and path. `logIn`
+  fills the store, and `setUp` leaves it empty. `setUp` sends `token`, `user` and `password`.
+  `logOut` sends the token and clears the store. A refusal answers the problem of the server. No code in `lib/` uses `localStorage`,
   `sessionStorage` or `indexedDB`.
+- `tests/lib/session/login-address.test.ts`: the handler opens the login page with the current
+  path in `next`, and stays on the login and setup pages.
 - `tests/lib/session/next-path.test.ts`: `next` keeps a path of the console. It refuses another
   origin, `//host` and a path outside the map.
 - By hand, against a running server: setup, login, a reload, logout, and a 401. Both forms at
