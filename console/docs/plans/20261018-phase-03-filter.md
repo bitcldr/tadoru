@@ -164,11 +164,13 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
   layout, so every page shares it. It reads `GET /api/blocking/state` with `usePolling`, every 15
   seconds while the tab is visible (ADR-020, task 5). A change takes the answer of the `PUT` as
   the new state, with no second read.
+- The switch poll has no pause and no `PollBar`, unlike the polls of ADR-009. ADR-020 says why.
 - The rules of the switch are pure functions in `lib/blocking/switch.ts`: the state with its end
-  time, the four choices, the body of each change, the countdown and the words of the toast.
-- The overview takes the switch state from the provider. The health line uses the newer of two
-  reads: the switch state of the provider, or `blocking_disabled` of `/api/health`. So a change of
-  the switch shows in the health line at once, with no read of `/api/health` (decision 4).
+  time, the four choices, the body of each change, the countdown, the end time and the words of
+  the toast.
+- The overview takes the switch state from the provider. When the provider has a state, the health
+  line uses it. Else the health line uses `blocking_disabled` of `/api/health`. So a change of the
+  switch shows in the health line at once, with no read of `/api/health` (decision 4).
 - The blocklists page reads `GET /api/blocking/sources` on open, on "Read again", and after each
   refresh or accept. It does not poll, as the cache page does not (ADR-009 names only the overview
   and the query log). Its rules are in `lib/blocklists/view.ts`.
@@ -209,13 +211,13 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
 - `Switch` in `lib/blocking/switch.ts`:
   `{ kind: "on" } | { kind: "off"; until: number | null } | { kind: "other"; state: string }`.
   `until` is the end in epoch milliseconds of the browser, or `null` for an off with no end.
-  `other` keeps a state that a newer server can send.
-- `switchOf(state, readAt)` gives the `Switch` of a `BlockingState`. `until` is
-  `readAt + remaining_seconds * 1000`. The end comes from the time left, not from the server clock.
-  So a wrong browser clock does not move the end.
+  The server sends only `on` or `off` today. `other` keeps a state that a newer server can send,
+  as `stateOf` of the blocklists page does. It costs one branch in the switch and no more.
+- `switchOf(state, now)` gives the `Switch` of a `BlockingState`, where `now` is the time of the
+  read. `until` is `now + remaining_seconds * 1000`. The end comes from the time left, not from
+  the server clock. So a wrong browser clock does not move the end.
 - `switchAt(current, now)` gives `on` for an off whose `until` is at or before `now`. The server
   reads a timed off past its end as `on` too.
-- `newerSwitch(a, b)` takes two `{ switch, readAt }` and gives the one with the larger `readAt`.
 - The choices are data, in the order of the page map:
 
 | Choice          | Body of the `PUT`                   | Menu item                       |
@@ -228,16 +230,19 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
 
 - `countdownOf(until, now)` gives the time left as digits: "4:32" below one hour, and "1:00:00"
   from one hour. It rounds the seconds up, so "0:00" never shows while blocking is still off.
+- `endPhrase(until)` gives the end time as a `Phrase`: "Turns on at 21:40", in the local time of
+  the browser. Exit criterion 2 asks that the user sees this time.
 - `changedPhrase(change)` gives the words of the toast as a `Phrase`: "Blocking is off for 30
   minutes", "Blocking is off until you turn it on", "Blocking is on".
 - `canSwitch(role)` is true for `operator` and `admin`. The server refuses the `PUT` for a
   `viewer`.
 - `contexts/blocking.tsx`:
-  - `BlockingProvider` reads the state with `usePolling`. It keeps a
-    `Panel<{ switch: Switch; readAt: number }>`.
+  - `BlockingProvider` reads the state with `usePolling`. It keeps a `Panel<Switch>`.
+  - The poll has no pause and no `PollBar`. The top bar has no room for one, and a paused switch
+    shows a stale state of a control that changes what the server blocks.
   - `useBlocking()` gives `{ current, problem, reading, readNow, change }`. `change(choice)`
-    sends `setBlockingState`. On success, it takes the answer as the new state with
-    `readAt = Date.now()`. It gives the `Result`, so the caller shows the toast.
+    sends `setBlockingState`. On success, it takes `switchOf(answer, Date.now())` as the new
+    state. It gives the `Result`, so the caller shows the toast.
   - When the time of a timed off ends, the switch calls `readNow`, so the state comes from the
     server, not from the browser alone.
 - `hooks/use-now.ts` gives the time of the browser and renders again each second while its
@@ -245,19 +250,21 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
 - `components/shell/blocking-switch.tsx`, at the right end of the top bar:
   - On: a button with a shield icon in `pine` and "Blocking on". A click opens a menu with the
     four choices to turn it off.
-  - Off with an end: a shield icon in `ochre`, "Blocking off, 4:32 left", and a "Turn on" button.
-    One click on "Turn on" turns blocking on again.
-  - Off with no end: the same, with "Blocking off" and no countdown.
-  - A state that the console does not know: the word of the server in `ochre`, and the "Turn on"
-    button.
+  - Off with an end: a shield icon in `ochre`, "Blocking off, 4:32 left", the end time "Turns on
+    at 21:40" in small muted text, and a "Turn on" button. One click on "Turn on" turns blocking
+    on again.
+  - Off with no end: the same, with "Blocking off", no countdown and no end time.
+  - A state that the console does not know: one branch, with the word of the server in `ochre`
+    and the "Turn on" button.
   - A `viewer` sees the state and the countdown, with no menu and no button (ADR-007:
     no disabled stand-in).
   - Before the first read, a gray bar. If the first read fails, a muted "Blocking state unknown",
     and the problem in its tooltip. The poll tries again.
-  - The countdown is `aria-hidden`. A text for screen readers gives the end time, "until 21:40",
-    so a reader does not hear each second.
+  - The countdown is `aria-hidden`. Screen readers read the end time, "Turns on at 21:40", so a
+    reader does not hear each second.
   - At 360 px, the words "Blocking on" and "Blocking off" are `sr-only`. The icon, the countdown
-    and "Turn on" stay visible.
+    and "Turn on" stay visible. The end time moves into the tooltip of the countdown, and stays
+    in the text for screen readers.
   - While a change runs, the controls wait for it. A failure shows the `failed` toast with the
     words of the server.
 
@@ -266,10 +273,14 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
 - `healthProblems(health, now, current?)` in `lib/overview/health.ts` takes an optional `Switch`.
   With it, the problem of blocking comes from that `Switch`, and `blocking_disabled` of the health
   answer is not used. Without it, nothing changes.
-- The overview keeps `Panel<{ health: Health; readAt: number }>` in place of the problems. At each
-  render, it builds the switch of the health answer, takes `newerSwitch` with the provider, and
-  calls `healthProblems`. So the line changes in the render after the `PUT` answers.
-- "Blocking is off" keeps no link. The switch is in the top bar of the same page.
+- The overview keeps `Panel<Health>` in place of the problems.
+- If the provider has a `Switch`, each render calls `healthProblems` with it. Else each render
+  calls `healthProblems` with no `Switch`, and `blocking_disabled` decides. So the line changes in the render after the
+  `PUT` answers.
+- Both reads poll every 15 seconds. When the provider has data, its state is never more than 15
+  seconds older than the health answer. So the console does not compare the times of the reads.
+- "Blocking is off" keeps no link. The switch is in the top bar of the same page. ADR-014 says
+  that each problem links to the page that fixes it, so ADR-020 records this as a deviation.
 
 ### The blocklists page
 
@@ -441,7 +452,8 @@ it as a draft for the review of the maintainer. The page map does not change.
       with `remaining_seconds`
 - [ ] write tests: `setBlockingState` sends `PUT` with the forgery token, and the bodies
       `{ disabled: true, seconds: 300 }`, `{ disabled: true }` and `{ disabled: false }`
-- [ ] write tests: a 403 and a 422 each give the problem of the server
+- [ ] write tests: the change `{ kind: "on" }` never sends `seconds` in its body
+- [ ] write tests: a 400, a 403, a 415 and a 422 each give the problem of the server
 - [ ] write `readBlockingState`, `setBlockingState` and the type of a change, typed from
       `schema.d.ts`
 - [ ] run all five checks, which must pass before task 3
@@ -455,9 +467,11 @@ it as a draft for the review of the maintainer. The page map does not change.
 
 - [ ] write tests: `switchOf` gives `on`, an off with its `until`, an off with no end, and
       `other` for an unknown state
-- [ ] write tests: `switchAt` turns an off past its end into `on`, and `newerSwitch` picks the
-      larger `readAt`
+- [ ] write tests: `switchAt` turns an off past its end into `on`
 - [ ] write tests: `countdownOf` gives "4:32", "0:01" for 0.2 seconds left, and "1:00:00"
+- [ ] write tests: `endPhrase` gives "Turns on at 21:40" in the local time. Assert the clock
+      inside `withZone("America/New_York", ...)` of `tests/helpers.ts`, because `test:run` sets
+      `TZ=UTC` and hides a mix of local time and UTC
 - [ ] write tests: the four choices and their bodies, `changedPhrase` of each change, and
       `canSwitch` of each role
 - [ ] write the functions, with each text as a `Phrase`
@@ -473,7 +487,8 @@ it as a draft for the review of the maintainer. The page map does not change.
 - [ ] write tests: with a `Switch` of `on`, a health answer with `blocking_disabled` gives no
       problem of blocking
 - [ ] write tests: with an off `Switch`, a health answer with no `blocking_disabled` gives "Blocking
-      is off until 21:40", or "Blocking is off" with no end
+      is off until 21:40", or "Blocking is off" with no end. Assert "until 21:40" inside
+      `withZone("America/New_York", ...)`
 - [ ] write tests: without a `Switch`, each old test still passes
 - [ ] give `healthProblems` the optional `Switch`, and take the problem of blocking from it
 - [ ] run all five checks, which must pass before task 5
@@ -493,7 +508,13 @@ it as a draft for the review of the maintainer. The page map does not change.
 - [ ] write `useNow`, which renders again each second only while it is active
 - [ ] put the provider in the dashboard layout, around the top bar and the page
 - [ ] append ADR-020: the switch reads its state every 15 seconds on every page while the tab is
-      visible (extends ADR-009). The overview takes the newer of the two reads of the switch
+      visible (extends ADR-009). If the provider has a state, the health line of the overview
+      uses it. Else the health line uses `blocking_disabled`
+- [ ] in ADR-020, say that the switch poll has no pause and no `PollBar`, unlike ADR-009. The top
+      bar has no room for a `PollBar`, and a paused switch shows a stale state of a control that
+      changes what the server blocks.
+- [ ] in ADR-020, record a deviation from ADR-014: "Blocking is off" in the health line has no
+      link, because the switch that fixes it is in the top bar of the same page.
 - [ ] add the provider to "Polling" and "State" in `01-architecture.md`
 - [ ] run all five checks, which must pass before task 6
 
@@ -509,6 +530,8 @@ it as a draft for the review of the maintainer. The page map does not change.
 
 - [ ] write the switch with its states: on with its menu, off with its countdown and "Turn on",
       off with no end, an unknown state, the first read, and a failed first read.
+- [ ] show the end time of a timed off, "Turns on at 21:40", in small muted text next to the
+      countdown (exit criterion 2). At 360 px, put it in the tooltip of the countdown.
 - [ ] show the state with no menu and no button to a `viewer`. At 360 px, keep the icon, the
       countdown and "Turn on" visible
 - [ ] show the `saved` toast of `changedPhrase`, or the `failed` toast. At the end of a timed off,
@@ -527,9 +550,9 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `components/overview/health-line.tsx`
 - Modify: `manual/overview.md`
 
-- [ ] keep the health answer and the time of its read in the panel, in place of the problems
-- [ ] build the problems at each render with `newerSwitch` and `healthProblems`, so a change of the
-      switch shows in the health line at once.
+- [ ] keep the health answer in the panel, in place of the problems
+- [ ] build the problems at each render with `healthProblems`. If the provider has a `Switch`, pass
+      it. So a change of the switch shows in the health line at once.
 - [ ] check by hand that "Blocking is off until 21:40" shows at once after a change, and goes away
       at once after "Turn on"
 - [ ] update `manual/overview.md`: the health line follows the switch in the top bar at once
@@ -559,7 +582,8 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `tests/lib/blocklists/view.test.ts`
 
 - [ ] write tests: `stateOf` and `attemptOf` give the key and color of each state, a word of the
-      server for an unknown state, and "Not read yet"
+      server for an unknown state, and "Not read yet". Assert the times of "Last read" and of
+      `fetched_at` inside `withZone("America/New_York", ...)`
 - [ ] write tests: the totals of the header, with a source that serves nothing, and with no
       source
 - [ ] write tests: the lines under a row, the interval in hours or minutes, and `unreadParts`
@@ -637,6 +661,8 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `components/blocklists/page.tsx`
 - Modify: `components/blocklists/table.tsx`
 - Modify: `i18n/locales/en/common.json`
+- Modify: `tests/lib/blocklists/words.test.ts`
+- Modify: `tests/lib/plurals.test.ts`
 - Modify: `manual/blocklists.md`
 
 - [ ] show "Refresh", "Refresh all" and "Accept this copy" only to `operator` and `admin`
@@ -644,8 +670,13 @@ it as a draft for the review of the maintainer. The page map does not change.
       toast of `passPhrase`
 - [ ] write "Refresh all" with `refreshAll`: "Refreshing 2 of 3" in the button, one toast at the
       end, then a read of the list. Leaving the page stops the run
+- [ ] while "Refresh all" runs, the "Refresh" and "Accept this copy" of each row wait for it. The
+      server runs one pass at a time, so a row action then only gets a 409.
 - [ ] write "Accept this copy" with `Ask` and `acceptQuestion`. After a 409 `another-body`, the
       page reads the list again
+- [ ] add the strings of the three actions, such as "Refreshing 2 of 3" and "3 lists refreshed".
+      Extend `tests/lib/blocklists/words.test.ts` with them, and check each text with a count for
+      its `_one` form in `tests/lib/plurals.test.ts`.
 - [ ] update `manual/blocklists.md` with the three actions, their roles, and their errors
 - [ ] run all five checks, which must pass before task 14
 
@@ -685,16 +716,22 @@ it as a draft for the review of the maintainer. The page map does not change.
 - [ ] start a scratch Tadoru from `~/Projects/tadoru/target/release/tadoru`, with its configuration root
       and data in the scratchpad. Never use the server at `127.0.0.1:8080`:
   - DNS on port 5399 and metrics off, as in phase 02.
-  - A `blocking.toml` with three sources: a path with 3 rules that serves, a path with 3 rules
-    and `min_rules = 10` that the server refuses, and a URL at `127.0.0.1:9` that does not
-    answer.
+  - A `blocking.toml` with three sources. A path with 3 rules and `min_rules = 1` serves, so the
+    default gates do not refuse it. A path with 3 rules and `min_rules = 10` is refused. The URL
+    `https://127.0.0.1:9/list.txt` does not answer. The server refuses a plain `http` URL, and
+    the whole configuration then fails to load.
   - A `clients.toml` with two named devices and a group `kids`.
   - The accounts `admin`, `keeper` as `operator`, and `watcher` as `viewer`.
-  - A TCP bridge with `socat` from a free port, such as `127.0.0.1:18399`, to its `api.sock`.
+  - A TCP bridge from a free port, such as `127.0.0.1:18399`, to its `api.sock`. Use the
+    `node:http` bridge script of phase 02, kept in the scratchpad. `socat` is not on the machine.
+- [ ] note: the server takes a request on the socket with no credential as an `operator`. So
+      through the bridge, a role check is valid only with the cookie of a logged-in account. A
+      replay with the CDP Fetch domain and no cookie passes as an `operator`. The unit tests of
+      the routes cover the 403 of a `viewer`.
 - [ ] run `pnpm build`, then `pnpm serve:csp` with `TADORU_API_URL` set on the command line to the
       bridge, not read from `.env.local`. Open each page with a CDP script in the scratchpad, at
       360 px and 1280 px, in both themes. Keep the screenshots for the pull request
-- [ ] check the switch: each choice, the countdown, "Turn on", the health line of the overview at
+- [ ] check the switch: each choice, the countdown, the end time, "Turn on", the health line of the overview at
       once, and a `viewer` with no controls. Check the blocklists: refresh one, refresh all,
       accept the refused copy, and the unreachable row. Check the devices page
 - [ ] check each state with the CDP Fetch domain: loading, empty, a 503 of the blocklists, and a
@@ -739,25 +776,31 @@ it as a draft for the review of the maintainer. The page map does not change.
    read the same copy, so they never disagree for long.
 3. The provider reads `GET /api/blocking/state` every 15 seconds while the tab is visible. Another
    user or the command line can change the switch, and ADR-009 names only two pages. Task 5
-   writes ADR-020, which extends ADR-009.
-4. The health line of the overview takes the newer of two reads: the switch state of the provider,
-   or `blocking_disabled` of `/api/health`. A change of the switch therefore shows at once, with
-   no extra read of `/api/health`. A second read of health after each change, or an event between
-   the top bar and the overview, was rejected. Both add a request or a channel, and the answer of
-   the `PUT` already holds the new state.
+   writes ADR-020, which extends ADR-009. The switch poll has no pause and no `PollBar`. The top
+   bar has no room for one, and a paused switch shows a stale state of a control that changes what
+   the server blocks. ADR-020 says so.
+4. If the provider has a state, the health line of the overview uses it. Else the health line uses
+   `blocking_disabled` of `/api/health`. A change of the switch therefore shows at once, with no
+   extra read of `/api/health`. The console does not compare the times of the two reads. Both
+   poll every 15 seconds, so a comparison gains 15 seconds at most. A second read of health after
+   each change, or an event between the top bar and the overview, was rejected. Both add a request
+   or a channel, and the answer of the `PUT` already holds the new state.
 5. The end of a timed off is the time of the read plus `remaining_seconds`, in the clock of the
    browser. The server sends no end time, and the browser clock can differ from the server clock.
 6. At the end of a timed off, the switch reads the state again. So the top bar shows "Blocking on"
    from the server, not only from the clock of the browser.
 7. The countdown rounds up, so it never shows "0:00" while blocking is off. It is hidden from
-   screen readers, and a text gives the end time in its place.
+   screen readers. The end time, "Turns on at 21:40", shows in small text next to it, and screen
+   readers read it. At 360 px, the end time moves into the tooltip. Exit criterion 2 asks that
+   the user sees the end time.
 8. Turning blocking off asks no question. The page map asks for one click, and the off ends by
    itself or with one click. Turning it on asks nothing either.
 9. A `viewer` sees the state of the switch and its countdown, with no menu and no button. The
    server refuses the `PUT` for that role, and ADR-007 refuses a disabled stand-in. The same rule
    hides "Refresh", "Refresh all" and "Accept this copy".
 10. "Blocking is off" in the health line keeps no link. The switch is in the top bar of the same
-    page, so a link has no place to go.
+    page, so a link has no place to go. ADR-014 says that each problem links to the page that
+    fixes it, so ADR-020 records this as a deviation from ADR-014.
 11. "Refresh all" sends one refresh after the other, in the order of the page. The server has no
     such route and runs one pass at a time. The run stops at the first failure or 202, because the
     next refresh then gets a 409. Task 10 writes ADR-021, and task 17 asks the server for a route.
@@ -786,9 +829,20 @@ it as a draft for the review of the maintainer. The page map does not change.
 21. Task 15 runs a scratch Tadoru of its own with a TCP bridge to its socket, because the API keeps
     to its socket. It sets `TADORU_API_URL` on the command line, so `.env.local` and the server of
     the maintainer at `127.0.0.1:8080` are never used. A refused source and an unreachable source
-    come from the configuration, so no stub is needed for them.
+    come from the configuration, so no stub is needed for them. The bridge is the `node:http`
+    script of phase 02 in the scratchpad, because `socat` is not on the machine. The unreachable
+    source has an `https` URL, because the server refuses a plain `http` URL. The serving source
+    sets `min_rules = 1`, so the default gates do not refuse its 3 rules.
 22. Each ADR and each manual page goes into the commit of its change, as AGENTS.md asks. ADR-020 is
     in task 5, and ADR-021 is in task 10. The top bar part of `manual/the-console.md` is in task 6.
+23. The server takes a socket request with no credential as an `operator`. Through the bridge, a
+    role check is therefore valid only with the cookie of a logged-in account. The unit tests of
+    the routes cover the 403 of a `viewer`.
+24. The `Switch` keeps an `other` state, though the server sends only `on` or `off`. It matches
+    `stateOf` of the blocklists page, and the switch draws it in one branch.
+25. Each test of a clock text, such as "until 21:40" and "Last read", runs inside
+    `withZone("America/New_York", ...)`. `test:run` sets `TZ=UTC`, which hides a mix of local
+    time and UTC.
 
 ## Post-Completion
 
