@@ -69,7 +69,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<Link href="/" onClick={closeOnMobile} />}>
-              <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
+              <span className="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
                 <RiRouteLine aria-hidden="true" />
               </span>
               <span className="grid flex-1 text-left leading-tight">
