@@ -15,6 +15,17 @@ use super::{Applied, Command, CommandError, CommandId, ConfigManager, Payload, U
 use crate::error::ConfigError;
 use crate::generation::ThawRecord;
 
+/// Whether a thaw moves the serial of the edited file ([`ConfigManager::thaw`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThawSerial {
+    /// The serial stays as the operator wrote it, and the serial rule refuses a change at the
+    /// serial of the freeze.
+    AsWritten,
+    /// Where the records changed and the serial is not ahead of the freeze, the thaw moves it by
+    /// the scheme of the zone and writes it into `records.zone` (`tadoru zone thaw --serial-bump`).
+    Bump,
+}
+
 /// What a thaw did ([`ConfigManager::thaw`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Thaw {
@@ -45,6 +56,7 @@ impl ConfigManager {
         id: CommandId,
         origin: ChangeOrigin,
         now: i64,
+        serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
         let _applying = self.hold_applying()?;
         if let Some(reason) = self
@@ -143,7 +155,7 @@ impl ConfigManager {
 
         // The files of the zone in the config root, as the watcher reads them, against the files
         // that the revision holds.
-        let changes = self.zone_changes(zone, &files)?;
+        let mut changes = self.zone_changes(zone, &files)?;
         let mut edited = files;
         for change in &changes {
             match change {
@@ -156,6 +168,25 @@ impl ConfigManager {
                 }
                 _ => {}
             }
+        }
+        if serial == ThawSerial::Bump
+            && let Some(bumped) =
+                self.bumped_records(zone, &edited, (&at_freeze, frozen.serial), (revision, now))?
+        {
+            let path = Path::new(crate::zones::DIR)
+                .join(zone.as_str())
+                .join(crate::zones::RECORDS);
+            changes.retain(
+                |change| !matches!(change, Payload::ReplaceFile { path: at, .. } if *at == path),
+            );
+            edited.insert(
+                path.clone(),
+                (bumped.clone().into_bytes(), super::scope_of(&path)),
+            );
+            changes.push(Payload::ReplaceFile {
+                path,
+                content: bumped,
+            });
         }
         let serial = self
             .thawed_zone(zone, &edited, &at_freeze, frozen.serial)?
@@ -204,6 +235,74 @@ impl ConfigManager {
             },
             _ => Thaw::Made(applied),
         })
+    }
+
+    /// The text of the `records.zone` of `zone` in `edited` with its serial moved, where its records
+    /// differ from `at_freeze`, the zone at the freeze at serial `frozen`, and its serial is not
+    /// ahead of it: the serial after `frozen` by the scheme of the zone, or else of `[zones]` of
+    /// revision `revision`, at the time `now` (`08-zone-defaults.md`). Only the serial of the SOA
+    /// line changes, through [`zone::Document::apply`], so the layout and the comments of the file
+    /// stay. `None` where nothing needs to move, or the files make no zone, which the check of the
+    /// thaw then refuses. A `records.zone` that `$INCLUDE` splits is refused: the text alone holds
+    /// no whole zone to rewrite.
+    fn bumped_records(
+        &self,
+        zone: &zone::ZoneId,
+        edited: &crate::generation::FileSet,
+        (at_freeze, frozen): (&zone::Zone, u32),
+        (revision, now): (u64, i64),
+    ) -> Result<Option<String>, CommandError> {
+        let root = &self.roots.config.path;
+        let parts = crate::zones::parts_in_set(root, edited, zone)?;
+        if parts.meta.is_none() || parts.records.is_none() {
+            return Ok(None);
+        }
+        let (read, document) = crate::zones::document_of(root, zone, &parts)?;
+        if crate::zones::same_records(&read, at_freeze) || zone::is_ahead(read.soa().serial, frozen)
+        {
+            return Ok(None);
+        }
+        // The snapshot that serves, where it is the one of the running revision. A live set that
+        // has published nothing holds no `[zones]` of it, so the revision is read instead.
+        let scheme = match read.overrides().serial() {
+            Some(scheme) => scheme,
+            None => match &self.live {
+                Some(live) if live.revision() == revision => {
+                    live.snapshot().server.zone_defaults().serial()
+                }
+                _ => self.snapshot_of(revision)?.server.zone_defaults().serial(),
+            },
+        };
+        let at = std::time::UNIX_EPOCH
+            .checked_add(std::time::Duration::from_secs(
+                u64::try_from(now).unwrap_or(0),
+            ))
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let next = scheme.next(frozen, at);
+        let Some(old) = read
+            .holds()
+            .find(|record| matches!(record.rdata, dns_proto::RData::Soa(_)))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let mut new = old.clone();
+        if let dns_proto::RData::Soa(soa) = &mut new.rdata {
+            soa.serial = next;
+        }
+        match document.apply(&zone::Change {
+            removed: vec![old],
+            added: vec![new],
+        }) {
+            Ok(text) => Ok(Some(text)),
+            Err(zone::Rewrite::Canonical) => Err(refused(
+                self,
+                zone,
+                "the serial cannot be moved in the text of its records.zone, for example where \
+                 an $INCLUDE line splits the zone. Raise the serial in the SOA record by hand, \
+                 then thaw",
+            )),
+        }
     }
 
     /// The zone `zone` that the file set `edited` makes, where a thaw takes it: it reads, it has a

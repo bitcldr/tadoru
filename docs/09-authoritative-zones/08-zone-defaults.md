@@ -198,15 +198,16 @@ The scheme moves the serial for every change that the server makes: an update, a
 through the API, an aging sweep, an ACME challenge, a rollback and `thaw --serial-bump`. A hand edit
 keeps the serial that the operator wrote.
 
-What is built: the update is the one producer so far. `ConfigManager::apply_update` reads the scheme
-from `[zones]` in the snapshot that the active generation published, once per update, so a
-generation that changes `serial` counts from the next update with no restart. It reads the time of
-the serial under the lock of the applier, from the clock that `submit_update_while` takes, and not
-the moment the update arrived, which the ledger keeps. An update that waited for the lock across a
-midnight gets the new date. A transaction records
-its serial before and after, and the replay of the start checks them and computes none, so a
-scheme changed later does not change what a journal replays to. Each later producer reads the
-scheme the same way. The key of `zone.toml` adds the value of the zone in front of the table.
+What is built: the update and `thaw --serial-bump` are the producers so far. The thaw reads the
+scheme of the zone, and else of `[zones]` of the running revision, at the time of the thaw.
+`ConfigManager::apply_update` reads the scheme from `[zones]` in the snapshot that the active
+generation published, once per update, so a generation that changes `serial` counts from the next
+update with no restart. It reads the time of the serial under the lock of the applier, from the
+clock that `submit_update_while` takes, and not the moment the update arrived, which the ledger
+keeps. An update that waited for the lock across a midnight gets the new date. A transaction records
+its serial before and after, and the replay of the start checks them and computes none, so a scheme
+changed later does not change what a journal replays to. Each later producer reads the scheme the
+same way. The key of `zone.toml` adds the value of the zone in front of the table.
 
 ### `query_from`
 

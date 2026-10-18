@@ -1052,8 +1052,8 @@ table, so write it below every setting of the file: a setting written after `[zo
 the table.
 
 This release reads and checks every value of the table. Two of them act: `serial` moves the
-serial of a zone on each dynamic update, and `query_from` decides who gets answers from your
-zones. A later release creates zones with the rest through the API. A value out of its range is
+serial of a zone on each dynamic update and on `tadoru zone thaw --serial-bump`, and `query_from`
+decides who gets answers from your zones. A later release creates zones with the rest through the API. A value out of its range is
 refused now, so a file that this release accepts is one the later release reads.
 
 ```toml
@@ -1090,8 +1090,9 @@ ahead of the old serial, and adds one where it is not. A serial that is ahead of
 date, such as one written by hand, moves by one per change until the clock passes it. A zone with
 more than a hundred changes a day keeps `increment`, because `date` then runs ahead of the calendar.
 
-In this release, the change that moves a serial is a dynamic update that changes the zone and does
-not set a serial of its own. A change of `serial` counts from the next update, with no restart. The
+In this release, two changes move a serial: a dynamic update that changes the zone and does not
+set a serial of its own, and `tadoru zone thaw --serial-bump` on an edit whose serial is not ahead
+of the freeze. A change of `serial` counts from the next update or thaw, with no restart. The
 serials that the journal holds stay as they are, and a hand edit keeps the serial that you write.
 
 `responsible` is a local part, which the name of each zone completes, or a whole address. The SOA
@@ -1699,8 +1700,8 @@ kind = "primary"
 `default_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]` table of
 `server.toml`, for this zone alone, and the value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
-are keys of a primary alone. `serial` acts on the next dynamic update, and `query_from` on the next
-query. This release reads and checks `default_ttl` here, and a later release acts on it.
+are keys of a primary alone. `serial` acts on the next dynamic update and the next `zone thaw --serial-bump`,
+and `query_from` on the next query. This release reads and checks `default_ttl` here, and a later release acts on it.
 
 A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
 because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone

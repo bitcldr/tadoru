@@ -352,6 +352,21 @@ serials, a file that does not read names its line, and the zone stays frozen. Th
 where the revision commits it and the append failed, so a caller does not report a thaw that the
 start still has to finish.
 
+`ConfigManager::thaw` takes `ThawSerial::Bump` for `tadoru zone thaw --serial-bump`. Where the
+records changed and the serial of the file is not ahead of the freeze, the thaw moves it: the serial
+after the serial of the freeze, by the `serial` scheme of the zone, or else of `[zones]` of the
+running revision, at the time of the thaw (`08-zone-defaults.md`). Only the SOA line of
+`records.zone` changes, through `Document::apply`, so the layout and the comments of the file stay,
+and the payload carries that text. The generation holds it, and its projection writes it into the
+config root, so the file there shows the new serial and the watcher reads no edit back. A serial
+ahead already, and a change of no record, keep the serial as written. A `records.zone` whose text
+`Document::apply` cannot rewrite, such as one that `$INCLUDE` splits, is refused, and the zone
+stays frozen. The scheme of `[zones]` comes from the live snapshot where it serves the running
+revision, and else from the revision itself, because a live set that has published nothing holds
+the defaults. After a crash past the flip of a bumped thaw, and before its projection, the start keeps the old
+file in the config root as an edit. The next pass imports it at the old serial, and for a static
+zone the warning of a serial that stays names the lowered serial.
+
 `tadoru zone freeze <zone-id>` and `tadoru zone thaw <zone-id>` freeze and thaw a zone with the
 server stopped. While the server runs, each is refused with the way out of the journal commands: a
 freeze or a thaw of a running server comes with the routes `POST /api/zones/{id}/freeze` and `POST
@@ -390,7 +405,13 @@ update between the two.
       manifest, append. The thaw sets the marks of its generation and clears the zone's entry in
       `unmarked`, where `journal::marks` lists the zone because its records changed.
 - [x] The start finishes a thaw whose generation is active and whose transaction is missing.
-- [ ] `--serial-bump`, through `Document::apply`.
+- [x] `--serial-bump`, through `Document::apply`.
+- [ ] A crash past the flip of a `--serial-bump` thaw, and before its projection, keeps the edit
+      at the old serial and imports it back. A projection after the thaw that runs also keeps a
+      copy of the edit as overwritten. Bind the text that the bump replaced to the generation of
+      the thaw, durably, so that the projection and the start write over that text alone. Test a
+      crash before the record, before the flip and after the flip (review FZ1-002, FZ2-001 to
+      FZ2-003).
 - [ ] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
       `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file. A `Batch` that deletes a zone
       and makes it again under the same id, and a change of `name` in `zone.toml`, are hand edits

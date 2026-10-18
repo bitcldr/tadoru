@@ -388,7 +388,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
 | `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
-| `zone thaw`   | A zone, by its directory under `zones/`          | none                                                                     |
+| `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 
@@ -455,9 +455,12 @@ tadoru zone freeze home-arpa
 root, checks the zone that they make, and makes it the zone in a new revision, and appends the thaw
 to the journal. The zone then takes updates again. Where the records changed, the serial in the SOA
 record must be ahead of the serial of the freeze, so a secondary takes the change. The command
-refuses a change at the serial of the freeze, and names both serials. It refuses a file that does
-not read, and names the line. It refuses a zone that is not frozen, an edit that turns the zone off,
-and a directory without a `zone.toml` or a `records.zone`. It refuses what the freeze refuses too. A
+refuses a change at the serial of the freeze, and names both serials. With `--serial-bump`, it moves
+the serial for you instead: the SOA line of `records.zone` takes the next serial by the `serial`
+scheme of the zone, and the rest of the file stays as you wrote it. A `records.zone` with an
+`$INCLUDE` line takes no bump, so raise its serial by hand. It refuses a file that does not read,
+and names the line. It refuses a zone that is not frozen, an edit that turns the zone off, and a
+directory without a `zone.toml` or a `records.zone`. It refuses what the freeze refuses too. A
 refused thaw leaves the zone frozen and its edit in the configuration root, so you can correct the
 edit and run it again. Where the new revision is made and the thaw cannot be written to the journal,
 the command says so and fails: the zone does not serve, and no other change of the configuration is
@@ -466,6 +469,8 @@ taken until the next start, which writes the thaw. It needs the server stopped.
 ```bash
 # Edit the records and raise the serial, then:
 tadoru zone thaw home-arpa
+# Or let the thaw raise the serial:
+tadoru zone thaw home-arpa --serial-bump
 # thawed zone home-arpa as revision 12. Its files serve, and it takes updates again. Start the server
 ```
 
