@@ -992,4 +992,76 @@ mod tests {
             assert!(!matches!(found, zone::Found::Data(_)), "{name}");
         }
     }
+
+    /// A CNAME at `_acme-challenge` in the zone of the name sends the record to its target in
+    /// another zone of this server, because the authority follows the alias. The zone of the alias
+    /// keeps its alias alone. Its removal goes to where the add put it, after the alias moved. A
+    /// zone of the alias that is turned off places nothing, and the add is refused for good.
+    #[test]
+    fn a_cname_of_the_challenge_sends_the_record_to_its_target() {
+        let alias = "_acme-challenge 300 IN CNAME _acme-challenge.challenges.example.org.\n";
+        let (_dir, manager, live) = serving_with(&format!("{ZONE_RECORDS}{alias}"));
+        let target_zone = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                           ns IN A 192.0.2.2\n";
+        let zone_toml = "name = \"challenges.example.org\"\nkind = \"primary\"\n";
+        let target_files = Payload::Batch(vec![
+            file("zones/challenges-example-org/zone.toml", zone_toml),
+            file("zones/challenges-example-org/records.zone", target_zone),
+        ]);
+        change(&manager, "challenges-zone", target_files);
+        let target = Name::from_text("_acme-challenge.challenges.example.org").unwrap();
+        let challenges = zone::ZoneId::new("challenges-example-org").unwrap();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        assert_eq!((record.zone(), record.owner()), (&challenges, &target));
+        let add = acme_id();
+        let outcome = manager.submit_acme_record(record, add.clone(), 200);
+        assert_eq!(outcome, AcmeOutcome::Applied);
+        let found = |id: &zone::ZoneId, owner: &Name<'_>| {
+            let snapshot = live.load();
+            let zone = snapshot.zones.iter().find(|zone| zone.id() == id).unwrap();
+            match zone.look_up(owner, dns_proto::RecordType::TXT) {
+                zone::Found::Data(set) => Some(set.len()),
+                zone::Found::Alias(_) => None,
+                _ => Some(0),
+            }
+        };
+        assert_eq!(found(&challenges, &target), Some(1));
+        assert_eq!(
+            found(&example_test(), &owner()),
+            None,
+            "the alias stays alone"
+        );
+        let zones = manager.control.zones_of(&add).unwrap();
+        assert_eq!(zones, ["challenges-example-org"]);
+
+        let moved = "_acme-challenge 300 IN CNAME other.challenges.example.org.\n";
+        let replace = Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/records.zone"),
+            content: format!("{ZONE_RECORDS}{moved}"),
+        };
+        change(&manager, "moved-alias", replace);
+        let removal = AcmeRecord::remove(challenges.clone(), target.clone(), VALUE, add).unwrap();
+        let outcome = manager.submit_acme_record(removal, acme_id(), 210);
+        assert_eq!(outcome, AcmeOutcome::Applied);
+        assert_eq!(found(&challenges, &target), Some(0));
+
+        let back = Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/records.zone"),
+            content: format!("{ZONE_RECORDS}{alias}"),
+        };
+        change(&manager, "alias-back", back);
+        let record = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
+        let off = "name = \"example.test\"\nkind = \"primary\"\nenabled = false\n";
+        let turn_off = Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+            content: off.into(),
+        };
+        change(&manager, "alias-off", turn_off);
+        let outcome = manager.submit_acme_record(record, acme_id(), 220);
+        let AcmeOutcome::RefusedFinal(reason) = outcome else {
+            panic!("a zone of the alias turned off places nothing: {outcome:?}");
+        };
+        assert!(reason.contains("turned off"), "{reason}");
+        assert_eq!(found(&challenges, &target), Some(0));
+    }
 }
