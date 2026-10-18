@@ -42,12 +42,17 @@ impl Renewal {
 
     /// Spawn the task on `runtime`. It reads the ACME entries of the revision that runs, and does
     /// nothing while the source of the certificate is files. Its records of DNS-01 go to
-    /// `manager`, and the name servers of a zone come through `service`.
+    /// `manager`, the name servers of a zone come through `service`, and the probes of the wait
+    /// take `shared` from the other clients of the run.
     pub(crate) fn spawn(
         &self,
         runtime: &tokio::runtime::Handle,
         listeners: &Arc<Listeners>,
-        (manager, service): (&Arc<ConfigManager>, &pipeline::DnsService),
+        (manager, service, shared): (
+            &Arc<ConfigManager>,
+            &pipeline::DnsService,
+            crate::dns01_wait::Shared,
+        ),
         live: Arc<config::Live>,
         clock: Arc<tadoru_core::ClockGate>,
         roots: rustls::RootCertStore,
@@ -62,7 +67,7 @@ impl Renewal {
                 place(Arc::clone(&live)),
                 dns01(Arc::clone(manager), Arc::clone(&live)),
                 crate::dns01_wait::name_servers(service.clone(), Arc::clone(&live)),
-                probe(),
+                crate::dns01_wait::probe(Arc::clone(&live), shared, 53),
             )),
             source: Arc::new(move || {
                 let snapshot = live.snapshot();
@@ -132,15 +137,6 @@ fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
             zone: record.zone().as_str().to_owned(),
             owner: record.owner().to_string(),
             alias: None,
-        })
-    })
-}
-
-/// The probe of the wait of a DNS-01 order, which this build does not send yet.
-fn probe() -> acme::run::Dns01Probe {
-    Arc::new(|_address, _expect| {
-        Box::pin(async {
-            acme::run::Probed::NoAnswer(String::from("this build sends no probe yet"))
         })
     })
 }
@@ -514,7 +510,7 @@ mod tests {
                 pipeline::DnsService::new(),
                 Arc::clone(live),
             ),
-            probe_dns01: probe(),
+            probe_dns01: crate::dns01_wait::probe(Arc::clone(live), Default::default(), 53),
             publish: Arc::new(|_generation, _issuance, _write| Ok(false)),
         }
     }
