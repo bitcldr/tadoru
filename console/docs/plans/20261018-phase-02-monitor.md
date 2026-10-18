@@ -864,19 +864,19 @@ small, so a change after the review is cheap.
 - Modify: `scripts/serve-csp.ts`
 - Modify: `tests/scripts/serve-csp.test.ts`
 
-- [ ] write tests: if `TADORU_API_URL` is set, `serve-csp` forwards `/api` to it, and keeps the
+- [x] write tests: if `TADORU_API_URL` is set, `serve-csp` forwards `/api` to it, and keeps the
       `set-cookie` header of the answer. If it is not set, `/api` answers 404 as before.
-- [ ] make `serve-csp` forward `/api` with `request` of `node:http`, and pipe the body both ways.
+- [x] make `serve-csp` forward `/api` with `request` of `node:http`, and pipe the body both ways.
       It does not call `fetch`, so the scan of `tests/lib/api/client.test.ts` still passes.
-- [ ] if headless Chrome is not on the machine, mark the next three items skipped with a note, and
+- [x] if headless Chrome is not on the machine, mark the next three items skipped with a note, and
       go on to the last item
-- [ ] build, serve against a live Tadoru, and open each page with a CDP script in the scratchpad,
+- [x] build, serve against a live Tadoru, and open each page with a CDP script in the scratchpad,
       as the phase 01 run did after task 14. Use 360 px and 1280 px, in both themes. Keep the
       screenshots for the pull request
-- [ ] read the browser console of each page. A violation of the policy stops the work
-- [ ] check each state: loading, empty, error, paused, a hidden tab, and a flush as `viewer` and
+- [x] read the browser console of each page. A violation of the policy stops the work
+- [x] check each state: loading, empty, error, paused, a hidden tab, and a flush as `viewer` and
       as `operator`
-- [ ] run all five checks, which must pass before task 25
+- [x] run all five checks, which must pass before task 25
 
 ### Task 25: Verify acceptance criteria
 

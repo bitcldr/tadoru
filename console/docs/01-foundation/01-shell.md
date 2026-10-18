@@ -94,7 +94,9 @@ The server sends `Content-Security-Policy: default-src 'self'; frame-ancestors '
 `scripts/serve-csp.ts` is a small `node:http` server that serves `out/` with the policy, so a
 person can read each violation in the browser console. Run `pnpm build`, then `pnpm serve:csp`, and
 open <http://127.0.0.1:3100/>. The `PORT` variable changes the port. Without
-`out/csp-hashes.json`, the script stops, because the build is broken.
+`out/csp-hashes.json`, the script stops, because the build is broken. If `TADORU_API_URL` is set,
+the script forwards `/api` to it with `request` of `node:http`, and keeps each header of the answer,
+`set-cookie` too. The pages then read a live Tadoru. Without the variable, `/api` answers 404.
 
 The first check read the built files, not a browser console. It found these styles that the policy
 blocks:

@@ -1,11 +1,13 @@
 // Serves the static export in out/ with the content security policy of the
 // Tadoru server, so a person can read each violation in the browser console.
 // Run `pnpm build` first, then `pnpm serve:csp`, and open the address it
-// prints. It has no /api routes: the pages show only what loads without the
-// server. The hashes of out/csp-hashes.json go into script-src and
-// style-src. Without that file, the build is broken, and the script stops.
+// prints. If TADORU_API_URL is set, it forwards /api to that address, so the
+// pages read a live Tadoru. Without it, /api answers 404, and the pages show
+// only what loads without the server. The hashes of out/csp-hashes.json go
+// into script-src and style-src. Without that file, the build is broken, and
+// the script stops.
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { createServer } from "node:http"
+import { createServer, type IncomingMessage, request, type RequestListener, type ServerResponse } from "node:http"
 import { extname, join, normalize, resolve, sep } from "node:path"
 
 import { type CspHashes, HASHES_FILE } from "./csp-hashes.ts"
@@ -65,6 +67,77 @@ export function pathOf(target: string | undefined): string | null {
   }
 }
 
+// The address of the Tadoru API from TADORU_API_URL, or null when it is not
+// set. The API of the server is on a Unix socket, so this is an HTTP address
+// in front of it. An address that is not http throws.
+export function apiBase(env: Record<string, string | undefined> = process.env): URL | null {
+  const value = env.TADORU_API_URL
+  if (!value) return null
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error(`TADORU_API_URL is not a URL: ${value}`)
+  }
+  if (url.protocol !== "http:") throw new Error(`TADORU_API_URL must start with http: ${value}`)
+  return url
+}
+
+// Sends the request to the API with request of node:http, and pipes both
+// bodies. The headers of the answer go back as they are, set-cookie too. A
+// server that does not answer gives 502.
+function forward(incoming: IncomingMessage, outgoing: ServerResponse, api: URL, target: string): void {
+  const upstream = request(
+    {
+      hostname: api.hostname,
+      port: api.port,
+      path: target,
+      method: incoming.method,
+      headers: { ...incoming.headers, host: api.host },
+    },
+    (answer) => {
+      outgoing.writeHead(answer.statusCode ?? 502, answer.headers)
+      answer.pipe(outgoing)
+    },
+  )
+  upstream.on("error", (error) => {
+    if (outgoing.headersSent) {
+      outgoing.destroy()
+      return
+    }
+    outgoing.statusCode = 502
+    outgoing.setHeader("Content-Type", TYPES[".txt"] ?? "text/plain")
+    outgoing.end(`Bad gateway: ${error.message}`)
+  })
+  incoming.pipe(upstream)
+}
+
+// The handler of each request: /api goes to the API when there is one, and
+// every other path is a file of the folder with the policy.
+export function handler(root: string, header: string, api: URL | null): RequestListener {
+  return (incoming, outgoing) => {
+    outgoing.setHeader("Content-Security-Policy", header)
+    const pathname = pathOf(incoming.url)
+    if (pathname === null) {
+      outgoing.statusCode = 400
+      outgoing.setHeader("Content-Type", TYPES[".txt"] ?? "text/plain")
+      outgoing.end("Bad request")
+      return
+    }
+    if (api && (pathname === "/api" || pathname.startsWith("/api/"))) {
+      forward(incoming, outgoing, api, incoming.url ?? pathname)
+      return
+    }
+    const file = fileFor(pathname, root)
+    const notFound = join(root, "404.html")
+    const body = file ?? (existsSync(notFound) ? notFound : null)
+
+    outgoing.statusCode = file ? 200 : 404
+    outgoing.setHeader("Content-Type", TYPES[extname(body ?? ".txt")] ?? "application/octet-stream")
+    outgoing.end(body ? readFileSync(body) : "Not found")
+  }
+}
+
 function serve(): void {
   if (!existsSync(ROOT)) {
     console.error("out/ does not exist. Run pnpm build first.")
@@ -72,27 +145,12 @@ function serve(): void {
   }
 
   const header = policy()
+  const api = apiBase()
 
-  createServer((request, response) => {
-    response.setHeader("Content-Security-Policy", header)
-    const pathname = pathOf(request.url)
-    if (pathname === null) {
-      response.statusCode = 400
-      response.setHeader("Content-Type", TYPES[".txt"] ?? "text/plain")
-      response.end("Bad request")
-      return
-    }
-    const file = fileFor(pathname)
-    const notFound = join(ROOT, "404.html")
-    const status = file ? 200 : 404
-    const body = file ?? (existsSync(notFound) ? notFound : null)
-
-    response.statusCode = status
-    response.setHeader("Content-Type", TYPES[extname(body ?? ".txt")] ?? "application/octet-stream")
-    response.end(body ? readFileSync(body) : "Not found")
-  }).listen(PORT, "127.0.0.1", () => {
+  createServer(handler(ROOT, header, api)).listen(PORT, "127.0.0.1", () => {
     console.log(`Serving out/ at http://127.0.0.1:${PORT}/`)
     console.log(`Content-Security-Policy: ${header}`)
+    console.log(api ? `Forwarding /api to ${api.origin}` : "No TADORU_API_URL: /api answers 404")
   })
 }
 

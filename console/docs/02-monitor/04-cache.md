@@ -197,3 +197,19 @@ in the form of the language, such as "4,120".
   the parts of 0.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and a flush as `viewer` and as `operator`.
+- Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
+  Tadoru of its own (DNS on port 5399, metrics off, one block rule, the accounts `admin`,
+  `keeper` as `operator` and `watcher` as `viewer`, queries sent with `dig`). `pnpm serve:csp`
+  served `out/` with the policy and sent `/api` to the server through `TADORU_API_URL`. The
+  screenshots are in `screens24/` of the scratch folder of the run, with names that start with
+  `c24-`. The browser console showed no violation of the policy and no error.
+  - At 1280 px and 360 px, in light and dark: the totals and the names below the root show, and
+    the page does not scroll to the side.
+  - Loading: with `/api/cache` held for 8 seconds, the page shows gray rows.
+  - Error: a 503 shows the words of the server and "Try again". "Try again" reads the name, and
+    the page shows again.
+  - Empty: `nothing-here.example.` gives "The cache holds nothing for this name."
+  - As `viewer`: the page shows, and no flush button shows.
+  - As `operator`: the three flush buttons show. "Flush this name" asks "Flush example.com. from
+    the cache?", sends one `POST /api/cache/flush`, shows "Cache flushed: 1 answer and 1 link
+    of trust", and reads the name again.

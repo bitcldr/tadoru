@@ -82,3 +82,14 @@ The time comes from `formatClock` in `lib/format.ts` (see `02-overview.md`).
 - By hand: the poll bar at 360 px and wide, in both themes, and with the keyboard only. Hide the
   tab for 20 seconds, then show it. A read must run at once. Pause, and check that no
   read runs.
+- Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
+  Tadoru of its own (DNS on port 5399, metrics off, one block rule, the accounts `admin`,
+  `keeper` as `operator` and `watcher` as `viewer`, queries sent with `dig`). `pnpm serve:csp`
+  served `out/` with the policy and sent `/api` to the server through `TADORU_API_URL`. The
+  screenshots are in `screens24/` of the scratch folder of the run, with names that start with
+  `c24-`. The browser console showed no violation of the policy and no error.
+  - Pause on the overview and on the query log: the bar says "Paused", and no read runs for
+    17 seconds. Resume reads at once, and the next read comes 15 seconds later.
+  - A hidden tab: the script set `document.visibilityState` to `hidden` and sent the
+    `visibilitychange` event. No read ran for 20 seconds. When the tab was visible again, a read
+    ran at once, on both pages.

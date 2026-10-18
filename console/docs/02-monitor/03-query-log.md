@@ -287,3 +287,15 @@ Focus goes back to the row when the panel closes.
 - By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at
   360 px and wide, in both themes. With the keyboard, Tab reaches the rows, Enter opens the
   panel, and Escape closes it. Check the loading, empty, error and paused states.
+- Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
+  Tadoru of its own (DNS on port 5399, metrics off, one block rule, the accounts `admin`,
+  `keeper` as `operator` and `watcher` as `viewer`, queries sent with `dig`). `pnpm serve:csp`
+  served `out/` with the policy and sent `/api` to the server through `TADORU_API_URL`. The
+  screenshots are in `screens24/` of the scratch folder of the run, with names that start with
+  `c24-`. The browser console showed no violation of the policy and no error.
+  - At 1280 px and 360 px, in light and dark: the rows show, the phone rows have two lines, and
+    the page does not scroll to the side.
+  - Loading: with `/api/queries` held for 8 seconds, the table shows gray rows.
+  - Error: a 503 shows the words of the server and "Try again".
+  - Empty: the device 10.9.9.9 gives "No queries in this time range."
+  - Paused: see `01-polling.md`.

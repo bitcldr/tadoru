@@ -291,3 +291,15 @@ a ready probe.
   tests it.
 - By hand: the page at 360 px and wide, in both themes, with an empty range and with data, and
   with the keyboard only. Check the loading and error state of each panel.
+- Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
+  Tadoru of its own (DNS on port 5399, metrics off, one block rule, the accounts `admin`,
+  `keeper` as `operator` and `watcher` as `viewer`, queries sent with `dig`). `pnpm serve:csp`
+  served `out/` with the policy and sent `/api` to the server through `TADORU_API_URL`. The
+  screenshots are in `screens24/` of the scratch folder of the run, with names that start with
+  `c24-`. The browser console showed no violation of the policy and no error.
+  - At 1280 px and 360 px, in light and dark: the health line, the cards, the chart and the
+    lists show, and the page does not scroll to the side.
+  - Loading: with each read of `/api/stats` held for 8 seconds, each card shows gray rows.
+  - Error: with a 503 for each read of `/api/stats`, each card shows the words of the problem
+    in crimson. A card has no "Try again" button. "Read now" in the poll bar reads again.
+  - Empty: a range with no queries says "No queries in this range".
