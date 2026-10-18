@@ -5,12 +5,8 @@ import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
-import type { CacheView } from "@/lib/api/cache"
-import type { components } from "@/lib/api/schema"
+import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { entryWhat, validationOf, type ValidationWord } from "@/lib/cache/view"
-
-type CacheEntry = components["schemas"]["CacheEntry"]
-type ValidationState = components["schemas"]["ValidationState"]
 
 const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
   pine: "text-pine",

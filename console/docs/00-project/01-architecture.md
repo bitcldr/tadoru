@@ -74,14 +74,14 @@ server. A value that is not an `http` URL stops the script.
 
 ## Layers of the code
 
-| Layer         | Holds                                                             | Imports from                  |
-| ------------- | ----------------------------------------------------------------- | ----------------------------- |
-| `app/`        | Routes and layouts. A page composes components and hooks          | Every layer below             |
-| `components/` | UI. `components/ui/` holds the shadcn primitives                  | `hooks/`, `contexts/`, `lib/` |
-| `hooks/`      | Hooks of the browser: polling, the size of a node, a phone screen | `contexts/`, `lib/`           |
-| `contexts/`   | The session, the selected node                                    | `lib/`                        |
-| `lib/api/`    | The API client and the types generated from the OpenAPI document  | Nothing of the console        |
-| `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page  | `lib/` only                   |
+| Layer         | Holds                                                                                     | Imports from                  |
+| ------------- | ----------------------------------------------------------------------------------------- | ----------------------------- |
+| `app/`        | Routes and layouts. A page composes components and hooks                                  | Every layer below             |
+| `components/` | UI. `components/ui/` holds the shadcn primitives                                          | `hooks/`, `contexts/`, `lib/` |
+| `hooks/`      | Hooks of the browser: polling, the size of a node, a phone screen, the end of a component | `contexts/`, `lib/`           |
+| `contexts/`   | The session, the selected node                                                            | `lib/`                        |
+| `lib/api/`    | The API client and the types generated from the OpenAPI document                          | Nothing of the console        |
+| `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page                          | `lib/` only                   |
 
 Only `lib/api/` calls `fetch`. A component never calls the API itself. A test reads the source and
 fails on a call to `fetch` outside `lib/api/`.
