@@ -1,0 +1,116 @@
+import assert from "node:assert/strict"
+import { afterEach, test } from "node:test"
+
+import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import { readRevisions, rollBack } from "../../../lib/api/revisions.ts"
+import * as session from "../../../lib/session/store.ts"
+import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
+
+const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
+const GUARD = { ifMatch: '"41"', idempotencyKey: "key-1" }
+
+afterEach(() => {
+  session.clear()
+})
+
+function problem(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify({ status, ...body }), {
+    status,
+    headers: { "content-type": "application/problem+json" },
+  })
+}
+
+function headersOf(call: Call | undefined): Headers {
+  assert.ok(call, "fetch was not called")
+  return new Headers(call.init.headers)
+}
+
+const ROWS = [
+  {
+    revision: 41,
+    command: "c-41",
+    summary: "set max_retries to 4 in server.toml",
+    origin: "api",
+    actor: "1",
+    state: "activated",
+    at: "2026-10-18T10:00:00Z",
+  },
+  {
+    revision: 40,
+    command: "c-40",
+    summary: "server.toml changed on the server",
+    origin: "filesystem",
+    state: "failed",
+    problem: "max_retries must be at most 10",
+    at: "2026-10-18T09:00:00Z",
+  },
+]
+
+test("readRevisions sends GET /api/revisions and gives the rows", async () => {
+  const { calls, send } = stubFetch(() => json(ROWS))
+  const result = await readRevisions(undefined, send)
+  assert.equal(calls[0]?.url, "/api/revisions")
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.equal(headersOf(calls[0]).get("accept"), "application/json")
+  assert.deepEqual(result, { ok: true, data: ROWS, etag: undefined })
+})
+
+test("readRevisions passes its signal to fetch", async () => {
+  const { calls, send } = heldFetch()
+  const controller = new AbortController()
+  void readRevisions(controller.signal, send)
+  await Promise.resolve()
+  assert.equal(calls[0]?.init.signal, controller.signal)
+})
+
+test("readRevisions gives a network problem when fetch fails", async () => {
+  const send = (async () => {
+    throw new TypeError("Failed to fetch")
+  }) as typeof fetch
+  const result = await readRevisions(undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+})
+
+const APPLIED = { revision: 42, command: "c-42" }
+
+test("rollBack sends POST to the path of the revision with If-Match, Idempotency-Key, the forgery token and no body", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  const result = await rollBack(38, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/revisions/38/rollback")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("if-match"), '"41"')
+  assert.equal(headers.get("idempotency-key"), "key-1")
+  assert.equal(headers.get("content-type"), null)
+  assert.equal(calls[0]?.init.body, undefined)
+  assert.deepEqual(result, { ok: true, data: APPLIED, etag: undefined })
+})
+
+test("rollBack passes the signal of its guard to fetch", async () => {
+  const { calls, send } = heldFetch()
+  const controller = new AbortController()
+  void rollBack(38, { ...GUARD, signal: controller.signal }, send)
+  await Promise.resolve()
+  assert.equal(calls[0]?.init.signal, controller.signal)
+})
+
+const PROBLEMS = [
+  [409, { type: "/problems/stale-revision", title: "Stale revision", current_revision: 44 }],
+  [422, { type: "/problems/invalid-configuration", title: "Not a generation the server keeps" }],
+  [503, { type: "/problems/still-writing", title: "Still writing" }],
+] as const
+
+for (const [status, body] of PROBLEMS) {
+  test(`rollBack gives the problem of a ${status}`, async () => {
+    const { send } = stubFetch(() => problem(status, body))
+    const result = await rollBack(38, GUARD, send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.status, status)
+    assert.equal(result.problem.type, body.type)
+    assert.equal(result.problem.title, body.title)
+    if ("current_revision" in body) assert.equal(result.problem.current_revision, body.current_revision)
+  })
+}
