@@ -2491,7 +2491,8 @@ fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)>
 ///
 /// Every set goes where a rebinding setting changed and the check of `after` is on: the check
 /// turned on, another `rebind_allow`, `rebind_inside` or `rebind_nat64`, or another
-/// `rebind_protection` in the `[[forward]]` map, a suffix that comes or goes included. A change
+/// `rebind_protection` in the `[[forward]]` map or of a stub that is on, a suffix or a stub that
+/// comes or goes included (`09-authoritative-zones/07-zone-types.md`). A change
 /// that only widens the check drops them too, because such an edit is rare and one lookup per
 /// owner is cheap. A set does not record the route of its lookup, so a change of one route drops
 /// them all. With the check off, it refuses nothing. Another destination of a forward keeps the
@@ -2513,6 +2514,22 @@ fn dropped_after(before: &Settings, after: &Settings) -> flattened::Dropped {
                 )
             })
             .collect();
+        // A stub that is on reads its rule as a forward does. A stub with no rule is protected.
+        protections.extend(
+            settings
+                .stubs
+                .iter()
+                .filter(|stub| stub.enabled())
+                .map(|stub| {
+                    let protected = settings
+                        .stub_rules
+                        .iter()
+                        .find(|rule| rule.apex() == stub.apex())
+                        .is_none_or(tadoru_core::StubRule::rebind_protection);
+                    let apex = stub.apex().to_string().to_ascii_lowercase();
+                    (format!("stub {apex}"), protected)
+                }),
+        );
         protections.sort();
         protections
     };
@@ -34515,6 +34532,51 @@ mod tests {
                 );
             }
 
+            /// A reload that moves a stub to other servers moves the generation, so a span that the
+            /// old servers proved answers nothing for the new ones: the name in the old gap goes to
+            /// the new servers. Review found the old span answering (SP1-001).
+            #[tokio::test]
+            async fn the_spans_of_old_servers_answer_nothing_after_a_move() {
+                let root = Signed::around_now(".");
+                let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                let corp = delegated(&root, &public, "corp", &[&one]);
+                one.deny(denial_of(&corp, "www.corp"));
+                two.put_zone(&corp);
+                two.put(corp.sign(vec![host_in("other", &corp.apex)]));
+                let first = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&one])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(first);
+                let nx = query_with_dnssec_ok(b"\x02nx\x04corp\x00", RecordType::A);
+                assert!(answer_from(&service, &nx).await.flags.authentic_data());
+                let second = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&two])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                service.reload(
+                    2,
+                    Settings {
+                        walk: second.walk,
+                        stubs: second.stubs,
+                        ..service.settings()
+                    },
+                );
+                let other = query_with_dnssec_ok(b"\x05other\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &other).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR, "the old span answered");
+                assert!(private_in(&message, GOOD));
+                assert_eq!(two.heard("other.corp", RecordType::A), 1);
+            }
+
             /// A flush of every name, and of the names below the apex, reaches the chain store of
             /// a stub, so its keys are proved again, as the change of a trust anchor and a negative
             /// trust anchor flush them. Review found the stores of the stubs left out.
@@ -35255,11 +35317,10 @@ mod tests {
             }
         }
 
-        /// BRC1-002, for the task of each stub in `AnswerIdentity`. A private answer of a stub with
-        /// its protection off is not served from the cache once the stub turns its protection on,
-        /// or once it is off. Today the generation does not move, and the cache serves it.
+        /// A private answer of a stub with its protection off is not served from the cache once
+        /// the stub turns its protection on, or once it is off: the generation moves. Review found
+        /// the cache serving it (BRC1-002).
         #[tokio::test]
-        #[ignore = "each stub in AnswerIdentity (07) makes this pass"]
         async fn a_stub_that_turns_protected_or_off_keeps_no_private_answer() {
             let private = std::net::Ipv4Addr::new(10, 0, 0, 5);
             let off = || {
@@ -35302,11 +35363,115 @@ mod tests {
             }
         }
 
-        /// BRC1-003, for the task of each stub in `AnswerIdentity` and `dropped_after`. The set of an
-        /// ANAME owner whose target is under a stub with its protection off is dropped once the stub
-        /// turns its protection on. Today the set stays.
+        /// Each stub that is on is in the identity of the answers: its servers, its primaries, its
+        /// `rebind_protection` and its `dnssec` word each move it, and so does a stub turned on or
+        /// off. The order of the stubs does not, nor does a rule for a stub that is not there.
+        /// Review found every stub left out (CK1-001).
+        #[test]
+        fn each_stub_that_is_on_is_in_the_identity() {
+            let server: SocketAddr = "127.0.0.1:53".parse().unwrap();
+            let zone_of = |apex: &str, enabled: bool, source: zone::StubSource| {
+                zone::StubZone::new(
+                    zone::ZoneId::new(&apex.replace('.', "-")).expect("an id"),
+                    name(apex),
+                    enabled,
+                    source,
+                )
+                .expect("a stub zone")
+            };
+            let at = |apex: &str, address: &str| {
+                let text =
+                    format!("{apex}. 300 IN NS dc1.{apex}.\ndc1.{apex}. 300 IN A {address}\n");
+                zone::StubSource::Static(
+                    zone::StubServers::read(&name(apex), &text).expect("a stub"),
+                )
+            };
+            let learned = |primary: &str| zone::StubSource::Learned {
+                primaries: vec![primary.parse().unwrap()],
+            };
+            let bytes = |stubs: Vec<zone::StubZone>, rules: Vec<tadoru_core::StubRule>| {
+                let settings = Settings {
+                    stub_rules: rules,
+                    ..with_stubs(server, stubs, Arc::default())
+                };
+                identity::AnswerIdentity::of(&settings).to_bytes()
+            };
+            let corp = || zone_of("corp.example", true, at("corp.example", "192.0.2.53"));
+            let two = || zone_of("two.example", true, at("two.example", "192.0.2.54"));
+            let base = bytes(vec![corp()], Vec::new());
+            assert_eq!(base, bytes(vec![corp()], Vec::new()));
+            assert_ne!(base, bytes(Vec::new(), Vec::new()), "a stub that is on");
+            let moved = zone_of("corp.example", true, at("corp.example", "192.0.2.99"));
+            assert_ne!(base, bytes(vec![moved], Vec::new()), "another server");
+            let first = zone_of("corp.example", true, learned("192.0.2.1:53"));
+            let second = zone_of("corp.example", true, learned("192.0.2.2:53"));
+            assert_ne!(
+                bytes(vec![first], Vec::new()),
+                bytes(vec![second], Vec::new()),
+                "primaries"
+            );
+            assert_ne!(
+                base,
+                bytes(vec![corp()], vec![unprotected("corp.example")]),
+                "protection"
+            );
+            let insecure = tadoru_core::StubRule::new(
+                name("corp.example"),
+                tadoru_core::Dnssec::Insecure { note: None },
+                true,
+            );
+            assert_ne!(base, bytes(vec![corp()], vec![insecure]), "the dnssec word");
+            let off = zone_of("corp.example", false, at("corp.example", "192.0.2.53"));
+            assert_eq!(
+                bytes(vec![off], Vec::new()),
+                bytes(Vec::new(), Vec::new()),
+                "a stub that is off"
+            );
+            assert_eq!(
+                bytes(vec![corp(), two()], Vec::new()),
+                bytes(vec![two(), corp()], Vec::new()),
+                "the order of the stubs"
+            );
+            assert_eq!(
+                base,
+                bytes(vec![corp()], vec![unprotected("other.example")]),
+                "a rule for a stub that is not there"
+            );
+        }
+
+        /// A snapshot written under one set of stubs is refused under another, as the identity
+        /// says (form 5).
         #[tokio::test]
-        #[ignore = "each stub in AnswerIdentity and dropped_after (07) makes this pass"]
+        async fn a_snapshot_of_other_stubs_is_refused() {
+            let (server, _) = dc1().await;
+            let filled = DnsService::new().built_with(Settings {
+                store_names: true,
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            let bytes = filled.cache_snapshot().expect("store_names is on");
+            let protected = DnsService::new().built_with(Settings {
+                store_names: true,
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            assert!(
+                protected.restore_cache(bytes.clone(), || true).is_ok(),
+                "the same stubs"
+            );
+            let unprotected = DnsService::new().built_with(Settings {
+                store_names: true,
+                stub_rules: vec![unprotected("corp.example")],
+                ..with_stubs(server, vec![stub("corp.example")], Arc::default())
+            });
+            assert!(matches!(
+                unprotected.restore_cache(bytes, || true),
+                Err(RestoreProblem::OtherConfiguration)
+            ));
+        }
+
+        /// The set of an ANAME owner whose target is under a stub with its protection off is
+        /// dropped once the stub turns its protection on (`dropped_after`). Review found the set
+        /// kept (BRC1-003).
+        #[tokio::test]
         async fn turning_on_the_protection_of_a_stub_drops_the_flattened_sets() {
             let (server, _) = dc1().await;
             let zones = zones_from(&[(
