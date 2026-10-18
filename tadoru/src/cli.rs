@@ -1164,6 +1164,25 @@ fn restore(
     yes: bool,
     version: &str,
 ) -> Result<(), String> {
+    restore_reporting(
+        roots,
+        archive,
+        passphrase_file,
+        yes,
+        version,
+        &mut std::io::stdout(),
+    )
+}
+
+/// [`restore`], with what it says of the records of DNS-01 challenges written to `report`.
+fn restore_reporting(
+    roots: &Roots,
+    archive: &Path,
+    passphrase_file: Option<&Path>,
+    yes: bool,
+    version: &str,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
     // The directories first, then the lock. A restore is the one command whose
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
@@ -1309,7 +1328,7 @@ fn restore(
     })?;
     let reconciled = crate::challenges::reconcile(&roots.state.path, &control, &snapshot)
         .map_err(|error| format!("the files are restored, and {error}"))?;
-    crate::challenges::report(&reconciled, &mut std::io::stdout())
+    crate::challenges::report(&reconciled, report)
         .map_err(|error| format!("the files are restored, and the report failed: {error}"))?;
 
     // Last, so everything before it is done. A failure here leaves a server that
@@ -7144,10 +7163,44 @@ mod tests {
 
     /// The end of a restore holds the lines of the DNS-01 challenges and the held adds of the
     /// restored ledger to each other: a held add with no line gets one, and a line whose add the
-    /// ledger does not hold goes (ADR-082).
+    /// ledger does not hold goes (ADR-082). The report lists a TXT record at the owner of a name of
+    /// `acme_names`, and the restore leaves the zone files as the archive holds them.
     #[test]
     fn a_restore_gives_each_held_add_a_line() {
         let (dir, roots) = adopted();
+        let records = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                       ns IN A 192.0.2.1\n_acme-challenge 60 IN TXT \"left-over\"\n";
+        {
+            let node = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                        acme_challenge = \"http-01\"\nacme_http_listen = [\"127.0.0.1:8080\"]\n\
+                        acme_names = [\"example.test\"]\n";
+            let file = |path: &str, content: &str| Payload::CreateFile {
+                path: PathBuf::from(path),
+                content: content.into(),
+            };
+            open(&roots)
+                .unwrap()
+                .submit(
+                    config::Command {
+                        id: config::CommandId::new("set-up").unwrap(),
+                        origin: config::ChangeOrigin::Filesystem,
+                        revision: None,
+                        payload: Payload::Batch(vec![
+                            file(
+                                "zones/example-test/zone.toml",
+                                "name = \"example.test\"\nkind = \"primary\"\n",
+                            ),
+                            file("zones/example-test/records.zone", records),
+                            Payload::ReplaceFile {
+                                path: PathBuf::from("node.toml"),
+                                content: node.into(),
+                            },
+                        ]),
+                    },
+                    100,
+                )
+                .unwrap();
+        }
         {
             let control = state::ControlStore::open(&roots.state.path).unwrap();
             let id = config::CommandId::new("acme:held").unwrap();
@@ -7195,13 +7248,33 @@ mod tests {
         std::fs::remove_dir_all(&roots.config.path).unwrap();
         std::fs::remove_dir_all(&roots.state.path).unwrap();
 
-        restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap();
+        let mut report = Vec::new();
+        restore_reporting(
+            &roots,
+            &archive,
+            Some(&passphrase),
+            true,
+            "0.1.0",
+            &mut report,
+        )
+        .unwrap();
         let lines = store.challenges().unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(
             (lines[0].add.as_str(), lines[0].value.as_str()),
             ("acme:held", "held-value")
         );
+        let said = String::from_utf8(report).unwrap();
+        for words in [
+            "1 records of DNS-01 challenges got a line",
+            "1 lines of pki/acme/challenges.toml went",
+            "  _acme-challenge.example.test. TXT \"left-over\" in zone example-test",
+            "  _acme-challenge.example.test. TXT \"stale-value\" in zone example-test",
+        ] {
+            assert!(said.contains(words), "{words:?} is not in {said}");
+        }
+        let zone_file = roots.config.path.join("zones/example-test/records.zone");
+        assert_eq!(std::fs::read(zone_file).unwrap(), records.as_bytes());
     }
 
     /// A backup is refused while a restore is unfinished, and a restore of another
