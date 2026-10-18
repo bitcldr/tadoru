@@ -113,3 +113,8 @@ that each field has both keys, and that neither is empty.
 - By hand: the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and
   `udp_workers` in the review list, and the read-only `api_listen`. The page at 360 px and wide,
   in both themes, and with the keyboard only.
+- Task 24 checked the page in headless Chrome against a scratch Tadoru, at 1280 px and 360 px in
+  both themes, with no sideways scroll. The review row of `metrics_listen` now says "Not set" for
+  the empty old value, with "Applies after a restart". The resend after a 503 `still-writing`, the
+  unknown line and the same key on the next save were checked on `log_level`. A `viewer` saw no
+  input.

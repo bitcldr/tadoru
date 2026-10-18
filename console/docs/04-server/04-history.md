@@ -162,3 +162,7 @@ The design stays small, so a change after the review is cheap.
 - By hand: a rollback, a stale rollback from a second tab, a row of `?revision=` in the list and
   out of it, and a `viewer` with no "Roll back to this". The page at 360 px and wide, in both
   themes, and with the keyboard only.
+- Task 24 checked the page in headless Chrome against a scratch Tadoru, at 1280 px and 360 px in
+  both themes, with no sideways scroll. "Show in History" after a save marked the row of the
+  revision. A rollback asked first, sent one `POST` with `If-Match` and a key, and gave the toast
+  with both revisions. A `viewer` saw no "Roll back to this".

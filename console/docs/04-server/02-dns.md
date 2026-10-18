@@ -134,3 +134,8 @@ keys, and that neither is empty.
 - By hand: a save with its review list and its link to History, a 422 under its field, a turned
   off `store_names` with its `info` toast, and a `viewer` with no inputs. The page at 360 px and
   wide, in both themes, and with the keyboard only.
+- Task 24 checked the page in headless Chrome against a scratch Tadoru, at 1280 px and 360 px in
+  both themes, with no sideways scroll. A save of `rate_queries_per_minute` gave its review row,
+  the toast with the revision and "Show in History". `max_retries` set to 99 gave the 422 "99 is
+  outside 0 to 10" under the field. With rows in the query log, a turned off `store_names` gave
+  its `info` toast. A `viewer` saw no input.

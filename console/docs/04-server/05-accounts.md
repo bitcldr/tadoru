@@ -316,3 +316,13 @@ script.
 - By hand: each account action and each of its errors, a password change that opens the login
   page with no `next`, a new token with "Copy", and a revoke. Both pages at 360 px and wide, in
   both themes, and with the keyboard only.
+- Task 24 checked both pages in headless Chrome against a scratch Tadoru, at 1280 px and 360 px
+  in both themes, with no sideways scroll. This was the first live check of the tokens and the
+  history of task 21. The history held the setup, the two accounts and their passwords. A token
+  that `watcher` made through the API showed with its label and its account, and its history row
+  showed after "Read again". "Revoke" asked first, sent one `DELETE`, and gave the toast, the
+  empty state and a history row. A new account, an edit of its role, a new password and a remove
+  each gave their request, their toast and their history row. `keeper` made and revoked a token
+  on Your account, and changed the password. The login page then opened with no `next`, and the
+  new password worked. A `viewer` saw the closed Accounts page. No password or token showed in a
+  URL or in the console.

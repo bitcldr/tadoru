@@ -1312,32 +1312,34 @@ task 17 is ADR-026.
 - Modify: `docs/04-server/03-this-node.md`
 - Modify: `docs/04-server/04-history.md`
 - Modify: `docs/04-server/05-accounts.md`
+- ➕ Modify: `lib/settings/form.ts`, `components/settings/review.tsx`, `tests/lib/settings/form.test.ts`
+  (the fix of the review list: an empty text says "Not set")
 
-- [ ] if headless Chrome is not on the machine, mark the next five items skipped with a note, and
-      go on to the last item.
-- [ ] start a scratch Tadoru from `~/Projects/tadoru/target/release/tadoru`, with its root
+- [x] if headless Chrome is not on the machine, mark the next five items skipped with a note, and
+      go on to the last item. (headless Chrome 155 is on the machine)
+- [x] start a scratch Tadoru from `~/Projects/tadoru/target/release/tadoru`, with its root
       directories and data in the scratchpad. Never use the server at `127.0.0.1:8080`:
   - DNS on port 5399 and metrics off, as in phase 03.
   - The accounts `admin`, `keeper` as `operator`, and `watcher` as `viewer`. Make them with
     `POST /api/setup` and the routes of task 4, through the bridge.
   - A TCP bridge from a free port, such as `127.0.0.1:18399`, to its `api.sock`. Use the
     `node:http` bridge script of phase 03, kept in the scratchpad. `socat` is not on the machine.
-- [ ] before the first save, read `GET /api/health` through the bridge, and make sure that its
+- [x] before the first save, read `GET /api/health` through the bridge, and make sure that its
       `listen` names port 5399. Compare the `Server` and `Node` properties of its OpenAPI document
       with the fixture, and note a difference.
-- [ ] run `pnpm build`, then `pnpm serve:csp` with `TADORU_API_URL` set on the command line to the
+- [x] run `pnpm build`, then `pnpm serve:csp` with `TADORU_API_URL` set on the command line to the
       bridge, not read from `.env.local`. Open each page with a CDP script in the scratchpad, at
       360 px and 1280 px, in both themes.
-- [ ] check the forms: a save with its review list and History link, a 422 under its field, a
+- [x] check the forms: a save with its review list and History link, a 422 under its field, a
       merge from a change in a second tab, "Read again" with edits, and a `viewer` with no
       inputs. Check "Log out" with changes, a rollback, each account action, a password change
       and a token.
-- [ ] check the 503 `still-writing` resend and the loading states with the CDP Fetch domain. After
+- [x] check the 503 `still-writing` resend and the loading states with the CDP Fetch domain. After
       an `unknown` outcome, check that a second save sends the same `Idempotency-Key`. Read the
       browser console of each page. A violation of the policy stops the work.
-- [ ] write what the check found in the Testing section of each feature file. Stop the scratch
+- [x] write what the check found in the Testing section of each feature file. Stop the scratch
       Tadoru and the bridge.
-- [ ] run all five checks, which must pass before task 25.
+- [x] run all five checks, which must pass before task 25.
 
 ### Task 25: Verify acceptance criteria
 

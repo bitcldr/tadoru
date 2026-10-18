@@ -314,6 +314,9 @@ at the side.
 
 - "Review and save" opens a dialog with one row for each change: the label of the setting, the
   old value and the new value. A list shows its entries, one on each line, in the mono face.
+  `reviewShape` in `lib/settings/form.ts` gives the shape of each value. A switch says "On" or
+  "Off". No value, an empty list and an empty text say "Not set": an empty `metrics_listen`
+  turns the metrics off.
 - A setting that applies only after a restart has "Applies after a restart" in its row. The line
   of `restartPhrase` is above the list.
 - "Save changes" takes the key of `keyFor` and runs `saveSettings`. While it runs, the dialog says
@@ -585,6 +588,22 @@ These are the words of the frame of the form. The words of each page, section an
   "Read again" with edits kept them, a read of the same revision kept the conflict, and an edit
   counted as a pick. "Discard" cleared the conflict. The page did not scroll sideways at 360 px,
   and no CSP violation showed.
+- Task 24 tested the two forms in headless Chrome against a new scratch Tadoru, made with
+  `POST /api/setup`, with the accounts `admin`, `keeper` (operator) and `watcher` (viewer). Its
+  `Server` and `Node` schemas are the same as in the fixture. A save sent one `PATCH` with
+  `If-Match` and a key. Its review row held the old and the new value, and the toast "Show in
+  History" opened the row of the revision. A 422 showed its words under the field, with the
+  focus on it. A change of another setting in a second tab kept the edit after "Read again", with
+  the toast of the merge. A change of the same setting showed both values. A 503 `still-writing`
+  from the CDP Fetch domain gave a resend with the same key and body, then the save. Three gave
+  the unknown line, and the next save sent the same key. The dialog said "Saving" while it
+  waited. Each page showed its loading rows while a held read waited. "Log out" with a change
+  asked "Leave this page?": "Cancel" kept the edit, and "Leave" opened the login page. A
+  `viewer` saw no input and no "Review and save". No CSP violation showed, and the console held
+  only the expected 422 and 503 answers.
+- The check of task 24 found that the review list showed an empty old value of `metrics_listen`
+  as an empty cell. It now says "Not set". `tests/lib/settings/form.test.ts` checks
+  `reviewShape` of no value, an empty list, an empty text, a switch, a list and a text.
 - The check found that a toast covered "Review and save" in the save bar. Sonner keeps a toast
   while the pointer is on it, so a pointer on the button kept the toast. The toasts now sit above
   the save bar.
