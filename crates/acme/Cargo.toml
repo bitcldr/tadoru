@@ -33,6 +33,10 @@ tracing.workspace = true
 arc-swap.workspace = true
 
 [dev-dependencies]
+# The paused clock of the test of the removals of many records.
+tokio = { workspace = true, features = ["test-util"] }
+# The tests that count the warnings of a kept line capture the log.
+tracing-subscriber.workspace = true
 # A file for `openssl` to read in the tests that hand it a request or a certificate.
 tempfile.workspace = true
 # The certificate of the canned authority in the tests of the client, so the handshake is real.

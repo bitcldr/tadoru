@@ -484,6 +484,41 @@ pub(crate) fn dns01_answers(authority: &Authority) -> Vec<Canned> {
     ]
 }
 
+/// The log of this thread from here on, at the info level and above, kept in memory, until the
+/// guard drops. A test on the runtime of one thread sees the log of every task it spawns.
+pub(crate) fn captured() -> (tracing::subscriber::DefaultGuard, Arc<Mutex<Vec<u8>>>) {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    // A second dispatcher for the whole binary, so a callsite that another thread met first still
+    // reads as wanted here.
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&SECOND);
+    let kept = Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    (tracing::subscriber::set_default(subscriber), kept.0)
+}
+
 /// The generation of the fixture, read as the renewal task reads it with the source.
 pub(crate) fn started(fixture: &Fixture) -> u64 {
     fixture.generation.load(Ordering::SeqCst)
