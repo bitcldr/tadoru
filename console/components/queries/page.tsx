@@ -15,7 +15,7 @@ import { type QueryFilter, readQueries } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
 import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/lib/queries/address"
-import { type LogRange, parseFilters } from "@/lib/queries/filters"
+import { type LogFilters, parseFilters } from "@/lib/queries/filters"
 import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
 import { firstPage, showPending } from "@/lib/queries/paging"
 
@@ -44,14 +44,12 @@ function FilteredLog() {
   return (
     <>
       <Filters filters={filters} invalid={!valid} />
-      {valid ? (
-        <LogPanel key={`${filters.range} ${filters.device ?? ""}`} range={filters.range} device={filters.device} />
-      ) : null}
+      {valid ? <LogPanel key={`${filters.range} ${filters.device ?? ""}`} filters={filters} /> : null}
     </>
   )
 }
 
-function LogPanel({ range, device }: { range: LogRange; device: string | null }) {
+function LogPanel({ filters }: { filters: LogFilters }) {
   const { t } = useTranslation()
   const [log, setLog] = useState<Panel<LogState>>(EMPTY_PANEL)
   const [olderBusy, setOlderBusy] = useState(false)
@@ -80,7 +78,7 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
   // newest" (pollPlan in lib/queries/log.ts).
   const read = useCallback(
     async (signal: AbortSignal) => {
-      const plan = pollPlan(rows.current, { range, device }, Date.now())
+      const plan = pollPlan(rows.current, filters, Date.now())
       if (plan.kind === "wait") return
       const result = await readQueries(plan.kind === "first" ? plan.query : plan.step.query, signal)
       // A stopped read gives a problem of its own. The page has closed or
@@ -91,14 +89,14 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
       const atTop = (box.current?.scrollTop ?? 0) < ROW_HEIGHT / 2
       setLog((panel) => applyPoll(panel, plan, result, atTop))
     },
-    [range, device],
+    [filters],
   )
   const polling = usePolling(read)
 
   const loadOlder = async () => {
     const state = rows.current
     if (state === null) return
-    const step = olderQuery(state, { range, device }, Date.now())
+    const step = olderQuery(state, filters, Date.now())
     if (step === null) {
       setLog((panel) => (panel.data === null ? panel : { ...panel, data: { ...panel.data, complete: true } }))
       return
@@ -130,7 +128,7 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
     setNewestBusy(true)
     let result
     try {
-      result = await readOnce(firstPage({ range, device }, Date.now()))
+      result = await readOnce(firstPage(filters, Date.now()))
     } finally {
       setNewestBusy(false)
     }
@@ -173,7 +171,7 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
         {log.data.rows.length === 0 ? (
           <Empty title={t("queries.empty")} />
         ) : (
-          <QueryTable rows={log.data.rows} box={box} range={range} />
+          <QueryTable rows={log.data.rows} box={box} range={filters.range} />
         )}
         {complete || log.data.rows.length === 0 ? null : (
           <Button variant="outline" className="self-center" disabled={olderBusy} onClick={loadOlder}>
