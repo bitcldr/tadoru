@@ -1,6 +1,9 @@
 // Helpers that more than one test file uses.
-import { readdirSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+
+import type { Probe } from "../lib/api/capabilities.ts"
+import type { OpenApiDocument } from "../lib/api/openapi.ts"
 
 export type Call = { url: string; init: RequestInit }
 
@@ -50,4 +53,31 @@ export function heldFetch(): { calls: Call[]; send: typeof fetch; answer: (respo
     return held
   }
   return { calls, send: send as typeof fetch, answer }
+}
+
+// The OpenAPI document of the server that the tests read. Each call gives a
+// new copy, so a test can change it.
+export function readFixture(): OpenApiDocument {
+  return JSON.parse(readFileSync(join(ROOT, "tests/fixtures/openapi.json"), "utf8")) as OpenApiDocument
+}
+
+// A copy of the document with the route, field or parameter of the probe
+// added. It stands for a later server that has what the probe looks for.
+export function withProbe(spec: OpenApiDocument, probe: Probe): OpenApiDocument {
+  const copy = structuredClone(spec)
+  if (probe.kind === "field") {
+    const schemas = ((copy.components ??= {}).schemas ??= {})
+    const schema = (schemas[probe.schema] ??= {})
+    schema.properties = { ...schema.properties, [probe.field]: { type: "integer" } }
+    return copy
+  }
+  const paths = (copy.paths ??= {})
+  const item = (paths[probe.path] ??= {})
+  const method = probe.method.toLowerCase()
+  const operation = (item[method] ?? {}) as { parameters?: unknown[] }
+  if (probe.kind === "parameter") {
+    operation.parameters = [...(operation.parameters ?? []), { name: probe.name, in: "query" }]
+  }
+  item[method] = operation
+  return copy
 }
