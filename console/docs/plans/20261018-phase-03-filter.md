@@ -465,17 +465,17 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `lib/blocking/switch.ts`
 - Create: `tests/lib/blocking/switch.test.ts`
 
-- [ ] write tests: `switchOf` gives `on`, an off with its `until`, an off with no end, and
+- [x] write tests: `switchOf` gives `on`, an off with its `until`, an off with no end, and
       `other` for an unknown state
-- [ ] write tests: `switchAt` turns an off past its end into `on`
-- [ ] write tests: `countdownOf` gives "4:32", "0:01" for 0.2 seconds left, and "1:00:00"
-- [ ] write tests: `endPhrase` gives "Turns on at 21:40" in the local time. Assert the clock
+- [x] write tests: `switchAt` turns an off past its end into `on`
+- [x] write tests: `countdownOf` gives "4:32", "0:01" for 0.2 seconds left, and "1:00:00"
+- [x] write tests: `endPhrase` gives "Turns on at 21:40" in the local time. Assert the clock
       inside `withZone("America/New_York", ...)` of `tests/helpers.ts`, because `test:run` sets
       `TZ=UTC` and hides a mix of local time and UTC
-- [ ] write tests: the four choices and their bodies, `changedPhrase` of each change, and
+- [x] write tests: the four choices and their bodies, `changedPhrase` of each change, and
       `canSwitch` of each role
-- [ ] write the functions, with each text as a `Phrase`
-- [ ] run all five checks, which must pass before task 4
+- [x] write the functions, with each text as a `Phrase`
+- [x] run all five checks, which must pass before task 4
 
 ### Task 4: The health line takes the switch
 
