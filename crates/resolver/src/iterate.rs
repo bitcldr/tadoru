@@ -8437,6 +8437,32 @@ mod tests {
             );
         }
 
+        /// Two starts with the same servers and addresses in another order are one start, and
+        /// another address makes another start (ID1-004).
+        #[test]
+        fn a_start_is_equal_in_any_order() {
+            let server = |n: u8, addresses: Vec<u8>| {
+                (
+                    name(&format!("ns{n}.corp.example")),
+                    addresses
+                        .into_iter()
+                        .map(|last| IpAddr::V4(ip(last)))
+                        .collect(),
+                )
+            };
+            let start = |servers| StubStart::new(name("corp.example"), servers).expect("a start");
+            let one = start(vec![server(1, vec![53, 54]), server(2, vec![55])]);
+            assert_eq!(
+                one,
+                start(vec![server(2, vec![55]), server(1, vec![54, 53])])
+            );
+            assert_ne!(
+                one,
+                start(vec![server(1, vec![53, 54]), server(2, vec![56])])
+            );
+            assert_ne!(one, start(vec![server(1, vec![53, 54])]));
+        }
+
         /// A start of no server, of more servers than a delegation holds, of more addresses of one
         /// server, of one server twice, of an address of a server outside the stub, or with no
         /// server to send to, is refused with what it holds.
