@@ -5,8 +5,8 @@
 
 The blocklists page shows each blocklist that the server reads, in the order of `blocking.toml`.
 For each list, it shows the state of the list, its rules, its size and its last read. Did the
-overview say "1 of 3 blocklists serve no rules"? Then use this page to find the list and the cause. To open the
-page, click "Blocklists" in the sidebar.
+overview say "1 of 3 blocklists serve no rules"? Then use this page to find the list and the
+cause. To open the page, click "Blocklists" in the sidebar.
 
 The page reads the lists at two times: when you open the page, and when you click "Read again". It
 does not read again by itself.
@@ -85,11 +85,16 @@ but no button that changes them.
 - "Refresh" is under each row. Click it to make the server read that list now. The row is gray
   while the server reads the list. When the read is done, the row shows the new state at once.
   A message then says what the list serves, for example "ours serves 12 rules". If the list
-  serves nothing, the message says "far-away serves no rules", with the words of the server.
+  serves nothing, the message says "far-away serves no rules", with the words of the server. If
+  the server refused the new copy, or did not reach its address, the list keeps its old copy. The
+  message then says "ours still serves its last good copy", with the words of the server.
 - "Refresh all" is next to "Read again". Click it to read each list again, one after the other,
   in the order of the page. While it runs, the button counts the lists, for example "Refreshing 2
-  of 3". At the end, one message says "3 lists refreshed", and the page reads the lists again.
-- The server reads one list at a time. So while one read runs, the other buttons wait for it.
+  of 3". The row that it reads now is gray. At the end, one message says "3 lists refreshed", and
+  the page reads the lists again.
+- The server reads one list at a time. So while one read runs, "Refresh", "Refresh all" and
+  "Accept this copy" wait for it. "Read again" also waits, and while the page reads the lists,
+  the other buttons wait.
 - If one list fails, "Refresh all" stops at that list. The message then says, for example, "1 of
   3 lists refreshed. tiny stopped the run.", with the words of the server.
 - If you leave the page, "Refresh all" stops before the next list. The read of the current list
@@ -98,8 +103,9 @@ but no button that changes them.
 ## Accept a refused copy
 
 A check of the server can refuse a copy of a list that is correct. For example, a small list of
-your own can have fewer rules than the server expects. Then the row says "Refused", and under the
-row is "Accept this copy".
+your own can have fewer rules than the server expects. Then "Accept this copy" is under the row.
+The row says "Refused" if the list serves nothing. If the server still serves an older copy of
+the list, the row says "Serving", and "Last read" says "Refused".
 
 1. Click "Accept this copy".
 2. Read the question, for example "Serve the refused copy of tiny?". Under it are the words of the
@@ -107,7 +113,8 @@ row is "Accept this copy".
 3. Click "Serve this copy" to serve the copy, or "Cancel" to keep the list as it is.
 
 When the server serves the copy, the row shows "Serving", and a message says how many rules the
-list serves. The server still checks the size of a copy that you accept.
+list serves. The accepted copy takes the place of an older copy. The server still checks the size
+of a copy that you accept.
 
 If the server did not read all of the copy, you cannot accept it. Then the row says "The server
 did not read all of this copy, so it cannot be accepted." in place of the button. Fix the list or
@@ -128,7 +135,7 @@ the list first. Under them are the state, the rules, the size and the last read.
 
 ## Errors
 
-When the page cannot read the lists, it shows the error of the server in red, with "Try again".
+When the page cannot read the lists, it shows the error of the server, with "Try again".
 Click "Try again" to read the lists again. When the page already shows the lists, it keeps them on
 the screen and shows the error above the table.
 
@@ -137,10 +144,12 @@ the screen and shows the error above the table.
 
 If a read takes longer than 20 seconds, the server goes on with it. A message then says
 "The read of ... goes on. Read again in a minute.", and the page reads the lists again. Click "Read
-again" after a minute to see the result.
+again" after a minute to see the result. If this happens during "Refresh all", the run stops at
+that list. The message then says, for example, "2 of 3 lists refreshed. ours stopped the run.",
+and under it "The read of ours goes on. Read again in a minute."
 
-When "Refresh", "Refresh all" or "Accept this copy" fails, a red message gives the words of the
-server, and the page reads the lists again:
+When "Refresh", "Refresh all" or "Accept this copy" fails, an error message gives the words of
+the server, and the page reads the lists again:
 
 - The server runs another read: the server reads one list at a time, and its timer also starts
   reads. Wait a moment, then try again.

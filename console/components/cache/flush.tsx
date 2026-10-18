@@ -8,8 +8,9 @@ import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type CacheView, flushCache, type FlushTarget } from "@/lib/api/cache"
-import { canFlush, flushedMessage, flushQuestion, isBusy } from "@/lib/cache/view"
+import { flushedMessage, flushQuestion, isBusy } from "@/lib/cache/view"
 import { failed, saved } from "@/lib/feedback/toast"
+import { canWrite } from "@/lib/session/store"
 
 type FlushProps = {
   view: CacheView
@@ -35,7 +36,7 @@ export function Flush({ view, busy, onFlushed }: FlushProps) {
   const [running, setRunning] = useState(false)
   const alive = useUnmountSignal()
 
-  if (!session || !canFlush(session.identity.role)) return null
+  if (!session || !canWrite(session.identity.role)) return null
 
   const ask = (target: FlushTarget) => {
     setShown(target)

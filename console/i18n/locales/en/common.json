@@ -69,6 +69,7 @@
     "left": "{{time}} left",
     "endsAt": "Turns on at {{time}}",
     "unknown": "Blocking state unknown",
+    "stale": "The last read of the state failed, so it can be old.",
     "loading": "Reading the state of blocking",
     "turnOn": "Turn on",
     "choice": {
@@ -443,6 +444,7 @@
     "serves": "{{id}} serves {{count, number}} rules",
     "serves_one": "{{id}} serves {{count, number}} rule",
     "servesNone": "{{id}} serves no rules",
+    "keepsOld": "{{id}} still serves its last good copy",
     "running": "The read of {{id}} goes on. Read again in a minute.",
     "refreshed": "{{count, number}} lists refreshed",
     "refreshed_one": "{{count, number}} list refreshed",

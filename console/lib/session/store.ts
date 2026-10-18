@@ -3,6 +3,13 @@
 
 export type Role = "admin" | "operator" | "viewer"
 
+// The server lets an operator and an admin change what it serves, such as
+// the blocking switch, a refresh of a blocklist or a flush of the cache. It
+// refuses a viewer, so a page shows those controls to the first two only.
+export function canWrite(role: Role): boolean {
+  return role === "operator" || role === "admin"
+}
+
 export type Identity = {
   id: string
   user: string

@@ -128,8 +128,9 @@ do not.
   `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
   `tests/lib/overview/`, `tests/lib/queries/`, `tests/lib/cache/`, `tests/lib/blocking/`,
-  `tests/lib/blocklists/` and `tests/lib/devices/` hold `common.json` to those tables. i18next cannot give one key a text and keys below it. So in the query log and the cache,
-  such a key fails the test.
+  `tests/lib/blocklists/` and `tests/lib/devices/` hold `common.json` to those tables. i18next
+  cannot give one key a text and keys below it. So in the query log and the cache, such a key
+  fails the test.
 - A test can scan the source for a hard rule. Three tests do now. The first finds `fetch(`,
   `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
   finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. The third

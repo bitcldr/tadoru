@@ -9,7 +9,6 @@ import type { Result } from "../api/client.ts"
 import type { Problem } from "../api/problem.ts"
 import { formatDayClock } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
-import type { Role } from "../session/store.ts"
 
 type Serving = NonNullable<SourceReport["serving"]>
 type LastAttempt = NonNullable<SourceReport["last_attempt"]>
@@ -24,9 +23,9 @@ export type Totals = { lists: number; rules: number; bytes: number }
 // they come. A `phrase` line is a text of common.json.
 export type RowLine = { kind: "server"; text: string } | (Phrase & { kind: "phrase"; color: "ochre" | null })
 
-// What a refused source shows in place of "Accept this copy" when it has no
-// checksum to send.
-export type AcceptOf = { kind: "accept"; checksum: string } | { kind: "no-checksum"; line: Phrase }
+// "Accept this copy" with the checksum to send, or `no-checksum` for a
+// refused pass with no checksum, which shows a line in place of the button.
+export type AcceptOf = { kind: "accept"; checksum: string } | { kind: "no-checksum" }
 
 // The toast after a refresh or an accept. `problem` holds the words of the
 // server that go with it, or null.
@@ -151,24 +150,26 @@ export function unreadParts(unread: Unread): Phrase[] {
   }))
 }
 
-// "Accept this copy" shows for a refused source that holds the checksum of
-// the refused body. A refused source with no checksum shows a line in its
-// place, because the server cannot accept a copy that it did not read in
+// "Accept this copy" shows for each source whose last pass holds the
+// checksum of a refused body, whatever the state of the source. The server
+// accepts that body: a gate that refuses an update keeps the old copy
+// serving, and a host that does not answer keeps the checksum of the pass
+// before. A refused pass with no checksum shows a line in place of the
+// button, because the server cannot accept a copy that it did not read in
 // full. Another source shows neither. The server checks the checksum.
 export function acceptOf(source: SourceReport): AcceptOf | null {
-  if (source.state !== "refused") return null
-  const checksum = source.last_attempt?.refused
-  if (checksum) return { kind: "accept", checksum }
-  return { kind: "no-checksum", line: { key: "blocklists.noChecksum", values: {} } }
+  const last = source.last_attempt
+  if (last?.refused) return { kind: "accept", checksum: last.refused }
+  if (source.state === "refused" || last?.state === "refused") return { kind: "no-checksum" }
+  return null
 }
 
-// The question that `Ask` asks before an accept, its description with the
-// problem of the server, and the key of its button.
-export function acceptQuestion(source: SourceReport): { question: Phrase; detail: Phrase; button: string } {
+// The question that `Ask` asks before an accept, and its description with
+// the problem of the server.
+export function acceptQuestion(source: SourceReport): { question: Phrase; detail: Phrase } {
   return {
     question: { key: "blocklists.askAccept", values: { id: source.id } },
     detail: { key: "blocklists.askAcceptDetail", values: { problem: sentence(source.last_attempt?.problem ?? "") } },
-    button: "blocklists.askAcceptButton",
   }
 }
 
@@ -181,15 +182,24 @@ function sentence(text: string): string {
   return /[.!?]$/.test(start) ? start : `${start}.`
 }
 
+// The states of a pass that did not take a new body.
+const FAILED_ATTEMPTS = new Set(["refused", "unreachable", "failed"])
+
 // The toast after a refresh or an accept of the source `id`. A list that
-// serves gives the `saved` toast. A list that serves nothing gives the
-// `info` toast with the problem of the server, because the request worked
-// and the list did not. A pass that goes on gives the `info` toast.
+// serves with a pass that worked gives the `saved` toast. A list that keeps
+// its old copy, because the server refused the new body or did not reach
+// the host, gives the `info` toast with the problem of the server. So does a
+// list that serves nothing, because the request worked and the list did
+// not. A pass that goes on gives the `info` toast.
 export function passPhrase(id: string, answer: PassAnswer): PassPhrase {
   if (answer.kind === "running") {
     return { key: "blocklists.running", values: { id }, toast: "info", problem: null }
   }
   const { source } = answer
+  const last = source.last_attempt
+  if (source.state === "ok" && last && FAILED_ATTEMPTS.has(last.state)) {
+    return { key: "blocklists.keepsOld", values: { id: source.id }, toast: "info", problem: last.problem || null }
+  }
   if (source.state === "ok") {
     return {
       key: "blocklists.serves",
@@ -217,14 +227,9 @@ export function afterPass(sources: readonly SourceReport[], result: Result<PassA
   return sources.map((source) => (source.id === report.id ? report : source))
 }
 
-// The server lets an operator and an admin refresh and accept, and refuses a
-// viewer. The page shows the three actions to the first two only.
-export function canChange(role: Role): boolean {
-  return role === "operator" || role === "admin"
-}
-
-// A server that keeps no blocklists answers 503. The first read then gives
-// the empty state "This server keeps no blocklists.", not an error.
+// A server that keeps no blocklists answers 503 with the type
+// blocking-not-running. The first read then gives the empty state "This
+// server keeps no blocklists.", not an error. A 503 of a proxy is an error.
 export function isNotRunning(problem: Problem): boolean {
-  return problem.status === 503
+  return problem.status === 503 && problem.type.endsWith("/blocking-not-running")
 }

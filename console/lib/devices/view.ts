@@ -9,8 +9,7 @@ import { DEFAULT_DEVICE, present } from "../queries/rows.ts"
 type Group = DevicePolicy["groups"][number]
 
 // A device that clients.toml names, or the row of every other device.
-export type DeviceRow =
-  { kind: "named"; name: string; group: string } | { kind: "every-other"; label: Phrase; group: string }
+export type DeviceRow = { kind: "named"; name: string; group: string } | { kind: "every-other"; group: string }
 
 // The lists of a group. `label` is "All lists" or "No lists", or null when
 // the ids say it all. `ids` shows in small text under "All lists".
@@ -37,7 +36,7 @@ export function deviceRows(policy: DevicePolicy): DeviceRow[] {
   let everyOther: DeviceRow | null = null
   for (const client of policy.clients) {
     if (client.name === DEFAULT_DEVICE) {
-      everyOther = { kind: "every-other", label: { key: "devices.everyOther", values: {} }, group: client.group }
+      everyOther = { kind: "every-other", group: client.group }
     } else {
       rows.push({ kind: "named", name: client.name, group: client.group })
     }

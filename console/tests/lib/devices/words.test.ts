@@ -84,14 +84,16 @@ test("each key that the helpers give has a text", () => {
       group({ name: "e", mode: "something-new" }),
     ],
   }
-  const phrases: Phrase[] = []
-  for (const row of deviceRows(policy)) {
-    if (row.kind === "every-other") phrases.push(row.label)
-  }
+  // The row of every other device has a fixed key, which tables.tsx gives.
+  const rows = deviceRows(policy)
+  assert.equal(rows.at(-1)?.kind, "every-other")
+  const phrases: Phrase[] = [{ key: "devices.everyOther", values: {} }]
   for (const row of groupRows(policy)) {
     phrases.push(row.blocking, row.rules, row.answer.mode, ...row.also)
     if (row.lists.label) phrases.push(row.lists.label)
   }
+  const tables = readFileSync(new URL("../../../components/devices/tables.tsx", import.meta.url), "utf8")
+  assert.ok(tables.includes('"devices.everyOther"'), "tables.tsx does not use devices.everyOther")
   assert.ok(phrases.length >= 20, `the helpers gave only ${phrases.length} phrases`)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)

@@ -27,7 +27,7 @@ export function DeviceTable({ rows }: { rows: DeviceRow[] }) {
             return device.kind === "named" ? (
               <span className="font-mono break-all">{device.name}</span>
             ) : (
-              <span className="text-muted-foreground">{t(device.label.key, device.label.values)}</span>
+              <span className="text-muted-foreground">{t("devices.everyOther")}</span>
             )
           },
         }),

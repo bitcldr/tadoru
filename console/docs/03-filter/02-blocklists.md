@@ -12,10 +12,10 @@ server refused. The page does not poll.
 
 ## Why
 
-A user who sees "1 blocklist failing" on the overview needs to know which list fails and why. The
-user also needs to read a list again after its publisher fixed it. Sometimes the user accepts a
-copy that the server refused, and needs the server to serve it. Without this page, the user must call the API
-by hand.
+A user who sees "1 of 3 blocklists serve no rules" on the overview needs to know which list fails
+and why. The user also needs to read a list again after its publisher fixed it. Sometimes the user
+accepts a copy that the server refused, and needs the server to serve it. Without this page, the
+user must call the API by hand.
 
 ## Routes
 
@@ -30,20 +30,24 @@ by hand.
 - A `SourceReport` has:
   - `id`, `origin` and `state`. `origin` is a URL or a path inside the configuration root. `state`
     is `ok`, `refused` or `empty`. `refused` means that a gate refused the body, and nothing
-    serves. `empty` is every other way to serve nothing.
+    serves. `empty` is every other way to serve nothing. A source with an older copy that serves
+    is `ok`, also when a gate refused its last body.
   - `serving?`: `{ rules, bytes, fetched_at?, counts }`. `counts` holds the counts of the lines of
     the body, and `unread` holds the shapes of rule that the server cannot read.
   - `last_attempt?`: `{ state, at, succeeded_at?, problem?, refused?, same_body_as?,
 declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `refused`,
     `unreachable` or `failed`. `refused` is the SHA-256 of the refused body, as 64 hexadecimal
-    characters. A `stored` of false means that the disk did not get the list. The server leaves
-    out a `stored` of true.
+    characters. A pass that does not reach the host keeps the `refused` of the pass before it. A
+    `stored` of false means that the disk did not get the list. The server leaves out a `stored`
+    of true.
   - `interval_minutes?`: how often the server reads the source.
   - Each time is in seconds since the Unix epoch.
 - `POST /api/blocking/sources/{id}/refresh` takes `x-csrf-token` and no body. It answers the
   `SourceReport` of the source after the pass.
 - `POST /api/blocking/sources/{id}/accept` takes `x-csrf-token`. The body is `{ checksum }`, the
-  `last_attempt.refused` of the source. It answers the `SourceReport` after the pass. The server
+  `last_attempt.refused` of the source. The server accepts it whenever the record of the last pass
+  holds that checksum, whatever the `state` of the source. It answers the `SourceReport` after the
+  pass. The server
   does not ask the four gates about content again for this one body. The two gates about bytes
   stay.
 - The refresh and the accept share their other answers:
@@ -56,8 +60,8 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
     `/problems/another-body` or `/problems/revision-moved`.
   - 500 of type `/problems/pass-failed`. 503 of type `/problems/blocking-not-running`.
 - The server has no route that refreshes every source in one request. So "Refresh all" is a
-  sequence in the console: it sends one refresh after the other. The request for such a route goes into
-  `docs/99-reference/server-requests.md` at the end of the phase.
+  sequence in the console: it sends one refresh after the other. The request for such a route is
+  in `docs/99-reference/server-requests.md`.
 - The server has no read or write of `blocking.toml` yet (C1). So the page cannot add, change or
   remove a source or a rule.
 
@@ -90,8 +94,10 @@ The design stays small, so a change after the review is cheap.
   `encodeURIComponent`.
 - Each one gives `Result<PassAnswer>`:
   - `{ kind: "done"; source: SourceReport }` for a 200.
-  - `{ kind: "running"; detail?: string }` for a 202. The function tells the problem document of a
-    202 from a `SourceReport` by a string `type` and the number `status` 202.
+  - `{ kind: "running" }` for a 202. The function tells the problem document of a 202 from a
+    `SourceReport` by a string `type` and the number `status` 202.
+  - Any other body of a success, such as an empty one, gives a problem of the console of type
+    `console/bad-body`. So no caller gets `done` with no source.
 - No change sends an `Idempotency-Key`. A second refresh reads the list again, which is safe.
 
 ### The header and the rows
@@ -131,29 +137,42 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 - The page reads on open, on "Read again", and after each refresh or accept. It does not poll,
   because ADR-009 names only the overview and the query log.
 - Loading: gray rows. An error: the words of the server and "Try again".
-- A 503 of the first read is the empty state "This server keeps no blocklists.", with the words of
-  the server.
+- A 503 of type `/problems/blocking-not-running` of the first read is the empty state "This server
+  keeps no blocklists.", with the words of the server. `isNotRunning(problem)` checks the status
+  and the type, so a 503 of a proxy gives the error state.
 - An empty array gives "No blocklists yet. Add a source to blocking.toml on the server." The
   console cannot write that file (C1).
 
 ### The actions
 
-- `canChange(role)` is true for `operator` and `admin`. Only they see "Refresh", "Refresh all"
-  and "Accept this copy". ADR-007 refuses a disabled stand-in.
+- `canWrite(role)` in `lib/session/store.ts` is true for `operator` and `admin`. Only they see
+  "Refresh", "Refresh all" and "Accept this copy". ADR-007 refuses a disabled stand-in.
 - "Refresh" of one row: the row waits for the answer. A `done` answer replaces the row at once. A
   failure or a 202 makes the page read the whole list again, because the state on the server can
   differ.
 - While the pass of one row runs, the actions of the other rows and "Refresh all" wait for it too.
   The server runs one pass at a time, so a second pass only gets a 409.
-- When `state` is `refused` and `last_attempt.refused` holds a checksum, "Accept this copy" shows.
-  A refused source with no checksum shows the line of `blocklists.noChecksum` in its place. That
-  line says that the server cannot accept a copy that it did not read in full.
+- A read and a pass never run at the same time. While a pass runs, "Read again" waits. While a
+  read runs, "Refresh", "Refresh all" and "Accept this copy" wait. So an older read never writes
+  over the row of a newer pass.
+- The page clears the wait at the end of each pass, also when the row or the button has gone. So
+  no button stays disabled.
+- When `last_attempt.refused` holds a checksum, "Accept this copy" shows, whatever the `state` of
+  the source. The server accepts that body in each case: a gate that refuses an update keeps the
+  old copy serving, and a pass that does not reach the host keeps the checksum. `acceptOf(source)`
+  gives this rule. A refused pass with no checksum shows the line of `blocklists.noChecksum` in
+  place of the button. That line says that the server cannot accept a copy that it did not read in
+  full.
 - "Accept this copy" asks first with `Ask`, because it serves a copy that a gate refused.
   `acceptQuestion(source)` gives the question: "Serve the refused copy of tiny?" Its description
   gives the problem of the server. It also says that the server skips four gates for this one copy.
   After a 409 of type `another-body`, the page reads the list again.
-- `passPhrase(answer)` gives the toast after a refresh or an accept:
-  - A `done` answer with `state` `ok`: "tiny serves 3 rules", in the `saved` toast.
+- `passPhrase(id, answer)` gives the toast after a refresh or an accept:
+  - A `done` answer with `state` `ok` and a pass that worked: "tiny serves 3 rules", in the
+    `saved` toast.
+  - A `done` answer with `state` `ok` and a last pass that is `refused`, `unreachable` or
+    `failed`: "tiny still serves its last good copy", with the problem of the server. It is the
+    `info` toast, because the new body did not arrive or the server refused it.
   - A `done` answer with another state: "tiny serves no rules", with the problem of the server. It
     is the `info` toast, because the request worked and the list did not.
   - A `running` answer: "The read of tiny goes on. Read again in a minute." It is the `info`
@@ -162,7 +181,7 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 
 ### Refresh all
 
-- `refreshAll(ids, refresh, { signal, onProgress })` in `lib/blocklists/refresh-all.ts` sends
+- `refreshAll(ids, refresh, signal, onProgress)` in `lib/blocklists/refresh-all.ts` sends
   `refresh(id)` for each id, in the order of the page, one after the other. The server runs one
   pass at a time, so two refreshes at once give a 409. It takes `refresh` as a parameter, so a test
   gives a stub. `onProgress(current, total)` runs before each refresh.
@@ -173,10 +192,11 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
   - A 202 stops the run with `{ kind: "running", id }`. The next refresh gets a 409 while that
     pass goes on.
   - An aborted `signal` stops the run before the next id, with `{ kind: "aborted" }`. Leaving the
-    page aborts it.
+    page aborts it. A signal that stops during the last refresh gives `aborted` too.
 - `refreshAllSummary(outcome, count)` gives the toast at the end. An aborted run gives no toast.
-- The button shows "Refreshing 2 of 3" while the run goes on. While it runs, the "Refresh" and
-  "Accept this copy" of each row wait for it.
+- The button shows "Refreshing 2 of 3" while the run goes on. The row that the run refreshes now
+  fades and is busy for screen readers. While the run goes on, the "Refresh" and "Accept this
+  copy" of each row wait for it.
 - At the end, one toast: "3 lists refreshed", or "2 of 3 lists refreshed. far-away stopped the
   run.", with the problem. Then the page reads the list again.
 - ADR-021 records this sequence.
@@ -239,6 +259,7 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 | `blocklists.askAcceptButton`         | Serve this copy                                                                |
 | `blocklists.serves`                  | {{id}} serves {{count, number}} rules                                          |
 | `blocklists.servesNone`              | {{id}} serves no rules                                                         |
+| `blocklists.keepsOld`                | {{id}} still serves its last good copy                                         |
 | `blocklists.running`                 | The read of {{id}} goes on. Read again in a minute.                            |
 | `blocklists.refreshed`               | {{count, number}} lists refreshed                                              |
 | `blocklists.refreshStopped`          | {{done, number}} of {{count, number}} lists refreshed. {{id}} stopped the run. |
@@ -255,18 +276,23 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 - [x] Build the page with the header line, the table, the lines under each row and "Details".
       Write `manual/blocklists.md`.
 - [x] Write "Refresh", "Refresh all" and "Accept this copy", with their toasts and errors.
+- [x] Fix the findings of the review of phase 03: accept from `last_attempt`, a safe `passAnswer`,
+      no read during a pass, and the toast of a list that keeps its old copy.
 
 ## Testing
 
 - `tests/lib/api/blocklists.test.ts`: the path of a refresh with the id encoded, the forgery
   token, no body, and `done` with the report. The body `{ checksum }` of an accept. A 202 with a
-  problem body gives `running`. A 400, a 403, a 404, a 409 of each type, a 500 and a 503 each give
-  their problem.
+  problem body gives `running`. An empty 202, a 202 that is not a problem document, and an empty
+  200 each give a problem of the console. A 400, a 403, a 404, a 409 of each type, a 500 and a
+  503 each give their problem.
 - `tests/lib/blocklists/view.test.ts`: `stateOf` and `attemptOf` of each state, the totals, the
-  lines under a row, the interval in hours or minutes, `unreadParts`, `acceptQuestion`,
-  `passPhrase` and `canChange`. The tests of a time run inside `withZone("America/New_York", ...)`.
+  lines under a row, the interval in hours or minutes, `unreadParts`, `acceptOf` of a serving and
+  an unreachable source, `acceptQuestion`, `passPhrase` and `isNotRunning`. The tests of a time
+  run inside `withZone("America/New_York", ...)`.
 - `tests/lib/blocklists/refresh-all.test.ts`: three reports in order and never two at once, a 409
-  on the second id, a 202, an aborted signal, and the summary of each outcome.
+  on the second id, a 202, an aborted signal, a signal aborted during the last refresh, and the
+  summary of each outcome.
 - `tests/lib/blocklists/words.test.ts`: holds `common.json` to the table above.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, a 503, and the actions as `viewer` and as `operator`.

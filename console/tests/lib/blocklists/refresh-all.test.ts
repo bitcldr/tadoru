@@ -29,6 +29,10 @@ const PASS_RUNNING: Problem = {
   detail: "Another pass of the sources is running.",
 }
 
+// A signal that no test aborts, and a progress callback that does nothing.
+const LIVE = new AbortController().signal
+const NO_PROGRESS = () => {}
+
 function done(id: string): Result<PassAnswer> {
   return { ok: true, data: { kind: "done", source: report(id) }, etag: undefined }
 }
@@ -55,9 +59,7 @@ function stub(answers: Record<string, Result<PassAnswer>>) {
 test("refreshAll: three answers of 200 give three reports in order, one at a time", async () => {
   const { refresh, calls, most } = stub({ a: done("a"), b: done("b"), c: done("c") })
   const progress: [number, number][] = []
-  const outcome = await refreshAll(["a", "b", "c"], refresh, {
-    onProgress: (current, total) => progress.push([current, total]),
-  })
+  const outcome = await refreshAll(["a", "b", "c"], refresh, LIVE, (current, total) => progress.push([current, total]))
   assert.deepEqual(calls, ["a", "b", "c"])
   assert.equal(most(), 1)
   assert.deepEqual(
@@ -74,14 +76,14 @@ test("refreshAll: three answers of 200 give three reports in order, one at a tim
 
 test("refreshAll: no ids give no reports and no calls", async () => {
   const { refresh, calls } = stub({})
-  const outcome = await refreshAll([], refresh)
+  const outcome = await refreshAll([], refresh, LIVE, NO_PROGRESS)
   assert.deepEqual(calls, [])
   assert.deepEqual(outcome, { done: [] })
 })
 
 test("refreshAll: a 409 on the second id stops the run and names it", async () => {
   const { refresh, calls } = stub({ a: done("a"), b: { ok: false, problem: PASS_RUNNING }, c: done("c") })
-  const outcome = await refreshAll(["a", "b", "c"], refresh)
+  const outcome = await refreshAll(["a", "b", "c"], refresh, LIVE, NO_PROGRESS)
   assert.deepEqual(calls, ["a", "b"])
   assert.deepEqual(
     outcome.done.map((source) => source.id),
@@ -92,10 +94,10 @@ test("refreshAll: a 409 on the second id stops the run and names it", async () =
 
 test("refreshAll: a 202 stops the run with running", async () => {
   const { refresh, calls } = stub({
-    a: { ok: true, data: { kind: "running", detail: "The pass goes on." }, etag: undefined },
+    a: { ok: true, data: { kind: "running" }, etag: undefined },
     b: done("b"),
   })
-  const outcome = await refreshAll(["a", "b"], refresh)
+  const outcome = await refreshAll(["a", "b"], refresh, LIVE, NO_PROGRESS)
   assert.deepEqual(calls, ["a"])
   assert.deepEqual(outcome, { done: [], stopped: { kind: "running", id: "a" } })
 })
@@ -108,7 +110,7 @@ test("refreshAll: an aborted signal stops the run before the next id", async () 
     if (id === "a") controller.abort()
     return done(id)
   }
-  const outcome = await refreshAll(["a", "b", "c"], refresh, { signal: controller.signal })
+  const outcome = await refreshAll(["a", "b", "c"], refresh, controller.signal, NO_PROGRESS)
   assert.deepEqual(calls, ["a"])
   assert.deepEqual(
     outcome.done.map((source) => source.id),
@@ -119,9 +121,26 @@ test("refreshAll: an aborted signal stops the run before the next id", async () 
 
 test("refreshAll: a signal aborted at the start sends no refresh", async () => {
   const { refresh, calls } = stub({ a: done("a") })
-  const outcome = await refreshAll(["a"], refresh, { signal: AbortSignal.abort() })
+  const outcome = await refreshAll(["a"], refresh, AbortSignal.abort(), NO_PROGRESS)
   assert.deepEqual(calls, [])
   assert.deepEqual(outcome, { done: [], stopped: { kind: "aborted" } })
+})
+
+// The user leaves the page while the last refresh runs. The run has no next
+// id to stop before, but it is still aborted, so the summary gives no toast.
+test("refreshAll: a signal aborted during the last refresh gives aborted", async () => {
+  const controller = new AbortController()
+  const refresh = async (id: string): Promise<Result<PassAnswer>> => {
+    if (id === "b") controller.abort()
+    return done(id)
+  }
+  const outcome = await refreshAll(["a", "b"], refresh, controller.signal, NO_PROGRESS)
+  assert.deepEqual(
+    outcome.done.map((source) => source.id),
+    ["a", "b"],
+  )
+  assert.deepEqual(outcome.stopped, { kind: "aborted" })
+  assert.equal(refreshAllSummary(outcome, 2), null)
 })
 
 test("refreshAllSummary: every list refreshed gives the saved toast", () => {

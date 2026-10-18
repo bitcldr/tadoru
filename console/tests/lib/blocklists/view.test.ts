@@ -7,7 +7,6 @@ import {
   acceptQuestion,
   afterPass,
   attemptOf,
-  canChange,
   countParts,
   fetchedPhrase,
   intervalPhrase,
@@ -215,28 +214,42 @@ test("acceptOf gives the checksum of a refused source", () => {
   assert.deepEqual(acceptOf(REFUSED), { kind: "accept", checksum: "a".repeat(64) })
 })
 
-test("acceptOf gives the line in place of the button for a refused source with no checksum", () => {
+// The server accepts the body that the record of the last pass holds as
+// refused, whatever the state of the source. A gate that refuses an update
+// keeps the old copy serving, so the state is ok.
+test("acceptOf gives the checksum of a serving source whose last pass was refused", () => {
+  const serving = source({ state: "ok", last_attempt: { state: "refused", at: AT, refused: "c".repeat(64) } })
+  assert.deepEqual(acceptOf(serving), { kind: "accept", checksum: "c".repeat(64) })
+})
+
+// A host that does not answer keeps the checksum that an earlier pass
+// refused, and the server still accepts it.
+test("acceptOf gives the checksum that an unreachable pass keeps", () => {
+  const empty = source({ state: "empty", last_attempt: { state: "unreachable", at: AT, refused: "d".repeat(64) } })
+  assert.deepEqual(acceptOf(empty), { kind: "accept", checksum: "d".repeat(64) })
+})
+
+test("acceptOf gives no-checksum for a refused pass with no checksum", () => {
   const noChecksum = source({ state: "refused", last_attempt: { state: "refused", at: AT, refused: null } })
-  assert.deepEqual(acceptOf(noChecksum), { kind: "no-checksum", line: { key: "blocklists.noChecksum", values: {} } })
-  assert.deepEqual(acceptOf(source({ state: "refused" })), {
-    kind: "no-checksum",
-    line: { key: "blocklists.noChecksum", values: {} },
-  })
+  assert.deepEqual(acceptOf(noChecksum), { kind: "no-checksum" })
+  assert.deepEqual(acceptOf(source({ state: "refused" })), { kind: "no-checksum" })
+  const serving = source({ state: "ok", last_attempt: { state: "refused", at: AT } })
+  assert.deepEqual(acceptOf(serving), { kind: "no-checksum" })
 })
 
-test("acceptOf gives null for a source that is not refused", () => {
+test("acceptOf gives null for a source with no refused body", () => {
   assert.equal(acceptOf(source()), null)
-  assert.equal(acceptOf(source({ state: "empty", last_attempt: { state: "refused", at: AT, refused: "b" } })), null)
+  assert.equal(acceptOf(source({ last_attempt: { state: "read", at: AT } })), null)
+  assert.equal(acceptOf(source({ state: "empty", last_attempt: { state: "unreachable", at: AT } })), null)
 })
 
-test("acceptQuestion gives the question, the problem of the server and the button", () => {
+test("acceptQuestion gives the question and the problem of the server", () => {
   assert.deepEqual(acceptQuestion(REFUSED), {
     question: { key: "blocklists.askAccept", values: { id: "tiny" } },
     detail: {
       key: "blocklists.askAcceptDetail",
       values: { problem: "It holds 3 block rules, and the fewest this source is allowed is 10." },
     },
-    button: "blocklists.askAcceptButton",
   })
 })
 
@@ -281,13 +294,39 @@ test("passPhrase of a done answer that serves nothing gives the info toast with 
   })
 })
 
+// The server keeps the old copy when the new body is refused, or when the
+// host does not answer. The source still serves, but the refresh did not
+// work, so the toast is not the saved one.
+test("passPhrase of a serving source whose last pass did not work gives the info toast with the problem", () => {
+  for (const state of ["refused", "unreachable", "failed"]) {
+    const report = source({
+      id: "tiny",
+      serving: serving(12, 40),
+      last_attempt: { state, at: AT, problem: "It holds 3 block rules" },
+    })
+    assert.deepEqual(passPhrase("tiny", { kind: "done", source: report }), {
+      key: "blocklists.keepsOld",
+      values: { id: "tiny" },
+      toast: "info",
+      problem: "It holds 3 block rules",
+    })
+  }
+})
+
+test("passPhrase of a serving source whose last pass worked gives the saved toast", () => {
+  for (const state of ["read", "unchanged", "recompiled"]) {
+    const report = source({ id: "tiny", serving: serving(12, 40), last_attempt: { state, at: AT } })
+    assert.equal(passPhrase("tiny", { kind: "done", source: report }).toast, "saved")
+  }
+})
+
 test("passPhrase of a done answer takes the id of the report", () => {
   const answer = { kind: "done", source: source({ id: "hagezi-pro", serving: serving(5, 40) }) } as const
   assert.equal(passPhrase("other", answer).values.id, "hagezi-pro")
 })
 
 test("passPhrase of a running answer gives the info toast", () => {
-  assert.deepEqual(passPhrase("tiny", { kind: "running", detail: "The pass goes on" }), {
+  assert.deepEqual(passPhrase("tiny", { kind: "running" }), {
     key: "blocklists.running",
     values: { id: "tiny" },
     toast: "info",
@@ -295,15 +334,11 @@ test("passPhrase of a running answer gives the info toast", () => {
   })
 })
 
-test("canChange is true for an operator and an admin only", () => {
-  assert.equal(canChange("admin"), true)
-  assert.equal(canChange("operator"), true)
-  assert.equal(canChange("viewer"), false)
-})
-
-test("isNotRunning is true for a 503 only", () => {
+test("isNotRunning is true for a 503 blocking-not-running only", () => {
   const problem = { type: "/problems/blocking-not-running", title: "Blocking does not run", status: 503 }
   assert.equal(isNotRunning(problem), true)
+  // A proxy in front of the server can answer 503 too.
+  assert.equal(isNotRunning({ type: "about:blank", title: "Service Unavailable", status: 503 }), false)
   assert.equal(isNotRunning({ ...problem, type: "/problems/pass-failed", status: 500 }), false)
   assert.equal(isNotRunning({ ...problem, type: "console/network", status: 0 }), false)
 })

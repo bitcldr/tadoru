@@ -38,7 +38,7 @@ test("deviceRows keeps the order of the server and puts default last as every ot
   assert.deepEqual(deviceRows(POLICY), [
     { kind: "named", name: "kids-tablet", group: "kids" },
     { kind: "named", name: "laptop", group: "default" },
-    { kind: "every-other", label: { key: "devices.everyOther", values: {} }, group: "default" },
+    { kind: "every-other", group: "default" },
   ])
 })
 

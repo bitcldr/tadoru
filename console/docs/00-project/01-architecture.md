@@ -137,8 +137,8 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
 - The health line of the overview takes the state of the switch through `lineProblems` in
   `lib/overview/health.ts`. Its time is the later of `useNow` and the time of the read. So a clock
   that stopped never moves the days left of a certificate back.
-- The blocklists page and the devices page do not poll. Each page reads on open, on "Read again"
-  and after each action.
+- The blocklists page and the devices page do not poll. Each page reads on open and on "Read
+  again". The blocklists page also reads after each refresh or accept.
 
 ## A pass of a blocklist
 

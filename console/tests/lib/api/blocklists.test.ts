@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
 import { acceptBlocklist, readBlocklists, refreshBlocklist } from "../../../lib/api/blocklists.ts"
+import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
 import { heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -72,18 +73,30 @@ for (const [name, call] of [
   ["refreshBlocklist", (send: typeof fetch) => refreshBlocklist("tiny", send)],
   ["acceptBlocklist", (send: typeof fetch) => acceptBlocklist("tiny", CHECKSUM, send)],
 ] as const) {
-  test(`${name} gives running with the detail of a 202`, async () => {
+  test(`${name} gives running for a 202 problem document`, async () => {
     const detail = "The pass goes on after 20 seconds"
     const { send } = stubFetch(() => problem(202, "/problems/pass-running", "The pass is running", detail))
     const result = await call(send)
-    assert.deepEqual(result, { ok: true, data: { kind: "running", detail }, etag: undefined })
-  })
-
-  test(`${name} gives running with no detail when the 202 has none`, async () => {
-    const { send } = stubFetch(() => problem(202, "/problems/pass-running", "The pass is running"))
-    const result = await call(send)
     assert.deepEqual(result, { ok: true, data: { kind: "running" }, etag: undefined })
   })
+
+  // A body with no report of a source is no answer the console can show. It
+  // gives a problem of the console, never done with no source.
+  for (const [what, answer] of [
+    ["an empty 202", () => new Response(null, { status: 202 })],
+    ["a 202 that is not a problem document", () => json({ message: "x" }, 202)],
+    ["an empty 200", () => new Response("", { status: 200 })],
+    ["a 200 with a report that has no id", () => json({ state: "ok" })],
+    ["a 200 with a list", () => json([REPORT])],
+  ] as const) {
+    test(`${name} gives a problem of the console for ${what}`, async () => {
+      const { send } = stubFetch(answer)
+      const result = await call(send)
+      assert.ok(!result.ok)
+      assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
+      assert.equal(result.problem.status, 0)
+    })
+  }
 
   for (const [status, type, title] of [
     [400, "/problems/checksum-needed", "A checksum is needed"],

@@ -1,0 +1,63 @@
+import assert from "node:assert/strict"
+import { afterEach, mock, test } from "node:test"
+
+import { toast } from "sonner"
+
+import type { Problem } from "../../../lib/api/problem.ts"
+import { failed, info, saved, stopped } from "../../../lib/feedback/toast.ts"
+
+// A stub of the i18next function that gives the key.
+function t(key: string): string {
+  return key
+}
+
+const PASS_FAILED: Problem = {
+  type: "/problems/pass-failed",
+  title: "The pass failed",
+  status: 500,
+  detail: "the body ends early",
+}
+
+afterEach(() => {
+  mock.restoreAll()
+})
+
+test("saved shows the message as a success", () => {
+  const success = mock.method(toast, "success", () => 1)
+  saved("Changes saved")
+  assert.deepEqual(success.mock.calls[0]?.arguments, ["Changes saved"])
+})
+
+test("failed shows the title of the problem with its detail under it", () => {
+  const error = mock.method(toast, "error", () => 1)
+  failed(PASS_FAILED, t)
+  assert.deepEqual(error.mock.calls[0]?.arguments, ["The pass failed", { description: "the body ends early" }])
+})
+
+test("stopped shows the message with the detail of the problem under it", () => {
+  const error = mock.method(toast, "error", () => 1)
+  stopped("2 of 3 lists refreshed", PASS_FAILED, t)
+  assert.deepEqual(error.mock.calls[0]?.arguments, ["2 of 3 lists refreshed", { description: "the body ends early" }])
+})
+
+// The message says what was done, so the problem needs a line of its own.
+// A problem with no detail gives its title there.
+test("stopped shows the title of the problem when it has no detail", () => {
+  const error = mock.method(toast, "error", () => 1)
+  stopped("2 of 3 lists refreshed", { ...PASS_FAILED, detail: undefined }, t)
+  assert.deepEqual(error.mock.calls[0]?.arguments, ["2 of 3 lists refreshed", { description: "The pass failed" }])
+})
+
+test("info shows the description as a second line", () => {
+  const shown = mock.method(toast, "info", () => 1)
+  info("tiny serves no rules", "It holds 3 block rules")
+  assert.deepEqual(shown.mock.calls[0]?.arguments, ["tiny serves no rules", { description: "It holds 3 block rules" }])
+})
+
+test("info with no description, or an empty one, shows the message alone", () => {
+  const shown = mock.method(toast, "info", () => 1)
+  info("tiny serves no rules")
+  info("tiny serves no rules", "")
+  assert.deepEqual(shown.mock.calls[0]?.arguments, ["tiny serves no rules", undefined])
+  assert.deepEqual(shown.mock.calls[1]?.arguments, ["tiny serves no rules", undefined])
+})

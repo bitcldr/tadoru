@@ -33,8 +33,8 @@ what that group blocks. Without this page, the user must read `clients.toml` on 
   `docs/99-reference/server-requests.md`). So no control edits a device or a group. The edit
   controls come in the release of the server that writes `clients.toml` (ADR-007).
 - The answer holds no address. The addresses that pick each device stay in `clients.toml`. So a
-  device cannot link to the query log, which filters by address. The request for the addresses
-  goes into `docs/99-reference/server-requests.md` at the end of the phase.
+  device cannot link to the query log, which filters by address. The request for the addresses is
+  in `docs/99-reference/server-requests.md`.
 
 ## Design
 
