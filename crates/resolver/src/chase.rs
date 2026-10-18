@@ -345,6 +345,15 @@ impl Chase {
         Self::of(items, evidence, speaker)
     }
 
+    /// A chase of the aliases in the answer section of `reply`, whose end another route answers:
+    /// its sets, with the NSEC and NSEC3 sets of the authority section to prove a wildcard among
+    /// them. No denial is judged, because the name at the end is not this reply's to deny. That is
+    /// a chain that leaves the stub whose walk gave `reply` (`09-authoritative-zones/07-zone-types.md`).
+    pub fn aliases(reply: &Message<'_>, speaker: Speaker) -> Self {
+        let evidence = denial_evidence(reply, &Name::root(), None).unwrap_or_default();
+        Self::sets(&reply.answers, evidence, speaker)
+    }
+
     fn of(items: Vec<Item>, evidence: Evidence, speaker: Speaker) -> Self {
         Self {
             judged: vec![None; items.len()],
