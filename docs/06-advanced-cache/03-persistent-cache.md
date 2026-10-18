@@ -328,10 +328,13 @@ answer changes:
 - For the recursive mode: the hints, the minimisation mode, and the ECS exclusions.
 - The map of `[[forward]]` entries: suffix, destinations, `rebind_protection` and the `dnssec` word.
   The note of an `insecure` entry is left out, because it changes no stored answer.
+- Each stub zone that is on: its apex, its static servers with their addresses or the primaries of a
+  learned stub, `rebind_protection` and the `dnssec` word, sorted by apex.
 - The rebinding switch, `rebind_inside` and `rebind_nat64`.
 - The DNSSEC validation switch, `dnssec_validation`.
 
-Phase 07 added the last item and the `dnssec` word, and the form number went to 3. An answer
+Phase 07 added the validation switch and the `dnssec` word, and the form number went to 3. Phase
+09 added the stub zones, and the form number went to 5. An answer
 stored under validation carries signatures and a state. An answer stored without it carries
 neither, and a suffix forwarded `insecure` is stored without it.
 
