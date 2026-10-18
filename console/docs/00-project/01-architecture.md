@@ -74,14 +74,14 @@ server. A value that is not an `http` URL stops the script.
 
 ## Layers of the code
 
-| Layer         | Holds                                                            | Imports from           |
-| ------------- | ---------------------------------------------------------------- | ---------------------- |
-| `app/`        | Routes and layouts. A page composes components and hooks         | Every layer below      |
-| `components/` | UI. `components/ui/` holds the shadcn primitives                 | `hooks/`, `lib/`       |
-| `hooks/`      | Data hooks: one hook per resource, with polling                  | `contexts/`, `lib/`    |
-| `contexts/`   | The session, the selected node                                   | `lib/`                 |
-| `lib/api/`    | The API client and the types generated from the OpenAPI document | Nothing of the console |
-| `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page | `lib/` only            |
+| Layer         | Holds                                                             | Imports from                  |
+| ------------- | ----------------------------------------------------------------- | ----------------------------- |
+| `app/`        | Routes and layouts. A page composes components and hooks          | Every layer below             |
+| `components/` | UI. `components/ui/` holds the shadcn primitives                  | `hooks/`, `contexts/`, `lib/` |
+| `hooks/`      | Hooks of the browser: polling, the size of a node, a phone screen | `contexts/`, `lib/`           |
+| `contexts/`   | The session, the selected node                                    | `lib/`                        |
+| `lib/api/`    | The API client and the types generated from the OpenAPI document  | Nothing of the console        |
+| `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page  | `lib/` only                   |
 
 Only `lib/api/` calls `fetch`. A component never calls the API itself. A test reads the source and
 fails on a call to `fetch` outside `lib/api/`.
@@ -93,7 +93,8 @@ dashboard layout opens the login page.
 
 ## How a request travels
 
-1. A hook asks `lib/api/` for a resource, with the selected node where the route is per node.
+1. A component, or the read that it gives to `usePolling`, asks `lib/api/` for a resource, with the
+   selected node where the route is per node.
 2. The client sends the request to `/api` on the same origin, with the cookie of the session. A
    change also sends `x-csrf-token`, and `If-Match` where the route takes a revision.
 3. The answer is typed by the generated schema. A failure is a problem document
@@ -103,9 +104,9 @@ dashboard layout opens the login page.
    When the server names a role that the console does not know, `lib/api/session.ts` makes a
    problem of type `console/unknown-role`. The server never sends a type that starts with
    `console/`.
-4. A 401 ends the session in the console and opens the login page, with the current page in
-   `next`. After login, the console opens that page. It keeps `next` only for a page of the page
-   map, and otherwise opens the overview. On the login and setup pages, a 401 is a wrong
+4. A 401 ends the session in the console and opens the login page, with the current page and its
+   query string in `next`. After login, the console opens that page. It keeps `next` only for a
+   page of the page map, and otherwise opens the overview. On the login and setup pages, a 401 is a wrong
    password or setup token, so the page stays open. After Log out, the login page opens with no
    `next`. A 403 of the type `/problems/forgery-token` means that a login in another tab
    replaced the session cookie. The console takes it as a 401: it ends the session and opens the

@@ -32,6 +32,19 @@ The error state of the console uses `crimson`. The shadcn token `destructive` st
 shadcn parts: a field with an error, and the button of an action that removes. The console does
 not edit those parts, so `destructive` keeps its shadcn value.
 
+The parts of the chart of queries, and of the donut "How answered", have four tokens of their own
+(ADR-018). The normal mass is two steps of gray, and the parts that went wrong are two steps of
+crimson.
+
+| Token             | Light              | Dark               | Use                    |
+| ----------------- | ------------------ | ------------------ | ---------------------- |
+| `series-cached`   | `muted-foreground` | `muted-foreground` | Answered from cache    |
+| `series-answered` | `#b0b0b0`          | `#5e5e5e`          | Answered from a source |
+| `series-blocked`  | `#d9707f`          | `#fbc6cc`          | Blocked                |
+| `series-failed`   | `crimson`          | `crimson`          | Failed                 |
+
+Each chart also has a legend with words, so a part of a chart is never named by its color alone.
+
 The token `brand` (`#E0452B`, the same in both themes) is the red dot of the Tadoru mark. Nothing
 else uses it.
 
