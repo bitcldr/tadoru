@@ -1133,6 +1133,180 @@ mod tests {
         assert!(store.challenges().unwrap().is_empty());
     }
 
+    /// The removals get their own deadline after the wait for a slow add: both records go, though
+    /// the wait took longer than the removals may.
+    #[tokio::test]
+    async fn the_removals_get_their_own_deadline_after_a_slow_add() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        fake.lock().unwrap().delays.extend([
+            Duration::ZERO,
+            Duration::from_secs(2),
+            Duration::from_millis(600),
+            Duration::from_millis(600),
+        ]);
+        let client = authority.client();
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let limits = Limits {
+            order: Duration::from_secs(1),
+            running: Duration::from_secs(5),
+            removal: Duration::from_secs(2),
+        };
+        run.order_limited(
+            started(&fixture),
+            dns01_plan(&authority),
+            limits,
+            &mut std::collections::HashSet::new(),
+        )
+        .await
+        .expect_err("the order timed out");
+        assert!(fake.lock().unwrap().records.is_empty());
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// One add takes one try in a round, whatever the file holds twice, and is counted once.
+    #[tokio::test]
+    async fn an_add_named_twice_takes_one_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let line = ChallengeLine {
+            name: None,
+            zone: String::from("example-net"),
+            owner: String::from("_acme-challenge.example.net."),
+            value: String::from("value"),
+            placement: None,
+            add: String::from("acme:twice"),
+            removal: None,
+        };
+        store
+            .write_challenges(&[line.clone(), line.clone()])
+            .unwrap();
+        fake.lock()
+            .unwrap()
+            .script
+            .push_back(AcmeOutcome::RefusedRetry(String::from("frozen")));
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let kept = run
+            .remove_lines(&[line.clone(), line], &mut std::collections::HashSet::new())
+            .await;
+        assert_eq!(kept, 1);
+        assert_eq!(fake.lock().unwrap().requests.len(), 1);
+    }
+
+    /// A removal refused for good drops its line, with a warning.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_removal_refused_for_good_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let line = ChallengeLine {
+            name: None,
+            zone: String::from("gone-zone"),
+            owner: String::from("_acme-challenge.example.net."),
+            value: String::from("value"),
+            placement: None,
+            add: String::from("acme:final"),
+            removal: None,
+        };
+        store.write_challenges(std::slice::from_ref(&line)).unwrap();
+        fake.lock()
+            .unwrap()
+            .script
+            .push_back(AcmeOutcome::RefusedFinal(String::from(
+                "zone gone-zone is gone",
+            )));
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let (guard, log) = crate::testing::captured();
+        let kept = run
+            .remove_lines(&[line], &mut std::collections::HashSet::new())
+            .await;
+        drop(guard);
+        assert_eq!(kept, 0);
+        let said = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(
+            said.lines().any(|line| line.contains("WARN")
+                && line.contains("cannot be removed, and its line goes")),
+            "{said}"
+        );
+    }
+
+    /// Step 5 tries every line once before the pause of a retry: with 100 lines whose removals each
+    /// take half a second and never settle, each line gets a try inside the limit of the removals.
+    /// A line that is gone from the file gets none.
+    #[tokio::test(start_paused = true)]
+    async fn every_line_gets_a_removal_try_before_any_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let lines: Vec<ChallengeLine> = (0..100)
+            .map(|at| ChallengeLine {
+                name: Some(format!("n{at}.example.net")),
+                zone: String::from("example-net"),
+                owner: format!("_acme-challenge.n{at}.example.net."),
+                value: format!("value-{at}"),
+                placement: None,
+                add: format!("acme:add-{at}"),
+                removal: None,
+            })
+            .collect();
+        store.write_challenges(&lines).unwrap();
+        let mut gone = lines[0].clone();
+        gone.add = String::from("acme:no-line");
+        {
+            let mut fake = fake.lock().unwrap();
+            for _ in 0..400 {
+                fake.script
+                    .push_back(AcmeOutcome::Unsettled(String::from("no answer")));
+                fake.delays.push_back(Duration::from_millis(500));
+            }
+        }
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let mut every = lines.clone();
+        every.push(gone);
+        let mut warned = std::collections::HashSet::new();
+        let _ =
+            tokio::time::timeout(DNS01_REMOVAL_LIMIT, run.remove_lines(&every, &mut warned)).await;
+        let requests = fake.lock().unwrap().requests.clone();
+        for line in &lines {
+            assert!(
+                requests.iter().any(|(request, lined)| *lined
+                    && matches!(&request.change, Dns01Change::Remove { add, .. } if add.as_str() == line.add)),
+                "{} got no try",
+                line.add
+            );
+        }
+        assert!(
+            !requests.iter().any(|(request, _)| matches!(
+                &request.change,
+                Dns01Change::Remove { add, .. } if add.as_str() == "acme:no-line"
+            )),
+            "a removal went without its line"
+        );
+    }
+
     /// An order held at its finalize step while the source changes, then let finish, is stale: it
     /// publishes nothing, and `current` is never written. The end-to-end form with the four
     /// transports comes with the task that spawns the run in the binary.
