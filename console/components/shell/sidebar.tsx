@@ -8,7 +8,6 @@ import {
   RiForbidLine,
   RiGlobalLine,
   RiHistoryLine,
-  RiRouteLine,
   RiServerLine,
   RiTeamLine,
   type RemixiconComponentType,
@@ -34,6 +33,7 @@ import {
 import type { Identity } from "@/lib/session/store"
 import { isCurrentPage, visibleNavigation } from "@/lib/navigation"
 
+import { LogoMark } from "./logo"
 import { UserMenu } from "./user-menu"
 
 // The icon of each page, by path. Icons stay out of lib/navigation.ts, so
@@ -69,8 +69,8 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<Link href="/" onClick={closeOnMobile} />}>
-              <span className="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                <RiRouteLine aria-hidden="true" />
+              <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
+                <LogoMark className="size-6!" />
               </span>
               <span className="grid flex-1 text-left leading-tight">
                 <span className="truncate font-semibold">{t("app.name")}</span>

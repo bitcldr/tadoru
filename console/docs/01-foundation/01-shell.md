@@ -3,8 +3,9 @@
 ## What
 
 The shell is the frame around every page of the console. It has a sidebar with the groups of the
-page map and the user menu, and a top bar with the name of the current page. A line at the top names a contract mismatch. This feature
-also adds an empty page for each path of the map, so a user can move between them.
+page map and the user menu, and a top bar with the name of the current page. A line at the top
+names a contract mismatch. This feature also adds an empty page for each path of the map, so a
+user can move between them.
 
 ## Why
 
@@ -47,9 +48,13 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 - `app/(dashboard)/layout.tsx` holds the sidebar and the top bar around each page.
 - If the visitor has no session, the layout opens `/login/`. A reload clears the session, because
   the server has no `GET /api/session` yet (E3 in `docs/99-reference/server-requests.md`).
+- When a session ends, the layout opens the login page with `router.replace`. No other place opens
+  it. After a 401, `next` holds the current page. After Log out, the login page opens
+  with no `next`. `03-session.md` has the details.
 - The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it
-  shows the name of the console. Each page has an icon, and the sidebar marks the current page. At
-  the bottom, it holds the user menu.
+  shows the Tadoru mark and the name of the console. The mark and the browser icons come from
+  `site/assets/` of the server repository. Each page has an icon, and the sidebar marks the
+  current page. At the bottom, it holds the user menu.
 - On a wide screen, the sidebar folds to a row of icons. Each icon shows its page name on hover.
   On a narrow screen, it opens as a `sheet`. The button in the top bar does both, and so does
   Ctrl+B or Cmd+B.
@@ -60,8 +65,12 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 - The top bar holds the button of the sidebar, and the group and name of the current page.
   `findPage(path)` in `lib/navigation.ts` finds them. The blocking switch arrives in phase 03. The
   node selector arrives in phase 05.
-- The contract line is at the top of every page. It shows only on a mismatch, and it names both
-  contract numbers.
+- The contract line is at the top of every page, the login and setup pages too. It shows on a
+  mismatch, and it names both contract numbers. If the console cannot read the schema, the line
+  says so too. The `ApiProvider` reads the schema again after the next login.
+- The sheet of the shadcn `sidebar` primitive has screen reader text in English: "Sidebar" and
+  "Displays the mobile sidebar.". This text does not go through i18next, because nobody edits
+  `components/ui/`. This is a known gap for the maintainer.
 
 ### The empty pages
 
@@ -71,14 +80,17 @@ empty state that says what goes there. The shared `EmptyPage` component in
 does not exist yet (ADR-007).
 
 Accounts tells a user who is not an administrator that the page is closed to them. The page asks
-`canOpen(role, path)` in `lib/navigation.ts`, which reads the roles of the navigation item. A path
-that is not in the navigation, such as Your account, is open to every role.
+`canOpen(role, path)` in `lib/navigation.ts`, which reads the roles of the navigation item. It reads
+a path with or without its last slash. A path that is not in the navigation, such as Your
+account, is open to every role.
 
 ### The content security policy
 
 The server sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`.
 `scripts/serve-csp.ts` is a small `node:http` server that serves `out/` with the policy, so a
-person can read each violation in the browser console. Run `pnpm build`, then `pnpm serve:csp`.
+person can read each violation in the browser console. Run `pnpm build`, then `pnpm serve:csp`, and
+open <http://127.0.0.1:3100/>. The `PORT` variable changes the port. Without
+`out/csp-hashes.json`, the script stops, because the build is broken.
 
 The first check read the built files, not a browser console. It found these styles that the policy
 blocks:
@@ -94,7 +106,9 @@ blocks:
 The maintainer chose the fix (ADR-017, ADR stands for architecture decision record):
 
 - The build writes the SHA-256 of the CSS text of Sonner under `"style-src"` in
-  `out/csp-hashes.json` (task 12). The server adds it to the policy.
+  `out/csp-hashes.json` (task 12). The server adds it to the policy. The list also holds the
+  SHA-256 of the empty string. Sonner adds its `<style>` element empty first, and adds the CSS text
+  after, so the browser checks the empty element once.
 - The theme provider does not set `disableTransitionOnChange`.
 - `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx` replace the default pages. They
   use Tailwind classes and i18next strings, with no inline style.
@@ -113,42 +127,48 @@ shows nothing while it opens `/login/` for a visitor without a session.
 
 ### Words on the screen
 
-| Key                    | Text                                                                                    |
-| ---------------------- | --------------------------------------------------------------------------------------- |
-| `nav.monitor`          | Monitor                                                                                 |
-| `nav.filter`           | Filter                                                                                  |
-| `nav.settings`         | Settings                                                                                |
-| `nav.overview`         | Overview                                                                                |
-| `nav.queries`          | Query log                                                                               |
-| `nav.cache`            | Cache                                                                                   |
-| `nav.blocklists`       | Blocklists                                                                              |
-| `nav.devices`          | Devices                                                                                 |
-| `nav.dns`              | DNS                                                                                     |
-| `nav.node`             | This node                                                                               |
-| `nav.accounts`         | Accounts                                                                                |
-| `nav.history`          | History                                                                                 |
-| `shell.toggleSidebar`  | Show or hide the sidebar                                                                |
-| `app.tagline`          | DNS server                                                                              |
-| `role.admin`           | Administrator                                                                           |
-| `role.operator`        | Operator                                                                                |
-| `role.viewer`          | Viewer                                                                                  |
-| `userMenu.account`     | Your account                                                                            |
-| `userMenu.theme`       | Theme                                                                                   |
-| `userMenu.themeLight`  | Light                                                                                   |
-| `userMenu.themeDark`   | Dark                                                                                    |
-| `userMenu.themeSystem` | System                                                                                  |
-| `userMenu.logOut`      | Log out                                                                                 |
-| `contract.mismatch`    | This console supports API contract {{supported}}. The server sends contract {{actual}}. |
-| `contract.missing`     | This console supports API contract {{supported}}. The server sends no contract number.  |
-| `accounts.adminOnly`   | Only an administrator can see this page                                                 |
-| `page.account`         | Your account                                                                            |
-| `emptyPage.title`      | This page is not ready yet                                                              |
-| `emptyPage.<page>`     | "It will show ..." and what the page map names for the page. One key for each page.     |
-| `notFound.title`       | This page does not exist                                                                |
-| `notFound.description` | The address is not a page of the console.                                               |
-| `notFound.home`        | Go to the overview                                                                      |
-| `crash.title`          | The console failed                                                                      |
-| `crash.description`    | Something in the console broke. Try again. If it fails again, reload the page.          |
+| Key                    | Text                                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------------------- |
+| `app.name`             | Tadoru                                                                                          |
+| `app.description`      | The console of a Tadoru DNS and DHCP server                                                     |
+| `nav.monitor`          | Monitor                                                                                         |
+| `nav.filter`           | Filter                                                                                          |
+| `nav.settings`         | Settings                                                                                        |
+| `nav.overview`         | Overview                                                                                        |
+| `nav.queries`          | Query log                                                                                       |
+| `nav.cache`            | Cache                                                                                           |
+| `nav.blocklists`       | Blocklists                                                                                      |
+| `nav.devices`          | Devices                                                                                         |
+| `nav.dns`              | DNS                                                                                             |
+| `nav.node`             | This node                                                                                       |
+| `nav.accounts`         | Accounts                                                                                        |
+| `nav.history`          | History                                                                                         |
+| `shell.toggleSidebar`  | Show or hide the sidebar                                                                        |
+| `app.tagline`          | DNS server                                                                                      |
+| `role.admin`           | Administrator                                                                                   |
+| `role.operator`        | Operator                                                                                        |
+| `role.viewer`          | Viewer                                                                                          |
+| `userMenu.account`     | Your account                                                                                    |
+| `userMenu.theme`       | Theme                                                                                           |
+| `userMenu.themeLight`  | Light                                                                                           |
+| `userMenu.themeDark`   | Dark                                                                                            |
+| `userMenu.themeSystem` | System                                                                                          |
+| `userMenu.logOut`      | Log out                                                                                         |
+| `contract.mismatch`    | This console supports API contract {{supported}}. The server sends contract {{actual}}.         |
+| `contract.missing`     | This console supports API contract {{supported}}. The server sends no contract number.          |
+| `contract.unreadable`  | The console cannot read the API contract of the server. It reads it again after the next login. |
+| `accounts.adminOnly`   | Only an administrator can see this page                                                         |
+| `page.account`         | Your account                                                                                    |
+| `emptyPage.title`      | This page is not ready yet                                                                      |
+| `emptyPage.<page>`     | "It will show ..." and what the page map names for the page. One key for each page.             |
+| `notFound.title`       | This page does not exist                                                                        |
+| `notFound.description` | The address is not a page of the console.                                                       |
+| `notFound.home`        | Go to the overview                                                                              |
+| `crash.title`          | The console failed                                                                              |
+| `crash.description`    | Something in the console broke. Try again. If it fails again, reload the page.                  |
+
+`app.name` and `app.description` are the title and the description of each page. The root layout
+is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/common.json` directly.
 
 ## Tasks
 
@@ -170,6 +190,8 @@ shows nothing while it opens `/login/` for a visitor without a session.
 - `tests/lib/navigation.test.ts`: the groups and paths match the sidebar of the page map, and each
   path ends in `/`. Accounts is in the list for `admin` and not for another role. Each path of the
   navigation has a `page.tsx` under `app/(dashboard)/`.
+  `visibleNavigation` removes a group with no item left. `canOpen` reads a path without its last
+  slash.
 - After `pnpm build`, each path is a folder with `index.html` in `out/`.
 - By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
   The sidebar opens as a sheet on a narrow screen.
