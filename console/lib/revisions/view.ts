@@ -1,0 +1,131 @@
+// The rules of the History page: the rows of the table, the running
+// revision, the rows that offer "Roll back to this", the words of a rollback,
+// and the header line of a settings form. The design is in
+// docs/04-server/04-history.md. The component calls `t`, so this file gives
+// keys of common.json and no English. The server gives each time in seconds
+// since the Unix epoch.
+import type { Revision } from "../api/revisions.ts"
+import { formatDayClock } from "../format.ts"
+import { SECOND_MS } from "../hours.ts"
+import type { Phrase } from "../phrase.ts"
+import { canWrite, type Role } from "../session/store.ts"
+
+export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
+
+// One row of the table. `who` is the actor as the server gives it, or a text
+// of common.json. `summary` and `problem` are the words of the server.
+export type RevisionRow = {
+  revision: number
+  time: string
+  who: Phrase | string
+  summary: string
+  state: StateWord
+  problem: string | null
+}
+
+// The question of "Roll back to this".
+export type Question = { title: Phrase; description: Phrase; action: Phrase }
+
+// The server keeps this many generations before the one that runs
+// (KEEP in crates/config/src/generation.rs).
+const KEPT = 10
+
+const STATES: Readonly<Record<string, StateWord>> = {
+  activated: { key: "revisions.stateWord.applied", values: {}, color: "pine" },
+  failed: { key: "revisions.stateWord.refused", values: {}, color: "crimson" },
+  staged: { key: "revisions.stateWord.interrupted", values: {}, color: "ochre" },
+  received: { key: "revisions.stateWord.interrupted", values: {}, color: "ochre" },
+}
+
+const RUNNING: StateWord = { key: "revisions.stateWord.running", values: {}, color: "pine" }
+
+// The rows in the order of the server. The running revision says "Running".
+// A state that a newer server sends shows as it comes, in `ochre`.
+export function revisionRows(revisions: readonly Revision[]): RevisionRow[] {
+  const running = runningRevision(revisions)
+  return revisions.map((revision) => ({
+    revision: revision.revision,
+    time: formatDayClock(revision.at * SECOND_MS),
+    who: whoOf(revision),
+    summary: revision.summary,
+    state: revision === running ? RUNNING : stateOf(revision.state),
+    problem: revision.state === "failed" ? (revision.problem ?? null) : null,
+  }))
+}
+
+function stateOf(state: string): StateWord {
+  return STATES[state] ?? { key: "revisions.stateWord.other", values: { state }, color: "ochre" }
+}
+
+// The actor of a change through the API, such as "dana" or "uid:998", as it
+// comes. An origin with nobody behind it has a word. An origin that a newer
+// server sends, or an API change with no actor, shows the word of the server.
+function whoOf(revision: Revision): Phrase | string {
+  if (revision.origin === "api" && revision.actor) return revision.actor
+  if (revision.origin === "filesystem" || revision.origin === "cluster") {
+    return { key: `revisions.origin.${revision.origin}`, values: {} }
+  }
+  return { key: "revisions.origin.other", values: { origin: revision.origin } }
+}
+
+// The revision that runs is the newest `activated` row (ADR-026). A newer
+// row can be refused or interrupted, and then the older one still runs.
+// With no `activated` row, nothing is known to run.
+export function runningRevision(revisions: readonly Revision[]): Revision | null {
+  let running: Revision | null = null
+  for (const revision of revisions) {
+    if (revision.state === "activated" && (running === null || revision.revision > running.revision)) {
+      running = revision
+    }
+  }
+  return running
+}
+
+// "Roll back to this" is for an `operator` or an `admin`, on one of the 10
+// newest `activated` rows below the running revision. The server keeps only
+// those generations. No route names them (C8), so this is a guess from the
+// list, and a 422 of the server stays the fallback (ADR-026).
+export function canRollBack(row: Revision, revisions: readonly Revision[], role: Role): boolean {
+  if (!canWrite(role) || row.state !== "activated") return false
+  const running = runningRevision(revisions)
+  if (running === null || row.revision >= running.revision) return false
+  const newer = revisions.filter(
+    (other) => other.state === "activated" && other.revision > row.revision && other.revision < running.revision,
+  ).length
+  return newer < KEPT
+}
+
+// "Roll back to revision 38?", with what a rollback does.
+export function rollBackQuestion(revision: number): Question {
+  return {
+    title: { key: "revisions.askTitle", values: { revision } },
+    description: { key: "revisions.askDescription", values: { revision } },
+    action: { key: "revisions.askAction", values: {} },
+  }
+}
+
+// The toast after a rollback: "Rolled back to revision 38 as revision 44".
+export function rolledBackPhrase(revision: number, created: number): Phrase {
+  return { key: "revisions.rolledBack", values: { revision, created } }
+}
+
+// The toast after a 409 of type /problems/stale-revision.
+export function stalePhrase(): Phrase {
+  return { key: "revisions.stale", values: {} }
+}
+
+// The second line of the header of a settings form: "Running revision 43,
+// by dana: set max_retries to 4 in server.toml". The who and the summary
+// come from the row of that revision. Without the row, the line gives the
+// revision alone.
+export function headerPhrase(revision: number, revisions: readonly Revision[]): Phrase {
+  const row = revisions.find((other) => other.revision === revision)
+  if (row === undefined) return { key: "settings.header.revision", values: { revision } }
+  const { summary, origin } = row
+  if (origin === "api" && row.actor) {
+    return { key: "settings.header.byActor", values: { revision, actor: row.actor, summary } }
+  }
+  if (origin === "filesystem") return { key: "settings.header.byFile", values: { revision, summary } }
+  if (origin === "cluster") return { key: "settings.header.byCluster", values: { revision, summary } }
+  return { key: "settings.header.byOther", values: { revision, origin, summary } }
+}

@@ -477,3 +477,30 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The help text of a wide row wraps after about 60 characters, so a row with long help is
     taller than its input.
   - A form other than the settings forms stays one column.
+
+## ADR-026: The running revision and the revisions that a rollback can reach
+
+- **Context:** The History page rolls the settings back to an older revision. A rollback needs
+  the running revision in `If-Match`. `GET /api/revisions` gives the newest 200 rows with no
+  `ETag`, and no route lists the revisions that a rollback can reach (C8). The server keeps the
+  10 generations before the one that runs (`KEEP` in `crates/config/src/generation.rs`). An
+  older revision, a refused one and the running one answer 422.
+- **Decision:**
+  1. The running revision is the newest `activated` row of the list. A newer row can be
+     `failed`, `staged` or `received`, and then the older `activated` row still runs. With no
+     `activated` row, no revision runs, and no row offers a rollback.
+  2. A rollback sends the running revision in `If-Match`. So the user rolls back from the list
+     that they see. If a newer change came first, the server answers 409, and the page reads the
+     list again.
+  3. Only an `operator` or an `admin` sees "Roll back to this". It shows only on the 10 newest
+     `activated` rows below the running revision. A `failed` row and an interrupted row do not
+     count.
+  4. The 10 rows are a guess from the list. If the server no longer keeps one of them, it answers
+     422, and the page shows the words of the server. The 422 stays the fallback of the rule.
+  5. A rollback uses the resend rule and the key rule of the settings forms (ADR-023). If the
+     outcome of a rollback is unknown, the page keeps its key for that revision. A second "Roll
+     back" of the same revision then sends the same key, so it never applies twice.
+- **Consequences:**
+  - The rules are in `lib/revisions/view.ts`: `runningRevision` and `canRollBack`.
+  - A server that keeps a different count of generations makes the guess wrong. The 422 then
+    tells the user, and a later route that lists the generations replaces the guess.

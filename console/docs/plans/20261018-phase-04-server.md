@@ -1140,21 +1140,21 @@ task 17 is ADR-026.
 - Create: `tests/lib/revisions/view.test.ts`
 - Modify: `docs/00-project/02-decisions.md`
 
-- [ ] write tests: `revisionRows` gives who and the state of each origin and each state, with the
+- [x] write tests: `revisionRows` gives who and the state of each origin and each state, with the
       word of the server for an unknown one.
-- [ ] write tests: `runningRevision` picks the newest `activated` row over a newer `failed` row,
+- [x] write tests: `runningRevision` picks the newest `activated` row over a newer `failed` row,
       and gives `null` for no `activated` row.
-- [ ] write tests: `canRollBack` of each role, the running row and a `failed` row. The 10th
+- [x] write tests: `canRollBack` of each role, the running row and a `failed` row. The 10th
       `activated` row below the running one gives true, and the 11th gives false.
-- [ ] write tests: the question, the toast after a rollback, and each time inside
+- [x] write tests: the question, the toast after a rollback, and each time inside
       `withZone("America/New_York", ...)`.
-- [ ] write tests: the header line of a form for each origin, such as "Running revision 43, by
+- [x] write tests: the header line of a form for each origin, such as "Running revision 43, by
       dana: set max_retries to 4 in server.toml", and the line with no row.
-- [ ] write the helpers. Each one that gives text gives a `Phrase`.
-- [ ] append ADR-026: the running revision is the newest `activated` row. A rollback sends it in
+- [x] write the helpers. Each one that gives text gives a `Phrase`.
+- [x] append ADR-026: the running revision is the newest `activated` row. A rollback sends it in
       `If-Match`. Only the 10 newest `activated` rows below it offer "Roll back to this", and a
       422 of the server stays the fallback.
-- [ ] run all five checks, which must pass before task 18.
+- [x] run all five checks, which must pass before task 18.
 
 ### Task 18: The History page (draft design) and the form header
 
