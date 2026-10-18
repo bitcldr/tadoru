@@ -17,16 +17,12 @@ test("a matching info.version passes", () => {
   assert.deepEqual(readContract({ info: { version: SUPPORTED_CONTRACT } }), { match: true })
 })
 
-test("a different info.version gives a mismatch with both values", () => {
-  assert.deepEqual(readContract({ info: { version: "2" } }), {
-    match: false,
-    supported: SUPPORTED_CONTRACT,
-    server: "2",
-  })
+test("a different info.version gives a mismatch with the number of the server", () => {
+  assert.deepEqual(readContract({ info: { version: "2" } }), { match: false, server: "2" })
 })
 
-test("a missing info.version gives a mismatch with both values", () => {
-  const expected = { match: false, supported: SUPPORTED_CONTRACT, server: undefined }
+test("a missing info.version gives a mismatch with no number of the server", () => {
+  const expected = { match: false, server: undefined }
   assert.deepEqual(readContract({ info: {} }), expected)
   assert.deepEqual(readContract({}), expected)
 })
