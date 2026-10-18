@@ -29,8 +29,9 @@ const CERTIFICATE_STATES = new Set(["expired", "expires_soon", "reload_failed", 
 // time of a timed disable of blocking and the days left of a certificate.
 // `current` is the Switch of the top bar. With it, the problem of blocking
 // comes from the Switch, and `blocking_disabled` is not used. So a change of
-// the switch shows at once, with no new read of the health.
-export function healthProblems(health: Health, now: number, current?: Switch): HealthProblem[] {
+// the switch shows at once, with no new read of the health. With no Switch,
+// `now` is also the time of the read of `blocking_disabled`.
+export function healthProblems(health: Health, now: number, current: Switch | null = null): HealthProblem[] {
   const problems: HealthProblem[] = []
   const { blocking, blocking_disabled: disabled, dnssec, clock, discovery, last_failure: lastFailure } = health
 
@@ -81,8 +82,21 @@ export type HealthRead = { health: Health; at: number }
 // the problems, because the clock does not tick while no timed off runs.
 // `current` is the Switch of the provider, or null before its first read.
 // So a change of the switch in the top bar shows at once (ADR-020).
+// With no Switch, the end of a timed off in `blocking_disabled` counts from
+// the time of the read, so the problem goes at its end.
 export function lineProblems(read: HealthRead, clock: number, current: Switch | null): HealthProblem[] {
-  return healthProblems(read.health, Math.max(clock, read.at), current ?? undefined)
+  const disabled = read.health.blocking_disabled
+  const known = current ?? (disabled ? switchOf(disabled, read.at) : null)
+  return healthProblems(read.health, Math.max(clock, read.at), known)
+}
+
+// True while the line shows a timed off, so the clock has to tick for the
+// problem to go at its end. The Switch of the provider comes first, and
+// `blocking_disabled` of the read stands in while the provider has none.
+export function needsClock(read: HealthRead | null, current: Switch | null): boolean {
+  const disabled = read?.health.blocking_disabled
+  const known = current ?? (disabled && read ? switchOf(disabled, read.at) : null)
+  return known?.kind === "off" && known.until !== null
 }
 
 // The worst level of the problems. The health line takes its color.

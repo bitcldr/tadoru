@@ -71,13 +71,15 @@ The rules are pure functions in `lib/blocking/switch.ts`. Each text is a `Phrase
   that a newer server can send.
 - `switchOf(state, now)` gives the `Switch` of a `BlockingState`. `now` is the time of the read.
   `until` is `now + remaining_seconds * 1000`. The end comes from the time left, not from the clock
-  of the server. So a wrong browser clock does not move the end.
+  of the server. So a wrong browser clock does not move the end. The server rounds the time left
+  down, so an off with 0 seconds left gives `on`.
 - `switchAt(current, now)` gives `on` for an off whose `until` is at or before `now`.
 - `countdownOf(until, now)` gives the time left as digits: "4:32" below one hour, and "1:00:00"
   from one hour. It rounds the seconds up, so "0:00" never shows while blocking is off.
 - `endPhrase(until)` gives "Turns on at 21:40", in the local time of the browser.
 - `changedPhrase(change)` gives the words of the toast after a change.
-- `canSwitch(role)` is true for `operator` and `admin`.
+- `canWrite(role)` in `lib/session/store.ts` is true for `operator` and `admin`. The blocklists
+  page and the cache page use it too.
 
 The choices are data, in the order of the page map:
 
@@ -97,15 +99,20 @@ The choices are data, in the order of the page map:
   (ADR-020). It keeps a `Panel<Switch>`.
 - The poll has no pause and no `PollBar`. The top bar has no room for one. A paused switch also
   shows a stale state of a control that changes what the server blocks.
-- `useBlocking()` gives `{ current, problem, reading, readNow, change }`. `change(choice)` sends
+- `useBlocking()` gives `{ current, problem, at, reading, readNow, change }`. `at` is the time of
+  the last answer of a read or a change. `change(choice)` sends
   `setBlockingState`. If the change works, the provider takes `switchOf(answer, Date.now())` as the
   new state, with no second read. `change` gives the `Result`, so the caller shows the toast.
-- A read that started before a change works drops its answer, because that answer is older. The
-  rules of each read and each change are `takeRead` and `takeChange` in `lib/blocking/state.ts`.
+- A read that started before a change works drops its answer, because that answer is older. A
+  failed change does not count, so a read that runs while a change fails keeps its answer. The
+  rules of each read and each change are `takeRead`, `countChange` and `takeChange` in
+  `lib/blocking/state.ts`.
 - When a timed off ends, the switch calls `readNow`. So the state comes from the server, not from
   the clock of the browser alone.
 - `useNow(active)` in `hooks/use-now.ts` gives the time of the browser. It renders again each
-  second while `active` is true. Only the switch uses it, and only while a timed off runs.
+  second while `active` is true. The switch and the health line of the overview use it, and only
+  while a timed off runs. While no timed off runs, its time stops and can be old. So each of the
+  two takes the later of `useNow` and `at`, and a new timed off never shows from an old time.
 
 ### The states of the switch
 
@@ -121,10 +128,15 @@ The choices are data, in the order of the page map:
 - Before the first read: a gray bar.
 - If the first read fails: a muted "Blocking state unknown", with the problem in its tooltip. The
   poll tries again.
+- If a later read fails: the last state stays, with a muted warning icon before it. Its tooltip
+  says "The last read of the state failed, so it can be old." and gives the problem. The keyboard
+  reaches the icon. The next read that works removes it.
 - A `viewer` sees the state and the countdown, with no menu and no button. ADR-007 refuses a
   disabled stand-in.
 - While a change runs, the controls wait for it. A change that works shows the `saved` toast of
   `changedPhrase`. A failure shows the `failed` toast with the words of the server.
+- After a change works, the focus moves to the control that took the place of the old one: "Turn
+  on" after a choice of the menu, and the menu button after "Turn on".
 
 ### Screen readers and narrow screens
 
@@ -136,16 +148,17 @@ The choices are data, in the order of the page map:
 
 ### The health line
 
-- `healthProblems(health, now, current?)` in `lib/overview/health.ts` takes an optional `Switch`.
-  With it, the problem of blocking comes from that `Switch`, and the console does not use
-  `blocking_disabled`. Without it, nothing changes.
+- `healthProblems(health, now, current)` in `lib/overview/health.ts` takes a `Switch` or null.
+  With a `Switch`, the problem of blocking comes from it, and the console does not use
+  `blocking_disabled`. With null, nothing changes.
 - The overview keeps the health answer in its panel, with the time of its read, and builds the
   problems at each render. If the provider has a `Switch`, the overview passes it. So a change of
   the switch shows in the health line at once, with no read of `/api/health`.
 - `lineProblems(read, clock, current)` in `lib/overview/health.ts` gives the problems at a
-  render. It takes the later of the clock and the time of the read. The clock of the line ticks
-  only while a timed off runs. While a timed off runs, the line renders again each second,
-  so the problem goes away at its end.
+  render. It takes the later of the clock and the time of the read. With no `Switch`, the end of a
+  timed off in `blocking_disabled` counts from the time of the read. The clock of the line ticks
+  only while a timed off runs, which `needsClock(read, current)` tells. While a timed off runs,
+  the line renders again each second, so the problem goes away at its end.
 - Both reads poll every 15 seconds. So the console does not compare the times of the two reads.
 - "Blocking is off" in the health line has no link, because the switch is in the top bar of the
   same page. ADR-020 records this deviation from ADR-014.
@@ -154,24 +167,25 @@ The choices are data, in the order of the page map:
 
 ### Words on the screen
 
-| Key                             | Text                                          |
-| ------------------------------- | --------------------------------------------- |
-| `blocking.on`                   | Blocking on                                   |
-| `blocking.off`                  | Blocking off                                  |
-| `blocking.other`                | Blocking {{state}}                            |
-| `blocking.left`                 | {{time}} left                                 |
-| `blocking.endsAt`               | Turns on at {{time}}                          |
-| `blocking.unknown`              | Blocking state unknown                        |
-| `blocking.loading`              | Reading the state of blocking                 |
-| `blocking.turnOn`               | Turn on                                       |
-| `blocking.choice.fiveMinutes`   | Turn off for 5 minutes                        |
-| `blocking.choice.thirtyMinutes` | Turn off for 30 minutes                       |
-| `blocking.choice.oneHour`       | Turn off for 1 hour                           |
-| `blocking.choice.untilOn`       | Turn off until you turn it on                 |
-| `blocking.changed.offMinutes`   | Blocking is off for {{count, number}} minutes |
-| `blocking.changed.offHours`     | Blocking is off for {{count, number}} hours   |
-| `blocking.changed.offUntilOn`   | Blocking is off until you turn it on          |
-| `blocking.changed.on`           | Blocking is on                                |
+| Key                             | Text                                                 |
+| ------------------------------- | ---------------------------------------------------- |
+| `blocking.on`                   | Blocking on                                          |
+| `blocking.off`                  | Blocking off                                         |
+| `blocking.other`                | Blocking {{state}}                                   |
+| `blocking.left`                 | {{time}} left                                        |
+| `blocking.endsAt`               | Turns on at {{time}}                                 |
+| `blocking.unknown`              | Blocking state unknown                               |
+| `blocking.stale`                | The last read of the state failed, so it can be old. |
+| `blocking.loading`              | Reading the state of blocking                        |
+| `blocking.turnOn`               | Turn on                                              |
+| `blocking.choice.fiveMinutes`   | Turn off for 5 minutes                               |
+| `blocking.choice.thirtyMinutes` | Turn off for 30 minutes                              |
+| `blocking.choice.oneHour`       | Turn off for 1 hour                                  |
+| `blocking.choice.untilOn`       | Turn off until you turn it on                        |
+| `blocking.changed.offMinutes`   | Blocking is off for {{count, number}} minutes        |
+| `blocking.changed.offHours`     | Blocking is off for {{count, number}} hours          |
+| `blocking.changed.offUntilOn`   | Blocking is off until you turn it on                 |
+| `blocking.changed.on`           | Blocking is on                                       |
 
 A text with a count also has a form for one, in the key that ends in `_one`, such as
 `blocking.changed.offHours_one`: "Blocking is off for {{count, number}} hour".
@@ -186,6 +200,8 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - [x] Build the switch in the top bar, with its words test. Write the switch into
       `manual/the-console.md`.
 - [x] Make the overview follow the switch. Update `manual/overview.md`.
+- [x] Fix the findings of the review of phase 03: the mark of a failed later read, the focus after
+      a change, a clock that is not old, an off with 0 seconds left, and one `canWrite`.
 
 ## Testing
 
@@ -195,12 +211,14 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - `tests/lib/blocking/switch.test.ts`: `switchOf` of each state, `switchAt` past the end,
   `countdownOf` of "4:32", "0:01" and "1:00:00", `endPhrase` inside
   `withZone("America/New_York", ...)`, the choices and their bodies, `changedPhrase` of each
-  change, and `canSwitch` of each role.
+  change, an off with 0 seconds left, and the countdown across a minute and an hour.
 - `tests/lib/blocking/state.test.ts`: a read that works, a failed read with and without a state, a
-  read that started before a change, and a change that works or fails.
+  read that started before a change, a read during a failed change, and a change that works or
+  fails.
 - `tests/lib/overview/health.test.ts`: the problem of blocking with a `Switch` of `on`, with an
   off `Switch`, and without a `Switch`. `lineProblems` with the `Switch` of the provider, with
-  none, at the end of a timed off, and with a clock older than the read.
+  none, at the end of a timed off, at the end of a timed off in `blocking_disabled`, and with a
+  clock older than the read. `needsClock` of each case.
 - `tests/lib/blocking/words.test.ts`: holds `common.json` to the table above.
 - By hand: the switch at 360 px and wide, in both themes, and with the keyboard only. Check each
   choice, the countdown, the end time, "Turn on", the health line of the overview, and a `viewer`

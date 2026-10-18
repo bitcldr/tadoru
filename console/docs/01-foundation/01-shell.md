@@ -68,8 +68,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   theme is a submenu at the side. On a phone, the menu fills the sheet, and a submenu at its side
   has no room. So there the three themes show in the menu itself, under the label "Theme".
 - The top bar holds the button of the sidebar, and the group and name of the current page.
-  `findPage(path)` in `lib/navigation.ts` finds them. The blocking switch arrives in phase 03. The
-  node selector arrives in phase 05.
+  `findPage(path)` in `lib/navigation.ts` finds them. The blocking switch is at the right end
+  (`docs/03-filter/01-blocking-switch.md`). The node selector arrives in phase 05.
 - The contract line is at the top of every page, the login and setup pages too. It shows on a
   mismatch, and it names both contract numbers. If the console cannot read the schema, the line
   says so too. The `ApiProvider` reads the schema again after the next login.

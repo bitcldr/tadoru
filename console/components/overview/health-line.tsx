@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next"
 import { Failure, Loading, type Retry } from "@/components/feedback/states"
 import { useBlocking } from "@/contexts/blocking"
 import { useNow } from "@/hooks/use-now"
-import { type HealthLevel, healthLevel, type HealthRead, lineProblems } from "@/lib/overview/health"
+import { type HealthLevel, healthLevel, type HealthRead, lineProblems, needsClock } from "@/lib/overview/health"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
 
@@ -28,11 +28,12 @@ type HealthLineProps = {
 // names each problem with a link to the page that fixes it. The problem of
 // blocking comes from the switch in the top bar, so a change shows at once
 // (ADR-020). While a timed off runs, the line renders again each second, so
-// the problem goes away at its end.
+// the problem goes away at its end. Before the first read of the switch, the
+// timed off of the health answer stands in.
 export function HealthLine({ panel, retry }: HealthLineProps) {
   const { t } = useTranslation()
-  const { current } = useBlocking()
-  const clock = useNow(current?.kind === "off" && current.until !== null)
+  const { current, at } = useBlocking()
+  const clock = Math.max(useNow(needsClock(panel.data, current)), at)
   if (panel.data === null) {
     return panel.problem ? <Failure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-14" />
   }

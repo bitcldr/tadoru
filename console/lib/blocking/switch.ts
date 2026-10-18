@@ -6,7 +6,6 @@
 import type { BlockingChange, BlockingState } from "../api/blocking.ts"
 import { formatHour } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
-import type { Role } from "../session/store.ts"
 
 // `until` is the end of a timed off, or null for an off with no end. The
 // server sends only `on` or `off` today. `other` keeps a state that a newer
@@ -30,11 +29,13 @@ const HOUR_SECONDS = 3600
 
 // The Switch of an answer of the server. `now` is the time of the read. The
 // end comes from the time left, not from the clock of the server, so a wrong
-// browser clock does not move the end.
+// browser clock does not move the end. The server rounds the time left down,
+// so an off with 0 seconds left ends within the second, and is on.
 export function switchOf(state: BlockingState, now: number): Switch {
   if (state.state === "on") return { kind: "on" }
   if (state.state !== "off") return { kind: "other", state: state.state }
   const seconds = state.remaining_seconds
+  if (seconds === 0) return { kind: "on" }
   return { kind: "off", until: typeof seconds === "number" ? now + seconds * SECOND_MS : null }
 }
 
@@ -75,9 +76,4 @@ export function changedPhrase(change: BlockingChange): Phrase {
     case "on":
       return { key: "blocking.changed.on", values: {} }
   }
-}
-
-// The server refuses a change of the switch for a viewer.
-export function canSwitch(role: Role): boolean {
-  return role === "operator" || role === "admin"
 }

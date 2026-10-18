@@ -30,7 +30,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 | `00-project/`    | Vision, architecture, decision log (ADRs), design system, doc style, page map, code style |
 | `01-foundation/` | Phase 01: the shell, the session, the API client, the build that Tadoru embeds            |
 | `02-monitor/`    | Phase 02: overview, query log, cache                                                      |
-| `03-filter/`     | Phase 03: blocklists, devices and groups                                                  |
+| `03-filter/`     | Phase 03: the blocking switch, blocklists, devices and groups                             |
 | `04-server/`     | Phase 04: settings, resolution, revisions, accounts                                       |
 | `05-cluster/`    | Phase 05: the node selector, and the cluster view of the overview                         |
 | `06-serve/`      | Phase 06: zones and DHCP                                                                  |

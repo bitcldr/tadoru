@@ -2,15 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { setBlockingState } from "../../../lib/api/blocking.ts"
-import {
-  CHOICES,
-  canSwitch,
-  changedPhrase,
-  countdownOf,
-  endPhrase,
-  switchAt,
-  switchOf,
-} from "../../../lib/blocking/switch.ts"
+import { CHOICES, changedPhrase, countdownOf, endPhrase, switchAt, switchOf } from "../../../lib/blocking/switch.ts"
 import { json, stubFetch, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC.
@@ -28,6 +20,13 @@ test("switchOf gives an off that ends at the time of the read plus the time left
 test("switchOf gives an off with no end when the time left is absent", () => {
   assert.deepEqual(switchOf({ state: "off" }, NOW), { kind: "off", until: null })
   assert.deepEqual(switchOf({ state: "off", remaining_seconds: null }, NOW), { kind: "off", until: null })
+})
+
+// The server rounds the time left down, so an off with 0 seconds left ends
+// within the second. The switch shows on, and asks for no second read.
+test("switchOf gives on for an off with 0 seconds left", () => {
+  assert.deepEqual(switchOf({ state: "off", remaining_seconds: 0 }, NOW), { kind: "on" })
+  assert.deepEqual(switchAt(switchOf({ state: "off", remaining_seconds: 0 }, NOW), NOW), { kind: "on" })
 })
 
 test("switchOf keeps a state that the console does not know", () => {
@@ -58,6 +57,14 @@ test("countdownOf gives minutes and seconds below one hour", () => {
 test("countdownOf rounds the seconds up, so 0:00 never shows while blocking is off", () => {
   assert.equal(countdownOf(NOW + 200, NOW), "0:01")
   assert.equal(countdownOf(NOW + 271_001, NOW), "4:32")
+})
+
+test("countdownOf rounds up across a minute and an hour", () => {
+  assert.equal(countdownOf(NOW + 60_000, NOW), "1:00")
+  assert.equal(countdownOf(NOW + 59_001, NOW), "1:00")
+  assert.equal(countdownOf(NOW + 59_000, NOW), "0:59")
+  assert.equal(countdownOf(NOW + 3_599_001, NOW), "1:00:00")
+  assert.equal(countdownOf(NOW + 3_599_000, NOW), "59:59")
 })
 
 test("countdownOf gives hours from one hour", () => {
@@ -132,10 +139,4 @@ test("changedPhrase rounds a time that is not whole minutes up to the next minut
     key: "blocking.changed.offMinutes",
     values: { count: 2 },
   })
-})
-
-test("canSwitch is true for an operator and an admin, and false for a viewer", () => {
-  assert.equal(canSwitch("admin"), true)
-  assert.equal(canSwitch("operator"), true)
-  assert.equal(canSwitch("viewer"), false)
 })

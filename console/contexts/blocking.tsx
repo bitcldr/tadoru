@@ -6,7 +6,7 @@ import { usePolling } from "@/hooks/use-polling"
 import { type BlockingChange, type BlockingState, readBlockingState, setBlockingState } from "@/lib/api/blocking"
 import type { Result } from "@/lib/api/client"
 import type { Problem } from "@/lib/api/problem"
-import { takeChange, takeRead } from "@/lib/blocking/state"
+import { countChange, takeChange, takeRead } from "@/lib/blocking/state"
 import type { Switch } from "@/lib/blocking/switch"
 import { EMPTY_PANEL, type Panel } from "@/lib/polling/panel"
 
@@ -15,6 +15,10 @@ export type Blocking = {
   current: Switch | null
   // The problem of the last read, or null.
   problem: Problem | null
+  // The time of the last answer of a read or a change, in epoch
+  // milliseconds, or 0 before the first. The clock of useNow stops while no
+  // timed off runs, so a component takes the later of the two.
+  at: number
   reading: boolean
   readNow: () => void
   // Sends the change. The caller shows the toast of the Result.
@@ -31,8 +35,9 @@ const BlockingContext = createContext<Blocking | null>(null)
 // step are in lib/blocking/state.ts.
 export function BlockingProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const [panel, setPanel] = useState<Panel<Switch>>(EMPTY_PANEL)
-  // The count of the changes that worked. A read that started before a
-  // change drops its answer.
+  const [at, setAt] = useState(0)
+  // The count of the changes that worked (countChange). A read that started
+  // before a change drops its answer.
   const changes = useRef(0)
 
   const read = useCallback(async (signal: AbortSignal) => {
@@ -41,15 +46,18 @@ export function BlockingProvider({ children }: Readonly<{ children: React.ReactN
     // A stopped read gives a problem of its own, and the provider has closed.
     if (signal.aborted) return
     const now = Date.now()
-    setPanel((old) => takeRead(old, result, now, changes.current !== started))
+    const count = changes.current
+    setPanel((old) => takeRead(old, result, now, started, count))
+    setAt(now)
   }, [])
   const polling = usePolling(read)
 
   const change = useCallback(async (next: BlockingChange) => {
     const result = await setBlockingState(next)
-    if (result.ok) changes.current += 1
+    changes.current = countChange(changes.current, result)
     const now = Date.now()
     setPanel((old) => takeChange(old, result, now))
+    setAt(now)
     return result
   }, [])
 
@@ -57,11 +65,12 @@ export function BlockingProvider({ children }: Readonly<{ children: React.ReactN
     () => ({
       current: panel.data,
       problem: panel.problem,
+      at,
       reading: polling.reading,
       readNow: polling.readNow,
       change,
     }),
-    [panel, polling.reading, polling.readNow, change],
+    [panel, at, polling.reading, polling.readNow, change],
   )
 
   return <BlockingContext value={value}>{children}</BlockingContext>
