@@ -418,23 +418,23 @@ small, so a change after the review is cheap.
 - Modify: `docs/02-monitor/00-phase.md`
 - Modify: `docs/README.md`, `AGENTS.md`
 
-- [ ] write each file from the template of `04-doc-style.md`, with the routes, states and words
+- [x] write each file from the template of `04-doc-style.md`, with the routes, states and words
       of this plan
-- [ ] put a line at the top of `04-cache.md`: the design is a draft for the review of the
+- [x] put a line at the top of `04-cache.md`: the design is a draft for the review of the
       maintainer, and the page map does not change until the maintainer approves it.
-- [ ] in `02-overview.md`, pin the number forms of `Intl` for English ("48,210" and "18.0%"), and
+- [x] in `02-overview.md`, pin the number forms of `Intl` for English ("48,210" and "18.0%"), and
       say why they differ from the page map sketch.
-- [ ] in `02-overview.md`, note that the stacked bars and the donut say "Answered" where the page
+- [x] in `02-overview.md`, note that the stacked bars and the donut say "Answered" where the page
       map says "resolved". The server cannot split resolved from forwarded yet
-- [ ] in `03-query-log.md`, note that "Stale" and "Update" are result words that the page map
+- [x] in `03-query-log.md`, note that "Stale" and "Update" are result words that the page map
       does not list. Note that clearing names from the log (`POST /api/queries/redact`) is
       deferred, with its reason.
-- [ ] in `00-phase.md`, change feature 2 to "the health line, the cards, the charts, the top
+- [x] in `00-phase.md`, change feature 2 to "the health line, the cards, the charts, the top
       lists" (ADR-014)
-- [ ] set phase 02 to `docs written` in `docs/README.md`, and the current phase in `AGENTS.md`
+- [x] set phase 02 to `docs written` in `docs/README.md`, and the current phase in `AGENTS.md`
       to 02
-- [ ] run the plain-English lint on each file and fix every hit
-- [ ] run all five checks, which must pass before task 2
+- [x] run the plain-English lint on each file and fix every hit
+- [x] run all five checks, which must pass before task 2
 
 ### Task 2: The poll scheduler
 

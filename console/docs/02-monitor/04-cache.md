@@ -1,0 +1,157 @@
+# The Cache
+
+> This design is a draft for the review of the maintainer. The page map does not change until the
+> maintainer approves it.
+
+## What
+
+The cache page shows what the server keeps in its cache for one name, and the names below it.
+An `operator` or an `admin` can flush one name, a name with every name below it, or the whole
+cache. The page does not poll.
+
+## Why
+
+A user who changed a record upstream needs to see the old answer that the server still serves,
+and to remove it. Without this page, the user must wait for the time to live to end.
+
+## Routes
+
+| Route                   | Role                  | What the page does with the answer              |
+| ----------------------- | --------------------- | ----------------------------------------------- |
+| `GET /api/cache`        | Any role              | Shows the entries of a name and the names below |
+| `POST /api/cache/flush` | `operator` or `admin` | Flushes, then shows the counts in a toast       |
+
+- `GET /api/cache?name&limit&after`: `name` is ASCII, and the root `.` by default. `limit` is 1
+  to 1,000, and 100 by default. `after` is the `more` of the page before.
+- It answers `CacheView`: `name`, `entries`, `does_not_exist`, `denied_by`, `tailored`,
+  `delegation`, `below`, `more`, `names_hidden` and `totals`.
+- A second browse while one runs answers 429.
+- `POST /api/cache/flush` takes `x-csrf-token`. The body is `{ name }`, `{ name, below: true }`
+  or `{ all: true }`. It answers `{ flushed: { answers, tailored, delegations, links, spans } }`.
+- A second flush while one runs answers 429.
+- The type `snapshot-not-removed` with status 500 means that the memory is flushed, and the file
+  on disk is not.
+- A 503 means that the outcome is not known. A second flush is safe.
+
+## Design
+
+```
++----------------------------------------------------------------------------+
+| Cache       4,120 names, 3.2 MB            [Flush all]  (operator, admin)  |
++----------------------------------------------------------------------------+
+| [Look up a name: example.com      ] [Look up]                              |
+| . / com / example                                                          |
++----------------------------------------------------------------------------+
+| example.com.                          [Flush this name] [Flush with below] |
+| Type   What        TTL     DNSSEC    Records                               |
+| A      Records     212 s   Secure    example.com. 212 IN A 93.184.215.14   |
+| AAAA   No records  40 s    Insecure  (SOA ...)                             |
++----------------------------------------------------------------------------+
+| Below this name                                                            |
+| www   3 names                                                              |
+| mail  1 name                                                               |
+| [Show more]                                                                |
++----------------------------------------------------------------------------+
+```
+
+The design stays small, so a change after the review is cheap.
+
+### The route functions
+
+- `browseCache({ name, after, limit }, signal?, send?)` in `lib/api/cache.ts`. It leaves out each
+  parameter that the caller does not give.
+- `flushCache(target, send?)` takes `{ kind: "name"; name }`, `{ kind: "below"; name }` or
+  `{ kind: "all" }`. It builds the body that the server accepts. So the console never sends
+  `name` with `all`.
+
+### The name
+
+- `?name=` holds the name. The root `.` is the default. The page reads it inside `<Suspense>`.
+- `toAsciiName(text)` in `lib/cache/view.ts` turns a Unicode name into its A-label with the `URL`
+  API. An empty or broken name gives an error under the field, and no read.
+- The tests of `toAsciiName` cover these edges:
+  - `_dns.resolver.arpa`, with its label that starts with `_`.
+  - A trailing dot, which stays.
+  - The root `.`, which stays the root.
+  - A last label of digits only, such as `example.123`. `URL` parses that host as IPv4. The
+    helper refuses it or keeps it as typed, and the test pins the choice.
+- `crumbsOf(name)` gives the labels from the root down, each with its own name, for the links of
+  the breadcrumb.
+
+### The entries
+
+- The entries table uses TanStack Table. Its columns are the type, what the entry holds (Records,
+  No records, Failed), the time to live, and DNSSEC. The records are last, in the mono face.
+- A stale entry shows "Stale" in `ochre`. DNSSEC shows Secure in `pine`, Bogus in `crimson`, and
+  the other states as words.
+- A denial of the whole name, `denied_by`, the answers for client networks, and the zone cut are
+  short sections. The page shows only the sections that the answer holds.
+- "Below this name" lists each label with its count. A click opens that name. "Show more" reads
+  the next page with `after`. If `names_hidden` is true, the list says "Hidden by privacy
+  settings".
+- The totals line uses `totals.answers`. The other three stores show as small text under it.
+- The page reads on open, on "Read again", and after a flush. It does not poll, because ADR-009
+  names only the overview and the query log, and the server refuses a second browse while one
+  runs.
+- A 429 of a browse says that another browse runs.
+
+### The flush
+
+- The flush buttons show only for `operator` and `admin`. The server refuses the flush for any
+  other role.
+- `flushQuestion(target, view)` gives `{ key, values }` for the question and the button. `Ask`
+  asks it before the flush.
+- `flushSummary(counts)` gives a list of `{ key, values }` for the toast. A part of 0 is left out.
+- After a flush, the page reads the name again.
+- A 429, a 500 of type `snapshot-not-removed` and a 503 each give the `failed` toast with the
+  words of the server.
+
+### Words on the screen
+
+| Key                  | Text                                                     |
+| -------------------- | -------------------------------------------------------- |
+| `cache.title`        | Cache                                                    |
+| `cache.totals`       | {{count}} names                                          |
+| `cache.lookUp`       | Look up a name                                           |
+| `cache.lookUpButton` | Look up                                                  |
+| `cache.nameInvalid`  | Type a valid domain name.                                |
+| `cache.readAgain`    | Read again                                               |
+| `cache.type`         | Type                                                     |
+| `cache.what`         | What                                                     |
+| `cache.ttl`          | TTL                                                      |
+| `cache.dnssec`       | DNSSEC                                                   |
+| `cache.records`      | Records                                                  |
+| `cache.noRecords`    | No records                                               |
+| `cache.failed`       | Failed                                                   |
+| `cache.stale`        | Stale                                                    |
+| `cache.below`        | Below this name                                          |
+| `cache.belowCount`   | {{count}} names                                          |
+| `cache.more`         | Show more                                                |
+| `cache.hidden`       | Hidden by privacy settings                               |
+| `cache.busy`         | Another browse of the cache runs. Wait, then read again. |
+| `cache.flushName`    | Flush this name                                          |
+| `cache.flushBelow`   | Flush with below                                         |
+| `cache.flushAll`     | Flush all                                                |
+| `cache.askName`      | Flush {{name}} from the cache?                           |
+| `cache.askBelow`     | Flush {{name}} and every name below it from the cache?   |
+| `cache.askAll`       | Flush the whole cache? It holds {{count}} names.         |
+| `cache.flushed`      | Cache flushed: {{parts}}                                 |
+
+## Tasks
+
+- [ ] Write `browseCache` and `flushCache`, with their tests.
+- [ ] Write `toAsciiName`, `crumbsOf`, the keys of the entries, `flushQuestion` and
+      `flushSummary`, with their tests.
+- [ ] Build the page with the name field, the breadcrumb, the totals line, the entries and "Below
+      this name". Write `manual/cache.md`.
+- [ ] Write the flush, with its question, its toast and its errors.
+
+## Testing
+
+- `tests/lib/api/cache.test.ts`: the parameters of a browse, the three bodies of a flush with the
+  forgery token, and the problem of a 429 and of a 500 of type `snapshot-not-removed`.
+- `tests/lib/cache/view.test.ts`: `toAsciiName` with each edge above, `crumbsOf`, the keys of each
+  entry kind and validation state, `flushQuestion` for each target, and `flushSummary` without
+  the parts of 0.
+- By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
+  loading, empty and error states, and a flush as `viewer` and as `operator`.

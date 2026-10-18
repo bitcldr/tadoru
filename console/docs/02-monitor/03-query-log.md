@@ -1,0 +1,213 @@
+# The Query Log
+
+## What
+
+The query log is a table of the queries that the server answered, newest first. The user filters
+it by time and by device, loads older pages, and sees new rows arrive. A click on a row opens the
+path of one answer: the device, its group and policy, the decision, and the answer. The page polls
+with `01-polling.md`.
+
+## Why
+
+A user who asks "why did this name not load on my phone" needs the row of that query. Without the
+log, the user cannot see what a device asked, what was blocked, or which rule blocked it.
+
+## Routes
+
+| Route              | Role     | What the page does with the answer                           |
+| ------------------ | -------- | ------------------------------------------------------------ |
+| `GET /api/queries` | Any role | Fills the table, and the line of dropped rows                |
+| `GET /api/clients` | Any role | Names the group of a query that no rule blocked, in the path |
+
+- `GET /api/queries?from&to&client&limit`: `from` is 0 by default, and `to` is the clock of the
+  server. Both ends are inside the range. `client` is one IP address. `limit` is 1,000 at most.
+  The server makes a larger value 1,000 with no sign. A bad parameter answers 400. A query log
+  that does not run answers 503.
+- It answers `{ rows, dropped_in_range }`. The rows come in the order `at DESC, rowid DESC`.
+- A row has `at` in milliseconds, and the device in `client`, `client_name` and `via`. The
+  question and its answer are in `name`, `qtype`, `rcode`, `answers`, `elapsed_us`, `source`,
+  `upstream` and `policy`. A blocked row adds `block_group`, `block_origin`, `block_list`,
+  `block_rule`, `block_name` and `chain`. Every row has `extended_errors` and `kind`.
+- A privacy setting clears `client`, `client_name`, `via` or `name`. The field is then absent.
+- The server does not fill `upstream` today.
+- `GET /api/clients` answers `{ clients: [{ name, group }], groups: [...] }`.
+
+These do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
+
+- Filters by name, type and response code (D4).
+- A cursor for the pages (D5). The server pages by moving `to`, and rows inside one millisecond
+  can be lost.
+- The servers that recursion asked, in each row. So the path of one answer ends at "resolved".
+
+## Design
+
+### The route functions
+
+- `readQueries({ from, to, device, limit }, signal?, send?)` in `lib/api/queries.ts`. It sends
+  `device` as `client`, and leaves out each parameter that the caller does not give.
+- `readDevices(signal?, send?)` in `lib/api/devices.ts`.
+
+### The filters
+
+- `?range=` is `1h` (the default), `24h`, `7d` or `all`. Another value gives `1h`.
+- `?device=` is one IP address. `isAddress(text)` checks IPv4 and IPv6 before a read. The device
+  field offers the top devices of the range.
+- The page reads the query string inside `<Suspense>`, as the login page reads `next`.
+- The name, type and result filters wait for the server (D4). Each one keeps its place in the
+  bar. It is not a control, and its tooltip says "Arrives with a later Tadoru release"
+  (ADR-015). The console does not filter the loaded rows in the browser.
+- The probes of the waiting filters are data, in `lib/queries/filters.ts`. They use
+  `hasParameter` of `02-overview.md`.
+
+| Filter        | Probe                                          | Request |
+| ------------- | ---------------------------------------------- | ------- |
+| Name filter   | `hasParameter("GET", "/api/queries", "name")`  | D4      |
+| Type filter   | `hasParameter("GET", "/api/queries", "qtype")` | D4      |
+| Result filter | `hasParameter("GET", "/api/queries", "rcode")` | D4      |
+
+### Paging
+
+The rules live in `lib/queries/paging.ts`.
+
+- The first page sends `{ from, device, limit: 1000 }`, with no `to`. The server then uses its
+  own clock. So a browser clock that is behind the server does not hide the newest rows.
+- `olderPage(rows)` gives the next read. It sets `to` to the `at` of the oldest row, with that
+  millisecond inside. It also gives `skip`, the count of known rows at that millisecond. The
+  server sends the rows of one millisecond in a fixed order. So the first `skip` rows of that
+  millisecond are the rows that the console holds. This closes the gap of D5 in the console.
+- A full page with no new row moves `to` one millisecond back on the next read.
+- `newerRead(rows)` gives the poll for new rows. `from` is the `at` of the newest row, with no
+  `to`. `skip` counts the known rows at that millisecond. Those rows come last in the answer.
+- A slow answer that the server writes after a newer row can be missed until the next first page.
+  A cursor (D5) ends this.
+
+### New rows
+
+`mergeNewRows(state, fresh, atTop)` puts the new rows above the others while the reader is at the
+top. Further down, the new rows wait in `pending`, and a line says "3 new queries. Show them". The
+table does not move under the reader. If a poll answers a full page, the line says "More than
+1,000 new queries. Show the newest". That link reads the first page again.
+
+### The table
+
+- Columns: time, device (its name, and the address on hover), name, type, result, time taken.
+  Names and addresses use the mono face.
+- The table is TanStack Table over TanStack Virtual, in a real `<table>`. Spacer rows above and
+  below the visible rows hold the scroll height.
+- A ref callback in `hooks/use-dom-size.ts` sets the heights of the spacer rows and the size of
+  the scroll box through the DOM. No `style` prop is written (ADR-017).
+- A row is 40 px high. On a phone, a row is 56 px high and shows two lines: the name and the
+  result on top, and the device, the type and the time below.
+- "Load older queries" reads the page of `olderPage`.
+- An absent `name` or `client` shows "Hidden by privacy settings".
+- If `dropped_in_range` is above 0, an `ochre` line says "The server dropped 120 queries in this
+  time range."
+
+### The result of a row
+
+`resultOf(row)` in `lib/queries/rows.ts` gives `{ key, values, color }`. The first row of this
+table that matches wins:
+
+| Row                                   | Word     | Color     |
+| ------------------------------------- | -------- | --------- |
+| `kind` is `update`                    | Update   | none      |
+| `source` is `blocked`                 | Blocked  | `crimson` |
+| `rcode` 2 (SERVFAIL) or 5 (REFUSED)   | Failed   | `crimson` |
+| `source` is `stale`                   | Stale    | `ochre`   |
+| `source` is `cache`                   | Cached   | `pine`    |
+| `source` is `local` or `synthesized`  | Local    | `pine`    |
+| `source` is `forwarded` or `recursed` | Answered | `pine`    |
+
+- A failed row names its code, such as "Failed: SERVFAIL". Its `values` hold the code.
+- An NXDOMAIN from upstream is an answer, not a failure.
+- `typeName(qtype)` and `rcodeName(rcode)` give the names. An unknown number gives `TYPE65280`
+  or `RCODE23`.
+- The page map lists five result words. "Stale" and "Update" are two more. The server marks a
+  stale answer and a dynamic update apart, and the console names each one.
+
+### The path of one answer
+
+`pathOf(row, devices)` in `lib/queries/path.ts` gives four stops: the device, the group and
+policy, the decision, and the answer. Each stop is `{ key, values }`.
+
+- The group comes from `block_group`. Without it, the group comes from the device name in
+  `GET /api/clients`.
+- A relayed query names its proxy, from `via`.
+- A blocked row gives the rule, the list, the origin and the alias chain.
+- A cached, forwarded, recursed or local row gives its decision. A recursed row ends at
+  "resolved". If the row has `upstream`, the decision names it.
+- The answer gives the response code, the count of records, the time taken, and the names of the
+  extended DNS errors that the log keeps.
+
+`components/queries/path-panel.tsx` opens at the side on a click or on Enter. It draws the stops
+as a line, with names and addresses in the mono face. Escape closes it. On a phone, it opens as a
+full screen. Under the path, "Show queries of this device" sets the device filter.
+
+### Deferred
+
+- Clearing names or addresses from the log (`POST /api/queries/redact`). The page map lists it,
+  but the exit criteria do not. It is a destructive action, and it needs a design of its own.
+- "Allow this name" and "Block this name" in the path panel. They wait for the server to write
+  `blocking.toml` (ADR-007).
+
+### Words on the screen
+
+| Key                       | Text                                                     |
+| ------------------------- | -------------------------------------------------------- |
+| `queries.range.1h`        | Last hour                                                |
+| `queries.range.24h`       | Last 24 hours                                            |
+| `queries.range.7d`        | Last 7 days                                              |
+| `queries.range.all`       | Everything                                               |
+| `queries.device`          | Device                                                   |
+| `queries.deviceAny`       | Any device                                               |
+| `queries.deviceInvalid`   | Type one IPv4 or IPv6 address.                           |
+| `queries.name`            | Name                                                     |
+| `queries.type`            | Type                                                     |
+| `queries.result`          | Result                                                   |
+| `queries.time`            | Time                                                     |
+| `queries.elapsed`         | Time taken                                               |
+| `queries.waiting`         | Arrives with a later Tadoru release                      |
+| `queries.hidden`          | Hidden by privacy settings                               |
+| `queries.dropped`         | The server dropped {{count}} queries in this time range. |
+| `queries.newRows`         | {{count}} new queries. Show them                         |
+| `queries.newRowsFull`     | More than 1,000 new queries. Show the newest             |
+| `queries.older`           | Load older queries                                       |
+| `queries.empty`           | No queries in this time range.                           |
+| `queries.result.answered` | Answered                                                 |
+| `queries.result.cached`   | Cached                                                   |
+| `queries.result.local`    | Local                                                    |
+| `queries.result.blocked`  | Blocked                                                  |
+| `queries.result.failed`   | Failed: {{code}}                                         |
+| `queries.result.stale`    | Stale                                                    |
+| `queries.result.update`   | Update                                                   |
+| `queries.path.title`      | Path of this answer                                      |
+| `queries.path.byDevice`   | Show queries of this device                              |
+
+## Tasks
+
+- [ ] Write `readQueries` and `readDevices`, with their tests.
+- [ ] Write the probes of the waiting filters, with their tests.
+- [ ] Write `resultOf`, `typeName`, `rcodeName` and the device label, with their tests.
+- [ ] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging
+      rule with its overlap of one millisecond.
+- [ ] Write `pathOf`, with its tests.
+- [ ] Write the page and its filters. Write `manual/query-log.md`.
+- [ ] Write the virtual table, "Load older queries" and the line of new rows.
+- [ ] Write the path panel and the layout on a phone.
+
+## Testing
+
+- `tests/lib/api/queries.test.ts` and `devices.test.ts`: the parameters sent, and the problem of
+  a 400 and of a 503.
+- `tests/lib/queries/filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
+  for a copy of the fixture with its parameter added.
+- `tests/lib/queries/rows.test.ts`: each row of the result table, the names of known and unknown
+  numbers, and a row that a privacy setting cleared.
+- `tests/lib/queries/paging.test.ts`: the first page and the poll send no `to`. `olderPage` keeps
+  the oldest millisecond inside and skips the known rows. `mergeNewRows` at the top, further
+  down, and with a full page. `isAddress` and the filters of the query string.
+- `tests/lib/queries/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
+  a row with `upstream`, the group from the devices, and a relayed query.
+- By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at
+  360 px and wide, in both themes. With the keyboard, Tab reaches the rows, Enter opens the
+  panel, and Escape closes it. Check the loading, empty, error and paused states.

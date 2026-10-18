@@ -1,0 +1,247 @@
+# The Overview
+
+## What
+
+The overview is the first screen. A health line says whether the server is healthy. Five cards
+give the counts of the time range. A chart shows the queries per hour by how each was answered.
+Two top lists show the busiest names and devices, and a donut shows how the queries were
+answered. Panels that wait for the server keep their place and say so (ADR-013). The page polls
+with `01-polling.md`.
+
+## Why
+
+A user opens the console to learn whether the server works (ADR-006). Without this page, the user
+must read each settings page to find a problem, and cannot see how busy the server is.
+
+## Routes
+
+One poll cycle reads these five routes in parallel. Each panel keeps its own `Result`.
+
+| Route                       | Role     | What the page does with the answer                                    |
+| --------------------------- | -------- | --------------------------------------------------------------------- |
+| `GET /api/health`           | Open     | Gives the problems of the health line                                 |
+| `GET /api/stats/hourly`     | Any role | Gives the cards and the chart. `from` and `to` are epoch milliseconds |
+| `GET /api/stats/top`        | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)     |
+| `GET /api/blocking/sources` | Any role | Gives the card "Rules on lists", the sum of `serving.rules`           |
+
+- `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
+  `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
+  `discovery` and `zones`. A part is absent in the normal case.
+- `GET /api/stats/hourly` answers the hours that have a bucket, oldest first:
+  `{ hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us }`. `hour` is the start of a
+  UTC hour in epoch milliseconds. A `from` after `to` answers 400. A query log that does not run
+  answers 503.
+- `GET /api/stats/top` answers `[{ key, queries, blocked }]`, busiest first. One last row with
+  the key `other` sums the rest. The page sends `limit=10`.
+- A server that keeps no lists answers 503 to `GET /api/blocking/sources`.
+
+These routes do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
+
+- Top blocked names (D7).
+- Active devices per hour (D8).
+- Queries per hour by record type (D9).
+- Queries per hour by transport, and by source: authoritative, resolved and forwarded.
+
+## Design
+
+### The route functions
+
+Each read takes its parameters, then an optional `AbortSignal`, then `send`, and returns a
+`Result`. `withQuery(path, params)` in `lib/api/query-string.ts` builds the query string. It
+leaves out an `undefined` value and encodes the rest.
+
+- `readHealth(signal?, send?)` in `lib/api/health.ts`.
+- `readHourly({ from, to }, signal?, send?)` and `readTop({ list, from, to, limit }, ...)` in
+  `lib/api/stats.ts`. `readTop` takes `list` as `names` or `devices`, and sends it as `domains`
+  or `clients`.
+- `readBlocklists(signal?, send?)` in `lib/api/blocklists.ts`.
+
+### The format helpers
+
+`lib/format.ts` takes the language as a parameter and uses `Intl.NumberFormat`.
+
+- `formatCount(n, lang)` gives "48,210".
+- `formatShare(part, whole, lang)` gives "18.0%". A whole of 0 gives "0%".
+- `formatDuration(microseconds, lang)` gives "0.1 ms", "14 ms" or "1.2 s".
+- `formatClock(ms)` and `formatDateTime(ms)` use `date-fns` in the time zone of the browser.
+
+The page map sketch shows "48 210" and "18.0 %". `Intl` cannot give those forms for English
+without a format of our own. So the console uses the forms that `Intl` gives for English:
+"48,210" and "18.0%". The maintainer approves this choice, or asks for the forms of the sketch.
+
+### The time range
+
+The range is `24h`, `7d` or `30d`, from `?range=`. Another value gives `24h`. The range control
+reads the query string inside `<Suspense>`, as the login page reads `next`.
+
+`rangeOf(range, now)` in `lib/overview/range.ts` gives `{ from, to }`. `to` is `now`. `from` is
+`now` floored to a whole hour in epoch milliseconds, minus 23, 167 or 719 hours. So `from` is a
+UTC hour, as each `hour` of the server is. The local `startOfHour` of `date-fns` is not used. In
+a time zone such as UTC+5:30, it misses every bucket.
+
+### The health line
+
+`healthProblems(health)` in `lib/overview/health.ts` gives a list of
+`{ key, level, values, href? }`. An empty list means "All systems normal".
+
+| Part of `Health`                     | Problem                            | Level    | Link                 |
+| ------------------------------------ | ---------------------------------- | -------- | -------------------- |
+| `blocking.ok` false                  | "2 of 3 blocklists serve no rules" | failing  | `/blocklists/`       |
+| `blocking_disabled` with a time      | "Blocking is off until 21:40"      | degraded | none until phase 03  |
+| `blocking_disabled` with no time     | "Blocking is off"                  | degraded | none until phase 03  |
+| `certificates[]` with `ok` false     | Its `state` and the days left      | by state | `/settings/node/`    |
+| `dnssec.ok` false                    | "DNSSEC validation fails"          | failing  | `/settings/dns/`     |
+| `clock.state` is `wrong`             | "The clock of the server is wrong" | failing  | none                 |
+| `discovery.ok` false                 | "Encrypted DNS is not advertised"  | degraded | `/settings/node/`    |
+| `zones[]` not empty                  | The zone and its `reason`          | degraded | none                 |
+| `last_failure.revision` > `revision` | "A change was refused"             | degraded | `/settings/history/` |
+
+- A certificate that is `expired` is failing. The states `expires_soon`, `reload_failed`,
+  `renewal_failing` and `waiting_for_acme` are degraded.
+- A `last_failure` at or below the running revision is not a problem. A later change that works
+  clears it.
+- A clock in the state `unconfirmed` is normal at start, and is not a problem.
+- If `remaining_seconds` of `blocking_disabled` is `null`, blocking is off with no end, and the
+  line has no end time.
+- The line takes the color of the worst level: `crimson` for failing, `ochre` for degraded,
+  `pine` for normal. It always has an icon and words too.
+
+### The cards
+
+`overviewCards(hours, sources)` in `lib/overview/cards.ts` gives the five cards.
+
+- Queries: the sum of `queries`.
+- Blocked: the sum of `blocked`, and its share of the queries.
+- Answered from cache: the sum of `cached` over the sum of `queries`.
+- Rules on lists: the sum of `serving.rules`. A 503 of the blocklists gives "No blocklists".
+- Slowest answers: the `p95_us` of the newest hour, and the highest `p95_us` of the range as
+  "Worst hour". Percentiles of hours cannot be added into one percentile of the range.
+
+Each card has its own loading and error state.
+
+### The chart
+
+- `hourlySeries(hours, from, to)` in `lib/overview/series.ts` gives one point per hour, in steps
+  of 3,600,000 ms from `from`. An hour without a bucket gives 0, so the time axis has no holes.
+- Each point has `cached`, `answered`, `blocked` and `failed`. `answered` is
+  `queries - cached - blocked - failed`, and never below 0. The server counts these four apart,
+  but a cached failure can be in two of them.
+- The chart is stacked bars with one axis, drawn with Recharts directly. The shadcn `chart`
+  component writes a `<style>` element, which ADR-017 refuses.
+- Recharts writes style attributes. So a chart draws only in the browser, after its data arrives.
+  The prerendered HTML holds its loading state, and no markup of Recharts.
+- Colors: Answered and Cached are two steps of `muted-foreground`, the normal mass. Blocked and
+  Failed are two steps of `crimson`, and Failed is the full color. Each chart has a legend with
+  words, so a color is never alone.
+
+The page map says "resolved" for a part of the bars and of the donut. The console says
+"Answered", because the server cannot split resolved from forwarded yet.
+
+### The top lists and the donut
+
+- `topRows(ranks, 10)` in `lib/overview/top.ts` leaves out the `other` row and keeps the first 10. Each row has the key, the queries and the blocked share.
+- The top tables use TanStack Table. Names and addresses use the mono face. A device links to
+  `/queries/?device=<address>`.
+- `donutParts(parts, 6)` in `lib/overview/donuts.ts` gives at most 6 parts, biggest first. With 6
+  parts or fewer, it keeps them all. With more than 6, it keeps the top 5 and folds the rest into
+  one "Other" part. A part of 0 is left out. Each part has its number and its percent for the
+  legend.
+- The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. A line
+  under it names the parts that wait.
+- A donut draws only in the browser, after its data arrives, as the chart does.
+
+### Waiting panels
+
+`hasParameter(spec, method, path, name)` joins `hasRoute` and `hasField` in
+`lib/api/capabilities.ts`. It reads the `parameters` of the operation and of the path. The query
+log uses it for its filters. The probes of the panels are data, in `lib/overview/waiting.ts`.
+
+| Panel                   | Probe                                       | Request |
+| ----------------------- | ------------------------------------------- | ------- |
+| Top blocked names       | `hasRoute("GET", "/api/stats/top-blocked")` | D7      |
+| Active devices per hour | `hasField("Hour", "devices")`               | D8      |
+| Record types            | `hasField("Hour", "qtypes")`                | D9      |
+| Transports              | `hasField("Hour", "transports")`            | none    |
+| Parts of How answered   | `hasField("Hour", "forwarded")`             | none    |
+
+The probes guess the names that the server will use. A wrong guess keeps a panel waiting, and a
+change of one line fixes it. A waiting panel keeps its title and place, and says "Arrives with a
+later Tadoru release".
+
+### Deferred
+
+- A "Show as table" switch for the charts. The approved design does not have it, and the legend
+  with words already keeps a color from being alone.
+- The colors `chart-1` to `chart-5`, for the donuts of record types and transports. Those donuts
+  wait for the server.
+
+### Words on the screen
+
+| Key                            | Text                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------- |
+| `overview.range.24h`           | 24 hours                                                                  |
+| `overview.range.7d`            | 7 days                                                                    |
+| `overview.range.30d`           | 30 days                                                                   |
+| `overview.health.normal`       | All systems normal                                                        |
+| `overview.health.blocklists`   | {{failing}} of {{total}} blocklists serve no rules                        |
+| `overview.health.blockingOff`  | Blocking is off                                                           |
+| `overview.health.blockingTill` | Blocking is off until {{time}}                                            |
+| `overview.health.dnssec`       | DNSSEC validation fails                                                   |
+| `overview.health.clock`        | The clock of the server is wrong                                          |
+| `overview.health.discovery`    | Encrypted DNS is not advertised                                           |
+| `overview.health.refused`      | A change was refused                                                      |
+| `overview.cards.queries`       | Queries                                                                   |
+| `overview.cards.blocked`       | Blocked                                                                   |
+| `overview.cards.cached`        | Answered from cache                                                       |
+| `overview.cards.rules`         | Rules on lists                                                            |
+| `overview.cards.noLists`       | No blocklists                                                             |
+| `overview.cards.slowest`       | Slowest answers                                                           |
+| `overview.cards.worstHour`     | Worst hour                                                                |
+| `overview.chart.title`         | Queries per hour, by answer                                               |
+| `overview.series.cached`       | Cached                                                                    |
+| `overview.series.answered`     | Answered                                                                  |
+| `overview.series.blocked`      | Blocked                                                                   |
+| `overview.series.failed`       | Failed                                                                    |
+| `overview.top.names`           | Top names                                                                 |
+| `overview.top.blocked`         | Top blocked names                                                         |
+| `overview.top.devices`         | Top devices                                                               |
+| `overview.donut.answered`      | How answered                                                              |
+| `overview.donut.other`         | Other                                                                     |
+| `overview.donut.waitingParts`  | Authoritative, resolved and forwarded arrive with a later Tadoru release. |
+| `overview.devices`             | Active devices per hour                                                   |
+| `overview.qtypes`              | Record types                                                              |
+| `overview.transports`          | Transports                                                                |
+| `overview.waiting`             | Arrives with a later Tadoru release                                       |
+
+## Tasks
+
+- [ ] Set `TZ=UTC` in the `test:run` script.
+- [ ] Write the format helpers and `withQuery`, with their tests.
+- [ ] Write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, with their tests.
+- [ ] Write `hasParameter` and the probes of the waiting panels, with their tests.
+- [ ] Write `healthProblems`, with a test for each row of its table.
+- [ ] Write `rangeOf` and `overviewCards`, with their tests.
+- [ ] Write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts, with their
+      tests.
+- [ ] Write the scan test that refuses `style=` and `<style` outside `components/ui/`.
+- [ ] Write the page with the range control, the poll bar, the health line and the cards. Write
+      `manual/overview.md`.
+- [ ] Write the chart and the waiting panel. Append the ADR for the colors of the series.
+- [ ] Write the top lists and the donut.
+
+## Testing
+
+- `tests/lib/format.test.ts` and `tests/lib/api/query-string.test.ts`.
+- `tests/lib/api/health.test.ts`, `stats.test.ts` and `blocklists.test.ts`: each function calls
+  its method and path, and gives the data or the problem of the answer.
+- `tests/lib/api/capabilities.test.ts` and `tests/lib/overview/waiting.test.ts`: each probe
+  answers "waiting" for the fixture, and "ready" for a copy of the fixture with its probe added.
+- `tests/lib/overview/`: the problems, the range, the cards, the series, the top rows and the
+  donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
+  point still meet the buckets of the server. It sets the old zone back at the end.
+- `tests/components/inline-style.test.ts`: no `style=` and no `<style` in `app/`, `components/`
+  and `hooks/`, outside `components/ui/`.
+- After `pnpm build`, a search of `out/**/*.html` finds `style=` only in the markup of the
+  sidebar.
+- By hand: the page at 360 px and wide, in both themes, with an empty range and with data, and
+  with the keyboard only. Check the loading and error state of each panel.

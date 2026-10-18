@@ -16,6 +16,6 @@ asked and what was blocked.
 ## Features
 
 1. `01-polling.md` - the hook that reads again while the tab is visible.
-2. `02-overview.md` - the status cards, the chart, the top lists.
+2. `02-overview.md` - the health line, the cards, the charts, the top lists (ADR-014).
 3. `03-query-log.md` - the table, the filters, the path of one answer.
 4. `04-cache.md` - browse and flush.
