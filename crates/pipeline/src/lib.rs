@@ -1580,6 +1580,31 @@ impl Policy {
     }
 }
 
+/// The verdict of two parts of one chain of aliases, each from a route of its own: the weakest
+/// state of the two, with the sets of both. A part that nobody judged, the aliases of a zone of
+/// this server or the answer of a route that validates nothing, counts as `Unchecked`. `None`
+/// where neither part was judged. Review found the part in the middle of a chain of three routes
+/// left out, so an insecure middle read Secure.
+fn joined_verdict(
+    before: Option<resolver::Verdict>,
+    after: Option<resolver::Verdict>,
+) -> Option<resolver::Verdict> {
+    let unchecked = |verdict: resolver::Verdict| resolver::Verdict {
+        validation: verdict
+            .validation
+            .weakest(tadoru_core::Validation::Unchecked),
+        ..verdict
+    };
+    match (before, after) {
+        (Some(before), Some(after)) => Some(resolver::Verdict {
+            validation: before.validation.weakest(after.validation),
+            sets: before.sets.into_iter().chain(after.sets).collect(),
+        }),
+        (Some(one), None) | (None, Some(one)) => Some(unchecked(one)),
+        (None, None) => None,
+    }
+}
+
 /// Where one chain question goes ([`Policy::chain_route`]).
 #[derive(Debug)]
 enum ChainRoute<'p> {
@@ -2102,16 +2127,15 @@ fn held_within(
 }
 
 /// `chased` behind `prefix`: the aliases of the earlier routes, and then what the last one said.
-/// The AA bit is the one of `prefix`, and the answer is no stronger than `Unchecked`, because the
-/// aliases in front were not judged. The answer that a client with CD set reads holds the aliases
+/// The AA bit is the one of `prefix`. The answer that a client with CD set reads holds the aliases
 /// in front too. Review found it without them.
+///
+/// The state is the weakest of the two, with the sets of both, so a chain is Secure only where
+/// each route proved its part. Aliases in front that nobody judged, those of a zone of this server
+/// among them, leave the answer no stronger than `Unchecked`. Review found a chain of two Secure
+/// parts read as `Unchecked`.
 fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
-    let verdict = chased.verdict.clone().map(|verdict| resolver::Verdict {
-        validation: verdict
-            .validation
-            .weakest(tadoru_core::Validation::Unchecked),
-        ..verdict
-    });
+    let verdict = joined_verdict(prefix.verdict, chased.verdict.clone());
     let held = chased.held.map(|held| {
         Box::new(tadoru_core::BadAnswer {
             answers: prefix
@@ -4450,8 +4474,10 @@ impl DnsService {
                     .map(|(_, record)| record.clone())
                     .collect();
                 let source = segment.source;
+                // The verdict of each route so far, so the part of this route counts.
                 let aliased = match prefix {
                     Some(prefix) => Answer {
+                        verdict: joined_verdict(prefix.verdict.clone(), segment.verdict.clone()),
                         records: prefix.records.into_iter().chain(kept).collect(),
                         source,
                         held: None,
@@ -7099,18 +7125,33 @@ impl Forwarder {
         };
         match walked {
             Ok(walked) => {
+                // A chain that leaves a stub is no answer to the question until it is chased on the
+                // route of its target.
+                let leaves = match walk {
+                    RouteWalk::Stub(walk) => chain_exit_outside(
+                        &walked.reply.answers,
+                        &request.question,
+                        walk.start().apex(),
+                    )
+                    .is_some(),
+                    RouteWalk::Root(_) => false,
+                };
                 // The walk from the root judges its answer itself. The walk of a stub cannot reach
                 // the parent of its apex, so the route judges its reply by the chain of trust, as it
                 // judges the reply of a forward, with each chain question on the route of its name.
+                // A chain that leaves the stub is judged as its aliases alone: the name at its end
+                // is another route's to answer or deny. Review found it read as a denial.
                 let verdict = match (walk, &self.validator) {
                     (RouteWalk::Stub(_), Some(validator))
                         if !resolver::is_failure_code(walked.reply.rcode()) =>
                     {
-                        let chase = resolver::Chase::new(
-                            &walked.reply,
-                            &request.question,
-                            resolver::Speaker::Resolver,
-                        );
+                        let speaker = resolver::Speaker::Resolver;
+                        let chase = match leaves {
+                            true => resolver::Chase::aliases(&walked.reply, speaker),
+                            false => {
+                                resolver::Chase::new(&walked.reply, &request.question, speaker)
+                            }
+                        };
                         match self
                             .chase(validator, chase, request, policy, seen, deadline)
                             .await
@@ -7129,15 +7170,8 @@ impl Forwarder {
                     u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX)
                 });
                 let kept = cacheable(&reply, &request.question);
-                // A chain that leaves a stub is no answer to the question until it is chased on the
-                // route of its target, so the cache does not take it as one. Found by review.
-                let leaves = match walk {
-                    RouteWalk::Stub(walk) => {
-                        chain_exit_outside(&reply.answers, &request.question, walk.start().apex())
-                            .is_some()
-                    }
-                    RouteWalk::Root(_) => false,
-                };
+                // So the cache does not take a chain that leaves a stub as an answer. Found by
+                // review.
                 let kept = match leaves {
                     true => resolver::Cacheable::default(),
                     false => kept,
@@ -33498,6 +33532,11 @@ mod tests {
                     }
                 }
 
+                /// Answer nothing for `owner` of `qtype`.
+                fn remove(&self, owner: &str, qtype: RecordType) {
+                    self.table.lock().unwrap().remove(&(name(owner), qtype));
+                }
+
                 /// How many questions for `owner` of `qtype` it heard.
                 fn heard(&self, owner: &str, qtype: RecordType) -> usize {
                     let owner = name(owner);
@@ -34098,6 +34137,103 @@ mod tests {
                         .authentic_data()
                 );
                 assert_eq!(two.heard("corp", RecordType::DNSKEY), 1, "other servers");
+            }
+
+            /// An alias out of a stub that validates is judged as aliases, and its target on the
+            /// route of its own name: a chain of two Secure parts carries AD, into a public zone and
+            /// into another stub. A signature that does not hold in either part answers SERVFAIL.
+            /// Review found the alias read as a denial, and the chain capped at `unchecked`.
+            #[tokio::test]
+            async fn an_alias_out_of_a_stub_is_secure_where_both_parts_are() {
+                for (target, into_stub) in [("www.example", false), ("www.two", true)] {
+                    for broken in [None, Some(false), Some(true)] {
+                        let root = Signed::around_now(".");
+                        let (public, dc, other) = (Served::at(60), Served::at(61), Served::at(62));
+                        let corp = delegated(&root, &public, "corp", &[&dc]);
+                        let holder = match into_stub {
+                            true => &other,
+                            false => &public,
+                        };
+                        let apex = target.trim_start_matches("www.");
+                        let zone = delegated(&root, &public, apex, &[holder]);
+                        let alias = corp.sign(vec![record("www.corp", RData::Cname(name(target)))]);
+                        dc.remove("www.corp", RecordType::A);
+                        let data = zone.sign(vec![host_in("www", &zone.apex)]);
+                        match broken {
+                            Some(false) => dc.put(tampered(alias)),
+                            Some(true) => {
+                                dc.put(alias);
+                                holder.put(tampered(data));
+                            }
+                            None => dc.put(alias),
+                        }
+                        let (corp_servers, two_servers) = ([&dc], [&other]);
+                        let mut stubs: Vec<(&str, &[&Served])> = vec![("corp", &corp_servers)];
+                        if into_stub {
+                            stubs.push(("two", &two_servers));
+                        }
+                        let settings =
+                            signed_settings(&root, &public, &stubs, Vec::new(), Arc::default())
+                                .await;
+                        let service = DnsService::new().built_with(settings);
+                        let message = answer_from(&service, &www_corp(true, false)).await;
+                        let case = format!("{target} {broken:?}");
+                        match broken {
+                            None => {
+                                assert_eq!(message.rcode(), Rcode::NOERROR, "{case}");
+                                assert!(message.flags.authentic_data(), "{case}");
+                                let types = types(&message);
+                                assert!(types.contains(&RecordType::CNAME), "{case}");
+                                assert!(types.contains(&RecordType::A), "{case}");
+                            }
+                            Some(_) => assert_eq!(message.rcode(), Rcode::SERVFAIL, "{case}"),
+                        }
+                    }
+                }
+            }
+
+            /// A chain of three routes, from a stub through a second stub to a public name, carries
+            /// AD only where each part is Secure. An `insecure` stub in the middle clears AD, and a
+            /// signature that does not hold there answers SERVFAIL. Review found the part in the
+            /// middle left out.
+            #[tokio::test]
+            async fn a_chain_of_three_routes_is_as_weak_as_its_middle() {
+                for (middle, ad, rcode) in [
+                    ("secure", true, Rcode::NOERROR),
+                    ("insecure", false, Rcode::NOERROR),
+                    ("tampered", false, Rcode::SERVFAIL),
+                ] {
+                    let root = Signed::around_now(".");
+                    let (public, dc, other) = (Served::at(60), Served::at(61), Served::at(62));
+                    let corp = delegated(&root, &public, "corp", &[&dc]);
+                    let two = delegated(&root, &public, "two", &[&other]);
+                    delegated(&root, &public, "example", &[&public]);
+                    dc.remove("www.corp", RecordType::A);
+                    dc.put(corp.sign(vec![record("www.corp", RData::Cname(name("www.two")))]));
+                    other.remove("www.two", RecordType::A);
+                    let alias =
+                        two.sign(vec![record("www.two", RData::Cname(name("www.example")))]);
+                    other.put(match middle {
+                        "tampered" => tampered(alias),
+                        _ => alias,
+                    });
+                    let rules = match middle {
+                        "insecure" => vec![insecure("two")],
+                        _ => Vec::new(),
+                    };
+                    let (corp_servers, two_servers) = ([&dc], [&other]);
+                    let stubs: [(&str, &[&Served]); 2] =
+                        [("corp", &corp_servers), ("two", &two_servers)];
+                    let settings =
+                        signed_settings(&root, &public, &stubs, rules, Arc::default()).await;
+                    let service = DnsService::new().built_with(settings);
+                    let message = answer_from(&service, &www_corp(true, false)).await;
+                    assert_eq!(message.rcode(), rcode, "{middle}");
+                    assert_eq!(message.flags.authentic_data(), ad, "{middle}");
+                    if rcode == Rcode::NOERROR {
+                        assert!(private_in(&message, GOOD), "{middle}");
+                    }
+                }
             }
 
             /// A flush of every name, and of the names below the apex, reaches the chain store of
