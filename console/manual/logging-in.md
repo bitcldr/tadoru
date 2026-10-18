@@ -29,6 +29,10 @@ If the server has no account yet, make the first administrator first, as
 The server ends your session, and the console opens the "Log in to Tadoru" page. If the server
 cannot end the session, the console shows the problem in a message and you stay logged in.
 
+Does a settings form hold changes that you did not save? Then the console first asks "Leave this
+page?". Click "Leave" to log out and lose the changes. Click "Cancel" to stay on the page and keep
+them.
+
 ## Change your password
 
 1. At the bottom of the sidebar, click your user name.
