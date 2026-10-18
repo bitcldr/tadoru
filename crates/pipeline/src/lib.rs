@@ -1204,8 +1204,8 @@ impl Policy {
     /// of a stub keeps the names of that stub, and every other route keeps no name of a stub. The
     /// route of a stub is part of the cache key ([`Forwarder::partition`]), so the sets of two
     /// routes for one name never meet there. This keeps what another route says about a name of a
-    /// stub out of the cache all the same, because no question of that route reads it back. Found
-    /// by review.
+    /// stub out of the cache all the same, and out of the scoped store, because no question of
+    /// that route reads it back. Found by review.
     fn caches_at(&self, forwarder: &Forwarder, owner: &Name<'_>) -> bool {
         let route = match &forwarder.walk {
             Some(RouteWalk::Stub(walk)) => Some(walk.start().apex()),
@@ -1529,6 +1529,23 @@ impl Policy {
             .chain(forwards.chain(stubs).map(|validator| &*validator.chain))
     }
 
+    /// Every delegation store this policy holds, each once: the store of the walk the stubs are made
+    /// from, which is the walk from the root where this server recurses, and the store of the walk
+    /// of each stub that has servers to start at (`09-authoritative-zones/07-zone-types.md`). A
+    /// flush reaches each one. Review found the stores of the stubs left out, so a flushed cut
+    /// under a stub led the walk on.
+    fn delegation_stores(&self) -> impl Iterator<Item = &resolver::Delegations> {
+        let root = self.settings.stub_base().map(|walk| &**walk.delegations());
+        let stubs = self
+            .stubs
+            .iter()
+            .filter_map(|stub| match &stub.forwarder.as_ref()?.walk {
+                Some(RouteWalk::Stub(walk)) => Some(&**walk.delegations()),
+                Some(RouteWalk::Root(_)) | None => None,
+            });
+        root.into_iter().chain(stubs)
+    }
+
     /// The route of one chain question: [`Policy::route`] read for its owner, or for a DS question
     /// for the name one label above it, because DS is data of the parent (RFC 4035 section
     /// 3.1.4.1). The two differ only where the owner is the suffix of a `[[forward]]` or the apex
@@ -1787,6 +1804,7 @@ fn build_stub_routes(
     settings: &Settings,
     running: Option<&Policy>,
     ordinary: Option<&Arc<Forwarder>>,
+    flushes: &Arc<tadoru_core::Flushes>,
 ) -> Vec<StubRoute> {
     if settings.stubs.is_empty() {
         return Vec::new();
@@ -1824,6 +1842,11 @@ fn build_stub_routes(
                 .map(|stub| stub.apex().clone()),
         )
         .collect();
+    // The flushes of the service, as the walk from the root has them, so a referral in flight
+    // across a flush writes no cut back into the store of a stub. Review found the stubs without.
+    let base = settings
+        .stub_base()
+        .map(|base| base.clone().with_flushes(Arc::clone(flushes)));
     settings
         .stubs
         .iter()
@@ -1842,19 +1865,16 @@ fn build_stub_routes(
             // so its answers read Insecure, as those of a forward there do.
             let validates = rule.is_none_or(|rule| *rule.dnssec() == tadoru_core::Dnssec::Validate)
                 && !inside_insecure(settings, &apex);
-            let walk = settings
-                .stub_base()
-                .zip(start_of(stub))
-                .and_then(|(base, start)| {
-                    let outside = ordinary
-                        .clone()
-                        .map(|ordinary| resolver::stub::Outside::new(ordinary, private.clone()));
-                    resolver::StubWalk::new(base, start, outside)
-                        .inspect_err(|error| {
-                            tracing::warn!(%error, apex = %stub.apex(), "a stub zone has no walk");
-                        })
-                        .ok()
-                });
+            let walk = base.as_ref().zip(start_of(stub)).and_then(|(base, start)| {
+                let outside = ordinary
+                    .clone()
+                    .map(|ordinary| resolver::stub::Outside::new(ordinary, private.clone()));
+                resolver::StubWalk::new(base, start, outside)
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, apex = %stub.apex(), "a stub zone has no walk");
+                    })
+                    .ok()
+            });
             let kept = running.and_then(|running| {
                 let kept = running.stubs.iter().find(|kept| kept.apex == apex)?;
                 kept.forwarder.as_ref()
@@ -3154,12 +3174,13 @@ impl DnsService {
     }
 
     /// Remove what `flush` asks for from every store: the answer cache and its spans, the tailored
-    /// answers, the zone cuts of the walk in force, and the links of the chains of trust
-    /// (`06-advanced-cache/04-cache-api.md`).
+    /// answers, the zone cuts of the walk in force and of the walk of each stub, and the links of
+    /// the chains of trust (`06-advanced-cache/04-cache-api.md`).
     ///
     /// One load of the policy, because only the policy knows which delegation store is current: the
-    /// binary replaces it where its budget or its hints change. The forwarding mode has no walk, so
-    /// it flushes no cut. Each store counts what it removed, and the counters take the counts.
+    /// binary replaces it where its budget or its hints change. The forwarding mode has no walk from
+    /// the root, so it flushes the cuts of the stubs alone. Each store counts what it removed, and
+    /// the counters take the counts.
     pub fn flush(&self, flush: &cached::Flush) -> cached::Flushed {
         // Before anything goes, so a write the resolutions in flight still make lands before the
         // removal and goes with it. And once more after, below.
@@ -3172,9 +3193,9 @@ impl DnsService {
             spans: removed.spans,
             tailored: self.scoped.flush(flush),
             delegations: policy
-                .settings
-                .recurse()
-                .map_or(0, |walk| walk.delegations().flush(flush)),
+                .delegation_stores()
+                .map(|store| store.flush(flush))
+                .sum(),
             // Every store: the ordinary route's, and the one each `[[forward]]` proves its own
             // links in (`07-dnssec-validation/01-chain-of-trust.md`).
             links: policy.chain_stores().map(|chain| chain.flush(flush)).sum(),
@@ -3408,7 +3429,7 @@ impl DnsService {
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
             cache_generation,
-            stubs: build_stub_routes(&settings, None, forwarder.as_ref()),
+            stubs: build_stub_routes(&settings, None, forwarder.as_ref(), &self.flushes),
             forwarder,
             by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
@@ -3466,7 +3487,7 @@ impl DnsService {
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
         let by_suffix = build_suffix_forwarders(&settings, Some(&running));
-        let stubs = build_stub_routes(&settings, Some(&running), forwarder.as_ref());
+        let stubs = build_stub_routes(&settings, Some(&running), forwarder.as_ref(), &self.flushes);
         let aggressive = settings
             .dnssec
             .as_ref()
@@ -6476,7 +6497,15 @@ impl DnsService {
                     }
                 })
                 .collect();
+            // A set of a name that another route answers keeps the whole answer out, as the plain
+            // cache keeps such a set out (`Policy::caches_at`). The address still goes to the
+            // client. Review found the store taking a set of a stub.
+            let elsewhere = answer
+                .cacheable
+                .iter()
+                .any(|set| !policy.caches_at(forwarder, set.name()));
             if let Some(sets) = bounded
+                && !elsewhere
                 && unflushed()
             {
                 self.scoped.insert(
@@ -35554,57 +35583,82 @@ mod tests {
             assert_eq!(rows[0].source, state::telemetry::Source::Local);
         }
 
-        /// QC2-04, for the task of the route in the cache key. A tailored answer of the ordinary route
-        /// whose alias leads under a stub keeps no set of the stub in the scoped store, so the same
-        /// question walks again. Today the scoped store takes the whole chain.
+        /// A tailored answer of the ordinary route whose alias leads under a stub is not stored in
+        /// the scoped store, as the plain cache keeps no set of a stub name for that route, so the
+        /// same question walks again. The address itself is served, because an answer of the
+        /// ordinary route that leads into a protected stub reads as the outside (07, "Rebinding").
+        /// Review found the scoped store taking the set of the stub name (QC2-04).
         #[tokio::test]
-        #[ignore = "the route of a stub in the cache key (07) makes this pass"]
-        async fn a_tailored_answer_keeps_no_set_of_a_stub() {
+        async fn a_tailored_answer_into_a_stub_is_not_stored() {
             let (stub_server, _) = dc1().await;
-            let root = {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            // A server on loopback that answers each query by `answer`.
+            async fn serving(
+                answer: impl Fn(&Message<'_>, &mut Message<'static>) + Send + 'static,
+            ) -> SocketAddr {
                 let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
                 let local = socket.local_addr().unwrap();
                 tokio::spawn(async move {
                     let mut buffer = vec![0u8; 4096];
                     while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
                         let query = Message::parse(&buffer[..len]).unwrap();
-                        let question = query.questions[0].clone().into_owned();
                         let mut reply = Message::response_to(&query, 1232).into_owned();
-                        reply.flags = reply.flags.with_authoritative(true);
-                        if question.name.is_root() {
-                            reply
-                                .answers
-                                .push(record(".", RData::Ns(name("a.root-servers.net"))));
-                            reply
-                                .additionals
-                                .push(record("a.root-servers.net", RData::A(ROOT)));
-                        } else {
-                            reply.answers.push(Record::new(
-                                question.name.clone(),
-                                Class::IN,
-                                Ttl::new(300).unwrap(),
-                                RData::Cname(name("back.corp.example")),
-                            ));
-                            reply.answers.push(record(
-                                "back.corp.example",
-                                RData::A(std::net::Ipv4Addr::new(198, 51, 100, 66)),
-                            ));
-                            if let Some(Some(Ok(option))) =
-                                query.edns.as_ref().map(Edns::client_subnet)
-                            {
-                                reply.edns = Some(
-                                    Edns::new(1232)
-                                        .with_client_subnet(Some(&option.with_scope(24))),
-                                );
-                            }
-                        }
+                        answer(&query, &mut reply);
                         let mut out = Vec::new();
                         reply.write(&mut out).unwrap();
                         let _ = socket.send_to(&out, from).await;
                     }
                 });
                 local
-            };
+            }
+            // The root, which refers `lab.example` to its server at 192.0.2.53. A zone of one label
+            // hears no network of a client (RFC 7871 section 12.1).
+            let root = serving(|query, reply| {
+                if query.questions[0].name.is_root() {
+                    reply.flags = reply.flags.with_authoritative(true);
+                    reply
+                        .answers
+                        .push(record(".", RData::Ns(name("a.root-servers.net"))));
+                    reply
+                        .additionals
+                        .push(record("a.root-servers.net", RData::A(ROOT)));
+                } else {
+                    reply
+                        .authorities
+                        .push(record("lab.example", RData::Ns(name("ns.lab.example"))));
+                    reply.additionals.push(record(
+                        "ns.lab.example",
+                        RData::A(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                    ));
+                }
+            })
+            .await;
+            // The server of `lab.example`, which tailors its alias into the stub to the network of the
+            // client, and gives an address of its own for the target.
+            let zone = serving(move |query, reply| {
+                reply.flags = reply.flags.with_authoritative(true);
+                let question = query.questions[0].clone().into_owned();
+                if question.name != name("www.public.lab.example") {
+                    return;
+                }
+                counted.fetch_add(1, Ordering::SeqCst);
+                reply.answers.push(Record::new(
+                    question.name,
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Cname(name("back.corp.lab.example")),
+                ));
+                reply.answers.push(record(
+                    "back.corp.lab.example",
+                    RData::A(std::net::Ipv4Addr::new(198, 51, 100, 66)),
+                ));
+                if let Some(Some(Ok(option))) = query.edns.as_ref().map(Edns::client_subnet) {
+                    reply.edns =
+                        Some(Edns::new(1232).with_client_subnet(Some(&option.with_scope(24))));
+                }
+            })
+            .await;
             let walk = resolver::Iteration::new(
                 resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
                 Arc::new(resolver::Delegations::default()),
@@ -35612,8 +35666,12 @@ mod tests {
             )
             .with_hints(vec![std::net::IpAddr::V4(ROOT)])
             .with_route(std::net::IpAddr::V4(ROOT), root)
+            .with_route(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                zone,
+            )
             .with_route(std::net::IpAddr::V4(DC1), stub_server);
-            let stubs = zone::Stubs::new(vec![stub("corp.example")], &zone::Zones::default())
+            let stubs = zone::Stubs::new(vec![stub("corp.lab.example")], &zone::Zones::default())
                 .expect("a set of stubs");
             let service = DnsService::new().built_with(Settings {
                 walk: Some(WalkBase::Root(walk)),
@@ -35625,15 +35683,25 @@ mod tests {
                 ),
                 ..settings()
             });
-            let query = query_for(b"\x03www\x06public\x04test\x00", RecordType::A);
-            for _ in 0..2 {
-                let message = answer_from(&service, &query).await;
-                assert!(
-                    !message.answers.iter().any(|record| record.rdata
-                        == RData::A(std::net::Ipv4Addr::new(198, 51, 100, 66))),
-                    "the ordinary route answered for a name of the stub"
-                );
+            let query = query_for(b"\x03www\x06public\x03lab\x07example\x00", RecordType::A);
+            // A client with a public address, whose network the walk names to the server.
+            for client in ["93.184.216.34", "93.184.216.35"] {
+                let message = answer_as(&service, &query, client).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR);
+                assert!(private_in(
+                    &message,
+                    std::net::Ipv4Addr::new(198, 51, 100, 66)
+                ));
             }
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "the second query was not walked"
+            );
+            assert!(
+                service.scoped.is_empty(),
+                "the scoped store took the answer"
+            );
         }
 
         /// The answer of a stub is kept in the part of the cache of its stub, and the next question
@@ -35711,6 +35779,174 @@ mod tests {
                 "no hold"
             );
             assert!(service.cache().get(&shared, RecordType::A, now).is_none());
+        }
+
+        /// A flush of every name, of one name, or of the names below one, reaches the cuts that the
+        /// walk of a stub learned, in the forwarding mode and in the recursive mode. Review found
+        /// the store of the root walk flushed alone, so a flushed cut under a stub led on.
+        #[tokio::test]
+        async fn a_flush_reaches_the_cuts_of_a_stub() {
+            use tadoru_core::cached::Flush;
+            let child = std::net::Ipv4Addr::new(192, 0, 2, 55);
+            for recursive in [false, true] {
+                for flush in [
+                    Flush::All,
+                    Flush::Name(name("sub.corp.example")),
+                    Flush::Below(name("corp.example")),
+                ] {
+                    // The server of the stub refers `sub.corp.example` to its own server.
+                    let (parent, _) = answering(move |_, reply| {
+                        reply.flags = reply.flags.with_authoritative(false);
+                        reply.authorities.push(record(
+                            "sub.corp.example",
+                            RData::Ns(name("ns.sub.corp.example")),
+                        ));
+                        reply
+                            .additionals
+                            .push(record("ns.sub.corp.example", RData::A(child)));
+                    })
+                    .await;
+                    let (server, _) = dc1().await;
+                    let base = resolver::Iteration::new(
+                        resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                        Arc::new(resolver::Delegations::default()),
+                        resolver::Limits::default(),
+                    )
+                    .with_hints(Vec::new())
+                    .with_route(std::net::IpAddr::V4(DC1), parent)
+                    .with_route(std::net::IpAddr::V4(child), server);
+                    let stubs =
+                        zone::Stubs::new(vec![stub("corp.example")], &zone::Zones::default())
+                            .expect("a set of stubs");
+                    let service = DnsService::new().built_with(Settings {
+                        walk: Some(match recursive {
+                            true => WalkBase::Root(base),
+                            false => WalkBase::Stubs(base),
+                        }),
+                        stubs: Arc::new(stubs),
+                        ..settings()
+                    });
+                    let query = query_for(b"\x03www\x03sub\x04corp\x07example\x00", RecordType::A);
+                    let case = format!("{recursive} {flush:?}");
+                    assert_eq!(
+                        answer_from(&service, &query).await.rcode(),
+                        Rcode::NOERROR,
+                        "{case}"
+                    );
+                    let cut = || {
+                        let policy = service.policy.load_full();
+                        let Some(RouteWalk::Stub(walk)) =
+                            &policy.stubs[0].forwarder.as_ref().expect("a route").walk
+                        else {
+                            panic!("the walk of a stub");
+                        };
+                        walk.delegations()
+                            .closest(&name("www.sub.corp.example"), RecordType::A, Instant::now())
+                            .is_some_and(|zone| zone.apex() == &name("sub.corp.example"))
+                    };
+                    assert!(cut(), "the cut learned: {case}");
+                    let flushed = service.flush(&flush);
+                    assert!(flushed.delegations >= 1, "{case}");
+                    assert!(!cut(), "the cut flushed: {case}");
+                }
+            }
+        }
+
+        /// The policy flushes each delegation store once: in the forwarding mode the store of the
+        /// walk the stubs are made from and that of each stub, and in the recursive mode the store
+        /// of the walk from the root, which the stubs are made from, and that of each stub.
+        #[tokio::test]
+        async fn each_delegation_store_is_flushed_once() {
+            let (server, _) = dc1().await;
+            for recursive in [false, true] {
+                let mut settings = with_stubs(server, vec![stub("corp.example")], Arc::default());
+                if recursive && let Some(WalkBase::Stubs(base)) = settings.walk.take() {
+                    settings.walk = Some(WalkBase::Root(base));
+                }
+                let service = DnsService::new().built_with(settings);
+                let policy = service.policy.load_full();
+                assert_eq!(policy.delegation_stores().count(), 2, "{recursive}");
+            }
+        }
+
+        /// A referral that arrives after a flush writes no cut into the store of a stub, as for the
+        /// walk from the root, in the forwarding mode and in the recursive mode. Review found the
+        /// walk of a stub without the flushes of the service.
+        #[tokio::test]
+        async fn a_referral_across_a_flush_writes_no_cut_of_a_stub() {
+            let child = std::net::Ipv4Addr::new(192, 0, 2, 55);
+            for recursive in [false, true] {
+                // The server of the stub holds its referral until the flush ran.
+                let arrived = Arc::new(tokio::sync::Notify::new());
+                let release = Arc::new(tokio::sync::Notify::new());
+                let parent = {
+                    let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+                    let local = socket.local_addr().unwrap();
+                    let (arrived, release) = (Arc::clone(&arrived), Arc::clone(&release));
+                    tokio::spawn(async move {
+                        let mut buffer = vec![0u8; 4096];
+                        while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                            let query = Message::parse(&buffer[..len]).unwrap();
+                            let mut reply = Message::response_to(&query, 1232).into_owned();
+                            reply.authorities.push(record(
+                                "sub.corp.example",
+                                RData::Ns(name("ns.sub.corp.example")),
+                            ));
+                            reply
+                                .additionals
+                                .push(record("ns.sub.corp.example", RData::A(child)));
+                            arrived.notify_one();
+                            release.notified().await;
+                            let mut out = Vec::new();
+                            reply.write(&mut out).unwrap();
+                            let _ = socket.send_to(&out, from).await;
+                        }
+                    });
+                    local
+                };
+                let (server, _) = dc1().await;
+                let base = resolver::Iteration::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_secs(5)),
+                    Arc::new(resolver::Delegations::default()),
+                    resolver::Limits::default(),
+                )
+                .with_hints(Vec::new())
+                .with_route(std::net::IpAddr::V4(DC1), parent)
+                .with_route(std::net::IpAddr::V4(child), server);
+                let stubs = zone::Stubs::new(vec![stub("corp.example")], &zone::Zones::default())
+                    .expect("a set of stubs");
+                let service = Arc::new(DnsService::new().built_with(Settings {
+                    walk: Some(match recursive {
+                        true => WalkBase::Root(base),
+                        false => WalkBase::Stubs(base),
+                    }),
+                    stubs: Arc::new(stubs),
+                    ..settings()
+                }));
+                let asking = {
+                    let service = Arc::clone(&service);
+                    tokio::spawn(async move {
+                        let query =
+                            query_for(b"\x03www\x03sub\x04corp\x07example\x00", RecordType::A);
+                        answer_from(&service, &query).await
+                    })
+                };
+                arrived.notified().await;
+                service.flush(&tadoru_core::cached::Flush::All);
+                release.notify_one();
+                let _ = asking.await.expect("the question ended");
+                let policy = service.policy.load_full();
+                let Some(RouteWalk::Stub(walk)) =
+                    &policy.stubs[0].forwarder.as_ref().expect("a route").walk
+                else {
+                    panic!("the walk of a stub");
+                };
+                let cut = walk
+                    .delegations()
+                    .closest(&name("www.sub.corp.example"), RecordType::A, Instant::now())
+                    .is_some_and(|zone| zone.apex() == &name("sub.corp.example"));
+                assert!(!cut, "the cut came back: {recursive}");
+            }
         }
 
         /// A cached CNAME of the ordinary route that leads under a stub is not served with the set
