@@ -94,6 +94,12 @@
     "themeSystem": "System",
     "logOut": "Log out"
   },
+  "unsaved": {
+    "title": "Leave this page?",
+    "description_one": "Your {{count, number}} change is not saved.",
+    "description_other": "Your {{count, number}} changes are not saved.",
+    "leave": "Leave"
+  },
   "contract": {
     "mismatch": "This console supports API contract {{supported}}. The server sends contract {{actual}}.",
     "missing": "This console supports API contract {{supported}}. The server sends no contract number.",

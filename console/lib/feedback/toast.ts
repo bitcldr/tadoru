@@ -5,10 +5,18 @@ import { toast } from "sonner"
 import type { Problem } from "../api/problem.ts"
 import { problemMessage, type Translate } from "./problem-message.ts"
 
+// A button in a toast, such as "Show in History". The page gives onClick,
+// because lib/ cannot use the router.
+export type ToastAction = {
+  label: string
+  onClick: () => void
+}
+
 // The change worked. The message uses the verb of the button, such as
-// "Changes saved".
-export function saved(message: string): void {
-  toast.success(message)
+// "Changes saved". The action is optional.
+export function saved(message: string, action?: ToastAction): void {
+  if (action) toast.success(message, { action: { label: action.label, onClick: action.onClick } })
+  else toast.success(message)
 }
 
 // The change failed. The toast shows the words of the problem.
