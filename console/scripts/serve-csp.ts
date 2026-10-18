@@ -2,7 +2,8 @@
 // Tadoru server, so a person can read each violation in the browser console.
 // Run `pnpm build` first, then `pnpm serve:csp`, and open the address it
 // prints. It has no /api routes: the pages show only what loads without the
-// server. If out/csp-hashes.json exists, its hashes go into script-src.
+// server. If out/csp-hashes.json exists, its hashes go into script-src and
+// style-src.
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { createServer } from "node:http"
 import { extname, join, normalize, resolve, sep } from "node:path"
@@ -28,8 +29,10 @@ const TYPES: Record<string, string> = {
 function policy(): string {
   const file = join(ROOT, "csp-hashes.json")
   if (!existsSync(file)) return BASE_POLICY
-  const hashes = (JSON.parse(readFileSync(file, "utf8")) as { "script-src"?: string[] })["script-src"] ?? []
-  return `${BASE_POLICY}; script-src 'self' ${hashes.join(" ")}`
+  const hashes = JSON.parse(readFileSync(file, "utf8")) as { "script-src"?: string[]; "style-src"?: string[] }
+  const scripts = ["'self'", ...(hashes["script-src"] ?? [])].join(" ")
+  const styles = ["'self'", ...(hashes["style-src"] ?? [])].join(" ")
+  return `${BASE_POLICY}; script-src ${scripts}; style-src ${styles}`
 }
 
 // Finds the file for a path of the URL. The export uses trailingSlash, so a
