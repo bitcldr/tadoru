@@ -1,0 +1,66 @@
+// GET and PATCH /api/server and /api/node: read the settings that run, and
+// change some of them. Each read gives the revision in its ETag, and each
+// change sends that revision back in If-Match. Tests give their own fetch as
+// the last parameter.
+import { type Result, request } from "./client.ts"
+import type { components } from "./schema.d.ts"
+
+export type ServerSettings = components["schemas"]["Server"]
+export type NodeSettings = components["schemas"]["Node"]
+export type Applied = components["schemas"]["Applied"]
+
+// The settings and the revision of the answer. useRead takes an Outcome,
+// which has no tag, so the tag travels inside the data.
+export type Settings<T> = { settings: T; etag: string | undefined }
+
+// One value in the body of a change. The server refuses a null and an
+// object, so this type keeps them out of the body.
+export type SettingValue = boolean | number | string | readonly (number | string)[]
+
+// The body of a change: the setting names, a [zones] setting by its dotted
+// name, such as zones.retry.
+export type SettingsBody = Record<string, SettingValue>
+
+// Every change of a settings file sends the revision it read and the key of
+// its command, so a resend never applies twice.
+export type Guard = { ifMatch: string; idempotencyKey: string; signal?: AbortSignal }
+
+export function readServerSettings(
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<Settings<ServerSettings>>> {
+  return readSettings<ServerSettings>("/api/server", signal, send)
+}
+
+export function changeServerSettings(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+  return changeSettings("/api/server", body, guard, send)
+}
+
+export function readNodeSettings(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Settings<NodeSettings>>> {
+  return readSettings<NodeSettings>("/api/node", signal, send)
+}
+
+export function changeNodeSettings(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+  return changeSettings("/api/node", body, guard, send)
+}
+
+async function readSettings<T>(
+  path: string,
+  signal: AbortSignal | undefined,
+  send: typeof fetch | undefined,
+): Promise<Result<Settings<T>>> {
+  const result = await request<T>("GET", path, { signal }, send)
+  if (!result.ok) return result
+  return { ok: true, data: { settings: result.data, etag: result.etag }, etag: result.etag }
+}
+
+// request sends the forgery token.
+function changeSettings(
+  path: string,
+  body: SettingsBody,
+  guard: Guard,
+  send: typeof fetch | undefined,
+): Promise<Result<Applied>> {
+  const { ifMatch, idempotencyKey, signal } = guard
+  return request<Applied>("PATCH", path, { body, ifMatch, idempotencyKey, signal }, send)
+}
