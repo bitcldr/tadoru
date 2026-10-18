@@ -6,11 +6,10 @@ import { useTranslation } from "react-i18next"
 import { NewTokenDialog } from "@/components/accounts/new-token"
 import { TokenTable } from "@/components/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
-import { PanelState } from "@/components/feedback/states"
+import { PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { useRead } from "@/hooks/use-read"
 import { ownTokens, tokenRows, type TokenViewRow } from "@/lib/accounts/view"
-import { problemMessage } from "@/lib/feedback/problem-message"
 import { readTokens, revokeToken } from "@/lib/api/tokens"
 import { failed, saved } from "@/lib/feedback/toast"
 
@@ -54,11 +53,7 @@ export function OwnTokens({ id }: { id: string }) {
         </Button>
       </div>
       {/* A read that failed after an earlier one worked keeps the list. */}
-      {rows && panel.problem ? (
-        <p role="alert" className="text-crimson text-sm font-medium">
-          {problemMessage(panel.problem, t).title}
-        </p>
-      ) : null}
+      <StaleProblem problem={rows ? panel.problem : null} />
       <PanelState
         panel={{ ...panel, data: rows }}
         retry={{ onRetry: readAgain, busy: reading }}

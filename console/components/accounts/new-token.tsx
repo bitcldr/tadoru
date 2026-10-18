@@ -3,7 +3,8 @@
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { DialogProblem, TextField } from "@/components/accounts/fields"
+import { type Busy, TextField } from "@/components/accounts/fields"
+import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -33,7 +34,11 @@ export function NewTokenDialog({ open, onOpenChange, onDone }: NewTokenProps) {
   // While the token shows, a click outside the dialog does not close it,
   // so the user does not lose the token by mistake. "Close" and Escape do.
   const [showing, setShowing] = useState(false)
+  // While the server makes the token, the dialog does not close, so the
+  // token always shows.
+  const [busy, setBusy] = useState(false)
   const change = (next: boolean) => {
+    if (busy) return
     if (!next) setShowing(false)
     onOpenChange(next)
   }
@@ -45,19 +50,26 @@ export function NewTokenDialog({ open, onOpenChange, onDone }: NewTokenProps) {
         </DialogHeader>
         {/* The form is there only while the dialog is open. Closing the
             dialog unmounts it at once, and the token with it. */}
-        {open ? <NewTokenForm onShow={() => setShowing(true)} onClose={() => change(false)} onDone={onDone} /> : null}
+        {open ? (
+          <NewTokenForm
+            busy={busy}
+            setBusy={setBusy}
+            onShow={() => setShowing(true)}
+            onClose={() => change(false)}
+            onDone={onDone}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-type NewTokenFormProps = { onShow: () => void; onClose: () => void; onDone: () => void }
+type NewTokenFormProps = Busy & { onShow: () => void; onClose: () => void; onDone: () => void }
 
-function NewTokenForm({ onShow, onClose, onDone }: NewTokenFormProps) {
+function NewTokenForm({ busy, setBusy, onShow, onClose, onDone }: NewTokenFormProps) {
   const { t } = useTranslation()
   const [label, setLabel] = useState("")
   const [problem, setProblem] = useState<Problem | null>(null)
-  const [busy, setBusy] = useState(false)
   // The token that the server made, shown once.
   const [token, setToken] = useState<string | null>(null)
 
@@ -80,7 +92,7 @@ function NewTokenForm({ onShow, onClose, onDone }: NewTokenFormProps) {
 
   return (
     <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
-      <DialogProblem problem={problem} />
+      <ProblemLines problem={problem} />
       <fieldset disabled={busy} className="flex flex-col gap-4">
         <TextField
           label="yourAccount.tokenLabel"
@@ -91,7 +103,7 @@ function NewTokenForm({ onShow, onClose, onDone }: NewTokenFormProps) {
         />
       </fieldset>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           {t("feedback.cancel")}
         </Button>
         <Button type="submit" disabled={busy} aria-busy={busy}>

@@ -49,8 +49,9 @@ The server can also refuse the change:
 - The words of the server under "Current password": the current password is wrong. Type it again.
   Your session goes on.
 - When your session ended, the same words also show under "Current password". For example, an
-  administrator set a new password for your account. The console cannot tell the two cases apart.
-  If your current password is right, open another page. The console then asks you to log in again.
+  administrator set a new password for your account. The console cannot tell the two cases apart
+  by the words. So it reads your tokens once more. If your session ended, that read ends the
+  session in the console too, and the login page opens.
 - The words of the server under "New password": the server refuses the new password, for example
   because it is too short.
 - A message with the words of the server: the server refuses for another reason. After too many
@@ -82,7 +83,8 @@ shows only your own tokens, also for an administrator.
 1. Click "New token".
 2. Optional: in "Label", type some words that tell what the token is for. The label can have at
    most 200 characters.
-3. Click "Make token". To stop, click "Cancel".
+3. Click "Make token". To stop, click "Cancel". While the server makes the token, "Cancel" is
+   gray, and the dialog stays open, so you always see the token.
 
 The dialog then shows the token in a box, with the words "Copy this token now. The server shows
 it only once." Copy the token now, and keep it in a safe place:

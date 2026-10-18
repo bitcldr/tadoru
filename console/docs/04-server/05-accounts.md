@@ -61,8 +61,9 @@ script.
 - A password under 12 characters answers 422 `/problems/weak-password`. A wrong `current` answers
   401 `/problems/unauthenticated`. 429 limits the attempts. 503 means that too many passwords
   wait for their check.
-- `setPassword` sends `ignoreUnauthorized`, as the login does. A wrong current password answers
-  401, and that 401 must not end the session.
+- `setPassword` sends `ignoreUnauthorized` only with a `current` password, as the login does. A
+  wrong current password answers 401, and that 401 must not end the session. An `admin` who sets
+  the password of another account sends no `current`, so a 401 there ends the session.
 - A `TokenRow` is `{ id, label?, account, created_at }`. `GET /api/tokens` gives the tokens of the
   caller, or of every account for an `admin`, newest first.
 - `POST /api/tokens` takes `{ label? }`, at most 200 characters, or no body. `createToken` sends
@@ -119,6 +120,8 @@ script.
   sessions end too." The action is "Remove account".
 - A 409 `last-administrator`, `name-taken` or `refused`, and a 422 `invalid-account`, show in the
   dialog with the words of the server. The dialog keeps its values.
+- While a dialog sends its request, "Cancel", Escape and a click outside do not close it. So the
+  outcome always has a dialog to show in, and a new token always shows.
 - Tokens: `tokenRows(tokens, accounts)` names the account of each token, or shows its id.
   "Revoke" asks with `Ask`: "Revoke the token 7a9282af6cc6?" The action is "Revoke token". The
   page offers no new token for another account (E11).
@@ -176,7 +179,9 @@ script.
   `lib/accounts/view.ts` holds this rule: "current", "new" or "toast" for every other problem.
 - A session that truly expired also answers 401 `unauthenticated` here. The console does not tell
   the two apart by the words of `detail`, because those words can change. So the words of the
-  server show under "Current password", and the next read ends the session.
+  server show under "Current password". Then the page reads `GET /api/tokens` once, with the 401
+  handler on. If the session ended, that read ends the session of the console. A live session
+  changes nothing. The page polls nothing, so without this read the session stays.
 - After a 204, the toast says "Password changed. Log in with your new password." The console ends
   the session in the store with the reason `logout`. So the login page opens with no `next`,
   because the server ended this session too.
@@ -241,6 +246,7 @@ script.
 | `accounts.actor.setup`         | Setup                                                          |
 | `accounts.actor.cli`           | Command line                                                   |
 | `accounts.action.create`       | Made the account {{name}}, as {{role}}                         |
+| `accounts.action.createNoRole` | Made the account {{name}}                                      |
 | `accounts.action.rename`       | Renamed {{name}} to {{detail}}                                 |
 | `accounts.action.role`         | Changed the role of {{name}} to {{role}}                       |
 | `accounts.action.display`      | Changed the shown name of {{name}}                             |

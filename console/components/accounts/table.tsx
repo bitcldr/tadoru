@@ -23,13 +23,13 @@ type ColumnId = "name" | "display" | "role" | "password" | "changed" | "actions"
 // The class of the header and of the cells of each column. On a phone, the
 // header goes, and each row holds two cells: the name, with the other parts
 // on a second line under it, and the menu at the end of the first line.
-const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
-  name: { head: "", cell: "min-w-0 max-md:flex-1 md:whitespace-nowrap" },
-  display: { head: "", cell: "w-full min-w-0 break-words max-md:hidden" },
-  role: { head: "", cell: "whitespace-nowrap max-md:hidden" },
-  password: { head: "", cell: "whitespace-nowrap max-md:hidden" },
-  changed: { head: "", cell: "whitespace-nowrap tabular-nums max-md:hidden" },
-  actions: { head: "", cell: "text-right whitespace-nowrap" },
+const COLUMN_CLASS: Readonly<Record<ColumnId, string>> = {
+  name: "min-w-0 max-md:flex-1 md:whitespace-nowrap",
+  display: "w-full min-w-0 break-words max-md:hidden",
+  role: "whitespace-nowrap max-md:hidden",
+  password: "whitespace-nowrap max-md:hidden",
+  changed: "whitespace-nowrap tabular-nums max-md:hidden",
+  actions: "text-right whitespace-nowrap",
 }
 
 const features = tableFeatures({})
@@ -117,11 +117,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th
-                  key={header.id}
-                  scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
-                >
+                <th key={header.id} scope="col" className="px-3 font-medium whitespace-nowrap">
                   <table.FlexRender header={header} />
                 </th>
               ))}
@@ -137,7 +133,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
               {row.getAllCells().map((cell) => (
                 <td
                   key={cell.id}
-                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId].cell}`}
+                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId]}`}
                 >
                   <table.FlexRender cell={cell} />
                 </td>

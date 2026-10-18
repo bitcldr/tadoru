@@ -63,14 +63,20 @@ test("the empty page of Your account is gone", () => {
 
 const TOKEN_SOURCES = ["components/accounts/own-tokens.tsx", "components/accounts/new-token.tsx"]
 
+// The source of a file with no comments, so a key named only in a comment
+// does not count. These scans are a guard against a key that the code no
+// longer uses, not a proof that the page shows it: a key that a variable
+// builds is not found, and a review checks that.
 function readSource(path: string): string {
   return readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1")
 }
 
 // The keys that the password part of Your account names in its source.
 test("Your account uses the keys of the table", () => {
   const source = ["components/accounts/your-account.tsx", "components/accounts/own-password.tsx"]
-    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .map(readSource)
     .join("\n")
   const used = [
     "yourAccount.title",
@@ -131,7 +137,7 @@ test("the page and its dialogs use the keys of the table", () => {
     "components/accounts/tokens.tsx",
     "components/accounts/history.tsx",
   ]
-    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .map(readSource)
     .join("\n")
   const used = [
     "accounts.title",

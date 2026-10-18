@@ -6,9 +6,7 @@ import { useTranslation } from "react-i18next"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import type { Problem } from "@/lib/api/problem"
 import { rolePhrase } from "@/lib/accounts/view"
-import { problemMessage } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 
 type TextFieldProps = {
@@ -93,16 +91,6 @@ export function RoleField({
   )
 }
 
-// The refusal of the server, at the top of a dialog, in the words of the
-// server. The dialog keeps its values, so the user can fix them.
-export function DialogProblem({ problem }: { problem: Problem | null }) {
-  const { t } = useTranslation()
-  if (problem === null) return null
-  const { title, detail } = problemMessage(problem, t)
-  return (
-    <div role="alert" className="flex flex-col gap-1 text-sm">
-      <p className="text-crimson font-medium">{title}</p>
-      {detail ? <p className="text-muted-foreground break-words">{detail}</p> : null}
-    </div>
-  )
-}
+// The busy state of a dialog form. The dialog holds it, so it does not close
+// while the request runs, and the form sets it.
+export type Busy = { busy: boolean; setBusy: (busy: boolean) => void }

@@ -34,11 +34,14 @@ export function readAccountHistory(signal?: AbortSignal, send?: typeof fetch): P
   return request<AccountChangeRow[]>("GET", "/api/accounts/history", { signal }, send)
 }
 
-// The server answers 204 and ends every session of the account. A wrong
-// current password answers 401, which must not end the session of the
-// console, so the 401 handler does not run.
+// The server answers 204 and ends every session of the account. In the
+// change of the own password, a wrong current password answers 401, which
+// must not end the session of the console, so the 401 handler does not run
+// then. An admin who sets the password of another account sends no current
+// password, so a 401 there means that the session ended.
 export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<undefined>> {
-  return request<undefined>("PUT", `${accountPath(id)}/password`, { body: password, ignoreUnauthorized: true }, send)
+  const ignoreUnauthorized = password.current !== undefined
+  return request<undefined>("PUT", `${accountPath(id)}/password`, { body: password, ignoreUnauthorized }, send)
 }
 
 function accountPath(id: string): string {

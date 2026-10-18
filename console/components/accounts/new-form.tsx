@@ -3,7 +3,8 @@
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { DialogProblem, RoleField, TextField } from "@/components/accounts/fields"
+import { type Busy, RoleField, TextField } from "@/components/accounts/fields"
+import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { makeAccount } from "@/lib/accounts/make"
@@ -25,21 +26,26 @@ type NewAccountProps = {
 // sets its password with a second request.
 export function NewAccountDialog({ open, onOpenChange, onDone }: NewAccountProps) {
   const { t } = useTranslation()
+  // While the requests run, the dialog does not close, so their outcome
+  // always has a form to show in.
+  const [busy, setBusy] = useState(false)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (busy ? undefined : onOpenChange(next))}>
       <DialogContent showCloseButton={false} className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("accounts.new")}</DialogTitle>
         </DialogHeader>
         {/* The form lives inside the dialog, so closing the dialog drops
             what the user typed, the passwords too. */}
-        <NewAccountForm onClose={() => onOpenChange(false)} onDone={onDone} />
+        <NewAccountForm busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} onDone={onDone} />
       </DialogContent>
     </Dialog>
   )
 }
 
-function NewAccountForm({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+type NewAccountFormProps = Busy & { onClose: () => void; onDone: () => void }
+
+function NewAccountForm({ busy, setBusy, onClose, onDone }: NewAccountFormProps) {
   const { t } = useTranslation()
   const [name, setName] = useState("")
   const [display, setDisplay] = useState("")
@@ -48,7 +54,6 @@ function NewAccountForm({ onClose, onDone }: { onClose: () => void; onDone: () =
   const [again, setAgain] = useState("")
   const [check, setCheck] = useState<Phrase | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
-  const [busy, setBusy] = useState(false)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -81,7 +86,7 @@ function NewAccountForm({ onClose, onDone }: { onClose: () => void; onDone: () =
 
   return (
     <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
-      <DialogProblem problem={problem} />
+      <ProblemLines problem={problem} />
       <fieldset disabled={busy} className="flex flex-col gap-4">
         <TextField
           label="accounts.name"
@@ -119,7 +124,7 @@ function NewAccountForm({ onClose, onDone }: { onClose: () => void; onDone: () =
         />
       </fieldset>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           {t("feedback.cancel")}
         </Button>
         <Button type="submit" disabled={busy} aria-busy={busy}>

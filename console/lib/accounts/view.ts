@@ -117,7 +117,10 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
   const detail = change.detail ?? ""
   switch (change.action) {
     case "create":
-      return { key: "accounts.action.create", values: { name }, role: rolePhrase(detail) }
+      // A create row names the role. Without one, the row names no role.
+      return detail === ""
+        ? { key: "accounts.action.createNoRole", values: { name } }
+        : { key: "accounts.action.create", values: { name }, role: rolePhrase(detail) }
     case "rename":
       return { key: "accounts.action.rename", values: { name, detail } }
     case "role":

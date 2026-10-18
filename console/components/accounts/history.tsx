@@ -11,10 +11,10 @@ type ColumnId = "when" | "who" | "what"
 
 // The class of the header and of the cells of each column. On a phone, the
 // header goes and each row stacks in two lines: the time and who, then what.
-const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
-  when: { head: "", cell: "whitespace-nowrap tabular-nums" },
-  who: { head: "", cell: "font-medium break-words md:max-w-48 md:font-normal" },
-  what: { head: "", cell: "w-full min-w-0 break-words max-md:basis-full" },
+const COLUMN_CLASS: Readonly<Record<ColumnId, string>> = {
+  when: "whitespace-nowrap tabular-nums",
+  who: "font-medium break-words md:max-w-48 md:font-normal",
+  what: "w-full min-w-0 break-words max-md:basis-full",
 }
 
 const features = tableFeatures({})
@@ -57,11 +57,7 @@ export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">
               {group.headers.map((header) => (
-                <th
-                  key={header.id}
-                  scope="col"
-                  className={`px-3 font-medium whitespace-nowrap ${COLUMN_CLASS[header.column.id as ColumnId].head}`}
-                >
+                <th key={header.id} scope="col" className="px-3 font-medium whitespace-nowrap">
                   <table.FlexRender header={header} />
                 </th>
               ))}
@@ -77,7 +73,7 @@ export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
               {row.getAllCells().map((cell) => (
                 <td
                   key={cell.id}
-                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId].cell}`}
+                  className={`px-3 py-2.5 max-md:block max-md:p-0 ${COLUMN_CLASS[cell.column.id as ColumnId]}`}
                 >
                   <table.FlexRender cell={cell} />
                 </td>

@@ -7,6 +7,7 @@ import { TextField } from "@/components/accounts/fields"
 import { Button } from "@/components/ui/button"
 import { ownPasswordPlace, passwordProblem } from "@/lib/accounts/view"
 import { setPassword } from "@/lib/api/accounts"
+import { readTokens } from "@/lib/api/tokens"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
@@ -50,10 +51,14 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
     const { title, detail } = problemMessage(answer.problem, t)
     const words = detail ?? title
     // A 401 can also be a session that ended. Its words show under "Current
-    // password", and the next read ends the session.
+    // password". This page reads nothing on a timer, so one read of the
+    // tokens follows: if the session ended, its 401 ends the session of the
+    // console, and with a live session it changes nothing.
     const place = ownPasswordPlace(answer.problem)
-    if (place === "current") setCurrentProblem(words)
-    else if (place === "new") setNewProblem(words)
+    if (place === "current") {
+      setCurrentProblem(words)
+      void readTokens()
+    } else if (place === "new") setNewProblem(words)
     else failed(answer.problem, t)
   }
 
