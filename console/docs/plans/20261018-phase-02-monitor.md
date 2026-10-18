@@ -713,17 +713,17 @@ small, so a change after the review is cheap.
 - Create: `tests/lib/queries/paging.test.ts`
 - Modify: `docs/00-project/02-decisions.md`
 
-- [ ] write tests: the first page sends no `to`
-- [ ] write tests: `olderPage` keeps the oldest millisecond inside and skips the known rows of it.
+- [x] write tests: the first page sends no `to`
+- [x] write tests: `olderPage` keeps the oldest millisecond inside and skips the known rows of it.
       A full page with no new row moves one millisecond back
-- [ ] write tests: `newerRead` sends no `to`, and skips the known rows of the newest millisecond,
+- [x] write tests: `newerRead` sends no `to`, and skips the known rows of the newest millisecond,
       which come last
-- [ ] write tests: `mergeNewRows` puts rows on top at the top, holds them in `pending` further
+- [x] write tests: `mergeNewRows` puts rows on top at the top, holds them in `pending` further
       down, and marks a full page
-- [ ] write tests: `isAddress` and the filters of the query string, with an unknown range
-- [ ] write the functions
-- [ ] append the ADR for the paging rule with its one-millisecond overlap
-- [ ] run all five checks, which must pass before task 17
+- [x] write tests: `isAddress` and the filters of the query string, with an unknown range
+- [x] write the functions
+- [x] append the ADR for the paging rule with its one-millisecond overlap
+- [x] run all five checks, which must pass before task 17
 
 ### Task 17: The path of one answer
 

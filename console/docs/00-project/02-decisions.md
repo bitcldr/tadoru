@@ -246,3 +246,33 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   below 3:1 for the paler parts. The legend, the words of the tip and the counts of the cards are
   the relief for that. The colors `chart-1` to `chart-5` stay for the donuts that wait for the
   server.
+
+## ADR-019: The paging rule of the query log, with one millisecond of overlap
+
+- **Context:** `GET /api/queries` has no cursor (request D5). It takes `from` and `to` in
+  milliseconds, with both ends inside the range. It sends the rows in the order
+  `at DESC, rowid DESC`, at most 1,000 in one answer. Many rows can have the same millisecond. If
+  the console moves `to` to one millisecond before its oldest row, it loses the rows of that
+  millisecond that did not fit in the page. If it keeps `to` at that millisecond, the answer
+  starts with rows that the console already holds.
+- **Decision:**
+  1. The first page and the poll for new rows send no `to`. The server then reads up to its own
+     clock, so a browser clock that is behind the server does not hide the newest rows.
+  2. A read of older rows sets `to` to the `at` of the oldest row that the console holds. That
+     millisecond stays inside the range. The read also counts the rows of that millisecond that
+     the console holds, as `skip`.
+  3. The server sends the rows of one millisecond in a fixed order. So the first `skip` rows of
+     that millisecond in the answer are the known rows, and the console drops them.
+  4. If the console holds 1,000 rows or more of the oldest millisecond, a read with the same `to`
+     cannot give a new row. The next read then moves `to` one millisecond back.
+  5. The poll for new rows sets `from` to the `at` of the newest row. A new row of that
+     millisecond has a larger `rowid`, so the known rows of that millisecond come last in the
+     answer, and the console drops the last `skip` rows of it.
+  6. The rules are pure functions in `lib/queries/paging.ts`: `olderPage`, `takeOlder`,
+     `newerRead`, `takeNewer` and `mergeNewRows`.
+- **Consequences:**
+  - The console loses no row inside one millisecond, unless that millisecond holds more than
+    1,000 rows.
+  - A slow answer that the server writes after a newer row can have an older `at`. The poll does
+    not see it until the next first page. A cursor of the server (D5) ends both limits, and then
+    this ADR is superseded.

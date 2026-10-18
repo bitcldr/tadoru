@@ -67,7 +67,7 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
 
 ### Paging
 
-The rules live in `lib/queries/paging.ts`.
+The rules live in `lib/queries/paging.ts`, and ADR-019 records them.
 
 - The first page sends `{ from, device, limit: 1000 }`, with no `to`. The server then uses its
   own clock. So a browser clock that is behind the server does not hide the newest rows.
@@ -78,6 +78,9 @@ The rules live in `lib/queries/paging.ts`.
 - A full page with no new row moves `to` one millisecond back on the next read.
 - `newerRead(rows)` gives the poll for new rows. `from` is the `at` of the newest row, with no
   `to`. `skip` counts the known rows at that millisecond. Those rows come last in the answer.
+- `takeOlder(answer, read)` and `takeNewer(answer, read)` drop the known rows from an answer.
+- `parseFilters(params)` reads `?range=` and `?device=`. `firstPage(filters, now)` gives the first
+  read.
 - A slow answer that the server writes after a newer row can be missed until the next first page.
   A cursor (D5) ends this.
 
@@ -86,7 +89,8 @@ The rules live in `lib/queries/paging.ts`.
 `mergeNewRows(state, fresh, atTop)` puts the new rows above the others while the reader is at the
 top. Further down, the new rows wait in `pending`, and a line says "3 new queries. Show them". The
 table does not move under the reader. If a poll answers a full page, the line says "More than
-1,000 new queries. Show the newest". That link reads the first page again.
+1,000 new queries. Show the newest". That link reads the first page again. At the top, a full page
+becomes the new first page. `showPending(state)` puts the waiting rows on top.
 
 ### The table
 
@@ -191,7 +195,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 - [x] Write `readQueries` and `readDevices`, with their tests.
 - [x] Write the probes of the waiting filters, with their tests.
 - [x] Write `resultOf`, `typeName`, `rcodeName` and the device label, with their tests.
-- [ ] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging
+- [x] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging
       rule with its overlap of one millisecond.
 - [ ] Write `pathOf`, with its tests.
 - [ ] Write the page and its filters. Write `manual/query-log.md`.
