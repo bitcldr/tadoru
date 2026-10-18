@@ -9,7 +9,8 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { acceptBlocklist, type PassAnswer, refreshBlocklist, type SourceReport } from "@/lib/api/blocklists"
 import type { Result } from "@/lib/api/client"
 import { refreshAll, type RefreshAllOutcome, refreshAllSummary } from "@/lib/blocklists/refresh-all"
-import { acceptOf, acceptQuestion, passPhrase } from "@/lib/blocklists/view"
+import { acceptOf, acceptQuestion, type PassToast, passPhrase } from "@/lib/blocklists/view"
+import type { Translate } from "@/lib/feedback/problem-message"
 import { failed, info, saved, stopped } from "@/lib/feedback/toast"
 
 type RefreshAllProps = {
@@ -42,9 +43,9 @@ export function RefreshAll({ ids, waiting, onRunning, onDone }: RefreshAllProps)
         ids,
         (id) => refreshBlocklist(id),
         signal,
-        (current, total) => {
+        (id, current, total) => {
           setProgress({ current, total })
-          onRunning(ids[current - 1] ?? null)
+          onRunning(id)
         },
       )
     } finally {
@@ -55,12 +56,7 @@ export function RefreshAll({ ids, waiting, onRunning, onDone }: RefreshAllProps)
     }
     if (signal.aborted) return
     const summary = refreshAllSummary(outcome, ids.length)
-    if (summary) {
-      const message = t(summary.key, summary.values)
-      if (summary.toast === "saved") saved(message)
-      else if (summary.problem) stopped(message, summary.problem, t)
-      else info(message, summary.detail ? t(summary.detail.key, summary.detail.values) : undefined)
-    }
+    if (summary) showToast(summary, t)
     onDone()
   }
 
@@ -84,16 +80,17 @@ type RowActionsProps = {
 
 // "Refresh" of one row, and "Accept this copy" of a source whose last pass
 // holds the checksum of a refused body. A refused pass with no checksum
-// shows a line in place of the button. The accept asks first, because the server skips four of its checks
-// for that copy. After the pass, the toast of passPhrase, or the words of the
-// server for a failure.
+// shows a line in place of the button. The accept asks first, because the
+// server skips four of its checks for that copy. After the pass, the toast
+// of passPhrase, or the words of the server for a failure.
 export function RowActions({ source, waiting, onRunning, onPass }: RowActionsProps) {
   const { t } = useTranslation()
   const [running, setRunning] = useState(false)
   const [asked, setAsked] = useState(false)
   const alive = useUnmountSignal()
   const accept = acceptOf(source)
-  const words = acceptQuestion(source)
+  // The question of the accept, only for a row that offers it.
+  const words = accept?.kind === "accept" ? acceptQuestion(source) : null
 
   // The pass gets no signal, so it runs to its end after the page closed.
   // Its toast still says what the server did. The page clears its wait in
@@ -106,10 +103,7 @@ export function RowActions({ source, waiting, onRunning, onPass }: RowActionsPro
     try {
       result = await send()
       if (result.ok) {
-        const phrase = passPhrase(source.id, result.data)
-        const message = t(phrase.key, phrase.values)
-        if (phrase.toast === "saved") saved(message)
-        else info(message, phrase.problem ?? undefined)
+        showToast(passPhrase(source.id, result.data), t)
       } else {
         failed(result.problem, t)
       }
@@ -142,16 +136,28 @@ export function RowActions({ source, waiting, onRunning, onPass }: RowActionsPro
       {accept?.kind === "no-checksum" ? (
         <p className="text-muted-foreground max-w-xs text-sm md:text-right">{t("blocklists.noChecksum")}</p>
       ) : null}
-      {accept?.kind === "accept" ? (
+      {accept?.kind === "accept" && words ? (
         <Ask
           open={asked}
           onOpenChange={setAsked}
           question={t(words.question.key, words.question.values)}
-          description={t(words.detail.key, words.detail.values).trim()}
+          description={t(words.detail.key, words.detail.values)}
           action={t("blocklists.askAcceptButton")}
           onConfirm={() => void run(() => acceptBlocklist(source.id, accept.checksum))}
         />
       ) : null}
     </div>
   )
+}
+
+// Shows the toast of a pass or of a run of "Refresh all". A problem gives
+// the `failed` toast with its words. A detail goes on the second line.
+function showToast(phrase: PassToast, t: Translate): void {
+  const message = t(phrase.key, phrase.values)
+  if (phrase.toast === "saved") saved(message)
+  else if (phrase.problem) stopped(message, phrase.problem, t)
+  else {
+    const { detail } = phrase
+    info(message, typeof detail === "string" ? detail : detail ? t(detail.key, detail.values) : undefined)
+  }
 }

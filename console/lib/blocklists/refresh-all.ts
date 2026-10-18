@@ -7,7 +7,7 @@
 import type { PassAnswer, SourceReport } from "../api/blocklists.ts"
 import type { Result } from "../api/client.ts"
 import type { Problem } from "../api/problem.ts"
-import type { Phrase } from "../phrase.ts"
+import type { PassToast } from "./view.ts"
 
 export type Refresh = (id: string) => Promise<Result<PassAnswer>>
 
@@ -25,28 +25,20 @@ export type RefreshStop =
 // `stopped` is absent when every id was refreshed.
 export type RefreshAllOutcome = { done: SourceReport[]; stopped?: RefreshStop }
 
-// The toast at the end of a run. `problem` is the problem of the server for
-// the `failed` toast. `detail` is a second line, or null.
-export type RefreshAllSummary = Phrase & {
-  toast: "saved" | "info" | "failed"
-  problem: Problem | null
-  detail: Phrase | null
-}
-
 // Sends `refresh(id)` for each id, one after the other, never two at once.
 // The signal stops the run before the next id. `onProgress` runs before each
-// refresh with its place in the run, from 1, such as (2, 3) for "Refreshing
-// 2 of 3".
+// refresh with its id and its place in the run, from 1, such as ("b", 2, 3)
+// for "Refreshing 2 of 3".
 export async function refreshAll(
   ids: readonly string[],
   refresh: Refresh,
   signal: AbortSignal,
-  onProgress: (current: number, total: number) => void,
+  onProgress: (id: string, current: number, total: number) => void,
 ): Promise<RefreshAllOutcome> {
   const done: SourceReport[] = []
   for (const [index, id] of ids.entries()) {
     if (signal.aborted) return { done, stopped: { kind: "aborted" } }
-    onProgress(index + 1, ids.length)
+    onProgress(id, index + 1, ids.length)
     const result = await refresh(id)
     if (!result.ok) return { done, stopped: { kind: "problem", id, problem: result.problem } }
     if (result.data.kind === "running") return { done, stopped: { kind: "running", id } }
@@ -59,7 +51,7 @@ export async function refreshAll(
 // The one toast at the end of a run of `count` ids: "3 lists refreshed", or
 // "2 of 3 lists refreshed. far-away stopped the run." An aborted run gives
 // null, because the user has left the page.
-export function refreshAllSummary(outcome: RefreshAllOutcome, count: number): RefreshAllSummary | null {
+export function refreshAllSummary(outcome: RefreshAllOutcome, count: number): PassToast | null {
   const { done, stopped } = outcome
   if (!stopped) {
     return { key: "blocklists.refreshed", values: { count }, toast: "saved", problem: null, detail: null }

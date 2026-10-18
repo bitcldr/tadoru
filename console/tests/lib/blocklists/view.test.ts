@@ -264,9 +264,11 @@ test("acceptQuestion makes the problem of the server a sentence", () => {
   assert.equal(ask("Is the body cut?"), "Is the body cut?")
 })
 
-test("acceptQuestion gives an empty problem when the server names none", () => {
-  const question = acceptQuestion(source({ id: "tiny", state: "refused" }))
-  assert.deepEqual(question.detail, { key: "blocklists.askAcceptDetail", values: { problem: "" } })
+test("acceptQuestion gives the description without a problem when the server names none", () => {
+  const none = { key: "blocklists.askAcceptDetailNone", values: {} }
+  assert.deepEqual(acceptQuestion(source({ id: "tiny", state: "refused" })).detail, none)
+  const empty = source({ id: "tiny", state: "refused", last_attempt: { state: "refused", at: AT, problem: "" } })
+  assert.deepEqual(acceptQuestion(empty).detail, none)
 })
 
 test("passPhrase of a done answer that serves gives the saved toast with the rules", () => {
@@ -276,6 +278,7 @@ test("passPhrase of a done answer that serves gives the saved toast with the rul
     values: { id: "tiny", count: 3 },
     toast: "saved",
     problem: null,
+    detail: null,
   })
 })
 
@@ -284,13 +287,15 @@ test("passPhrase of a done answer that serves nothing gives the info toast with 
     key: "blocklists.servesNone",
     values: { id: "tiny" },
     toast: "info",
-    problem: "It holds 3 block rules, and the fewest this source is allowed is 10",
+    problem: null,
+    detail: "It holds 3 block rules, and the fewest this source is allowed is 10",
   })
   assert.deepEqual(passPhrase("far", { kind: "done", source: source({ id: "far", state: "empty" }) }), {
     key: "blocklists.servesNone",
     values: { id: "far" },
     toast: "info",
     problem: null,
+    detail: null,
   })
 })
 
@@ -308,7 +313,8 @@ test("passPhrase of a serving source whose last pass did not work gives the info
       key: "blocklists.keepsOld",
       values: { id: "tiny" },
       toast: "info",
-      problem: "It holds 3 block rules",
+      problem: null,
+      detail: "It holds 3 block rules",
     })
   }
 })
@@ -331,6 +337,7 @@ test("passPhrase of a running answer gives the info toast", () => {
     values: { id: "tiny" },
     toast: "info",
     problem: null,
+    detail: null,
   })
 })
 

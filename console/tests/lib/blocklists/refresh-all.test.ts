@@ -58,8 +58,10 @@ function stub(answers: Record<string, Result<PassAnswer>>) {
 
 test("refreshAll: three answers of 200 give three reports in order, one at a time", async () => {
   const { refresh, calls, most } = stub({ a: done("a"), b: done("b"), c: done("c") })
-  const progress: [number, number][] = []
-  const outcome = await refreshAll(["a", "b", "c"], refresh, LIVE, (current, total) => progress.push([current, total]))
+  const progress: [string, number, number][] = []
+  const outcome = await refreshAll(["a", "b", "c"], refresh, LIVE, (id, current, total) =>
+    progress.push([id, current, total]),
+  )
   assert.deepEqual(calls, ["a", "b", "c"])
   assert.equal(most(), 1)
   assert.deepEqual(
@@ -68,9 +70,9 @@ test("refreshAll: three answers of 200 give three reports in order, one at a tim
   )
   assert.equal(outcome.stopped, undefined)
   assert.deepEqual(progress, [
-    [1, 3],
-    [2, 3],
-    [3, 3],
+    ["a", 1, 3],
+    ["b", 2, 3],
+    ["c", 3, 3],
   ])
 })
 

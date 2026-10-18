@@ -49,7 +49,7 @@ export function Blocklists() {
     else readAgain()
   }
 
-  const changer = session !== null && canWrite(session.identity.role)
+  const writer = session !== null && canWrite(session.identity.role)
   const { data: sources, problem } = panel
   let body: React.ReactNode
   if (sources === null) {
@@ -79,7 +79,7 @@ export function Blocklists() {
           sources={sources}
           busy={rowRunning ?? allRunning}
           actions={
-            changer
+            writer
               ? (source) => (
                   <RowActions
                     source={source}
@@ -106,7 +106,7 @@ export function Blocklists() {
           <Button variant="outline" size="sm" disabled={reading || passing} onClick={readAgain}>
             {t("blocklists.readAgain")}
           </Button>
-          {changer && sources && sources.length > 0 ? (
+          {writer && sources && sources.length > 0 ? (
             <RefreshAll
               ids={sources.map((source) => source.id)}
               waiting={reading || rowRunning !== null}

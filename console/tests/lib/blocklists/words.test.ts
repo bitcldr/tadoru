@@ -98,6 +98,10 @@ test("each key that the helpers give has a text", () => {
   }
   const lines = rowLines(source).flatMap((line) => (line.kind === "phrase" ? [line] : []))
   const question = acceptQuestion(source)
+  // The line under the toast of a pass that goes on is a text of common.json.
+  const runningDetail = refreshAllSummary({ done: [], stopped: { kind: "running", id: "tiny" } }, 3)?.detail ?? null
+  assert.ok(typeof runningDetail !== "string", "the running line is words of the server")
+  const problemQuestion = acceptQuestion({ ...source, last_attempt: { state: "refused", at: 1, problem: "Too few" } })
   const phrases: (Phrase | null)[] = [
     ...["ok", "refused", "empty", "something-new"].map((state) => stateOf({ ...source, state: state as never })),
     ...["read", "unchanged", "recompiled", "refused", "unreachable", "failed", "something-new"].map((state) =>
@@ -111,13 +115,14 @@ test("each key that the helpers give has a text", () => {
     ...unreadParts(counts.unread),
     question.question,
     question.detail,
+    problemQuestion.detail,
     passPhrase("tiny", { kind: "done", source: { ...source, state: "ok" } }),
     passPhrase("tiny", { kind: "done", source }),
     passPhrase("tiny", { kind: "done", source: { ...source, state: "ok", last_attempt: { state: "read", at: 1 } } }),
     passPhrase("tiny", { kind: "running" }),
     refreshAllSummary({ done: [] }, 3),
     refreshAllSummary({ done: [], stopped: { kind: "running", id: "tiny" } }, 3),
-    refreshAllSummary({ done: [], stopped: { kind: "running", id: "tiny" } }, 3)?.detail ?? null,
+    runningDetail,
     refreshAllSummary({ done: [], stopped: { kind: "problem", id: "tiny", problem: PASS_FAILED } }, 3),
   ]
   assert.ok(lines.length >= 3, `rowLines gave only ${lines.length} lines`)

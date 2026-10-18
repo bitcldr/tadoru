@@ -440,6 +440,7 @@
     "noChecksum": "The server did not read all of this copy, so it cannot be accepted.",
     "askAccept": "Serve the refused copy of {{id}}?",
     "askAcceptDetail": "{{problem}} The server skips four of its checks for this one copy.",
+    "askAcceptDetailNone": "The server skips four of its checks for this one copy.",
     "askAcceptButton": "Serve this copy",
     "serves": "{{id}} serves {{count, number}} rules",
     "serves_one": "{{id}} serves {{count, number}} rule",
