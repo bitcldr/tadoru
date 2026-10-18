@@ -75,7 +75,7 @@ pub use selection::{Family, ServerHealth};
 pub use serial_time::{SerialTime, Window};
 pub use signature::{CryptoBudget, CryptoLimits, Expansion, Unverified, Verified};
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
-pub use stub::{StubStart, StubWalk};
+pub use stub::{ProbeReply, StubStart, StubWalk};
 pub use synthesis::{Synthesis, Synthesized, Wildcard, learn, synthesize};
 pub use tls::TlsClients;
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
