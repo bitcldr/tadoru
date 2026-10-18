@@ -1,29 +1,54 @@
 "use client"
 
-import { RiMenuLine } from "@remixicon/react"
+import { RiSideBarLine } from "@remixicon/react"
+import { usePathname } from "next/navigation"
 import { useTranslation } from "react-i18next"
 
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
+import { Separator } from "@/components/ui/separator"
 import { useSidebar } from "@/components/ui/sidebar"
+import { findPage, isCurrentPage } from "@/lib/navigation"
 
-import { UserMenu } from "./user-menu"
-
-// The bar at the top of each page. On a narrow screen it holds the button
-// that opens the sidebar. The blocking switch arrives in phase 03, and the
-// node selector in phase 05.
-export function TopBar({ user }: { user: string }) {
+// The bar at the top of each page. It holds the button that shows or hides
+// the sidebar, and the group and name of the current page. The blocking
+// switch arrives in phase 03, and the node selector in phase 05.
+export function TopBar() {
   const { t } = useTranslation()
   const { toggleSidebar } = useSidebar()
+  const pathname = usePathname()
+  const page = findPage(pathname)
 
   return (
-    <header className="bg-background flex h-14 items-center gap-2 border-b px-4">
-      <Button variant="ghost" size="icon" className="md:hidden" onClick={toggleSidebar}>
-        <RiMenuLine aria-hidden="true" />
-        <span className="sr-only">{t("shell.openMenu")}</span>
+    <header className="bg-background flex h-14 shrink-0 items-center gap-2 border-b px-4">
+      <Button variant="ghost" size="icon-sm" className="-ml-1" onClick={toggleSidebar}>
+        <RiSideBarLine aria-hidden="true" />
+        <span className="sr-only">{t("shell.toggleSidebar")}</span>
       </Button>
-      <div className="ml-auto">
-        <UserMenu user={user} />
-      </div>
+      <Separator orientation="vertical" className="mr-2" />
+      <Breadcrumb>
+        <BreadcrumbList>
+          {page ? (
+            <>
+              <BreadcrumbItem className="hidden md:block">{t(page.group.label)}</BreadcrumbItem>
+              <BreadcrumbSeparator className="hidden md:block" />
+              <BreadcrumbItem>
+                <BreadcrumbPage>{t(page.item.label)}</BreadcrumbPage>
+              </BreadcrumbItem>
+            </>
+          ) : isCurrentPage("/account/", pathname) ? (
+            <BreadcrumbItem>
+              <BreadcrumbPage>{t("page.account")}</BreadcrumbPage>
+            </BreadcrumbItem>
+          ) : null}
+        </BreadcrumbList>
+      </Breadcrumb>
     </header>
   )
 }

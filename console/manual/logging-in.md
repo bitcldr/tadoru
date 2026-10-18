@@ -23,7 +23,7 @@ If the server has no account yet, make the first administrator first, as
 
 ## Log out
 
-1. In the top bar, click your user name.
+1. At the bottom of the sidebar, click your user name.
 2. Click "Log out".
 
 The server ends your session, and the console opens the "Log in to Tadoru" page. If the server

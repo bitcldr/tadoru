@@ -1,5 +1,18 @@
 "use client"
 
+import {
+  RiComputerLine,
+  RiDashboardLine,
+  RiDatabase2Line,
+  RiFileList3Line,
+  RiForbidLine,
+  RiGlobalLine,
+  RiHistoryLine,
+  RiRouteLine,
+  RiServerLine,
+  RiTeamLine,
+  type RemixiconComponentType,
+} from "@remixicon/react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useTranslation } from "react-i18next"
@@ -7,6 +20,7 @@ import { useTranslation } from "react-i18next"
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -14,46 +28,77 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
-import type { Role } from "@/lib/session/store"
+import type { Identity } from "@/lib/session/store"
 import { isCurrentPage, visibleNavigation } from "@/lib/navigation"
 
-// The groups and pages that the role can see, with the current page marked.
-// On a narrow screen the primitive shows it as a sheet, and a click on a
-// page closes the sheet.
-export function ShellSidebar({ role }: { role: Role }) {
+import { UserMenu } from "./user-menu"
+
+// The icon of each page, by path. Icons stay out of lib/navigation.ts, so
+// the tests of the navigation do not load React.
+const ICONS: Record<string, RemixiconComponentType> = {
+  "/": RiDashboardLine,
+  "/queries/": RiFileList3Line,
+  "/cache/": RiDatabase2Line,
+  "/blocklists/": RiForbidLine,
+  "/devices/": RiComputerLine,
+  "/settings/dns/": RiGlobalLine,
+  "/settings/node/": RiServerLine,
+  "/settings/accounts/": RiTeamLine,
+  "/settings/history/": RiHistoryLine,
+}
+
+// The sidebar: the name of the console at the top, the groups and pages that
+// the role can see, and the user menu at the bottom. On a wide screen it
+// folds to a row of icons, and each icon shows its page name on hover. On a
+// narrow screen it opens as a sheet, and a click on a page closes the sheet.
+export function ShellSidebar({ identity }: { identity: Identity }) {
   const { t } = useTranslation()
   const pathname = usePathname()
   const { isMobile, setOpenMobile } = useSidebar()
 
+  function closeOnMobile() {
+    if (isMobile) setOpenMobile(false)
+  }
+
   return (
-    <Sidebar>
+    <Sidebar collapsible="icon">
       <SidebarHeader>
-        <span className="px-2 py-1 text-base font-semibold">{t("app.name")}</span>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton size="lg" render={<Link href="/" onClick={closeOnMobile} />}>
+              <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
+                <RiRouteLine aria-hidden="true" />
+              </span>
+              <span className="grid flex-1 text-left leading-tight">
+                <span className="truncate font-semibold">{t("app.name")}</span>
+                <span className="text-muted-foreground truncate text-xs">{t("app.tagline")}</span>
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        {visibleNavigation(role).map((group) => (
+        {visibleNavigation(identity.role).map((group) => (
           <SidebarGroup key={group.label}>
             <SidebarGroupLabel>{t(group.label)}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 {group.items.map((item) => {
                   const current = isCurrentPage(item.path, pathname)
+                  const Icon = ICONS[item.path]
                   return (
                     <SidebarMenuItem key={item.path}>
                       <SidebarMenuButton
                         isActive={current}
+                        tooltip={t(item.label)}
                         render={
-                          <Link
-                            href={item.path}
-                            aria-current={current ? "page" : undefined}
-                            onClick={() => {
-                              if (isMobile) setOpenMobile(false)
-                            }}
-                          />
+                          <Link href={item.path} aria-current={current ? "page" : undefined} onClick={closeOnMobile} />
                         }
                       >
+                        {Icon ? <Icon aria-hidden="true" /> : null}
                         <span>{t(item.label)}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -64,6 +109,10 @@ export function ShellSidebar({ role }: { role: Role }) {
           </SidebarGroup>
         ))}
       </SidebarContent>
+      <SidebarFooter>
+        <UserMenu identity={identity} />
+      </SidebarFooter>
+      <SidebarRail />
     </Sidebar>
   )
 }

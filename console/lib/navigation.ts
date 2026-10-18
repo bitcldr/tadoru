@@ -68,3 +68,13 @@ export function isCurrentPage(itemPath: string, pathname: string): boolean {
   const page = pathname.endsWith("/") ? pathname : `${pathname}/`
   return page === itemPath
 }
+
+// Finds the group and item of the page at the path, for the breadcrumb of
+// the top bar. It answers null for a path that is not in navigation.
+export function findPage(pathname: string): { group: NavigationGroup; item: NavigationItem } | null {
+  for (const group of navigation) {
+    const item = group.items.find((entry) => isCurrentPage(entry.path, pathname))
+    if (item) return { group, item }
+  }
+  return null
+}
