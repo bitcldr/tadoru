@@ -207,6 +207,25 @@ impl AcmeRecord {
     }
 }
 
+/// The digest that the transaction of the command `id` with `entry` carries, which the recovery
+/// of a start finds it by. It binds the id to what the command changes, so an id used again for
+/// another record does not find the transaction of the first.
+pub(super) fn journal_digest(id: &CommandId, entry: &AcmeEntry) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"acme-record");
+    let removes = match &entry.action {
+        AcmeAction::Add => "",
+        AcmeAction::Remove { add } => add.as_str(),
+    };
+    for part in [id.as_str().as_bytes(), removes.as_bytes(), &entry.digest] {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    let mut first = [0; 16];
+    first.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    first
+}
+
 /// `name`, where it is a name of `acme_names` of the snapshot with the challenge dns-01.
 fn dns01_name(snapshot: &Snapshot, name: &str) -> Result<(), String> {
     let acme = snapshot
@@ -635,5 +654,208 @@ mod tests {
             matches!(raced, Err(UpdateFailed::Refused { .. })),
             "{raced:?}"
         );
+    }
+
+    /// An add whose outcome the ledger does not take is served, and the ledger takes its place
+    /// alone. Its row waits for the recovery, so it is unsettled rather than applied, and a retry of
+    /// its id is unsettled too.
+    #[test]
+    fn an_add_that_the_ledger_did_not_finish_is_unsettled() {
+        let (_dir, manager, live) = serving();
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER no_journal_places BEFORE INSERT ON journal_places \
+                 BEGIN SELECT RAISE(ABORT, 'no journal_places'); END;",
+            )
+            .unwrap();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let add = acme_id();
+        for at in [200, 210] {
+            let outcome = manager.submit_acme_record(record.clone(), add.clone(), at);
+            assert!(
+                matches!(outcome, AcmeOutcome::Unsettled(_)),
+                "{at}: {outcome:?}"
+            );
+        }
+        assert_eq!(txt(&live).len(), 1);
+        let row = manager.control.get(&add).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Received);
+    }
+
+    /// The add stays proved past a checkpoint, which takes its transaction into the files, and its
+    /// removal then applies.
+    #[test]
+    fn a_removal_is_proved_past_a_checkpoint() {
+        let (_dir, manager, live) = serving();
+        let add = added(&manager, &live, VALUE);
+        manager.checkpoint(&example_test(), 300).unwrap();
+        assert!(held(&manager, &add));
+        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+        assert_eq!(outcome, AcmeOutcome::Applied);
+        assert!(txt(&live).is_empty());
+        assert!(!held(&manager, &add));
+    }
+
+    /// The recovery of a start finds a transaction by the id and the record together. A row whose
+    /// entry names another record does not take the transaction of its id, and is discarded.
+    #[test]
+    fn the_recovery_finds_a_record_by_its_id_and_its_content() {
+        for tampered in [false, true] {
+            let (dir, manager, live) = serving();
+            let add = added(&manager, &live, VALUE);
+            let ledger = manager.control.lock_for_tests();
+            ledger
+                .execute(
+                    "UPDATE commands SET state = 'received', finished_at = NULL WHERE id = ?1",
+                    [add.as_str()],
+                )
+                .unwrap();
+            ledger
+                .execute(
+                    "DELETE FROM journal_places WHERE command = ?1",
+                    [add.as_str()],
+                )
+                .unwrap();
+            if tampered {
+                ledger
+                    .execute(
+                        "UPDATE acme_records SET digest = zeroblob(32) WHERE command = ?1",
+                        [add.as_str()],
+                    )
+                    .unwrap();
+            }
+            drop(ledger);
+            drop(manager);
+            let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+            manager.recover(400).unwrap();
+            let state = manager.control.get(&add).unwrap().unwrap().state;
+            let expected = match tampered {
+                true => CommandState::Failed,
+                false => CommandState::Activated,
+            };
+            assert_eq!(state, expected, "tampered: {tampered}");
+            assert_eq!(
+                held(&manager, &add),
+                !tampered,
+                "a discarded add wrote nothing"
+            );
+        }
+    }
+
+    /// A transaction that the recovery finds at the place of another command is not finished, and
+    /// the add stays held, because its record can stand in the journal.
+    #[test]
+    fn an_add_whose_place_another_command_holds_stays_held() {
+        let (dir, manager, live) = serving();
+        let add = added(&manager, &live, VALUE);
+        let ledger = manager.control.lock_for_tests();
+        ledger
+            .execute(
+                "UPDATE commands SET state = 'received', finished_at = NULL WHERE id = ?1",
+                [add.as_str()],
+            )
+            .unwrap();
+        ledger
+            .execute(
+                "UPDATE journal_places SET command = 'acme-node' WHERE command = ?1",
+                [add.as_str()],
+            )
+            .unwrap();
+        drop(ledger);
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        let recovered = manager.recover(400).unwrap();
+        assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
+        let state = manager.control.get(&add).unwrap().unwrap().state;
+        assert_eq!(state, CommandState::Failed);
+        assert!(held(&manager, &add), "its record can stand");
+    }
+
+    /// A row of origin `acme` without its entry is a ledger that cannot be read: the start refuses
+    /// rather than look for its transaction by its id alone.
+    #[test]
+    fn a_challenge_record_without_its_entry_refuses_the_start() {
+        let (dir, manager, live) = serving();
+        let add = added(&manager, &live, VALUE);
+        let ledger = manager.control.lock_for_tests();
+        ledger
+            .execute(
+                "UPDATE commands SET state = 'received', finished_at = NULL WHERE id = ?1",
+                [add.as_str()],
+            )
+            .unwrap();
+        ledger
+            .execute(
+                "DELETE FROM acme_records WHERE command = ?1",
+                [add.as_str()],
+            )
+            .unwrap();
+        drop(ledger);
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        let refused = manager.recover(400).unwrap_err();
+        let said = refused.to_string();
+        assert!(said.contains("no entry in acme_records"), "{said}");
+        assert!(
+            said.contains("Restore control.sqlite from a backup"),
+            "{said}"
+        );
+    }
+
+    /// A removal matches the record by its data, so it takes it out after the set took another
+    /// lifetime. It is built at the apex that the zone has when it applies, so it takes the record
+    /// out after the apex of the zone moved. A checkpoint binds the files to the journal each time.
+    #[test]
+    fn a_removal_follows_the_lifetime_and_the_apex_of_the_zone() {
+        let records = format!("{ZONE_RECORDS}_acme-challenge 300 IN TXT \"{VALUE}\"\n");
+        let apex = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                    ns IN A 192.0.2.1\n";
+        let moved = Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                content: "name = \"test\"\nkind = \"primary\"\n".into(),
+            },
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                content: format!("{apex}_acme-challenge.example 60 IN TXT \"{VALUE}\"\n"),
+            },
+        ]);
+        let longer = Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/records.zone"),
+            content: records,
+        };
+        for (name, payload, ttl) in [("longer", longer, 300), ("moved", moved, 60)] {
+            let (_dir, manager, live) = serving();
+            let add = added(&manager, &live, VALUE);
+            change(&manager, name, payload);
+            manager.checkpoint(&example_test(), 300).unwrap();
+            let snapshot = live.load();
+            let zone = snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.id() == &example_test());
+            let set = match zone.unwrap().look_up(&owner(), dns_proto::RecordType::TXT) {
+                zone::Found::Data(set) => set.to_vec(),
+                _ => Vec::new(),
+            };
+            assert_eq!(
+                set.iter()
+                    .map(|held| held.ttl.seconds())
+                    .collect::<Vec<_>>(),
+                [ttl]
+            );
+            drop(snapshot);
+            let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+            assert_eq!(outcome, AcmeOutcome::Applied, "{name}");
+            let snapshot = live.load();
+            let zone = snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.id() == &example_test());
+            let found = zone.unwrap().look_up(&owner(), dns_proto::RecordType::TXT);
+            assert!(!matches!(found, zone::Found::Data(_)), "{name}");
+        }
     }
 }

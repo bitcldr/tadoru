@@ -46,7 +46,9 @@ pub enum UpdateFailed {
     /// The append failed, and the disk can hold the transaction whole or not at all. The row
     /// stays at `received` for the recovery by the command id at the next start, the answer is
     /// SERVFAIL, and the zone takes no further update in this process. A publish that did not
-    /// return leaves the zone the same way, though nothing answers it.
+    /// return leaves the zone the same way, though nothing answers it. The record of an ACME
+    /// challenge is unsettled too where the ledger took its place alone and its row waits at
+    /// `received`, because its removal reads that row.
     #[error("{reason}")]
     Unsettled { reason: String },
     /// The command itself failed: a repeated identifier that has not settled, an identifier of
@@ -357,6 +359,38 @@ enum Writer<'a> {
         tadoru_core::Transport,
     ),
     Acme(&'a super::acme::AcmeRecord),
+}
+
+/// The digest that the transaction of `command` carries, which the recovery finds it by. The
+/// record of an ACME challenge binds what it changes too (ADR-082).
+fn journal_digest(command: &Command) -> [u8; 16] {
+    match &command.payload {
+        Payload::AcmeRecord(record) => super::acme::journal_digest(&command.id, &record.entry()),
+        _ => command_digest(&command.id),
+    }
+}
+
+/// [`journal_digest`] of the command of `row`, from the ledger, for the recovery of a start. A
+/// command of origin `acme` without its entry is a ledger that cannot be read, and the digest of
+/// its id alone would miss its transaction.
+pub(super) fn row_digest(
+    control: &state::ControlStore,
+    row: &state::Recorded,
+) -> Result<[u8; 16], state::StoreError> {
+    let tadoru_core::ChangeOrigin::Acme { .. } = row.origin else {
+        return Ok(command_digest(&row.id));
+    };
+    match control.acme_entry(&row.id)? {
+        Some((entry, _)) => Ok(super::acme::journal_digest(&row.id, &entry)),
+        None => Err(state::StoreError::Unreadable {
+            table: "commands",
+            id: row.id.as_str().to_owned(),
+            problem: String::from(
+                "the origin acme and no entry in acme_records, so its transaction cannot be \
+                 found. Restore control.sqlite from a backup, or start with a fresh state root",
+            ),
+        }),
+    }
 }
 
 /// What a scan of the journals of the zones found for the commands that wait at `received`.
@@ -1321,6 +1355,12 @@ impl ConfigManager {
                 "an update is applied and served, and the ledger took its place alone, so the next \
                  start normally finishes its outcome"
             );
+            // The removal of a challenge reads the row of its add, which waits at `received`.
+            if let Writer::Acme(_) = writer {
+                return Err(UpdateFailed::Unsettled {
+                    reason: format!("the ledger took the place of command {} alone", command.id),
+                });
+            }
         }
         Ok(UpdateDone::Applied)
     }
@@ -3906,7 +3946,7 @@ impl OpenJournal {
         let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
             Append::Refused("the journal is at the highest sequence there is".to_string())
         })?;
-        let digest16 = command_digest(&command.id);
+        let digest16 = journal_digest(command);
         let transaction = Transaction {
             kind: Kind::Change,
             sequence,
