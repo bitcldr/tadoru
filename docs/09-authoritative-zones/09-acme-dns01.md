@@ -205,6 +205,25 @@ candidate. It also lists a TXT record at the owner of a name of `acme_names` tha
 such as one that a checkpoint wrote. A candidate can be a record of the operator or of another
 client, so the list says to check each one, and not to delete one on its word.
 
+As built, the ledger keeps each ACME command in words beside its digest: the zone, the owner and the
+value (migration 8 of `control.sqlite`). `ControlStore::held_adds` gives each add that is held,
+whatever the state of its command, with that state. `pki/acme/challenges.toml` holds one
+`[[challenge]]` table for each line. The table holds the name where it is known, the zone, the
+owner, the value, the digest of the placement, the id of the add, and the id of the removal once one
+is chosen.
+
+At its end, `tadoru restore` keeps a line only where a held add has its id and the same zone, owner
+and value, one line for each add. It gives each held add with no line a line without a name. It
+drops every other line and lists its record. The add of a command that is not activated still gets
+its line, but its record is listed too, because its removal proves nothing if the recovery fails the
+add.
+
+The candidates are the TXT records at the owner of a name of `acme_names` in the restored files.
+A record that a line of an activated add names is no candidate. The report prints each candidate in
+the form of a zone file. A held add with no words gets no line, and the report names its id. The
+step runs before the mark of the restore goes, so a second run finishes it, and then it does nothing
+more. It reads the restored files and not the journal of a zone.
+
 A frozen zone refuses the command (`06-freeze-thaw.md`). The order then fails with a problem that
 names the freeze, and the next attempt follows the timer of `06-acme.md`.
 
@@ -298,8 +317,9 @@ does is a broken delegation, and the authority's failure says so.
 - [x] The row of an add kept in the ledger until a removal of it settles, past a prune.
 - [x] The rule of the 60-second lifetime of a TXT set at the owner, in `cross_file::acme_dns01`
       and at the add.
-- [ ] The refusal of dns-01 in the preflight of a node that is not the primary of its cluster.
-- [ ] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
+- [ ] The refusal of dns-01 in the preflight of a node that is not the primary of its cluster
+      (needs cluster membership from phase 12).
+- [x] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
       of candidate records, with `manual/backup.md`.
 - [ ] The CNAME of `_acme-challenge` into another zone of this server.
 - [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for

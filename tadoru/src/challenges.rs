@@ -246,3 +246,364 @@ pub(crate) fn report(reconciled: &Reconciled, out: &mut dyn Write) -> std::io::R
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use config::{
+        ChangeOrigin, Command, CommandId, ConfigManager, Decided, Payload, Roots, Source,
+    };
+
+    /// A value of a challenge.
+    const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+    /// Another value of a challenge.
+    const OTHER: &str = "AeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+    /// `node.toml` asking for dns-01 for `example.test`.
+    const DNS01: &str = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                         acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n";
+
+    /// A state root and a configuration root under `dir`, with a zone of `example.test` that holds
+    /// `lines`, and `node.toml` asking for dns-01 for `example.test`. It gives the configuration
+    /// that runs, read back.
+    fn configured(dir: &tempfile::TempDir, lines: &str) -> (Roots, config::Unserved) {
+        configured_with(dir, lines, "", DNS01)
+    }
+
+    /// [`configured`], with a zone of `challenges.example.org` that holds `target` where it is not
+    /// empty, and `node` as `node.toml`.
+    fn configured_with(
+        dir: &tempfile::TempDir,
+        lines: &str,
+        target: &str,
+        node: &str,
+    ) -> (Roots, config::Unserved) {
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let manager = ConfigManager::open(&roots).unwrap();
+        manager.adopt(100).unwrap();
+        let file = |path: &str, content: String| Payload::CreateFile {
+            path: std::path::PathBuf::from(path),
+            content,
+        };
+        let records = format!(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.0.2.1\n{lines}"
+        );
+        let mut files = vec![
+            file(
+                "zones/example-test/zone.toml",
+                "name = \"example.test\"\nkind = \"primary\"\n".into(),
+            ),
+            file("zones/example-test/records.zone", records),
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("node.toml"),
+                content: node.into(),
+            },
+        ];
+        if !target.is_empty() {
+            files.push(file(
+                "zones/challenges-example-org/zone.toml",
+                "name = \"challenges.example.org\"\nkind = \"primary\"\n".into(),
+            ));
+            files.push(file(
+                "zones/challenges-example-org/records.zone",
+                format!(
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                     ns IN A 192.0.2.2\n{target}"
+                ),
+            ));
+        }
+        let command = Command {
+            id: CommandId::new("set-up").unwrap(),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::Batch(files),
+        };
+        let revision = manager.submit(command, 150).unwrap().revision;
+        let snapshot = manager.snapshot_of(revision).unwrap();
+        (roots, snapshot)
+    }
+
+    /// The add `name` of `value` in zone `zone` in the ledger, applied and held.
+    fn held_add(control: &state::ControlStore, name: &str, zone: &str, value: &str) {
+        let origin = ChangeOrigin::Acme { zone: zone.into() };
+        let entry = state::AcmeEntry {
+            action: state::AcmeAction::Add,
+            digest: [7; 32],
+        };
+        let record = state::AcmeTxt {
+            zone: zone.into(),
+            owner: "_acme-challenge.example.test.".into(),
+            value: value.into(),
+        };
+        let id = CommandId::new(name).unwrap();
+        control
+            .record_acme(&id, &origin, name, &entry, &record, 200)
+            .unwrap();
+        control
+            .set_state(&id, tadoru_core::CommandState::Activated, None, 210)
+            .unwrap();
+    }
+
+    /// A line of the record of `value` in `example-test`, added by `add`.
+    fn line(add: &str, value: &str) -> ChallengeLine {
+        ChallengeLine {
+            name: Some(String::from("example.test")),
+            zone: String::from("example-test"),
+            owner: String::from("_acme-challenge.example.test."),
+            value: value.to_owned(),
+            placement: Some(String::from("00ff")),
+            add: add.to_owned(),
+            removal: None,
+        }
+    }
+
+    /// A candidate at the owner of `example.test` in `zone`, with the data `text`.
+    fn candidate(zone: &str, text: &str) -> Candidate {
+        Candidate {
+            zone: zone.to_owned(),
+            owner: String::from("_acme-challenge.example.test."),
+            text: text.to_owned(),
+        }
+    }
+
+    /// A line stays where a held add has its id and the same record, whatever the case of its
+    /// owner, and a held add with no such line gets one. A line goes and its record is listed where
+    /// no held add names it, where the record differs, and where another line took the add. A
+    /// line of a held add in another zone does not hide a record of this zone. A TXT record at the
+    /// owner that no line names is listed, once. A second run does nothing more.
+    #[test]
+    fn the_lines_and_the_held_adds_are_held_to_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (roots, snapshot) = configured(
+            &dir,
+            &format!(
+                "_acme-challenge 60 IN TXT \"{VALUE}\"\n_acme-challenge 60 IN TXT \"by-hand\"\n\
+                 _acme-challenge 60 IN TXT \"{OTHER}\"\n"
+            ),
+        );
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        held_add(&control, "acme:kept", "example-test", VALUE);
+        held_add(&control, "acme:lineless", "example-test", "lineless-value");
+        held_add(&control, "acme:other-words", "example-test", "ledger-value");
+        held_add(&control, "acme:old-zone", "old-zone", OTHER);
+        let store = Store::new(&roots.state.path);
+        let mut kept = line("acme:kept", VALUE);
+        kept.owner = String::from("_ACME-Challenge.Example.Test.");
+        let mut old_zone = line("acme:old-zone", OTHER);
+        old_zone.zone = String::from("old-zone");
+        let lines = [
+            kept.clone(),
+            line("acme:gone", "stale"),
+            line("acme:other-words", "line-value"),
+            line("acme:kept", VALUE),
+            old_zone.clone(),
+        ];
+        store.write_challenges(&lines).unwrap();
+
+        let reconciled = reconcile(&roots.state.path, &control, &snapshot).unwrap();
+        let restored = |add: &str, value: &str| ChallengeLine {
+            name: None,
+            placement: None,
+            ..line(add, value)
+        };
+        assert_eq!(
+            reconciled.added,
+            [
+                restored("acme:lineless", "lineless-value"),
+                restored("acme:other-words", "ledger-value")
+            ]
+        );
+        assert_eq!(
+            reconciled.dropped,
+            [
+                line("acme:gone", "stale"),
+                line("acme:other-words", "line-value"),
+                line("acme:kept", VALUE)
+            ]
+        );
+        let quoted = |value: &str| format!("\"{value}\"");
+        let expected = [
+            candidate("example-test", &quoted(OTHER)),
+            candidate("example-test", &quoted(VALUE)),
+            candidate("example-test", &quoted("by-hand")),
+            candidate("example-test", &quoted("line-value")),
+            candidate("example-test", &quoted("stale")),
+        ];
+        assert_eq!(reconciled.candidates, expected);
+        assert_eq!(
+            store.challenges().unwrap(),
+            [
+                kept,
+                old_zone,
+                restored("acme:lineless", "lineless-value"),
+                restored("acme:other-words", "ledger-value")
+            ]
+        );
+
+        let again = reconcile(&roots.state.path, &control, &snapshot).unwrap();
+        assert!(again.added.is_empty() && again.dropped.is_empty());
+        let expected = [
+            candidate("example-test", &quoted(OTHER)),
+            candidate("example-test", &quoted("by-hand")),
+        ];
+        assert_eq!(again.candidates, expected);
+    }
+
+    /// Only the line of an activated add hides its record from the candidates. The line of an add
+    /// that is received, or that failed and is still held, stays, and its record is listed,
+    /// because the recovery of a start can settle such an add as failed and its removal then
+    /// proves nothing. The line of an add that its removal let go goes, and its record is listed.
+    #[test]
+    fn only_the_line_of_an_activated_add_hides_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let standing: String = ["received", "failed", "activated", "released"]
+            .iter()
+            .map(|value| format!("_acme-challenge 60 IN TXT \"{value}\"\n"))
+            .collect();
+        let (roots, snapshot) = configured(&dir, &standing);
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        for name in ["received", "failed", "activated", "released"] {
+            held_add(&control, &format!("acme:{name}"), "example-test", name);
+        }
+        let id = |name: &str| CommandId::new(format!("acme:{name}")).unwrap();
+        let ledger = control.lock_for_tests();
+        ledger
+            .execute(
+                "UPDATE commands SET state = 'received', finished_at = NULL WHERE id = ?1",
+                [id("received").as_str()],
+            )
+            .unwrap();
+        drop(ledger);
+        control
+            .set_state(
+                &id("failed"),
+                tadoru_core::CommandState::Failed,
+                Some("place held"),
+                220,
+            )
+            .unwrap();
+        let origin = ChangeOrigin::Acme {
+            zone: "example-test".into(),
+        };
+        let removal = state::AcmeEntry {
+            action: state::AcmeAction::Remove {
+                add: id("released"),
+            },
+            digest: [7; 32],
+        };
+        let words = state::AcmeTxt {
+            zone: "example-test".into(),
+            owner: "_acme-challenge.example.test.".into(),
+            value: "released".into(),
+        };
+        let removing = CommandId::new("acme:removing").unwrap();
+        control
+            .record_acme(&removing, &origin, "removing", &removal, &words, 230)
+            .unwrap();
+        control
+            .set_state(&removing, tadoru_core::CommandState::Activated, None, 240)
+            .unwrap();
+        let store = Store::new(&roots.state.path);
+        let lines: Vec<ChallengeLine> = ["received", "failed", "activated", "released"]
+            .iter()
+            .map(|name| line(&format!("acme:{name}"), name))
+            .collect();
+        store.write_challenges(&lines).unwrap();
+
+        let reconciled = reconcile(&roots.state.path, &control, &snapshot).unwrap();
+        let quoted = |value: &str| candidate("example-test", &format!("\"{value}\""));
+        assert_eq!(
+            reconciled.candidates,
+            [quoted("failed"), quoted("received"), quoted("released")]
+        );
+        assert_eq!(reconciled.dropped, [line("acme:released", "released")]);
+        assert_eq!(store.challenges().unwrap(), lines[..3]);
+    }
+
+    /// A held add that the ledger keeps without its record in words gets no line, the report names
+    /// it by its id, and the reconcile goes on.
+    #[test]
+    fn a_held_add_without_words_is_named_and_gets_no_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (roots, snapshot) = configured(&dir, "");
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        held_add(&control, "acme:wordless", "example-test", VALUE);
+        control
+            .lock_for_tests()
+            .execute(
+                "UPDATE acme_records SET zone = NULL, owner = NULL, value = NULL",
+                [],
+            )
+            .unwrap();
+        let reconciled = reconcile(&roots.state.path, &control, &snapshot).unwrap();
+        assert_eq!(reconciled.wordless, ["acme:wordless"]);
+        assert!(reconciled.added.is_empty());
+        assert!(
+            Store::new(&roots.state.path)
+                .challenges()
+                .unwrap()
+                .is_empty()
+        );
+        let mut out = Vec::new();
+        report(&reconciled, &mut out).unwrap();
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains("the add acme:wordless"), "{said}");
+    }
+
+    /// Every TXT record at the owner is listed, in the form a zone file writes it: a record of two
+    /// strings, and a record with a byte outside printable ASCII, escaped. The list holds for a
+    /// configuration with another challenge than dns-01 too, because a server can switch.
+    #[test]
+    fn every_txt_record_at_the_owner_is_listed_as_a_zone_file_writes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let http01 = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                      acme_challenge = \"http-01\"\nacme_http_listen = [\"127.0.0.1:8080\"]\n\
+                      acme_names = [\"example.test\"]\n";
+        let (roots, snapshot) = configured_with(
+            &dir,
+            "_acme-challenge 60 IN TXT \"split\" \"in two\"\n\
+             _acme-challenge 60 IN TXT \"esc\\027ape \\\"q\\\" \\\\\"\n",
+            "",
+            http01,
+        );
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let reconciled = reconcile(&roots.state.path, &control, &snapshot).unwrap();
+        let expected = [
+            candidate("example-test", "\"esc\\027ape \\\"q\\\" \\\\\""),
+            candidate("example-test", "\"split\" \"in two\""),
+        ];
+        assert_eq!(reconciled.candidates, expected);
+        let mut out = Vec::new();
+        report(&reconciled, &mut out).unwrap();
+        let said = String::from_utf8(out).unwrap();
+        assert!(
+            said.contains(
+                "  _acme-challenge.example.test. TXT \"split\" \"in two\" in zone example-test"
+            ),
+            "{said}"
+        );
+    }
+
+    /// The value of a line is written as a zone file writes TXT data, with its escapes, and in
+    /// strings of 255 octets at most.
+    #[test]
+    fn a_value_is_written_as_txt_data() {
+        assert_eq!(text_of("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(text_of(""), "\"\"");
+        let long = "x".repeat(300);
+        assert_eq!(
+            text_of(&long),
+            format!("\"{}\" \"{}\"", "x".repeat(255), "x".repeat(45))
+        );
+    }
+}
