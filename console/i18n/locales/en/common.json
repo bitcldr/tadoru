@@ -1,7 +1,8 @@
 {
   "app": {
     "name": "Tadoru",
-    "description": "The console of a Tadoru DNS and DHCP server"
+    "description": "The console of a Tadoru DNS and DHCP server",
+    "tagline": "DNS server"
   },
   "login": {
     "title": "Log in to Tadoru",
@@ -57,7 +58,7 @@
     "history": "History"
   },
   "shell": {
-    "openMenu": "Open the menu"
+    "toggleSidebar": "Show or hide the sidebar"
   },
   "userMenu": {
     "account": "Your account",
@@ -98,5 +99,10 @@
     "accounts": "It will show the accounts, their roles, their tokens and their history.",
     "history": "It will show every revision of the settings, and who saved it.",
     "account": "It will show your password and your tokens."
+  },
+  "role": {
+    "admin": "Administrator",
+    "operator": "Operator",
+    "viewer": "Viewer"
   }
 }

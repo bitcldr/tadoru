@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { canOpen, isCurrentPage, navigation, visibleNavigation } from "../../lib/navigation.ts"
+import { canOpen, findPage, isCurrentPage, navigation, visibleNavigation } from "../../lib/navigation.ts"
 import type { Role } from "../../lib/session/store.ts"
 
 const ROLES: Role[] = ["admin", "operator", "viewer"]
@@ -132,4 +132,18 @@ test("canOpen keeps Accounts from a user who is not an administrator", () => {
 
 test("canOpen lets every role open a path that is not in navigation", () => {
   for (const role of ROLES) assert.equal(canOpen(role, "/account/"), true, role)
+})
+
+test("findPage gives the group and item of a page, with or without the last slash", () => {
+  assert.deepEqual(
+    [findPage("/settings/dns")?.group.label, findPage("/settings/dns")?.item.label],
+    ["nav.settings", "nav.dns"],
+  )
+  assert.equal(findPage("/")?.item.label, "nav.overview")
+  assert.equal(findPage("/queries/")?.group.label, "nav.monitor")
+})
+
+test("findPage answers null for a path that is not in navigation", () => {
+  assert.equal(findPage("/account/"), null)
+  assert.equal(findPage("/nothing/"), null)
 })

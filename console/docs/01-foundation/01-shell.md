@@ -3,7 +3,7 @@
 ## What
 
 The shell is the frame around every page of the console. It has a sidebar with the groups of the
-page map and a top bar with the user menu. A line at the top names a contract mismatch. This feature
+page map and the user menu, and a top bar with the name of the current page. A line at the top names a contract mismatch. This feature
 also adds an empty page for each path of the map, so a user can move between them.
 
 ## Why
@@ -47,10 +47,19 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 - `app/(dashboard)/layout.tsx` holds the sidebar and the top bar around each page.
 - If the visitor has no session, the layout opens `/login/`. A reload clears the session, because
   the server has no `GET /api/session` yet (E3 in `docs/99-reference/server-requests.md`).
-- The sidebar is the shadcn `sidebar` primitive. It marks the current page. On a narrow screen, it
-  opens as a `sheet` from a menu button in the top bar.
-- The top bar holds the user menu, a shadcn `dropdown-menu` with three items: Your account, the
-  theme, and Log out. The blocking switch arrives in phase 03. The node selector arrives in phase 05.
+- The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it
+  shows the name of the console. Each page has an icon, and the sidebar marks the current page. At
+  the bottom, it holds the user menu.
+- On a wide screen, the sidebar folds to a row of icons. Each icon shows its page name on hover.
+  On a narrow screen, it opens as a `sheet`. The button in the top bar does both, and so does
+  Ctrl+B or Cmd+B.
+- The sidebar primitive keeps its open or folded state in a cookie named `sidebar_state`. The
+  cookie holds no secret (ADR-003).
+- The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
+  Its button shows the first letter of the user name, the name and the role.
+- The top bar holds the button of the sidebar, and the group and name of the current page.
+  `findPage(path)` in `lib/navigation.ts` finds them. The blocking switch arrives in phase 03. The
+  node selector arrives in phase 05.
 - The contract line is at the top of every page. It shows only on a mismatch, and it names both
   contract numbers.
 
@@ -118,7 +127,11 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `nav.node`             | This node                                                                               |
 | `nav.accounts`         | Accounts                                                                                |
 | `nav.history`          | History                                                                                 |
-| `shell.openMenu`       | Open the menu                                                                           |
+| `shell.toggleSidebar`  | Show or hide the sidebar                                                                |
+| `app.tagline`          | DNS server                                                                              |
+| `role.admin`           | Administrator                                                                           |
+| `role.operator`        | Operator                                                                                |
+| `role.viewer`          | Viewer                                                                                  |
 | `userMenu.account`     | Your account                                                                            |
 | `userMenu.theme`       | Theme                                                                                   |
 | `userMenu.themeLight`  | Light                                                                                   |

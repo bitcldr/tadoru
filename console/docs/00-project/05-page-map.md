@@ -27,7 +27,10 @@ A user who is not an administrator does not see Accounts.
   user picks: 5 minutes, 30 minutes, 1 hour, or until turned on. While it is off, it counts down,
   and one click turns it on again.
 - The node selector. It is hidden on a server that reports one node (ADR-005).
-- The user menu: Your account (`/account/`, your password and your tokens), the theme, and Log out.
+- The name of the current page, and the button that shows or hides the sidebar.
+
+The user menu is at the bottom of the sidebar: Your account (`/account/`, your password and your
+tokens), the theme, and Log out.
 
 ## The overview
 

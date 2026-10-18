@@ -27,10 +27,10 @@ export default function DashboardLayout({ children }: Readonly<{ children: React
 
   return (
     <SidebarProvider>
-      <ShellSidebar role={session.identity.role} />
+      <ShellSidebar identity={session.identity} />
       <SidebarInset>
         <ContractLine />
-        <TopBar user={session.identity.user} />
+        <TopBar />
         <div className="flex-1">{children}</div>
       </SidebarInset>
     </SidebarProvider>
