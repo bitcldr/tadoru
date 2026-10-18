@@ -9,7 +9,8 @@ export type Identity = {
   role: Role
 }
 
-// The forgery token is optional, because the answer of setup has none.
+// The forgery token is optional, because the server sends none for a bearer
+// token.
 export type Session = {
   identity: Identity
   csrf?: string
