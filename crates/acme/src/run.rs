@@ -174,13 +174,32 @@ impl Run<'_> {
     /// the caller read together with the source it built `plan` from, so a change of source after
     /// that read makes the order stale.
     ///
-    /// The DNS-01 records of the order go in before its first check (steps 1 and 2 of
-    /// `09-authoritative-zones/09-acme-dns01.md`). Their removal comes with step 5. The binary
-    /// still refuses dns-01 in its preflight, so only a test runs such an order yet.
+    /// The DNS-01 records that the order submitted are removed after it, whatever its result and
+    /// after a timeout too, within [`DNS01_REMOVAL_LIMIT`] (step 5 of
+    /// `09-authoritative-zones/09-acme-dns01.md`). The binary still refuses dns-01 in its
+    /// preflight, so only a test runs such an order yet.
     pub async fn order(&self, generation: u64, plan: Plan) -> Result<Outcome, RunError> {
+        self.order_limited(
+            generation,
+            plan,
+            Limits::default(),
+            &mut std::collections::HashSet::new(),
+        )
+        .await
+    }
+
+    /// [`Run::order`] within `limits`, which a test makes short, with `warned` as the adds whose
+    /// kept line was warned of already, which the task keeps between its turns.
+    pub(crate) async fn order_limited(
+        &self,
+        generation: u64,
+        plan: Plan,
+        limits: Limits,
+        warned: &mut std::collections::HashSet<String>,
+    ) -> Result<Outcome, RunError> {
         let submitted = std::sync::Mutex::new(Pending::default());
         let outcome = match tokio::time::timeout(
-            ORDER_TIMEOUT,
+            limits.order,
             self.order_within(generation, plan, &submitted),
         )
         .await
@@ -188,12 +207,13 @@ impl Run<'_> {
             Ok(outcome) => outcome,
             Err(_) => Err(RunError::TimedOut),
         };
-        // A try of an add that the end of the order left running can still apply, so the run
-        // waits for it. A try that runs past the wait goes on as a task of its own, and the store
-        // knows that it runs.
-        let Pending { running, .. } = submitted
+        let Pending { adds, running } = submitted
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A try of an add that the end of the order left running can still apply, so the removal
+        // waits for it, and never races its own add. A try that runs past the wait goes on as a
+        // task of its own: the store knows it runs, so its line stays, and the sweep after it ends
+        // removes its record.
         let ending = async {
             for running in running {
                 if let Err(error) = running.await {
@@ -201,13 +221,23 @@ impl Run<'_> {
                 }
             }
         };
-        if tokio::time::timeout(DNS01_REMOVAL_LIMIT, ending)
-            .await
-            .is_err()
+        if tokio::time::timeout(limits.running, ending).await.is_err() {
+            tracing::warn!(
+                limit = limits.running.as_secs(),
+                "a try of the add of a DNS-01 record still runs after its order, and its line \
+                 stays until a sweep after the try ends"
+            );
+        }
+        // A deadline of its own, after the wait for the running tries.
+        if !adds.is_empty()
+            && tokio::time::timeout(limits.removal, self.remove_dns01(&adds, warned))
+                .await
+                .is_err()
         {
             tracing::warn!(
-                limit = DNS01_REMOVAL_LIMIT.as_secs(),
-                "a try of the add of a DNS-01 record still runs after its order"
+                limit = limits.removal.as_secs(),
+                "the removals of the DNS-01 records of an order took too long, and the lines left \
+                 in pki/acme/challenges.toml name the records that may stand"
             );
         }
         outcome
@@ -473,6 +503,154 @@ impl Run<'_> {
         }
         Ok(())
     }
+
+    /// Step 5 for each add of `adds`: remove its record ([`Run::remove_lines`]). Nothing here
+    /// changes the result of the order.
+    async fn remove_dns01(&self, adds: &[String], warned: &mut std::collections::HashSet<String>) {
+        let lines = match self.store.challenges() {
+            Ok(lines) => lines,
+            Err(error) => {
+                tracing::warn!(%error, "the lines of the DNS-01 records cannot be read");
+                return;
+            }
+        };
+        let mine: Vec<ChallengeLine> = lines
+            .into_iter()
+            .filter(|line| adds.contains(&line.add))
+            .collect();
+        self.remove_lines(&mine, warned).await;
+    }
+
+    /// Remove the record of each of `lines`, in rounds: every line is tried once before the pause
+    /// of a retry, and then the lines that did not settle are tried again, [`DNS01_TRIES`] rounds
+    /// in all. Each try writes a new removal id into its line first, and a line that is gone gets
+    /// no try. An applied, gone or final outcome lets the line go, and says so once. A refusal for
+    /// now, and a removal that never settled, keep it for a later try, with a warning the first
+    /// time for its add, as `warned` remembers, and a debug line after. It gives how many lines
+    /// stay.
+    pub async fn remove_lines(
+        &self,
+        lines: &[ChallengeLine],
+        warned: &mut std::collections::HashSet<String>,
+    ) -> usize {
+        // One try for each add in a round, whatever the file holds twice. The line of an add whose
+        // try still runs stays, so no removal races its own add.
+        let mut seen = std::collections::HashSet::new();
+        let mut waiting: Vec<(&ChallengeLine, String)> = Vec::new();
+        let mut kept: Vec<(&ChallengeLine, String)> = Vec::new();
+        for line in lines {
+            if !seen.insert(line.add.as_str()) {
+                continue;
+            }
+            match self.store.add_is_running(&line.add) {
+                true => kept.push((line, String::from("a try of its add still runs"))),
+                false => waiting.push((line, String::new())),
+            }
+        }
+        for round in 0..DNS01_TRIES {
+            if waiting.is_empty() {
+                break;
+            }
+            if round > 0 {
+                tokio::time::sleep(DNS01_PAUSE).await;
+            }
+            let mut again = Vec::new();
+            for (line, _) in waiting {
+                match self.remove_once(line).await {
+                    Removal::Done => {
+                        warned.remove(&line.add);
+                    }
+                    Removal::Kept(why) => kept.push((line, why)),
+                    Removal::Again(why) => again.push((line, why)),
+                }
+            }
+            waiting = again;
+        }
+        kept.extend(waiting);
+        for (line, why) in &kept {
+            match warned.insert(line.add.clone()) {
+                true => tracing::warn!(
+                    owner = %line.owner,
+                    zone = %line.zone,
+                    %why,
+                    "a DNS-01 record cannot be removed now, and its line stays for the next try"
+                ),
+                false => tracing::debug!(
+                    owner = %line.owner,
+                    zone = %line.zone,
+                    %why,
+                    "a DNS-01 record still cannot be removed"
+                ),
+            }
+        }
+        kept.len()
+    }
+
+    /// One try of the removal of the record of `line`.
+    async fn remove_once(&self, line: &ChallengeLine) -> Removal {
+        let Some(add) = CommandId::new(line.add.as_str()) else {
+            return Removal::Kept(String::from("its add id does not read"));
+        };
+        let removal = config::command::acme::acme_id();
+        match self.store.set_removal(&line.add, removal.as_str()) {
+            Ok(true) => {}
+            // Its line went already, so nothing names a record to remove.
+            Ok(false) => return Removal::Done,
+            Err(error) => return Removal::Kept(format!("its removal cannot be written: {error}")),
+        }
+        let request = Dns01Request {
+            id: removal,
+            change: Dns01Change::Remove {
+                zone: line.zone.clone(),
+                owner: line.owner.clone(),
+                value: line.value.clone(),
+                add,
+            },
+        };
+        match (self.sinks.submit_dns01)(request).await {
+            AcmeOutcome::Applied => tracing::info!(
+                owner = %line.owner,
+                zone = %line.zone,
+                "a DNS-01 record is removed, and its line goes"
+            ),
+            AcmeOutcome::Gone => tracing::info!(
+                owner = %line.owner,
+                zone = %line.zone,
+                "a DNS-01 record is gone already, and its line goes"
+            ),
+            AcmeOutcome::RefusedFinal(why) => tracing::warn!(
+                owner = %line.owner,
+                zone = %line.zone,
+                %why,
+                "a DNS-01 record cannot be removed, and its line goes"
+            ),
+            AcmeOutcome::RefusedRetry(why) => return Removal::Kept(why),
+            AcmeOutcome::Unsettled(why) => return Removal::Again(why),
+        }
+        match self.store.drop_challenge(&line.add) {
+            Ok(()) => Removal::Done,
+            Err(error) => Removal::Kept(format!("its line cannot go: {error}")),
+        }
+    }
+}
+
+/// The limits of one order: of the order itself, of the wait for the tries of its adds that still
+/// run after it, and of its removals after that wait.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) order: Duration,
+    pub(crate) running: Duration,
+    pub(crate) removal: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            order: ORDER_TIMEOUT,
+            running: DNS01_REMOVAL_LIMIT,
+            removal: DNS01_REMOVAL_LIMIT,
+        }
+    }
 }
 
 /// The DNS-01 adds of one order that went to the applier, and the tries of them that run as tasks
@@ -481,6 +659,16 @@ impl Run<'_> {
 struct Pending {
     adds: Vec<String>,
     running: Vec<tokio::task::JoinHandle<()>>,
+}
+
+/// How one try of a removal ended.
+enum Removal {
+    /// The record is removed, gone, or can never be, and its line went.
+    Done,
+    /// The line stays for a later try of the task, for this reason.
+    Kept(String),
+    /// The removal did not settle, and the next round tries it again.
+    Again(String),
 }
 
 /// The challenges an order put in their tables. Each comes out when the guard drops.
@@ -656,10 +844,11 @@ mod tests {
     }
 
     /// A whole DNS-01 order of a name and its wildcard: the line of each record is written and
-    /// synced before its add, and both records stand at the first check, at one owner with a value
-    /// each. The certificate serves.
+    /// synced before its add, both records stand at the first check, at one owner with a value
+    /// each, and after the order each removal went with its id in its line. The certificate
+    /// serves, and no record and no line are left.
     #[tokio::test]
-    async fn a_dns01_order_adds_every_record_before_the_check() {
+    async fn a_dns01_order_adds_every_record_before_the_check_and_removes_it_after() {
         let authority = Authority::start(Vec::new()).await;
         *authority.answers.lock().unwrap() = dns01_answers(&authority);
         let dir = tempfile::tempdir().unwrap();
@@ -681,8 +870,267 @@ mod tests {
                 .all(|(owner, _)| owner == "_acme-challenge.example.net.")
         );
         assert_ne!(standing[0].1, standing[1].1, "a value each");
-        assert_eq!(kinds(&fake), [("add", true), ("add", true)]);
-        assert_eq!(store.challenges().unwrap().len(), 2);
+        assert_eq!(
+            kinds(&fake),
+            [
+                ("add", true),
+                ("add", true),
+                ("remove", true),
+                ("remove", true)
+            ]
+        );
+        assert!(fake.lock().unwrap().records.is_empty());
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// A refused add fails the order with its reason, such as the freeze of its zone, and its line
+    /// goes, because it wrote nothing. The add before it went to the applier, so its line and its
+    /// record go after the order: step 5 removes the one line that holds a submitted add.
+    #[tokio::test]
+    async fn a_refused_add_fails_the_order_and_names_why() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let frozen = "zone example-net is frozen since the freeze at serial 7";
+        fake.lock().unwrap().script.extend([
+            AcmeOutcome::Applied,
+            AcmeOutcome::RefusedRetry(frozen.to_owned()),
+        ]);
+        let error = dns01_order(&authority, &fixture, &store, || {})
+            .await
+            .expect_err("a refused add fails the order");
+        assert!(
+            matches!(&error, RunError::Challenge(why) if why.contains(frozen)),
+            "{error:?}"
+        );
+        assert_eq!(
+            kinds(&fake),
+            [("add", true), ("add", true), ("remove", true)]
+        );
+        assert!(store.challenges().unwrap().is_empty());
+        assert!(
+            !authority
+                .seen()
+                .iter()
+                .any(|seen| seen.path.starts_with("/chall/")),
+            "no check was asked for"
+        );
+    }
+
+    /// An add that stays unsettled goes again with the same id, and after its last try the order
+    /// fails. Its line stays through the order, because the add may have applied, and step 5
+    /// removes it like the line of an applied add: two lines, two removals.
+    #[tokio::test]
+    async fn an_unsettled_add_goes_again_and_is_removed_after() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let unsettled = || AcmeOutcome::Unsettled(String::from("no answer"));
+        fake.lock().unwrap().script.extend([
+            AcmeOutcome::Applied,
+            unsettled(),
+            unsettled(),
+            unsettled(),
+        ]);
+        let error = dns01_order(&authority, &fixture, &store, || {})
+            .await
+            .expect_err("an add that never settled fails the order");
+        assert!(
+            matches!(&error, RunError::Challenge(why) if why.contains("did not settle")),
+            "{error:?}"
+        );
+        let requests = fake.lock().unwrap().requests.clone();
+        let ids: Vec<&str> = requests[1..DNS01_TRIES + 1]
+            .iter()
+            .map(|(request, _)| request.id.as_str())
+            .collect();
+        assert!(ids.iter().all(|id| *id == ids[0]), "the same id: {ids:?}");
+        assert_eq!(
+            kinds(&fake),
+            [
+                ("add", true),
+                ("add", true),
+                ("add", true),
+                ("add", true),
+                ("remove", true),
+                ("remove", true)
+            ]
+        );
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// The records go after a check that fails too. Every line is tried once before a retry. A
+    /// removal that does not settle goes again in the next round with a new id, written into its
+    /// line first. A removal refused for now keeps its line, for the next try of the task.
+    #[tokio::test]
+    async fn the_records_go_after_a_failed_check_and_a_refused_removal_keeps_its_line() {
+        let authority = Authority::start(Vec::new()).await;
+        let mut answered = dns01_answers(&authority);
+        // The first check is answered with a problem, so the order fails there.
+        answered[6] = canned(
+            403,
+            json!({ "type": "urn:ietf:params:acme:error:unauthorized", "detail": "no TXT" }),
+        );
+        *authority.answers.lock().unwrap() = answered;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        fake.lock().unwrap().script.extend([
+            AcmeOutcome::Applied,
+            AcmeOutcome::Applied,
+            // The first round: the removal of the name does not settle, and the one of the
+            // wildcard is refused for now. The second round removes the name.
+            AcmeOutcome::Unsettled(String::from("no answer")),
+            AcmeOutcome::RefusedRetry(String::from("zone example-net is frozen")),
+            AcmeOutcome::Applied,
+        ]);
+        dns01_order(&authority, &fixture, &store, || {})
+            .await
+            .expect_err("the check failed");
+        let requests = fake.lock().unwrap().requests.clone();
+        assert_eq!(
+            kinds(&fake),
+            [
+                ("add", true),
+                ("add", true),
+                ("remove", true),
+                ("remove", true),
+                ("remove", true)
+            ]
+        );
+        assert_ne!(requests[2].0.id, requests[4].0.id, "a new id for each try");
+        let left = store.challenges().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].removal.as_deref(), Some(requests[3].0.id.as_str()));
+        assert_eq!(left[0].name.as_deref(), Some("*.example.net"));
+        assert_eq!(
+            left[0].placement.as_deref(),
+            Some(
+                crate::store::placement_digest(
+                    "*.example.net",
+                    "example-net",
+                    "_acme-challenge.example.net."
+                )
+                .as_str()
+            )
+        );
+    }
+
+    /// An add that a later try refuses after a try that did not settle may have applied, so its
+    /// line stays, the order fails with the refusal, and step 5 removes its record: three tries
+    /// of adds, two removals.
+    #[tokio::test]
+    async fn an_add_refused_after_an_unsettled_try_keeps_its_line() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        fake.lock().unwrap().script.extend([
+            AcmeOutcome::Applied,
+            AcmeOutcome::Unsettled(String::from("no answer")),
+            AcmeOutcome::RefusedFinal(String::from("the name now places elsewhere")),
+        ]);
+        let error = dns01_order(&authority, &fixture, &store, || {})
+            .await
+            .expect_err("a refused add fails the order");
+        assert!(
+            matches!(&error, RunError::Challenge(why) if why.contains("places elsewhere")),
+            "{error:?}"
+        );
+        assert_eq!(
+            kinds(&fake),
+            [
+                ("add", true),
+                ("add", true),
+                ("add", true),
+                ("remove", true),
+                ("remove", true)
+            ]
+        );
+        assert!(store.challenges().unwrap().is_empty());
+    }
+
+    /// A refused add whose line cannot go says so in the log, and the order still fails with the
+    /// refusal, not with the failure of the store.
+    #[tokio::test]
+    async fn a_line_that_cannot_go_still_names_the_refusal() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let frozen = "zone example-net is frozen since the freeze at serial 7";
+        {
+            let mut fake = fake.lock().unwrap();
+            fake.script.extend([
+                AcmeOutcome::Applied,
+                AcmeOutcome::RefusedRetry(frozen.to_owned()),
+            ]);
+            fake.break_lines_at = Some(1);
+        }
+        let error = dns01_order(&authority, &fixture, &store, || {})
+            .await
+            .expect_err("a refused add fails the order");
+        assert!(
+            matches!(&error, RunError::Challenge(why) if why.contains(frozen)),
+            "{error:?}"
+        );
+    }
+
+    /// An add whose try runs past the end of the order is removed after it lands, and never before:
+    /// the order times out while the second add stalls, step 5 waits for that try, and then removes
+    /// both records.
+    #[tokio::test]
+    async fn a_stalled_add_is_removed_after_it_lands() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        fake.lock()
+            .unwrap()
+            .delays
+            .extend([Duration::ZERO, Duration::from_secs(3)]);
+        let client = authority.client();
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let error = run
+            .order_limited(
+                started(&fixture),
+                dns01_plan(&authority),
+                Limits {
+                    order: Duration::from_secs(2),
+                    ..Limits::default()
+                },
+                &mut std::collections::HashSet::new(),
+            )
+            .await
+            .expect_err("the order timed out");
+        assert_eq!(error, RunError::TimedOut);
+        // Past the end of the stalled try, so a try that the order left behind has landed.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            kinds(&fake),
+            [
+                ("add", true),
+                ("add", true),
+                ("remove", true),
+                ("remove", true)
+            ]
+        );
+        assert!(
+            fake.lock().unwrap().records.is_empty(),
+            "a record outlived its order"
+        );
+        assert!(store.challenges().unwrap().is_empty());
     }
 
     /// An order held at its finalize step while the source changes, then let finish, is stale: it
