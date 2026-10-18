@@ -10,11 +10,8 @@ the changes come in a later release.
 Each settings page is a form. From top to bottom, the form shows these parts:
 
 1. The header.
-2. The sections, each with its settings.
+2. The tabs. Each tab holds a group of sections, and each section holds its settings.
 3. The save bar, while you have changes.
-
-On a wide screen, the list "On this page" stays at the right side. Click a name in the list to go
-to that section. A narrow screen does not show the list.
 
 The form reads the file at two times: on open, and after a click on "Read again". It does not
 read again by itself.
@@ -29,6 +26,32 @@ of another file.
 
 On the right is "Read again". Click it to read the file again, for example after somebody changed
 it on the server.
+
+### The tabs
+
+The sections of a form are in tabs. The DNS page has five tabs: "Resolving", "Cache and DNSSEC",
+"Safety", "Privacy" and "Zones". Click a tab to show its sections. The form opens on the first
+tab.
+
+The address of the page keeps the tab that shows, such as `/settings/dns/?tab=privacy`. You can
+copy this address to open the page on that tab. The Back button of the browser does not go back
+through the tabs. It leaves the page.
+
+With the keyboard, move to the list of tabs with Tab. The left and right arrow keys move between
+the tabs. Press Enter or Space to show the tab.
+
+On a phone, the list of tabs is wider than the screen. Swipe the list to the side to see the other
+tabs.
+
+A tab can show a mark after its name:
+
+- A pencil: the tab holds a change. A screen reader says "Has changes".
+- A red warning sign: a setting on the tab has an error. A screen reader says "Has an error".
+- A yellow question mark: a setting on the tab has a conflict with another change. A screen
+  reader says "Has a conflict".
+
+If a tab holds more than one of these, it shows the first in this order: the error, the
+conflict, the change.
 
 ### A setting
 
@@ -60,7 +83,7 @@ settings yet. The line under the table says "Edit these in server.toml on the se
 console cannot change them yet".
 
 If the server sends a setting that the console does not know, the form shows it in the last
-section, "Other settings". That section shows the name and the value, and you cannot change them
+tab, "Other settings". The tab shows only when there is such a setting. That tab shows the name and the value, and you cannot change them
 there. A newer server can add a setting before the console knows it.
 
 ### Your changes
@@ -69,7 +92,8 @@ When you change a setting, a mark in the main color shows at its left edge. A sc
 "Changed". If you change the value back to the value of the server, the mark goes away.
 
 While you have changes, the save bar stays at the bottom of the page. It says how many changes
-you have, such as "2 changes".
+you have, such as "2 changes". The count holds the changes on every tab. Your changes stay when
+you go to another tab.
 
 To drop your changes:
 
@@ -82,7 +106,7 @@ To save your changes, see "Review and save".
 
 Do you have changes and click a link in the sidebar or the user menu? Then the console asks
 "Leave this page?". Click "Leave" to go and lose the changes. "Log out" asks the same question. A reload or a
-close of the tab gets the question of the browser. The Back button of the browser does not ask.
+close of the browser tab gets the question of the browser. The Back button of the browser does not ask.
 
 ### Review and save
 
@@ -117,10 +141,10 @@ them. The console cannot clear the old rows yet.
 
 ### If the save fails
 
-- The server refused a value. The words of the server show under the field, in red, and the page
-  scrolls to that field. The form keeps all your values. Change the value and save again.
+- The server refused a value. The words of the server show under the field, in red. The form
+  opens the tab of that field and moves the cursor to the field. The form keeps all your values. Change the value and save again.
 - The server refused the changes, but named no field of the form. The words of the server show
-  above the first section.
+  above the tabs.
 - Another change came first. The form reads the file again and keeps your changes on top of the
   new values, as "Read again" does. A message says "Another change came first." Review and save
   again.
@@ -169,14 +193,22 @@ shows no fields and no save bar.
 
 While the form reads the file the first time, it shows gray rows. If that read fails, the page
 shows the error and "Try again". If a later read fails, the form keeps its values and shows the
-error above the first section.
+error above the tabs.
 
 ## The DNS page
 
 To open the DNS page, click "DNS" under "Settings" in the sidebar. The header says "DNS" and
 "server.toml, shared by every node". A change on this page applies to every node.
 
-The page has these sections:
+The page has five tabs. Each tab holds these sections:
+
+- "Resolving": "Resolution", "Upstreams" and "Forwarding by name".
+- "Cache and DNSSEC": "Cache", "DNSSEC" and "Client subnet".
+- "Safety": "Rebinding protection" and "Rate limits".
+- "Privacy": "Query log and privacy".
+- "Zones": "Zone defaults".
+
+The sections hold these settings:
 
 - "Resolution": how the server answers a name that it does not hold. It forwards the question to
   other resolvers, or it asks the servers of the DNS itself, from the root down.
@@ -195,8 +227,8 @@ The page has these sections:
 
 ### The privacy settings
 
-The privacy settings are on the DNS page, because `server.toml` holds them. They are in the
-section "Query log and privacy":
+The privacy settings are on the DNS page, because `server.toml` holds them. They are in the tab
+"Privacy", in the section "Query log and privacy":
 
 - "Store the names": the query log stores the name that each query asked for.
 - "Store the clients": the query log stores who asked.

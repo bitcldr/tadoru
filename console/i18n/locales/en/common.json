@@ -105,7 +105,12 @@
     "header": {
       "revision": "Running revision {{revision}}"
     },
-    "sectionLinks": "On this page",
+    "tabs": "Groups of settings",
+    "tabMark": {
+      "changed": "Has changes",
+      "error": "Has an error",
+      "conflict": "Has a conflict"
+    },
     "notSet": "Not set",
     "changed": "Changed",
     "on": "On",
