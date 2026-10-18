@@ -6,10 +6,6 @@
     "title": "Log in to Tadoru",
     "pending": "The login form arrives with the session work."
   },
-  "dashboard": {
-    "title": "Overview",
-    "pending": "The pages of the console are not designed yet."
-  },
   "feedback": {
     "cancel": "Cancel",
     "tryAgain": "Try again",
@@ -67,5 +63,24 @@
   "crash": {
     "title": "The console failed",
     "description": "Something in the console broke. Try again. If it fails again, reload the page."
+  },
+  "page": {
+    "account": "Your account"
+  },
+  "accounts": {
+    "adminOnly": "Only an administrator can see this page"
+  },
+  "emptyPage": {
+    "title": "This page is not ready yet",
+    "overview": "It will show the health of the server, the number of queries each hour, and the top names and devices.",
+    "queries": "It will show each DNS query that the server answered, with filters for the time and the device.",
+    "cache": "It will show the names in the DNS cache of the server.",
+    "blocklists": "It will show each blocklist source, the number of its rules, and when it was last refreshed.",
+    "devices": "It will show the devices that send queries, with their names and groups.",
+    "dns": "It will show the settings of server.toml, which every node shares: the resolver, the cache and DNSSEC.",
+    "node": "It will show the settings of node.toml for this node: the listeners, TLS, logging and privacy.",
+    "accounts": "It will show the accounts, their roles, their tokens and their history.",
+    "history": "It will show every revision of the settings, and who saved it.",
+    "account": "It will show your password and your tokens."
   }
 }

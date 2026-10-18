@@ -57,8 +57,13 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 ### The empty pages
 
 Each path of the map has a `page.tsx` under `app/(dashboard)/`. Each page shows its title and an
-empty state that says what goes there. Accounts tells a user who is not an administrator that the
-page is closed to them.
+empty state that says what goes there. The shared `EmptyPage` component in
+`components/shell/empty-page.tsx` draws both. The empty state offers no button, because the action
+does not exist yet (ADR-007).
+
+Accounts tells a user who is not an administrator that the page is closed to them. The page asks
+`canOpen(role, path)` in `lib/navigation.ts`, which reads the roles of the navigation item. A path
+that is not in the navigation, such as Your account, is open to every role.
 
 ### The content security policy
 
@@ -123,6 +128,9 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `contract.mismatch`    | This console supports API contract {{supported}}. The server sends contract {{actual}}. |
 | `contract.missing`     | This console supports API contract {{supported}}. The server sends no contract number.  |
 | `accounts.adminOnly`   | Only an administrator can see this page                                                 |
+| `page.account`         | Your account                                                                            |
+| `emptyPage.title`      | This page is not ready yet                                                              |
+| `emptyPage.<page>`     | "It will show ..." and what the page map names for the page. One key for each page.     |
 | `notFound.title`       | This page does not exist                                                                |
 | `notFound.description` | The address is not a page of the console.                                               |
 | `notFound.home`        | Go to the overview                                                                      |
@@ -140,8 +148,8 @@ shows nothing while it opens `/login/` for a visitor without a session.
 - [x] Write `scripts/serve-csp.ts`, and list each violation of the policy.
 - [x] Replace the default not-found and error pages of Next.js, and remove
       `disableTransitionOnChange` (ADR-017).
-- [ ] Write the empty page of each path, with its title and its empty state.
-- [ ] Make Accounts say "Only an administrator can see this page" to a user who is not an
+- [x] Write the empty page of each path, with its title and its empty state.
+- [x] Make Accounts say "Only an administrator can see this page" to a user who is not an
       administrator.
 
 ## Testing

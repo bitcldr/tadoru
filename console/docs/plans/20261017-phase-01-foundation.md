@@ -286,13 +286,15 @@
 - Create: `app/(dashboard)/settings/dns/page.tsx`, `node/`, `accounts/`, `history/`
 - Create: `app/(dashboard)/account/page.tsx`
 - Modify: `tests/lib/navigation.test.ts`
+- ➕ Create: `components/shell/empty-page.tsx` (the title and the empty state of each page)
+- ➕ Modify: `lib/navigation.ts` (`canOpen(role, path)`), `i18n/locales/en/common.json`
 
-- [ ] write a test: every path of the navigation has a `page.tsx` under `app/(dashboard)/`
-- [ ] write each page with its title and the empty state, which says what goes there
-- [ ] make Accounts say "Only an administrator can see this page" to a user who is not an
+- [x] write a test: every path of the navigation has a `page.tsx` under `app/(dashboard)/`
+- [x] write each page with its title and the empty state, which says what goes there
+- [x] make Accounts say "Only an administrator can see this page" to a user who is not an
       administrator and opens the address
-- [ ] run `pnpm build`, and make sure that each path is a folder with `index.html` in `out/`
-- [ ] run tests, which must pass before task 11
+- [x] run `pnpm build`, and make sure that each path is a folder with `index.html` in `out/`
+- [x] run tests, which must pass before task 11
 
 ### Task 11: Setup, login and logout
 

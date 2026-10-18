@@ -55,6 +55,13 @@ export function visibleNavigation(role: Role): NavigationGroup[] {
     .filter((group) => group.items.length > 0)
 }
 
+// Tells whether the role can open the page at the path. A path that is not
+// in navigation, such as Your account, is open to every role.
+export function canOpen(role: Role, path: string): boolean {
+  const item = navigation.flatMap((group) => group.items).find((entry) => entry.path === path)
+  return !item?.roles || item.roles.includes(role)
+}
+
 // Tells whether the item is the page at the path. The browser can give the
 // path without its last slash, so both forms match.
 export function isCurrentPage(itemPath: string, pathname: string): boolean {
