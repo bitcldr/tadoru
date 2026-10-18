@@ -14,21 +14,10 @@ const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
 const NODE = "docs/04-server/03-this-node.md"
 
-// The keys of the frame that a later task of the plan adds: the who of the
-// header (task 18). That task removes its keys from this list when it adds
-// their texts.
-const LATER = new Set([
-  "settings.header.byActor",
-  "settings.header.byFile",
-  "settings.header.byCluster",
-  "settings.header.byOther",
-])
-
 test("each key of the frame has the text of the table", () => {
   const rows = wordsTable(FORMS)
   assert.ok(rows.length >= 60, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
-    if (LATER.has(key)) continue
     assert.equal(english(key), text, key)
   }
 })

@@ -16,7 +16,7 @@ import { useSession } from "@/contexts/session"
 import { type Refusal, useSettingsForm } from "@/hooks/use-settings-form"
 import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import type { Conflict, Choice } from "@/lib/settings/conflicts"
-import { type Changes, type Draft, revisionOf } from "@/lib/settings/draft"
+import type { Changes, Draft } from "@/lib/settings/draft"
 import { fieldsOf, type SettingsFile } from "@/lib/settings/fields"
 import { historyHref, otherSettings } from "@/lib/settings/form"
 import { OTHER_TAB, parseTab, type TabMark, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
@@ -40,10 +40,9 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const session = useSession()
   const router = useRouter()
   const form = useSettingsForm(file)
-  const { panel, reading, readAgain, draft, changes, count, edit, discard } = form
+  const { panel, reading, readAgain, header, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown } = form
   const writer = session !== null && canWrite(session.identity.role)
-  const revision = revisionOf(draft?.etag)
 
   // A refusal with no field scrolls to the line above the form. The tabs
   // open the tab of a refused field and focus it.
@@ -111,8 +110,8 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
           <p className="text-muted-foreground font-mono text-sm">{t(`settings.${PAGE[file]}.file`)}</p>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-muted-foreground text-sm tabular-nums">
-            {revision === null ? null : t("settings.header.revision", { revision })}
+          <p className="text-muted-foreground min-w-0 text-sm break-words tabular-nums">
+            {header === null ? null : t(header.key, header.values)}
           </p>
           <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
             {t("settings.readAgain")}

@@ -24,6 +24,9 @@ and what an error means. It assumes that you have a Tadoru server with its conso
   yet. This page is a first draft.
 - [The Settings](settings.md): how a settings form works, "Read again" with changes, and the DNS
   page with the settings of `server.toml`, the privacy settings among them.
+- [The History](history.md): every revision of the settings files, who made it and its state, the
+  link from a save, and how an operator or an administrator rolls back. This page is a first
+  draft.
 - [Running the Console from Its Source](local-development.md): run the console on your computer
   with `pnpm dev` against a local Tadoru, with `socat` to reach the socket of the server.
 

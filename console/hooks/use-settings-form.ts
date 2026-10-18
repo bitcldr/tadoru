@@ -8,6 +8,7 @@ import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
 import type { Problem } from "@/lib/api/problem"
+import { readRevisions, type Revision } from "@/lib/api/revisions"
 import {
   changeNodeSettings,
   changeServerSettings,
@@ -16,7 +17,9 @@ import {
   type Settings,
 } from "@/lib/api/settings"
 import { failed, info, saved, type ToastAction } from "@/lib/feedback/toast"
+import type { Phrase } from "@/lib/phrase"
 import type { Panel } from "@/lib/polling/panel"
+import { headerPhrase } from "@/lib/revisions/view"
 import {
   type Conflict,
   conflictsAfterRead,
@@ -25,7 +28,7 @@ import {
   pickValue,
   waiting,
 } from "@/lib/settings/conflicts"
-import { bodyOf, changesOf, type Changes, type Draft, editDraft, newDraft } from "@/lib/settings/draft"
+import { bodyOf, changesOf, type Changes, type Draft, editDraft, newDraft, revisionOf } from "@/lib/settings/draft"
 import type { SettingsFile } from "@/lib/settings/fields"
 import { afterRead, canSave, changeCount, savedPhrase, stillStoredPhrase } from "@/lib/settings/form"
 import { keyFor, pendingAfter } from "@/lib/settings/key"
@@ -55,6 +58,9 @@ export type SettingsForm = {
   panel: Panel<Settings<Answer>>
   reading: boolean
   readAgain: () => void
+  // The line of the running revision: "Running revision 43, by dana: set
+  // max_retries to 4 in server.toml". Null before the first read.
+  header: Phrase | null
   // The draft of the form, or null before the first read.
   draft: Draft | null
   // The changes and the field errors of the draft.
@@ -98,6 +104,10 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   const [saving, setSaving] = useState(false)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
   const [unknown, setUnknown] = useState(false)
+  // The rows of GET /api/revisions, for the who and the summary of the
+  // header. A failed read keeps the rows before, and the header then gives
+  // the revision alone.
+  const [revisions, setRevisions] = useState<readonly Revision[]>([])
   const life = useUnmountSignal()
 
   // The read runs afterRead when its answer comes, so it reads the draft
@@ -109,6 +119,11 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
 
   const read = useCallback(
     async (signal: AbortSignal) => {
+      // The revisions come on their own, so a slow list never holds up the
+      // form.
+      void readRevisions(signal).then((history) => {
+        if (history.ok && !signal.aborted) setRevisions(history.data)
+      })
       const result = await READS[file](signal)
       if (result.ok && !signal.aborted) {
         const next = afterRead(latest.current.draft, result.data.settings, result.data.etag)
@@ -131,6 +146,8 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
 
   const changes = useMemo(() => (draft ? changesOf(draft) : NO_CHANGES), [draft])
   const count = draft ? changeCount(draft) : 0
+  const revision = revisionOf(draft?.etag)
+  const header = useMemo(() => (revision === null ? null : headerPhrase(revision, revisions)), [revision, revisions])
   const waitingKeys = useMemo(() => waiting(conflicts), [conflicts])
   useUnsaved(count)
 
@@ -245,6 +262,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     panel,
     reading,
     readAgain,
+    header,
     draft,
     changes,
     count,
