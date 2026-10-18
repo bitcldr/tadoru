@@ -67,8 +67,10 @@ sets the height through the DOM, never through a `style` prop.
 
 `pnpm serve:csp` (`scripts/serve-csp.ts`) serves `out/` with this policy and the hashes. If
 `TADORU_API_URL` is set, it forwards `/api` to that address, so a person can test the export
-against a live Tadoru. A server that does not answer gives 502. A value that is not an `http` URL
-stops the script.
+against a live Tadoru. A path in that address, such as `http://host/prefix`, goes in front of the
+path of each request. A server that does not answer gives 502. A server that fails in the middle
+of an answer cuts the answer to the browser too. A browser that goes away stops the request to the
+server. A value that is not an `http` URL stops the script.
 
 ## Layers of the code
 

@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { after, test } from "node:test"
 
-import { apiBase, fileFor, handler, pathOf, policy } from "../../scripts/serve-csp.ts"
+import { apiBase, fileFor, handler, pathOf, policy, upstreamPath } from "../../scripts/serve-csp.ts"
 
 const PAGES = fileURLToPath(new URL("../fixtures/pages", import.meta.url))
 const TEMP = mkdtempSync(join(tmpdir(), "tadoru-serve-csp-"))
@@ -81,6 +81,10 @@ function send(url: string, method = "GET", body?: string, headers: Record<string
       incoming.setEncoding("utf8")
       incoming.on("data", (chunk: string) => (text += chunk))
       incoming.on("end", () => resolve({ status: incoming.statusCode ?? 0, headers: incoming.headers, body: text }))
+      // An answer that the server cuts before its end.
+      incoming.on("close", () => {
+        if (!incoming.complete) reject(new Error("the answer was cut"))
+      })
     })
     outgoing.on("error", reject)
     outgoing.end(body)
@@ -131,13 +135,66 @@ test("handler forwards /api to TADORU_API_URL, with the body, and keeps set-cook
   })
 })
 
+test("handler sets the policy on a forwarded answer too", async () => {
+  const api = await fakeApi()
+  const base = await listen(createServer(handler(PAGES, "default-src 'self'", new URL(api))))
+  const answer = await send(`${base}/api/health`)
+  assert.equal(answer.headers["content-security-policy"], "default-src 'self'")
+})
+
+test("handler forwards /api itself, and not a path that only starts with /api", async () => {
+  const api = await fakeApi()
+  const base = await listen(createServer(handler(PAGES, "default-src 'self'", new URL(api))))
+  const exact = await send(`${base}/api`)
+  assert.equal(exact.status, 201)
+  assert.equal((JSON.parse(exact.body) as { url: string }).url, "/api")
+  const other = await send(`${base}/apix`)
+  assert.equal(other.status, 404)
+})
+
+test("handler forwards to the path of TADORU_API_URL", async () => {
+  const api = await fakeApi()
+  const base = await listen(createServer(handler(PAGES, "default-src 'self'", new URL(`${api}/prefix/`))))
+  const answer = await send(`${base}/api/health?a=1`)
+  assert.equal((JSON.parse(answer.body) as { url: string }).url, "/prefix/api/health?a=1")
+})
+
+// A server that takes the connection and closes it at once, with no answer.
+// Unlike a closed port, no other process can take it during the test.
+async function silentApi(): Promise<string> {
+  const server = createServer()
+  server.on("connection", (socket) => socket.destroy())
+  return listen(server)
+}
+
 test("handler answers 502 when the server at TADORU_API_URL does not answer", async () => {
-  const closed = createServer()
-  const api = await listen(closed)
-  await new Promise((done) => closed.close(done))
+  const api = await silentApi()
   const base = await listen(createServer(handler(PAGES, "default-src 'self'", new URL(api))))
   const answer = await send(`${base}/api/health`)
   assert.equal(answer.status, 502)
+})
+
+test("handler cuts the answer when the server fails after its headers", async () => {
+  const half = createServer((_incoming, outgoing) => {
+    outgoing.writeHead(200, { "content-type": "text/plain" })
+    outgoing.write("part")
+    setTimeout(() => outgoing.socket?.destroy(), 20)
+  })
+  const api = await listen(half)
+  const base = await listen(createServer(handler(PAGES, "default-src 'self'", new URL(api))))
+  await assert.rejects(send(`${base}/api/health`), /the answer was cut/)
+})
+
+test("upstreamPath joins the path of the API and the path and query of the request", () => {
+  assert.equal(upstreamPath(new URL("http://h:1"), "/api/session?a=1"), "/api/session?a=1")
+  assert.equal(upstreamPath(new URL("http://h:1/prefix"), "/api/session?a=1"), "/prefix/api/session?a=1")
+  assert.equal(upstreamPath(new URL("http://h:1/prefix/"), "/api"), "/prefix/api")
+})
+
+// A request target in absolute form names a host. Only its path and query go
+// on, so the request still goes to TADORU_API_URL in origin form.
+test("upstreamPath keeps only the path and query of an absolute target", () => {
+  assert.equal(upstreamPath(new URL("http://h:1"), "http://evil.example/api/x?y=1"), "/api/x?y=1")
 })
 
 test("handler answers 404 for /api when TADORU_API_URL is not set, and still serves pages", async () => {
