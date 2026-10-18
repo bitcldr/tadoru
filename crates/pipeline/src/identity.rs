@@ -15,7 +15,7 @@ use crate::Settings;
 
 /// The number of the byte form. A later build that adds a field writes another number, and the
 /// comparison refuses the file.
-const FORM: u8 = 4;
+const FORM: u8 = 5;
 
 /// Each setting that decides whether a cached answer is still an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,11 @@ pub(crate) struct AnswerIdentity {
     /// sorted by suffix. The word decides whether an answer of that suffix was validated, so an
     /// answer stored under `insecure` carries no state that `validate` can serve. Found by review.
     forwards: Vec<(String, Vec<String>, bool, &'static str)>,
+    /// Each stub zone that is on: its apex, where its servers come from, its `rebind_protection`
+    /// and its `dnssec` word, sorted by apex. Another server, another rule, or a stub turned on or
+    /// off moves the identity, so no answer, tailored answer, stale entry, failure hold or span of
+    /// the stub as it was answers for it as it is (`09-authoritative-zones/07-zone-types.md`).
+    stubs: Vec<(String, String, bool, &'static str)>,
     /// The rebinding switch, and the two lists that decide what it refuses.
     rebinding: bool,
     /// Whether answers are validated, and where they are, the `dnssec_sha1` word. An answer stored
@@ -56,10 +61,8 @@ impl AnswerIdentity {
     /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004), and so do
     /// `zone_query_from` and `built_in_zones`, which say who may ask them; and nothing stored
     /// depends on the log settings, on `recursion`, which says who may ask, or on
-    /// `proxy_protocol_from`, which says who names the client. The stub zones and their rules are
-    /// left out while the configuration reader refuses each stub, so no revision serves one. The
-    /// designation is built into each answer at `_dns.resolver.arpa` as the query arrives, and the
-    /// cache never holds it. The negative trust anchors are left out because the flushes do the
+    /// `proxy_protocol_from`, which says who names the client. The designation is built into each
+    /// answer at `_dns.resolver.arpa` as the query arrives, and the cache never holds it. The negative trust anchors are left out because the flushes do the
     /// work: each start, end and change of an entry flushes its tree, and the snapshot load drops
     /// that tree. Moving the generation empties the whole cache for one name
     /// (`07-dnssec-validation/04-trust-anchors.md`).
@@ -85,8 +88,8 @@ impl AnswerIdentity {
             clients: _,
             groups: _,
             zones: _,
-            stubs: _,
-            stub_rules: _,
+            stubs,
+            stub_rules,
             zone_query_from: _,
             built_in_zones: _,
             dnssec,
@@ -137,11 +140,52 @@ impl AnswerIdentity {
             })
             .collect();
         forwards.sort();
+        // A stub with no rule takes the defaults of a `[[forward]]`: protection on, and validated.
+        // A stub that is off answers nothing, so it is left out. Its servers as they are written,
+        // each with its addresses, sorted, or the primaries of a learned stub, sorted.
+        let mut stub_routes: Vec<(String, String, bool, &'static str)> = stubs
+            .iter()
+            .filter(|stub| stub.enabled())
+            .map(|stub| {
+                let rule = stub_rules.iter().find(|rule| rule.apex() == stub.apex());
+                let source = match stub.source() {
+                    zone::StubSource::Static(servers) => {
+                        let mut servers: Vec<String> = servers
+                            .servers()
+                            .iter()
+                            .map(|server| {
+                                let mut addresses: Vec<String> =
+                                    server.addresses().iter().map(ToString::to_string).collect();
+                                addresses.sort();
+                                let owner = server.name().to_string().to_ascii_lowercase();
+                                format!("{owner} {}", addresses.join(","))
+                            })
+                            .collect();
+                        servers.sort();
+                        format!("static {}", servers.join(" "))
+                    }
+                    zone::StubSource::Learned { primaries } => {
+                        let mut primaries: Vec<String> =
+                            primaries.iter().map(ToString::to_string).collect();
+                        primaries.sort();
+                        format!("learned {}", primaries.join(" "))
+                    }
+                };
+                (
+                    stub.apex().to_string().to_ascii_lowercase(),
+                    source,
+                    rule.is_none_or(tadoru_core::StubRule::rebind_protection),
+                    rule.map_or("validate", |rule| rule.dnssec().as_str()),
+                )
+            })
+            .collect();
+        stub_routes.sort();
         Self {
             upstreams,
             send: subnets.send(),
             walk,
             forwards,
+            stubs: stub_routes,
             rebinding: rebinding.is_on(),
             dnssec: dnssec
                 .as_ref()
@@ -159,6 +203,7 @@ impl AnswerIdentity {
             && self.send == other.send
             && self.walk == other.walk
             && self.forwards == other.forwards
+            && self.stubs == other.stubs
             && self.dnssec == other.dnssec
             && self.inside == other.inside
             && self.nat64 == other.nat64
@@ -213,6 +258,14 @@ impl AnswerIdentity {
             for destination in to {
                 text(&mut out, &destination.to_string());
             }
+            out.push(u8::from(*protected));
+            text(&mut out, dnssec);
+        }
+        // The stubs, which form 5 added.
+        count(&mut out, self.stubs.len());
+        for (apex, source, protected, dnssec) in &self.stubs {
+            text(&mut out, apex);
+            text(&mut out, source);
             out.push(u8::from(*protected));
             text(&mut out, dnssec);
         }
