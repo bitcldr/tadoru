@@ -1918,12 +1918,6 @@ impl Cache {
         self.spans.retire(current)
     }
 
-    /// Drop every zone of the span store proven on the route `via`, and answer how many
-    /// (`09-authoritative-zones/07-zone-types.md`).
-    pub fn forget_spans(&self, via: &tadoru_core::Via) -> usize {
-        self.spans.forget(via)
-    }
-
     /// Drop every zone of the span store. A reload that turns `aggressive_nsec` off calls it,
     /// because that setting moves no generation.
     pub fn clear_spans(&self) {
@@ -2028,7 +2022,7 @@ impl Cache {
         // the count of the public one of the same name.
         let stub = key.stub.as_ref().map_or(0, |apex| {
             self.hasher
-                .hash_one(apex)
+                .hash_one((apex, key.epoch))
                 .wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
         });
         self.hash(key)
