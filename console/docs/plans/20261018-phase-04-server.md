@@ -1248,12 +1248,12 @@ task 17 is ADR-026.
 - Modify: `tests/lib/accounts/words.test.ts`
 - Modify: `manual/accounts.md`
 
-- [ ] write the tokens table of every account, with "Revoke" and `Ask`.
-- [ ] write the history table, newest first, with the words of `historyRows`.
-- [ ] read the accounts, the tokens and the history again after each change.
-- [ ] add the strings, extend the words test, and update `manual/accounts.md` with the tokens and
+- [x] write the tokens table of every account, with "Revoke" and `Ask`.
+- [x] write the history table, newest first, with the words of `historyRows`.
+- [x] read the accounts, the tokens and the history again after each change.
+- [x] add the strings, extend the words test, and update `manual/accounts.md` with the tokens and
       the history.
-- [ ] run all five checks, which must pass before task 22.
+- [x] run all five checks, which must pass before task 22.
 
 ### Task 22: Your account: the password (draft design)
 

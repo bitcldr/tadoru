@@ -5,11 +5,11 @@
 
 The Accounts page shows every account of the server. An account is a name and a role that a person
 or a script uses to log in. On this page, an administrator makes new accounts, changes them, sets
-their passwords and removes them. To open the page, click "Accounts" in the sidebar, under
-"Settings".
+their passwords and removes them. The page also shows the tokens of every account and the history
+of the accounts. To open the page, click "Accounts" in the sidebar, under "Settings".
 
-The page reads the list at three times: on open, after a click on "Read again", and after each
-change. It does not read again by itself.
+The page reads the accounts, the tokens and the history at three times: on open, after a click on
+"Read again", and after each change. It does not read again by itself.
 
 ## Who can open the page
 
@@ -27,7 +27,8 @@ The three roles are:
 The header says "Accounts". On the right are two buttons:
 
 - "New account": opens the dialog that makes a new account.
-- "Read again": reads the list again, for example after another administrator changed an account.
+- "Read again": reads the accounts, the tokens and the history again, for example after another
+  administrator changed an account.
 
 ## The table
 
@@ -103,6 +104,57 @@ a new account. When the change works, a message says "Set the password of bob", 
 When the removal works, a message says "Removed the account bob". A token is a key that a script
 uses in place of a password. The tokens of the account stop working.
 
+## The tokens
+
+A token is a key that a script uses in place of a password. It acts as its account, with the role
+of that account. Under the accounts table, the part "Tokens" shows the tokens of every account,
+newest first:
+
+- "Token": the public part of the token, such as `7a9282af6cc6`. The server shows the full token
+  only once: at the time it makes the token. This page never shows it.
+- "Label": the words that the maker gave the token, such as "a dashboard". A token with no label
+  has an empty cell.
+- "Account": the name of the account that the token acts as.
+- "Made": the date and the time of the new token.
+
+On a phone, the token and "Revoke" are on the first line of each row. The label, the account and
+the time are on the second line. If no account has a token, the part says "No tokens yet."
+
+This page does not make tokens. Each user makes their own tokens on "Your account". An
+administrator too can make a token only for their own account.
+
+### Revoke a token
+
+1. Click "Revoke" at the end of the row of the token.
+2. Read the question, such as "Revoke the token 7a9282af6cc6?".
+3. Click "Revoke token" to revoke it, or "Cancel" to stop.
+
+When the revoke works, a message says "Revoked the token 7a9282af6cc6", and the row goes. A script
+that uses the token stops working. A revoke that fails shows a message with the words of the
+server, and the token stays.
+
+## The history
+
+Under the tokens, the part "History" shows each change of the accounts, newest first. The server
+keeps the newest 200 changes. The table has three columns:
+
+- "When": the date and the time of the change.
+- "Who": the name of the account that made the change. "Setup" means the first setup of the
+  server. "Command line" means the command line of the server.
+- "What": the change, such as:
+  - "Made the account bob, as Operator"
+  - "Renamed bob to robert"
+  - "Changed the role of bob to Viewer"
+  - "Changed the shown name of bob"
+  - "Set the password of bob"
+  - "Removed the account bob"
+  - "Made a token for bob: a dashboard", or "Made a token for bob" for a token with no label
+  - "Revoked a token of bob"
+
+A change that this console does not know shows the word of the server, then the name, such as
+"lock: bob". On a phone, the time and who are on the first line of each row, and the change is on
+the second line. If the server has no changes to show, the part says "No changes yet."
+
 ## When a change fails
 
 A dialog that the server refuses stays open. It shows the words of the server at the top, and it
@@ -123,8 +175,8 @@ administrator who can log in cannot be removed.
 Another message with the words of the server, for example that the server is busy, means that
 nothing changed. Wait a moment, then try again.
 
-## When the list does not load
+## When a list does not load
 
-If the page cannot read the list, it shows the words of the server and "Try again". Click "Try
-again" to read the list again. Did the list load before? Then the page keeps it and shows the
-error above it.
+The page reads the accounts, the tokens and the history in three requests. If the page cannot read one of
+them, that part shows the words of the server and "Try again". Click "Try again" to read that part
+again. Did the list load before? Then the page keeps it and shows the error above it.

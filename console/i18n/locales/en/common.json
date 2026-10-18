@@ -666,6 +666,7 @@
     "historyWhen": "When",
     "historyWho": "Who",
     "historyWhat": "What",
+    "historyEmpty": "No changes yet.",
     "actor": {
       "setup": "Setup",
       "cli": "Command line"
@@ -682,6 +683,18 @@
       "revokeToken": "Revoked a token of {{name}}",
       "other": "{{action}}: {{name}}"
     }
+  },
+  "tokens": {
+    "title": "Tokens",
+    "token": "Token",
+    "label": "Label",
+    "account": "Account",
+    "made": "Made",
+    "empty": "No tokens yet.",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke the token {{id}}?",
+    "revokeAction": "Revoke token",
+    "revoked": "Revoked the token {{id}}"
   },
   "revisions": {
     "title": "History",

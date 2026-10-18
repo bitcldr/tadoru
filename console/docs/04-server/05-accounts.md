@@ -233,6 +233,7 @@ script.
 | `accounts.historyWhen`         | When                                                           |
 | `accounts.historyWho`          | Who                                                            |
 | `accounts.historyWhat`         | What                                                           |
+| `accounts.historyEmpty`        | No changes yet.                                                |
 | `accounts.actor.setup`         | Setup                                                          |
 | `accounts.actor.cli`           | Command line                                                   |
 | `accounts.action.create`       | Made the account {{name}}, as {{role}}                         |
@@ -283,7 +284,7 @@ script.
       their tests (task 19).
 - [x] Build the Accounts page with the accounts table, "New account", "Edit", "Set password" and
       "Remove". Write the words test and `manual/accounts.md` (task 20).
-- [ ] Add the tokens table and the history table to the Accounts page (task 21).
+- [x] Add the tokens table and the history table to the Accounts page (task 21).
 - [ ] Build Your account with the password form. Write `manual/your-account.md`, and add the
       password to `manual/logging-in.md` (task 22).
 - [ ] Add the tokens of the user, "New token" and "Revoke" to Your account (task 23).
