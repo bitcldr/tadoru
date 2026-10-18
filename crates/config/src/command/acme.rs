@@ -172,6 +172,15 @@ impl AcmeRecord {
         }
     }
 
+    /// The record in words, which the ledger keeps beside the entry.
+    pub(super) fn txt(&self) -> state::AcmeTxt {
+        state::AcmeTxt {
+            zone: self.zone.as_str().to_owned(),
+            owner: self.owner.to_string(),
+            value: self.value.clone(),
+        }
+    }
+
     /// The summary of the row of the command, with the first octets of the digest.
     pub(super) fn summary(&self) -> String {
         let short: String = self.digest()[..8]
@@ -562,6 +571,17 @@ mod tests {
         assert_eq!(row.origin, origin);
         assert_eq!((row.revision, row.state), (None, CommandState::Activated));
         assert!(held(&manager, &add));
+        let words = state::AcmeTxt {
+            zone: "example-test".into(),
+            owner: "_acme-challenge.example.test.".into(),
+            value: VALUE.into(),
+        };
+        let holding = state::HeldAdd {
+            id: add.clone(),
+            state: CommandState::Activated,
+            record: Some(words),
+        };
+        assert_eq!(manager.control.held_adds().unwrap(), [holding]);
         let again = manager.submit_acme_record(record, add.clone(), 210);
         assert_eq!(again, AcmeOutcome::Applied, "a repeat");
 
@@ -570,6 +590,7 @@ mod tests {
         assert_eq!(outcome, AcmeOutcome::Applied);
         assert!(txt(&live).is_empty());
         assert!(!held(&manager, &add));
+        assert!(manager.control.held_adds().unwrap().is_empty());
         let places = |id: &CommandId| manager.control.places_of(id).unwrap().len();
         assert_eq!((places(&add), places(&removing)), (1, 1));
         let serial = |live: &crate::live::Live| {

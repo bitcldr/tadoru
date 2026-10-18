@@ -1058,8 +1058,8 @@ impl ConfigManager {
                 &command.id,
                 &command.origin,
                 &summary,
-                id.as_str(),
                 &record.entry(),
+                &record.txt(),
                 now,
             ),
         };

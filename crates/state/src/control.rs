@@ -264,6 +264,18 @@ const MIGRATIONS: &[Migration] = &[
             END;
         ",
     },
+    // The record of each ACME command in words: the zone, the owner and the value, beside the
+    // digest of them. The end of a restore gives a held add with no line of `challenges.toml` a
+    // line from these, and a digest alone cannot give the value back (ADR-082). Empty in a row
+    // from before this migration.
+    Migration {
+        version: 8,
+        statements: "
+            ALTER TABLE acme_records ADD COLUMN zone TEXT;
+            ALTER TABLE acme_records ADD COLUMN owner TEXT;
+            ALTER TABLE acme_records ADD COLUMN value TEXT;
+        ",
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -448,19 +460,70 @@ impl ControlStore {
     }
 
     /// Record the command of the record of an ACME challenge, as
-    /// [`ControlStore::record_without_revision`] records a change of the zone `zone`, with its
-    /// entry in the same transaction (ADR-082). The entry of an add is held. A repeated identifier
-    /// writes nothing and answers with its row.
+    /// [`ControlStore::record_without_revision`] records a change of the zone of `record`, with its
+    /// entry and the record in words in the same transaction (ADR-082). The entry of an add is
+    /// held. A repeated identifier writes nothing and answers with its row.
     pub fn record_acme(
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
         summary: &str,
-        zone: &str,
         entry: &AcmeEntry,
+        record: &AcmeTxt,
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
-        self.record_change(id, origin, summary, &[zone], Some(entry), now)
+        let zone = record.zone.as_str();
+        self.record_change(id, origin, summary, &[zone], Some((entry, record)), now)
+    }
+
+    /// Each add of an ACME record that is held, in the order of its row, whatever its state: a
+    /// record that can stand in its zone until a removal of it settles (ADR-082). An add at
+    /// `received` can stand after the recovery of the next start. The record in words is `None`
+    /// for a row from before migration 8.
+    pub fn held_adds(&self) -> Result<Vec<HeldAdd>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(
+                "SELECT a.command, a.zone, a.owner, a.value, c.state
+                 FROM acme_records a JOIN commands c ON c.id = a.command
+                 WHERE a.action = 'add' AND a.held = 1
+                 ORDER BY c.received_at, c.id",
+            )
+            .map_err(|error| StoreError::failed("reading the held ACME records", &error))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|error| StoreError::failed("reading the held ACME records", &error))?;
+        let mut held = Vec::new();
+        for row in rows {
+            let (id, zone, owner, value, state) =
+                row.map_err(|error| StoreError::failed("reading the held ACME records", &error))?;
+            // Migration 8 leaves all three empty in an older row. One or two empty is damage.
+            let record = match (zone, owner, value) {
+                (Some(zone), Some(owner), Some(value)) => Some(AcmeTxt { zone, owner, value }),
+                (None, None, None) => None,
+                _ => {
+                    return Err(StoreError::unreadable(
+                        "acme_records",
+                        id,
+                        "a part of its record in words and not the rest",
+                    ));
+                }
+            };
+            let state = CommandState::from_label(&state)
+                .ok_or_else(|| StoreError::unreadable("commands", id.as_str(), "a state"))?;
+            let id = CommandId::new(&id)
+                .ok_or_else(|| StoreError::unreadable("acme_records", "", "an empty id"))?;
+            held.push(HeldAdd { id, state, record });
+        }
+        Ok(held)
     }
 
     /// The transaction of [`ControlStore::record_without_revision`], with the entry of an ACME
@@ -471,7 +534,7 @@ impl ControlStore {
         origin: &ChangeOrigin,
         summary: &str,
         zones: &[&str],
-        entry: Option<&AcmeEntry>,
+        entry: Option<(&AcmeEntry, &AcmeTxt)>,
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
         if zones.is_empty() || zones.iter().any(|zone| zone.is_empty()) {
@@ -510,21 +573,25 @@ impl ControlStore {
                 )
                 .map_err(|error| StoreError::failed("recording the zones of a command", &error))?;
         }
-        if let Some(entry) = entry {
+        if let Some((entry, record)) = entry {
             let (action, removes) = match &entry.action {
                 AcmeAction::Add => ("add", None),
                 AcmeAction::Remove { add } => ("remove", Some(add.as_str())),
             };
             transaction
                 .execute(
-                    "INSERT INTO acme_records (command, action, digest, removes, held)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO acme_records
+                       (command, action, digest, removes, held, zone, owner, value)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         id.as_str(),
                         action,
                         entry.digest.as_slice(),
                         removes,
-                        removes.is_none()
+                        removes.is_none(),
+                        truncated(&record.zone, MAX_TEXT),
+                        truncated(&record.owner, MAX_TEXT),
+                        truncated(&record.value, MAX_TEXT),
                     ],
                 )
                 .map_err(|error| StoreError::failed("recording an ACME record", &error))?;
@@ -1722,6 +1789,25 @@ pub struct AcmeEntry {
     pub digest: [u8; 32],
 }
 
+/// An add of an ACME record that the ledger holds, from [`ControlStore::held_adds`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldAdd {
+    pub id: CommandId,
+    /// The state of its command. Only an `activated` add proves a removal.
+    pub state: CommandState,
+    /// Its record in words, or `None` for a row from before migration 8.
+    pub record: Option<AcmeTxt>,
+}
+
+/// The record of an ACME command in words, as the ledger keeps it beside its entry: the id of the
+/// zone, the owner in text, and the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcmeTxt {
+    pub zone: String,
+    pub owner: String,
+    pub value: String,
+}
+
 /// The audit row of a journal command, such as `tadoru zone journal remake`, which the ledger
 /// writes in the transaction that records its journal (ADR-079).
 #[derive(Debug, Clone, Copy)]
@@ -1876,7 +1962,7 @@ mod tests {
         let record = |name: &str, action: AcmeAction, digest: [u8; 32]| {
             let entry = AcmeEntry { action, digest };
             store
-                .record_acme(&id(name), &origin, name, "example-test", &entry, 100)
+                .record_acme(&id(name), &origin, name, &entry, &txt(name), 100)
                 .unwrap()
         };
         let held = |name: &str| store.acme_entry(&id(name)).unwrap().unwrap().1;
@@ -1979,6 +2065,93 @@ mod tests {
                 .execute("DELETE FROM commands WHERE id = 'a1'", [])
                 .is_err()
         );
+    }
+
+    /// The record in words of the command `name`.
+    fn txt(name: &str) -> AcmeTxt {
+        AcmeTxt {
+            zone: "example-test".into(),
+            owner: "_acme-challenge.example.test.".into(),
+            value: format!("value-{name}"),
+        }
+    }
+
+    /// The held adds give their records in words, in the order of their rows: held alone, applied
+    /// or received, so not one that failed with nothing written, or that its removal let go, each
+    /// with its state. A row from before migration 8 gives no words, and a row with a part of them
+    /// is damage.
+    #[test]
+    fn the_held_adds_give_their_records_in_words() {
+        let (_dir, store) = store();
+        let origin = ChangeOrigin::Acme {
+            zone: "example-test".into(),
+        };
+        let add = AcmeEntry {
+            action: AcmeAction::Add,
+            digest: [7; 32],
+        };
+        for (name, at) in [
+            ("b", 100),
+            ("a", 110),
+            ("c", 115),
+            ("received", 120),
+            ("failed", 130),
+        ] {
+            store
+                .record_acme(&id(name), &origin, name, &add, &txt(name), at)
+                .unwrap();
+        }
+        for name in ["a", "b", "c"] {
+            store
+                .set_state(&id(name), CommandState::Activated, None, 140)
+                .unwrap();
+        }
+        store.fail_unwritten(&id("failed"), "refused", 140).unwrap();
+        // A removal that is received keeps its add, and one that settled lets its add go.
+        for (removal, of) in [("r", "a"), ("s", "c")] {
+            let entry = AcmeEntry {
+                action: AcmeAction::Remove { add: id(of) },
+                digest: [7; 32],
+            };
+            store
+                .record_acme(&id(removal), &origin, removal, &entry, &txt(removal), 150)
+                .unwrap();
+        }
+        store
+            .set_state(&id("s"), CommandState::Activated, None, 160)
+            .unwrap();
+        let held = store.held_adds().unwrap();
+        let words = |name: &str, state| HeldAdd {
+            id: id(name),
+            state,
+            record: Some(txt(name)),
+        };
+        let activated = CommandState::Activated;
+        assert_eq!(
+            held,
+            [
+                words("b", activated),
+                words("a", activated),
+                words("received", CommandState::Received)
+            ]
+        );
+        store
+            .lock_for_tests()
+            .execute(
+                "UPDATE acme_records SET value = NULL WHERE command = 'b'",
+                [],
+            )
+            .unwrap();
+        assert!(store.held_adds().is_err(), "a part of the words alone");
+        store
+            .lock_for_tests()
+            .execute(
+                "UPDATE acme_records SET zone = NULL, owner = NULL WHERE command = 'b'",
+                [],
+            )
+            .unwrap();
+        let held = store.held_adds().unwrap();
+        assert_eq!((&held[0].id, &held[0].record), (&id("b"), &None));
     }
 
     /// Record `name` as a change of a zone of no ACME record.
