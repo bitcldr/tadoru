@@ -64,6 +64,9 @@ pub enum ChangeOrigin {
     /// A dynamic update to this zone. The zone is what the sender named, for the log. The zone
     /// that a command writes is the one its payload names, and nothing checks the two agree.
     DynamicUpdate { zone: String },
+    /// The record of an ACME DNS-01 challenge that the server writes into this zone for itself, a
+    /// command of its own kind and no update of RFC 2136 (ADR-082).
+    Acme { zone: String },
 }
 
 impl ChangeOrigin {
@@ -75,6 +78,7 @@ impl ChangeOrigin {
             Self::Filesystem => "filesystem",
             Self::Cluster { .. } => "cluster",
             Self::DynamicUpdate { .. } => "dynamic-update",
+            Self::Acme { .. } => "acme",
         }
     }
 
@@ -84,7 +88,7 @@ impl ChangeOrigin {
         match self {
             Self::Api { user } => Some(user),
             Self::Cluster { node } => Some(node),
-            Self::DynamicUpdate { zone } => Some(zone),
+            Self::DynamicUpdate { zone } | Self::Acme { zone } => Some(zone),
             Self::Filesystem => None,
         }
     }
@@ -100,6 +104,9 @@ impl ChangeOrigin {
                 node: node.to_string(),
             }),
             ("dynamic-update", Some(zone)) => Some(Self::DynamicUpdate {
+                zone: zone.to_string(),
+            }),
+            ("acme", Some(zone)) => Some(Self::Acme {
                 zone: zone.to_string(),
             }),
             _ => None,
@@ -197,6 +204,9 @@ mod tests {
             ChangeOrigin::DynamicUpdate {
                 zone: "example.test".into(),
             },
+            ChangeOrigin::Acme {
+                zone: "example-net".into(),
+            },
         ];
 
         for origin in origins {
@@ -214,6 +224,19 @@ mod tests {
         // The ones that need an actor do not accept a row without one.
         assert!(ChangeOrigin::from_parts("api", None).is_none());
         assert!(ChangeOrigin::from_parts("cluster", None).is_none());
+        assert!(ChangeOrigin::from_parts("acme", None).is_none());
+    }
+
+    /// The record of an ACME challenge is its own origin, apart from an update, so the audit and
+    /// the ledger tell the two apart (ADR-082).
+    #[test]
+    fn an_acme_record_is_not_a_dynamic_update() {
+        let acme = ChangeOrigin::Acme {
+            zone: "example-net".into(),
+        };
+        assert_eq!((acme.label(), acme.actor()), ("acme", Some("example-net")));
+        assert_ne!(acme.label(), "dynamic-update");
+        assert_eq!(acme.to_string(), "acme example-net");
     }
 
     #[test]
