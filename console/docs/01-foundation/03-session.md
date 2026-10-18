@@ -88,9 +88,10 @@ of an older session does not end a newer session.
   setup also stops a logout that still runs, because the answer to a logout removes the cookie.
   When the form closes, it calls `stopSessionCalls`, which stops the running request.
 - A new login or setup first clears the store, with the reason `start`, before its request goes
-  out. The user can go Back from the dashboard to the login page while logged in. The answer to
-  the new login replaces the cookie, also when the login fails later or stops. So the store must
-  not keep the old identity and forgery token next to the new cookie. The login page does not
+  out. The user can go Back from the dashboard to the login page while logged in. When the new
+  login succeeds, its answer replaces the cookie. So the store must not keep the old identity and
+  forgery token next to the new cookie. A refused login does not change the cookie (see "Known
+  limits"). The login page does not
   send a user who is logged in to `next`. It shows the form, and the session ends only when the
   user sends it. A stopped
   logout answers `console/superseded`, and the user menu shows no toast for it. The `latest()`
@@ -106,6 +107,17 @@ the next login replaces the cookie. If the newer login succeeds, its cookie repl
 one, because its answer comes later. So the store never pairs an identity and a forgery token
 with the cookie of another session. The console cannot do better, because it has no way to read
 or remove the cookie (`HttpOnly`).
+
+A refused login does not change the cookie. Assume that a user who is logged in goes Back to the
+login page and types a wrong password. The server answers 401 and sends no cookie, so the old
+cookie stays in the browser, and its server session stays valid. But the console cleared the
+store when the login started, so it no longer has the forgery token of that session. Without the
+token, the console cannot log that session out. The old server session stays open until it
+expires, or until the next login that succeeds replaces the cookie. The console accepts this.
+The store is cleared before the request goes out, because the console cannot know the answer
+before it comes. If the store kept the old token until the answer, a login that succeeds could
+put a new cookie next to the old token. The console prefers an old session that stays open on
+the server to a store that pairs a forgery token with the cookie of another session.
 
 The tabs of one browser share the cookie, but each tab has its own store. A login in one tab
 replaces the session of the other tabs. The other tab still shows its old identity until its
