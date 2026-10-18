@@ -8,7 +8,8 @@
 //!
 //! A server of the stub whose name is outside it gets its address from the ordinary route,
 //! [`Outside`], and nothing that route answers enters the store of the stub. That route asks about
-//! no private name of this server, so a server named under one is passed over.
+//! no private name of this server. A server named under one gets its address by the route of that
+//! name, a [`PrivateRoute`], where the caller gives one, and is passed over where it gives none.
 //!
 //! The start is pinned, as the static stub of BIND is: the servers that the operator wrote, or that
 //! the primary of a learned stub named, always win. Nothing that a server of the stub says
@@ -170,6 +171,14 @@ impl StubStart {
             .any(|(_, addresses)| addresses.iter().any(|address| sendable(*address)))
     }
 
+    /// The servers of the stub named outside it.
+    pub fn outside_servers(&self) -> impl Iterator<Item = &Name<'static>> {
+        self.servers
+            .iter()
+            .map(|(server, _)| server)
+            .filter(|server| !server.is_subdomain_of(&self.apex))
+    }
+
     /// Whether a server of the stub is named outside it.
     fn has_outside(&self) -> bool {
         self.servers
@@ -226,11 +235,29 @@ impl StubStart {
 /// The route asks about no private name of this server: no name at or below an apex of a zone of
 /// the operator, a suffix of a `[[forward]]`, or an apex of a stub. Those names answer on a route
 /// of their own, and the public root or the plain forwarders must not hear them. A server of the
-/// stub named under one is passed over. Review found the first version asking for them.
+/// stub named under one is passed over, unless [`Outside::with_routes`] gives the route of its
+/// name. Review found the first version asking for them.
 #[derive(Debug, Clone)]
 pub struct Outside {
     ordinary: Ordinary,
     private: Arc<[Name<'static>]>,
+    /// The route of each server of the stub named under a private name, by the name of the server.
+    routes: Arc<[(Name<'static>, PrivateRoute)]>,
+}
+
+/// The route of the name of a server of a stub that sits under a private name of this server:
+/// the route that the name takes for a client (`09-authoritative-zones/07-zone-types.md`). Three
+/// real routes, so an enum and no trait (ADR-006).
+#[derive(Debug, Clone)]
+pub enum PrivateRoute {
+    /// A zone of this server, with the addresses it holds for the name, read as the routes were
+    /// built.
+    Zone(Vec<IpAddr>),
+    /// A `[[forward]]`, whose forwarders are asked as the forwarders of forward mode are.
+    Forward(Box<Forwarders>),
+    /// Another stub, whose walk is asked with the bounds of this one. That walk takes no private
+    /// route of its own, so one lookup never leads to another.
+    Stub(Box<StubWalk>),
 }
 
 /// The two ordinary routes. Two real ways, so an enum and no trait (ADR-006).
@@ -248,7 +275,25 @@ impl Outside {
         Self {
             ordinary,
             private: private.into(),
+            routes: Arc::new([]),
         }
+    }
+
+    /// The same route, with `routes`, the route of each server named under a private name.
+    #[must_use]
+    pub fn with_routes(self, routes: Vec<(Name<'static>, PrivateRoute)>) -> Self {
+        Self {
+            routes: routes.into(),
+            ..self
+        }
+    }
+
+    /// The route of `server`, a server named under a private name, where one was given.
+    pub(crate) fn route_of(&self, server: &Name<'_>) -> Option<&PrivateRoute> {
+        self.routes
+            .iter()
+            .find(|(named, _)| named == server)
+            .map(|(_, route)| route)
     }
 
     /// The route that a lookup takes.
@@ -284,7 +329,11 @@ impl Outside {
             Ordinary::Walk(walk) => Ordinary::Walk(walk.fenced(Arc::clone(&private))),
             forward @ Ordinary::Forward(_) => forward,
         };
-        Self { ordinary, private }
+        Self {
+            ordinary,
+            private,
+            routes: self.routes,
+        }
     }
 }
 
@@ -420,6 +469,30 @@ impl StubWalk {
     pub fn with_dnssec(mut self, on: bool) -> Self {
         self.iteration.client = self.iteration.client.clone().with_dnssec(on);
         self
+    }
+
+    /// The same walk, where `routes` give the route of each server of the stub named under a
+    /// private name of this server ([`PrivateRoute`]). A walk with no ordinary route has none to
+    /// give them to, and stays as it is.
+    #[must_use]
+    pub fn with_routes(mut self, routes: Vec<(Name<'static>, PrivateRoute)>) -> Self {
+        self.iteration = self.iteration.with_outside_routes(routes);
+        self
+    }
+
+    /// The addresses of `server` through this walk, with the bounds of `walk`, for a server of
+    /// another stub named under this one.
+    pub(crate) async fn look_up_for(
+        &self,
+        walk: &mut crate::walk::Walk,
+        server: &Name<'static>,
+        until: Instant,
+    ) -> Result<Vec<IpAddr>, IterationError> {
+        if !server.is_subdomain_of(&self.start.apex) {
+            return Ok(Vec::new());
+        }
+        self.seed();
+        self.iteration.look_up(walk, None, server, until).await
     }
 
     /// The start of the walk.
