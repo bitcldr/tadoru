@@ -12,9 +12,9 @@ import { Button } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
 import { type QueryFilter, readQueries } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
+import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
 import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
 import { firstPage, isAddress, type LogRange, parseFilters, showPending } from "@/lib/queries/paging"
-import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
 
 // The query log: the filters, the poll bar, the line of dropped rows and the
 // rows. The design is in docs/02-monitor/03-query-log.md.

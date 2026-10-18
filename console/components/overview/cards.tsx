@@ -76,8 +76,8 @@ type CardProps = {
 }
 
 // One card. Before the first read, it shows a gray bar. If the first read
-// failed, it names the problem and offers to try again. A later failure keeps the last numbers, and
-// the poll bar names it.
+// failed, it names the problem and offers to try again. A later failure keeps
+// the last numbers, and the poll bar names it.
 function Card({ title, panel, retry, children }: CardProps) {
   let body = children
   if (panel.data === null) {

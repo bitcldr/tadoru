@@ -44,12 +44,12 @@ do not.
 - Use the feedback helpers in `lib/feedback/` for toasts and for questions before an action.
 - A helper in `lib/` gives no English. It gives a key of `common.json` and its values as
   `{ key, values }`, and the component calls `t(key, values)`. A name, an address or a number is
-  data, not words, so the helper gives it as it is. Examples: `deviceLabel` in
-  `lib/queries/rows.ts` and `flushQuestion` in `lib/cache/view.ts`.
+  data, not words, so the helper gives it as it is. Examples: `resultOf` in `lib/queries/rows.ts`
+  and `entryWhat` in `lib/cache/view.ts`.
 - A value that a newer server can add, such as a new kind of cache entry, gets an `other` key
   with the raw value. The page never hides what it cannot name.
 - Never set a size with a `style` prop. A size that only the browser knows goes through
-  `useDomHeight` in `hooks/use-dom-size.ts` (`01-architecture.md`).
+  `useDomHeight` in `hooks/use-dom-height.ts` (`01-architecture.md`).
 - A chart draws only after its data arrives, so the prerendered HTML holds no chart.
 
 ## Types
@@ -118,8 +118,8 @@ do not.
 - A test can scan the source for a hard rule. Three tests do now. The first finds `fetch(`,
   `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
   finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. The third
-  finds `style=` and `<style` outside `components/ui/`. A scan finds a
-  name, so it cannot find `fetch` that a variable holds under another name. A review checks that.
+  finds `style=` and `<style` outside `components/ui/`. A scan finds a name, so it cannot find
+  `fetch` that a variable holds under another name. A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:
   `buildId(readCommit)` in `scripts/build-id.ts`.
 

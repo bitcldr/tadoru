@@ -13,9 +13,9 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
 // The frame of every page: the sidebar, the top bar and the contract line.
 // A visitor without a session goes to the login page, with this page and its
-// query string in next. The session lives in memory, so a reload goes there too. This layout
-// is the one place that opens the login page when a session ends: after a
-// 401, and after Log out, which opens it with no next.
+// query string in next. The session lives in memory, so a reload goes there
+// too. This layout is the one place that opens the login page when a session
+// ends: after a 401, and after Log out, which opens it with no next.
 // The sidebar shows only with a session, which exists only in the browser.
 // So the layout can read the sidebar cookie here, before the first paint of
 // the sidebar, and the static HTML never holds it.

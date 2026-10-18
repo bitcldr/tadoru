@@ -23,8 +23,8 @@ import { Input } from "@/components/ui/input"
 import { browseCache, type CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
 import { appendBelow, cacheHref, crumbsOf, isBusy, retryAfterBusy, serverName, toAsciiName } from "@/lib/cache/view"
-import { failed } from "@/lib/feedback/toast"
 import { problemMessage } from "@/lib/feedback/problem-message"
+import { failed } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
 
 // The cache page: the name field, the breadcrumb, the totals, the entries of

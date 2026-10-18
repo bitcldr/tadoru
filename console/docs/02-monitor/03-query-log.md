@@ -124,8 +124,8 @@ runs, so a second click sends no second read.
   Names and addresses use the mono face.
 - The table is TanStack Table over TanStack Virtual, in a real `<table>`. Spacer rows above and
   below the visible rows hold the scroll height.
-- `useDomHeight(height)` in `hooks/use-dom-size.ts` gives a ref callback. It sets the height of
-  each spacer row through the DOM. No `style` prop is written (ADR-017). `spacerHeights` in
+- `useDomHeight(height)` in `hooks/use-dom-height.ts` gives a ref callback. It sets the height
+  of each spacer row through the DOM. No `style` prop is written (ADR-017). `spacerHeights` in
   `lib/virtual.ts` gives the two heights. The scroll box has a fixed largest height of 70% of the
   screen, in a class.
 - The scroll box sets `overflow-anchor: none`. So the browser itself never moves the view for

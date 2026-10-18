@@ -62,8 +62,8 @@ The policy allows a style that a script sets through the DOM. So a chart draws o
 browser, after its data arrives, and never in the prerendered HTML. `pnpm build` runs
 `scripts/inline-styles.ts` after the hashes. It reads each page of `out/`, and it stops the build
 on a style attribute outside the shadcn sidebar. A size that only the browser knows, such as a
-spacer row of a virtual table, goes through `useDomHeight` in `hooks/use-dom-size.ts`. That hook
-sets the height through the DOM, never through a `style` prop.
+spacer row of a virtual table, goes through `useDomHeight` in `hooks/use-dom-height.ts`. That
+hook sets the height through the DOM, never through a `style` prop.
 
 `pnpm serve:csp` (`scripts/serve-csp.ts`) serves `out/` with this policy and the hashes. If
 `TADORU_API_URL` is set, it forwards `/api` to that address, so a person can test the export
@@ -106,9 +106,9 @@ dashboard layout opens the login page.
    `console/`.
 4. A 401 ends the session in the console and opens the login page, with the current page and its
    query string in `next`. After login, the console opens that page. It keeps `next` only for a
-   page of the page map, and otherwise opens the overview. On the login and setup pages, a 401 is a wrong
-   password or setup token, so the page stays open. After Log out, the login page opens with no
-   `next`. A 403 of the type `/problems/forgery-token` means that a login in another tab
+   page of the page map, and otherwise opens the overview. On the login and setup pages, a 401 is
+   a wrong password or setup token, so the page stays open. After Log out, the login page opens
+   with no `next`. A 403 of the type `/problems/forgery-token` means that a login in another tab
    replaced the session cookie. The console takes it as a 401: it ends the session and opens the
    login page. Any other 403 shows that the role does not allow the action.
 
