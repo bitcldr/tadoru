@@ -3,8 +3,7 @@
 // changes. So a save after no answer sends the same key, and the server
 // answers with the first outcome (ADR-016, ADR-023).
 
-import type { SettingsBody } from "../api/settings.ts"
-import type { Draft, Pending } from "./draft.ts"
+import type { Pending } from "./draft.ts"
 import type { SaveOutcome } from "./save.ts"
 import { sameValue } from "./values.ts"
 
@@ -21,9 +20,9 @@ export function newKey(random: Random = (bytes) => crypto.getRandomValues(bytes)
 }
 
 // The key of the pending save while its body is the same as this body.
-// Else a new key.
-export function keyFor(draft: Pick<Draft, "pending">, body: SettingsBody, random?: Random): string {
-  const pending = draft.pending
+// Else a new key. A settings form and a rollback both use it: the body of a
+// rollback is its revision.
+export function keyFor<Body>(pending: Pending<Body> | null, body: Body, random?: Random): string {
   if (pending !== null && sameValue(pending.body, body)) return pending.key
   return newKey(random)
 }
@@ -31,7 +30,7 @@ export function keyFor(draft: Pick<Draft, "pending">, body: SettingsBody, random
 // The pending save after an outcome. After saved, refused or conflict the
 // outcome is known, so the next save takes a new key. After unknown, failed
 // or aborted the pending save stays, with its key.
-export function pendingAfter(outcome: SaveOutcome, pending: Pending | null): Pending | null {
+export function pendingAfter<Body>(outcome: SaveOutcome, pending: Pending<Body> | null): Pending<Body> | null {
   switch (outcome.kind) {
     case "saved":
     case "refused":

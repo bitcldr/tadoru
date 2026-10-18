@@ -9,8 +9,10 @@ import { formatDayClock } from "../format.ts"
 import { SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
-import { newKey, type Random } from "../settings/key.ts"
-import type { SaveOutcome } from "../settings/save.ts"
+import type { Pending } from "../settings/draft.ts"
+import { pendingAfter } from "../settings/key.ts"
+import type { Notice } from "../feedback/toast.ts"
+import { type Settled, stillStoredNotices } from "../settings/outcome.ts"
 
 export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
 
@@ -116,30 +118,35 @@ export function stalePhrase(): Phrase {
   return { key: "revisions.stale", values: {} }
 }
 
-// The rollback that waits for its outcome: the revision and its key. The key
-// follows the rule of the form (ADR-023): it stays until the outcome is
-// known, so a second "Roll back" of the same revision sends the same key,
-// and the server answers with the first outcome.
-export type PendingRollBack = { revision: number; key: string }
+// The rollback that waits for its outcome: its key, with the revision as its
+// body. The key follows the rule of the form (ADR-023): keyFor of
+// lib/settings/key.ts keeps it until the outcome is known, so a second "Roll
+// back" of the same revision sends the same key, and the server answers with
+// the first outcome.
+export type PendingRollBack = Pending<number>
 
-// The key of the pending rollback of this revision, or a new key.
-export function rollBackKey(pending: PendingRollBack | null, revision: number, random?: Random): string {
-  return pending !== null && pending.revision === revision ? pending.key : newKey(random)
-}
-
-// The pending rollback after an outcome. After saved, refused or conflict
-// the outcome is known, so the next rollback takes a new key. After unknown,
-// failed or aborted the key stays.
-export function rollBackPendingAfter(outcome: SaveOutcome, sent: PendingRollBack): PendingRollBack | null {
+// The pending rollback and the toasts after an outcome. The page reads the
+// list again after each one.
+export function afterRollBack(
+  sent: PendingRollBack,
+  outcome: Settled,
+): { pending: PendingRollBack | null; notices: Notice[] } {
+  const pending = pendingAfter(outcome, sent)
   switch (outcome.kind) {
     case "saved":
-    case "refused":
+      return {
+        pending,
+        notices: [
+          { kind: "saved", phrase: rolledBackPhrase(sent.body, outcome.revision), revision: outcome.revision },
+          ...stillStoredNotices(outcome.stillStored),
+        ],
+      }
     case "conflict":
-      return null
+      return { pending, notices: [{ kind: "info", phrase: stalePhrase() }] }
+    case "refused":
     case "unknown":
     case "failed":
-    case "aborted":
-      return sent
+      return { pending, notices: [{ kind: "failed", problem: outcome.problem }] }
   }
 }
 

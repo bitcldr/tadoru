@@ -4,7 +4,7 @@ import { afterEach, mock, test } from "node:test"
 import { toast } from "sonner"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { failed, info, saved, stopped } from "../../../lib/feedback/toast.ts"
+import { failed, info, notify, saved, stopped } from "../../../lib/feedback/toast.ts"
 
 // A stub of the i18next function that gives the key.
 function t(key: string): string {
@@ -72,4 +72,23 @@ test("info with no description, or an empty one, shows the message alone", () =>
   info("tiny serves no rules", "")
   assert.deepEqual(shown.mock.calls[0]?.arguments, ["tiny serves no rules", undefined])
   assert.deepEqual(shown.mock.calls[1]?.arguments, ["tiny serves no rules", undefined])
+})
+
+test("notify shows each notice in order, with the action of a saved toast", () => {
+  const success = mock.method(toast, "success", () => 1)
+  const shown = mock.method(toast, "info", () => 1)
+  const error = mock.method(toast, "error", () => 1)
+  const onClick = () => undefined
+  notify(
+    [
+      { kind: "saved", phrase: { key: "settings.savedAs", values: { revision: 42 } }, revision: 42 },
+      { kind: "info", phrase: { key: "settings.stillStored.nameSome", values: {} } },
+      { kind: "failed", problem: PASS_FAILED },
+    ],
+    t,
+    (revision) => ({ label: `History ${revision}`, onClick }),
+  )
+  assert.deepEqual(success.mock.calls[0]?.arguments, ["settings.savedAs", { action: { label: "History 42", onClick } }])
+  assert.deepEqual(shown.mock.calls[0]?.arguments, ["settings.stillStored.nameSome", undefined])
+  assert.deepEqual(error.mock.calls[0]?.arguments, ["The pass failed", { description: "the body ends early" }])
 })

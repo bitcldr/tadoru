@@ -98,6 +98,8 @@ test("an edit that the newer revision already made leaves the draft", () => {
   const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, '"43"')
   assert.deepEqual(read.draft.edits, {})
   assert.equal(read.draft.pending, null)
+  // No change is kept, so no toast says that the changes are kept.
+  assert.equal(read.toast, null)
 })
 
 test("the count of changes holds each edit, also one that does not parse", () => {

@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ValueView } from "@/components/settings/value"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -15,7 +16,6 @@ import {
 } from "@/components/ui/dialog"
 import { type Change, restartPhrase } from "@/lib/settings/draft"
 import type { SettingsFile } from "@/lib/settings/fields"
-import { reviewShape } from "@/lib/settings/form"
 
 type ReviewProps = {
   file: SettingsFile
@@ -84,10 +84,10 @@ export function Review({ file, changes, blocked, tagged, saving, onSave }: Revie
                       ) : null}
                     </th>
                     <td className="px-3 py-2">
-                      <Value value={change.old} />
+                      <ValueView value={change.old} />
                     </td>
                     <td className="px-3 py-2">
-                      <Value value={change.new} />
+                      <ValueView value={change.new} />
                     </td>
                   </tr>
                 ))}
@@ -109,27 +109,4 @@ export function Review({ file, changes, blocked, tagged, saving, onSave }: Revie
       </Dialog>
     </>
   )
-}
-
-// A value of the review list, in the shape of reviewShape. A list shows
-// its entries, one on each line, in the mono face.
-function Value({ value }: { value: unknown }) {
-  const { t } = useTranslation()
-  const shape = reviewShape(value)
-  switch (shape.kind) {
-    case "switch":
-      return <span>{t(shape.on ? "settings.on" : "settings.off")}</span>
-    case "notSet":
-      return <span className="text-muted-foreground">{t("settings.notSet")}</span>
-    case "list":
-      return (
-        <ul className="flex flex-col font-mono break-all">
-          {shape.entries.map((entry, index) => (
-            <li key={index}>{entry}</li>
-          ))}
-        </ul>
-      )
-    case "text":
-      return <span className="font-mono break-all">{shape.text}</span>
-  }
 }

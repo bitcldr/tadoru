@@ -1,0 +1,217 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { Result } from "../../../lib/api/client.ts"
+import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
+import type { Applied, Guard, SettingsBody } from "../../../lib/api/settings.ts"
+import type { Conflict } from "../../../lib/settings/conflicts.ts"
+import { type Draft, editDraft, newDraft } from "../../../lib/settings/draft.ts"
+import { afterSave, type FormState, saveRequest, type Settled } from "../../../lib/settings/outcome.ts"
+import { saveSettings } from "../../../lib/settings/save.ts"
+
+// Fills the bytes with 0, 1, 2, ... and then with the next number on each
+// call, so each key is known and each call gives another key.
+function counter() {
+  let next = 0
+  return (bytes: Uint8Array): Uint8Array => {
+    bytes.forEach((_, index) => (bytes[index] = (next + index) % 256))
+    next += 1
+    return bytes
+  }
+}
+
+const BASE = { max_retries: 2, forwarders: ["1.1.1.1"], resolution: "forward" }
+const NETWORK = consoleProblem(NETWORK_PROBLEM_TYPE, "offline")
+const PROBLEM: Problem = { type: "/problems/invalid-configuration", title: "Invalid", status: 422 }
+
+function edited(edits: Record<string, string>): Draft {
+  let draft = newDraft(BASE, '"41"')
+  for (const [key, input] of Object.entries(edits)) draft = editDraft(draft, key, input)
+  return draft
+}
+
+function state(draft: Draft, extra: Partial<FormState> = {}): FormState {
+  return { draft, conflicts: [], unknown: false, ...extra }
+}
+
+test("saveRequest sends only the changes, with the ETag and a new key", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [], counter())
+  assert.ok(request)
+  assert.deepEqual(request.pending, { key: "000102030405060708090a0b0c0d0e0f", body: { max_retries: 4 } })
+  assert.equal(request.etag, '"41"')
+  assert.equal(request.draft.pending, request.pending)
+})
+
+test("saveRequest refuses a draft that cannot save", () => {
+  assert.equal(saveRequest(null, []), null)
+  assert.equal(saveRequest(newDraft(BASE, '"41"'), []), null)
+  assert.equal(saveRequest({ ...edited({ max_retries: "4" }), etag: undefined }, []), null)
+  assert.equal(saveRequest(edited({ max_retries: "4a" }), []), null)
+})
+
+test("saveRequest waits while a conflict waits for a pick", () => {
+  const draft = edited({ max_retries: "4" })
+  const open: Conflict = { key: "max_retries", mine: "4", revision: 43, pick: null }
+  assert.equal(saveRequest(draft, [open]), null)
+  assert.ok(saveRequest(draft, [{ ...open, pick: "mine" }]))
+})
+
+test("saveRequest keeps the key of the pending save while the body stays", () => {
+  const draft = { ...edited({ max_retries: "4" }), pending: { key: "first", body: { max_retries: 4 } } }
+  assert.equal(saveRequest(draft, [], counter())?.pending.key, "first")
+  const other = editDraft(draft, "max_retries", "5")
+  assert.notEqual(saveRequest(other, [], counter())?.pending.key, "first")
+})
+
+test("afterSave of saved shows the saved values and the new revision until the read again", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [], counter())
+  assert.ok(request)
+  const picked: Conflict = { key: "max_retries", mine: "4", revision: 43, pick: "mine" }
+  const stored = { column: "name", rows: 7, clear_with: "DELETE /api/queries" }
+  const after = afterSave("server", state(request.draft, { conflicts: [picked], unknown: true }), request.pending, {
+    kind: "saved",
+    revision: 42,
+    stillStored: [stored],
+  })
+  assert.deepEqual(after.draft, newDraft({ ...BASE, max_retries: 4 }, '"42"'))
+  assert.deepEqual(after.conflicts, [])
+  assert.equal(after.unknown, false)
+  assert.equal(after.refusal, null)
+  assert.equal(after.readAgain, true)
+  assert.deepEqual(after.notices, [
+    { kind: "saved", phrase: { key: "settings.savedAs", values: { revision: 42 } }, revision: 42 },
+    { kind: "info", phrase: { key: "settings.stillStored.name", values: { count: 7 } } },
+  ])
+})
+
+test("afterSave of saved keeps an edit that the user made during the save", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const during = editDraft(request.draft, "resolution", "recurse")
+  const after = afterSave("server", state(during), request.pending, { kind: "saved", revision: 42, stillStored: [] })
+  assert.deepEqual(after.draft.edits, { resolution: "recurse" })
+  assert.equal(after.draft.base.max_retries, 4)
+  assert.equal(after.draft.pending, null)
+})
+
+test("afterSave of refused names a field of the form, and clears the key", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const problem = { ...PROBLEM, setting: "max_retries" }
+  const after = afterSave("server", state(request.draft, { unknown: true }), request.pending, {
+    kind: "refused",
+    problem,
+    replay: false,
+  })
+  assert.deepEqual(after.refusal, { field: "max_retries", problem })
+  assert.equal(after.draft.pending, null)
+  assert.deepEqual(after.draft.edits, { max_retries: "4" })
+  assert.equal(after.unknown, false)
+  assert.equal(after.readAgain, false)
+  assert.deepEqual(after.notices, [])
+})
+
+test("afterSave of refused shows a setting of the other file above the form", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  // A check across both files refuses a save of node.toml.
+  const problem = { ...PROBLEM, setting: "forwarders[0]", file: "server.toml" }
+  const after = afterSave("node", state(request.draft), request.pending, { kind: "refused", problem, replay: false })
+  assert.deepEqual(after.refusal, { field: null, problem })
+})
+
+test("afterSave of a refused replay shows above the form, also with a setting", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const problem = { ...PROBLEM, status: 409, type: "/problems/already-refused", setting: "max_retries" }
+  const after = afterSave("server", state(request.draft), request.pending, { kind: "refused", problem, replay: true })
+  assert.equal(after.refusal?.field, null)
+})
+
+test("afterSave of conflict keeps the edits, clears the key and reads again", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const after = afterSave("server", state(request.draft, { unknown: true }), request.pending, {
+    kind: "conflict",
+    problem: { ...PROBLEM, status: 409, type: "/problems/stale-revision" },
+  })
+  assert.equal(after.readAgain, true)
+  assert.equal(after.unknown, false)
+  assert.equal(after.draft.pending, null)
+  assert.deepEqual(after.draft.edits, { max_retries: "4" })
+  assert.deepEqual(after.notices, [])
+})
+
+test("afterSave of unknown keeps the key, says so, and gives a failed toast", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const after = afterSave("server", state(request.draft), request.pending, { kind: "unknown", problem: NETWORK })
+  assert.equal(after.unknown, true)
+  assert.equal(after.draft.pending, request.pending)
+  assert.equal(after.readAgain, false)
+  assert.deepEqual(after.notices, [{ kind: "failed", problem: NETWORK }])
+})
+
+test("afterSave of failed keeps the key and the line of an earlier save with no answer", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const outcome: Settled = { kind: "failed", problem: { ...PROBLEM, status: 503, type: "/problems/stopping" } }
+  for (const unknown of [true, false]) {
+    const after = afterSave("server", state(request.draft, { unknown }), request.pending, outcome)
+    assert.equal(after.unknown, unknown)
+    assert.equal(after.draft.pending, request.pending)
+    assert.deepEqual(after.notices, [{ kind: "failed", problem: outcome.problem }])
+  }
+})
+
+const SAVED: Result<Applied> = { ok: true, data: { revision: 42, command: "c1" }, etag: undefined }
+const NO_ANSWER: Result<Applied> = { ok: false, problem: NETWORK }
+const REFUSED: Result<Applied> = { ok: false, problem: { ...PROBLEM, setting: "max_retries" } }
+const CONFLICT: Result<Applied> = {
+  ok: false,
+  problem: { type: "/problems/stale-revision", title: "Stale", status: 409, current_revision: 43 },
+}
+
+// Runs two saves of the same edit as the hook does: saveRequest, the save
+// sequence, then afterSave. It gives the keys that the server got.
+async function twoSaves(first: Result<Applied>[]): Promise<string[]> {
+  const keys: string[] = []
+  const answers = [...first, SAVED]
+  const change = (_body: SettingsBody, guard: Guard): Promise<Result<Applied>> => {
+    keys.push(guard.idempotencyKey)
+    const answer = answers.shift()
+    if (answer === undefined) throw new Error("no answer")
+    return Promise.resolve(answer)
+  }
+  const random = counter()
+  const options = { wait: () => Promise.resolve(), deadline: () => new AbortController().signal }
+  let form = state(edited({ max_retries: "4" }))
+  for (let save = 0; save < 2; save += 1) {
+    const request = saveRequest(form.draft, form.conflicts, random)
+    if (request === null) throw new Error("no save")
+    const outcome = await saveSettings(change, request.pending.body, request.etag, request.pending.key, options)
+    if (outcome.kind === "aborted") throw new Error("aborted")
+    // A save after saved needs an edit again, as after the read.
+    const after = afterSave("server", { ...form, draft: request.draft }, request.pending, outcome)
+    form = { ...after, draft: outcome.kind === "saved" ? edited({ max_retries: "4" }) : after.draft }
+  }
+  return keys
+}
+
+test("after unknown, a second save of the same body sends the first key", async () => {
+  const keys = await twoSaves([NO_ANSWER, NO_ANSWER, NO_ANSWER])
+  assert.equal(keys.length, 4)
+  assert.ok(keys.every((key) => key === keys[0]))
+})
+
+for (const [name, answer] of [
+  ["saved", SAVED],
+  ["refused", REFUSED],
+  ["conflict", CONFLICT],
+] as const) {
+  test(`after ${name}, a second save sends a new key`, async () => {
+    const keys = await twoSaves([answer])
+    assert.equal(keys.length, 2)
+    assert.notEqual(keys[1], keys[0])
+  })
+}

@@ -63,6 +63,8 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
   const { isMobile, setOpenMobile } = useSidebar()
   const { guardLink } = useLeaveGuard()
 
+  // On a phone the sidebar is a sheet. It closes when the move goes ahead,
+  // so "Cancel" in the leave question keeps it open.
   function closeOnMobile() {
     if (isMobile) setOpenMobile(false)
   }
@@ -72,7 +74,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<Link href="/" onClick={closeOnMobile} onNavigate={guardLink("/")} />}>
+            <SidebarMenuButton size="lg" render={<Link href="/" onNavigate={guardLink("/", closeOnMobile)} />}>
               <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
                 <LogoMark className="size-6!" />
               </span>
@@ -102,8 +104,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
                           <Link
                             href={item.path}
                             aria-current={current ? "page" : undefined}
-                            onClick={closeOnMobile}
-                            onNavigate={guardLink(item.path)}
+                            onNavigate={guardLink(item.path, closeOnMobile)}
                           />
                         }
                       >

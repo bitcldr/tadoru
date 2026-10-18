@@ -26,7 +26,9 @@ export type OtherSetting = { key: string; value: unknown }
 // The draft after a read of the file. The first read, and a read with no
 // edits, only give a new base. A read with edits keeps them on top of the
 // new read, by the rule of the merge after a conflict. If the revision
-// changed, the toast of the merge shows. The pending save stays while edits
+// changed and some edits stay, the toast of the merge shows. When the merge
+// drops every edit, because the newer revision holds the same values, no
+// change is kept and no toast shows. The pending save stays while edits
 // stay, so a save of the same body sends the same key.
 export function afterRead(draft: Draft | null, answer: Answer, etag: string | undefined): AfterRead {
   const theirs = flatten(answer)
@@ -35,10 +37,10 @@ export function afterRead(draft: Draft | null, answer: Answer, etag: string | un
   }
   const merged = mergeAfterConflict(draft.base, theirs, draft.edits)
   const hasEdits = Object.keys(merged.edits).length > 0
-  const next: Draft = { base: merged.base, etag, edits: merged.edits, pending: hasEdits ? draft.pending : null }
+  const next: Draft = { base: theirs, etag, edits: merged.edits, pending: hasEdits ? draft.pending : null }
   const before = revisionOf(draft.etag)
   const revision = revisionOf(etag)
-  const changed = revision !== null && revision !== before
+  const changed = hasEdits && revision !== null && revision !== before
   return {
     draft: next,
     conflicts: merged.conflicts,

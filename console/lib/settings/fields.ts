@@ -45,27 +45,10 @@ export type Field = {
 
 type Entry = Omit<Field, "file" | "section" | "restart" | "readOnly"> & { restart?: true; readOnly?: true }
 
-// The ids of the sections, in the order of the page.
-export const SECTIONS: Record<SettingsFile, readonly string[]> = {
-  server: [
-    "resolution",
-    "upstreams",
-    "forwarding",
-    "cache",
-    "dnssec",
-    "subnet",
-    "rebinding",
-    "rateLimits",
-    "privacy",
-    "zones",
-  ],
-  node: ["listeners", "whoCanAsk", "proxy", "encrypted", "acme", "logging", "clock", "diskAndApi"],
-}
-
 // One tab of a settings page: its id in ?tab=, the key of its label in
 // common.json, and its sections in the order of the page. The maintainer
-// chose the groups on 2026-10-18 (ADR-024). A test holds that each section
-// sits in one tab, in the order of SECTIONS.
+// chose the groups on 2026-10-18 (ADR-024). The order of the tabs and of
+// their sections is the order of the page.
 export type TabGroup = { id: string; label: string; sections: readonly string[] }
 
 function tab(file: SettingsFile, id: string, sections: readonly string[]): TabGroup {
@@ -86,6 +69,12 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("node", "loggingAndClock", ["logging", "clock"]),
     tab("node", "diskAndApi", ["diskAndApi"]),
   ],
+}
+
+// The ids of the sections, in the order of the page, from the tabs.
+export const SECTIONS: Record<SettingsFile, readonly string[]> = {
+  server: TABS.server.flatMap((group) => group.sections),
+  node: TABS.node.flatMap((group) => group.sections),
 }
 
 function section(file: SettingsFile, id: string, entries: readonly Entry[]): Field[] {

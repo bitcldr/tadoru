@@ -44,6 +44,10 @@ do not.
 - Use the feedback helpers in `lib/feedback/` for toasts and for questions before an action.
   `info(message, description)` takes an optional second line. `stopped(message, problem, t)` is
   the error toast of a run that stopped part way, with the problem as its second line.
+  `saved(message, action?)` takes an optional `ToastAction`, a button such as "Show in History".
+  The page gives its `onClick`, because `lib/` cannot use the router. `notify(notices, t, action?)`
+  shows the notices that a rule of `lib/` gives, such as `afterSave`. The toasts sit above the
+  save bar (`components/providers.tsx`).
 - An effect sets no state in its own body, because the `react-hooks` lint rule refuses it. Set the
   state in a timer or in a callback instead. Example: `useNow` in `hooks/use-now.ts` sets its first
   tick in a timer of 0 ms.
@@ -90,7 +94,8 @@ do not.
   does.
 - A change with an `Idempotency-Key` keeps its key until the outcome is known (ADR-023). The key
   belongs to the draft, not to one click. `keyFor` and `pendingAfter` in `lib/settings/key.ts`
-  hold the rule, and `newKey` makes 16 random bytes in hexadecimal with `crypto.getRandomValues`.
+  hold the rule for the save of a form and for a rollback, whose body is its revision. `newKey`
+  makes 16 random bytes in hexadecimal with `crypto.getRandomValues`.
   Never use `crypto.randomUUID`, because it needs a secure context.
 - A problem that the console makes itself has a type that starts with `console/`, exported as a
   constant from `lib/api/problem.ts`: `NETWORK_PROBLEM_TYPE`, `BAD_BODY_PROBLEM_TYPE`,
@@ -147,10 +152,13 @@ do not.
   `tests/lib/blocklists/`, `tests/lib/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
   and `tests/lib/accounts/` hold `common.json` to those tables. i18next cannot give one key a
   text and keys below it. So in the query log and the cache, such a key fails the test.
-- A test can scan the source for a hard rule. Three tests do now. The first finds `fetch(`,
+- A test can scan the source for a hard rule. Four tests do now. The first finds `fetch(`,
   `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
   finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. The third
-  finds `style=` and `<style` outside `components/ui/`. A scan finds a name, so it cannot find
+  finds `style=` and `<style` outside `components/ui/`. The fourth is in
+  `tests/lib/accounts/words.test.ts`. It finds the keys of the Accounts page and Your account in
+  their source with no comments. It also finds any storage or log call in the code of a new
+  token. A scan finds a name, so it cannot find
   `fetch` that a variable holds under another name. A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:
   `buildId(readCommit)` in `scripts/build-id.ts`.

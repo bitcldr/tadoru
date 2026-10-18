@@ -3,7 +3,7 @@
 The pages under "Settings" in the sidebar show the settings files of the server. A settings file
 is a TOML file on the server that tells it how to work. The DNS page shows `server.toml`, which
 every node shares. A node is one Tadoru server. The This node page shows `node.toml`, which holds
-the settings of one node. The page for the history of the changes comes in a later release.
+the settings of one node. The [History](history.md) page shows each change of the two files.
 
 ## How a settings form works
 
@@ -78,11 +78,13 @@ The kind of field depends on the setting:
 - A text field takes text.
 
 If a number field holds text that is not a whole number, the field turns red and says "Enter a
-whole number". The form checks only the shape of a value. The server checks the limits at the save of the change.
+whole number". A number past 9007199254740991 says "This number is too large", because the
+console cannot send it exactly. The form checks only the shape of a value. The server checks the
+limits at the save of the change.
 
-If the file leaves a setting out and the setting has no default, the field says "Not set". The
-console cannot remove a setting from the file. If you empty such a field, the form counts no
-change.
+If the file leaves a setting out and the setting has no default, the field says "Not set". A list
+of words then starts on "Not set" too. The console cannot remove a setting from the file. If you
+empty such a field, the form counts no change.
 
 Some settings show a small table, such as "Forwarding by name". The console cannot change these
 settings yet. The line under the table says "Edit these in server.toml on the server. The
@@ -138,8 +140,10 @@ Click "Read again" first.
 ### After the save
 
 When the save works, a message says "Changes saved as revision 42". Click "Show in History" in the
-message to open the row of that revision on the [History](history.md) page. The form then reads
-the file again, and your changes are now the values of the server.
+message to open the row of that revision on the [History](history.md) page. If you made a new
+change after the save, the console asks first, as it does for a link in the sidebar. The form
+shows your saved values with the new revision at once, then reads the file again. The values of
+the server then replace them.
 
 If you turned off "Store the names" or "Store the clients", another message can say "The query
 log still holds the names of 4,120 rows". The old rows keep that data until the query log removes
@@ -150,7 +154,8 @@ them. The console cannot clear the old rows yet.
 - The server refused a value. The words of the server show under the field, in red. The form
   opens the tab of that field and moves the cursor to the field. The form keeps all your values. Change the value and save again.
 - The server refused the changes, but named no field of the form. The words of the server show
-  above the tabs.
+  above the tabs. A setting of the other file counts as no field of the form. For example, the
+  This node page can show a refusal about a setting of `server.toml` there.
 - Another change came first. The form reads the file again and keeps your changes on top of the
   new values. "When another change comes first" below tells what happens next.
 - The server did not answer, or it was still busy. A message shows the error. A line above the

@@ -141,3 +141,35 @@ export function PanelState<T>({ panel, retry, loadingRows = 1, loadingClass, emp
   if (empty?.when(panel.data)) return <p className="text-muted-foreground text-sm">{empty.text}</p>
   return children(panel.data)
 }
+
+// A read that failed after an earlier one worked: the data stays, and this
+// line names the problem above it.
+export function StaleProblem({ problem }: { problem: Problem | null }) {
+  const { t } = useTranslation()
+  if (!problem) return null
+  return (
+    <p role="alert" className="text-crimson text-sm font-medium">
+      {problemMessage(problem, t).title}
+    </p>
+  )
+}
+
+// A refusal of the server in its own words: the title, and the detail under
+// it. A dialog shows it at its top, and a settings form above its tabs. An
+// id makes it a target of the focus.
+export function ProblemLines({ problem, id }: { problem: Problem | null; id?: string }) {
+  const { t } = useTranslation()
+  if (problem === null) return null
+  const { title, detail } = problemMessage(problem, t)
+  return (
+    <div
+      id={id}
+      tabIndex={id === undefined ? undefined : -1}
+      role="alert"
+      className="flex flex-col gap-1 text-sm outline-none"
+    >
+      <p className="text-crimson font-medium">{title}</p>
+      {detail ? <p className="text-muted-foreground break-words">{detail}</p> : null}
+    </div>
+  )
+}

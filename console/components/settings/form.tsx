@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Failure, Loading } from "@/components/feedback/states"
+import { Failure, Loading, ProblemLines, StaleProblem } from "@/components/feedback/states"
 import { conflictId } from "@/components/settings/conflict"
 import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
@@ -13,12 +13,14 @@ import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
-import { type Refusal, useSettingsForm } from "@/hooks/use-settings-form"
+import { useLeaveGuard } from "@/contexts/unsaved"
+import { useSettingsForm } from "@/hooks/use-settings-form"
 import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import type { Conflict, Choice } from "@/lib/settings/conflicts"
 import type { Changes, Draft } from "@/lib/settings/draft"
 import { fieldsOf, type SettingsFile } from "@/lib/settings/fields"
 import { historyHref, otherSettings } from "@/lib/settings/form"
+import type { Refusal } from "@/lib/settings/outcome"
 import { OTHER_TAB, parseTab, type TabMark, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
 import { inputOf, type Input } from "@/lib/settings/values"
 import { canWrite } from "@/lib/session/store"
@@ -26,7 +28,9 @@ import { canWrite } from "@/lib/session/store"
 // The words of the header of each file: settings.dns and settings.node.
 const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node" }
 
-// The line above the form for a refusal with no field.
+// The line above the tabs for a refusal with no field of this form, such as
+// the replay of a refused save (already-refused), or a setting of the other
+// file.
 const REFUSAL_ID = "settings-refusal"
 
 // A settings form: the header with the running revision and "Read again",
@@ -39,6 +43,7 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const { t } = useTranslation()
   const session = useSession()
   const router = useRouter()
+  const { leave } = useLeaveGuard()
   const form = useSettingsForm(file)
   const { panel, reading, readAgain, header, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown } = form
@@ -56,7 +61,8 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const onSave = () =>
     save((saved) => ({
       label: t("settings.showInHistory"),
-      onClick: () => router.push(historyHref(saved)),
+      // An edit made after the save is not saved, so the leave guard asks.
+      onClick: () => leave(() => router.push(historyHref(saved))),
     }))
 
   let body: React.ReactNode
@@ -72,17 +78,13 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
       // The container of the fields: a field has two columns when the form
       // is 56rem wide or more (ADR-025).
       <div className="@container flex min-w-0 flex-col gap-6">
-        {panel.problem ? (
-          <p role="alert" className="text-crimson text-sm font-medium">
-            {problemMessage(panel.problem, t).title}
-          </p>
-        ) : null}
+        <StaleProblem problem={panel.problem} />
         {unknown ? (
           <p role="alert" className="text-crimson text-sm font-medium">
             {t("settings.unknown")}
           </p>
         ) : null}
-        {refusal !== null && refusal.field === null ? <RefusalLine refusal={refusal} /> : null}
+        {refusal !== null && refusal.field === null ? <ProblemLines problem={refusal.problem} id={REFUSAL_ID} /> : null}
         {/* The static export needs a Suspense boundary around useSearchParams. */}
         <Suspense fallback={<Loading rows={8} className="h-16 max-w-3xl" />}>
           <FormTabs
@@ -289,19 +291,6 @@ function OtherSettings({ others }: { others: { key: string; value: unknown }[] }
 function refusalText(refusal: Refusal, t: Translate): string {
   const { title, detail } = problemMessage(refusal.problem, t)
   return detail ?? title
-}
-
-// A refusal with no field, such as the replay of a refused save
-// (already-refused), above the first section with the words of the server.
-function RefusalLine({ refusal }: { refusal: Refusal }) {
-  const { t } = useTranslation()
-  const { title, detail } = problemMessage(refusal.problem, t)
-  return (
-    <div id={REFUSAL_ID} tabIndex={-1} role="alert" className="text-crimson flex flex-col gap-1 text-sm outline-none">
-      <p className="font-medium">{title}</p>
-      {detail ? <p>{detail}</p> : null}
-    </div>
-  )
 }
 
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {

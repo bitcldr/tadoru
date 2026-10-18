@@ -96,7 +96,9 @@ dashboard layout opens the login page.
 1. A component, or the read that it gives to `usePolling`, asks `lib/api/` for a resource, with the
    selected node where the route is per node.
 2. The client sends the request to `/api` on the same origin, with the cookie of the session. A
-   change also sends `x-csrf-token`, and `If-Match` where the route takes a revision.
+   change also sends `x-csrf-token`, and `If-Match` where the route takes a revision. A save of a
+   settings form and a rollback also send an `Idempotency-Key`, so a resend never applies twice
+   (ADR-023).
 3. The answer is typed by the generated schema. A failure is a problem document
    (`application/problem+json`), and the client turns it into one error type. When the server
    cannot be reached, the client makes a problem of type `console/network`. When the console
@@ -184,11 +186,16 @@ The DNS page and the This node page are one form, `SettingsForm` in
   keeps the pending save after `unknown`, `failed` or `aborted`. So a second save sends the same
   key, and the change never applies twice. A new key comes after `saved`, `refused`, `conflict`
   or an edit that changes the body.
+- `saveRequest` and `afterSave` in `lib/settings/outcome.ts` hold the state of the form before
+  and after a save (ADR-027): the pending save, the refusal and its field, the line of no answer,
+  the read again and the toasts. A refusal names a field only of the file of the form.
 - After a 409 `stale-revision`, the form reads the file again. `mergeAfterConflict` in
   `lib/settings/merge.ts` keeps each edit of another setting, and shows both values of a setting
   that the other change also changed (ADR-016).
 - The History page uses `saveSettings` for a rollback too, with the running revision in
-  `If-Match` (ADR-026). So a rollback has the same resends and the same rule of the key.
+  `If-Match` (ADR-026). So a rollback has the same resends. It uses `keyFor` and `pendingAfter`
+  with the revision as the body, so it has the same rule of the key. `afterRollBack` in
+  `lib/revisions/view.ts` gives its pending key and its toasts.
 
 ## Panels and filters that wait for the server
 

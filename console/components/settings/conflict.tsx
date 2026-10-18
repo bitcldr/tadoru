@@ -2,11 +2,12 @@
 
 import { useTranslation } from "react-i18next"
 
+import { ValueView } from "@/components/settings/value"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import type { Conflict, Choice } from "@/lib/settings/conflicts"
 import type { Field } from "@/lib/settings/fields"
-import { inputOf, type Input } from "@/lib/settings/values"
+import { valueOf } from "@/lib/settings/values"
 
 type ConflictChoiceProps = {
   // The id of the group, for the focus after a merge.
@@ -24,17 +25,17 @@ export function conflictId(settingId: string): string {
 }
 
 // A field that both the user and a newer revision changed. It shows "Your
-// value" and "Value of revision 43", each with its value, as two choices.
+// value" and "Value of revision 43", each with its value in the words of
+// ValueView, as two choices.
 // The save waits until the user picks one (01-forms.md).
 export function ConflictChoice({ id, field, conflict, theirs, onPick }: ConflictChoiceProps) {
   const { t } = useTranslation()
-  const choices: { pick: Choice; label: string; input: Input }[] = [
-    { pick: "mine", label: t("settings.yourValue"), input: conflict.mine },
-    {
-      pick: "theirs",
-      label: t("settings.theirValue", { revision: conflict.revision ?? "" }),
-      input: inputOf(field, theirs),
-    },
+  // The value of the user, as the save would send it. An input that does
+  // not parse shows as it was typed.
+  const parsed = valueOf(field, conflict.mine)
+  const choices: { pick: Choice; label: string; value: unknown }[] = [
+    { pick: "mine", label: t("settings.yourValue"), value: parsed.ok ? parsed.value : conflict.mine },
+    { pick: "theirs", label: t("settings.theirValue", { revision: conflict.revision ?? "" }), value: theirs },
   ]
   return (
     <RadioGroup
@@ -50,29 +51,10 @@ export function ConflictChoice({ id, field, conflict, theirs, onPick }: Conflict
           <RadioGroupItem value={choice.pick} className="mt-0.5" />
           <span className="flex min-w-0 flex-col items-start gap-1">
             <span className="font-medium">{choice.label}</span>
-            <ConflictValue input={choice.input} />
+            <ValueView value={choice.value} field={field} />
           </span>
         </Label>
       ))}
     </RadioGroup>
-  )
-}
-
-// The value of one choice: "On" or "Off" for a switch, "Not set" for no
-// value, and each entry of a list on its own line in the mono face.
-function ConflictValue({ input }: { input: Input }) {
-  const { t } = useTranslation()
-  if (typeof input === "boolean") return <span>{t(input ? "settings.on" : "settings.off")}</span>
-  const lines = input
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "")
-  if (lines.length === 0) return <span className="text-muted-foreground">{t("settings.notSet")}</span>
-  return (
-    <span className="flex flex-col font-mono break-all">
-      {lines.map((line, index) => (
-        <span key={index}>{line}</span>
-      ))}
-    </span>
   )
 }

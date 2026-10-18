@@ -360,7 +360,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A schema with defaults, limits and choices (C4) ends most of this table, and then a new ADR
     supersedes this one.
 
-## ADR-023: The save of a settings form, its resends and its key
+## ADR-023: The save of a settings form, its resends and its key (extends ADR-016)
 
 - **Context:** ADR-016 says that a save with no answer is sent again with the same
   `Idempotency-Key`. It does not give the time of a resend, the count of resends, or the life of
@@ -439,6 +439,10 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
      focus.
   7. The active tab is `?tab=<id>` in the address. An id that no tab has gives the first tab. A
      click on a tab replaces the address, so "Back" leaves the page.
+  8. A refusal with no field shows above the tabs. This changes ADR-023.6, which puts it above
+     the first section.
+  9. "Other settings" is a last tab, as point 2 says. This changes ADR-022.5, which makes it a
+     last section.
 - **Consequences:**
   - A change on a hidden tab stays visible through the mark of its tab and the count of the save
     bar.
@@ -501,6 +505,36 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
      outcome of a rollback is unknown, the page keeps its key for that revision. A second "Roll
      back" of the same revision then sends the same key, so it never applies twice.
 - **Consequences:**
-  - The rules are in `lib/revisions/view.ts`: `runningRevision` and `canRollBack`.
+  - The rules are in `lib/revisions/view.ts`: `runningRevision`, `canRollBack` and
+    `afterRollBack`. A rollback uses `keyFor` and `pendingAfter` of `lib/settings/key.ts`, with
+    the revision as the body of its pending save. So the form and the rollback share one key
+    rule.
   - A server that keeps a different count of generations makes the guess wrong. The 422 then
     tells the user, and a later route that lists the generations replaces the guess.
+
+## ADR-027: The state of a settings form after a save (extends ADR-023)
+
+- **Context:** A review of phase 04 found three gaps in the save of ADR-023. A check across both
+  files can refuse a save of `node.toml` with a setting of `server.toml`, such as `forwarders[0]`.
+  The form looked for that name in the fields of both files, so the This node page showed the
+  refusal nowhere. After `saved`, the draft took the base and the `ETag` of the old read until the
+  next read. So the form showed the old values, and a failed read left the old revision for the
+  next `If-Match`. The state change after each outcome was in the hook, with no test.
+- **Decision:**
+  1. `fieldOfProblem(file, problem)` finds only a field of the file of the form. A problem whose
+     `file` names the other file gives no field. A refusal with no field shows above the tabs.
+  2. A `refused` outcome says whether it is a replay. A replay (`already-refused`) never has a
+     field, as ADR-023.6 says.
+  3. After `saved`, the draft takes the saved values as its base and the new revision as its
+     `ETag`. An edit made during the save stays. Then the form reads the file again. This changes
+     ADR-023.11, where the draft starts from the old read.
+  4. `saveRequest` and `afterSave` in `lib/settings/outcome.ts` hold the state before and after
+     a save as pure functions, and the hook calls them. `afterRollBack` in
+     `lib/revisions/view.ts` holds the same for a rollback. Both give their toasts as notices,
+     which `notify` of `lib/feedback/toast.ts` shows.
+  5. When the page closed before the first try, `saveSettings` gives `aborted` with no try.
+- **Consequences:**
+  - A test holds the key rule, the refusal, the line of no answer and the read again of each
+    outcome. So the hook and its tests cannot drift apart.
+  - If the server changes a value as it saves it, the form shows the sent value until the read
+    again answers.

@@ -113,7 +113,7 @@ it. The choices below go past the page map, and the maintainer reviews them:
 ### The field table
 
 The schema gives no default, no maximum and no closed choices (C4). So `lib/settings/fields.ts`
-describes each setting of `server.toml` and `node.toml` in a table (ADR-022, written in task 5).
+describes each setting of `server.toml` and `node.toml` in a table (ADR-022).
 An entry is data:
 
 | Part       | Holds                                                                     |
@@ -212,9 +212,10 @@ An entry is data:
   form never sends back the whole answer.
 - `restartPhrase(changes)` gives "1 setting applies only after a restart of the server." With no
   restart setting among the changes, it gives nothing.
-- `fieldOfProblem(setting)` removes an index such as `[2]` from the end and finds the field.
-  `forwarders[2]` gives `forwarders`. A setting that no editable field holds, such as
-  `forward[0].to`, gives `null`.
+- `fieldOfProblem(file, problem)` removes an index such as `[2]` from the end of the setting and
+  finds the field. `forwarders[2]` gives `forwarders`. Only a field of the file of the form counts
+  (ADR-027). A setting of the other file, or a problem whose `file` names the other file, gives
+  `null`. A setting that no editable field holds, such as `forward[0].to`, gives `null` too.
 - `revisionOf(etag)` reads `"41"` as 41. A tag that is not a number gives `null`.
 
 ### The form
@@ -257,8 +258,10 @@ An entry is data:
   after a conflict. If the revision changed, the toast of the merge shows. With no edits, "Read
   again" only replaces `base`.
 - A `viewer` sees each value as text with its label, its help and its limits, in the same
-  columns as an input. A switch says "On"
-  or "Off", and a value that the file leaves out says "Not set". The form shows no
+  columns as an input. `ValueView` in `components/settings/value.tsx` shows the value by
+  `reviewShape`, as the review list and a field in conflict do. A switch says "On" or "Off", and
+  a value that the file leaves out, an empty list and an empty text say "Not set". A select of
+  a setting with no value starts on "Not set", so the first word is a real choice. The form shows no
   input, no save bar and no "Review and save". Inputs that refuse to type are a disabled
   stand-in, which ADR-007 refuses.
 - The loading state is gray rows in the shape of the sections. A failed first read shows
@@ -319,7 +322,7 @@ at the side.
   turns the metrics off.
 - A setting that applies only after a restart has "Applies after a restart" in its row. The line
   of `restartPhrase` is above the list.
-- "Save changes" takes the key of `keyFor` and runs `saveSettings`. While it runs, the dialog says
+- "Save changes" takes the key of `keyFor` through `saveRequest` and runs `saveSettings`. While it runs, the dialog says
   "Saving", and its buttons wait.
 - "Review and save" and "Save changes" wait while a field has an error. A read with no `ETag`
   cannot save, because `If-Match` needs the revision of the read. The dialog then says "The server
@@ -327,8 +330,10 @@ at the side.
 - The key is 16 random bytes in hexadecimal, from `crypto.getRandomValues`. `crypto.randomUUID`
   needs a secure context, and the console can run on plain HTTP until A1.
 - After a save, the toast says "Changes saved as revision 42", with the action "Show in History".
-  The action opens `/settings/history/?revision=42`. The form then reads the file again, and the
-  draft starts empty. So the server stays the source of truth.
+  The action opens `/settings/history/?revision=42`. With a new change in the form, it asks first
+  with the leave guard. Until the next read, the draft shows the saved values with the new
+  revision, and keeps an edit made during the save (ADR-027). The form then reads the file
+  again. So the server stays the source of truth.
 - `saved(message, action?)` in `lib/feedback/toast.ts` takes an optional `{ label, onClick }`.
   The page gives `onClick`, because `lib/` cannot use the router.
 - For each entry of `still_stored`, an `info` toast says "The query log still holds the names of
@@ -340,7 +345,7 @@ at the side.
 ### When the server refuses
 
 `saveSettings(change, body, etag, key, options)` in `lib/settings/save.ts` gives one outcome
-(ADR-023, written in task 10):
+(ADR-023):
 
 | Outcome    | When                                                                         |
 | ---------- | ---------------------------------------------------------------------------- |
@@ -384,8 +389,11 @@ The rule of the key:
 What the form shows:
 
 - `refused`: the `detail` of the server goes under its field, and the form keeps every value. The
-  form opens the tab of that field and focuses it. A problem with no field, such as
-  `already-refused`, shows above the tabs, with the words of the server.
+  form opens the tab of that field and focuses it. A problem with no field of this form shows
+  above the tabs, with the words of the server. Examples are `already-refused` and a setting of
+  the other file.
+- `afterSave` in `lib/settings/outcome.ts` gives the state after each outcome, and its tests hold
+  it.
 - `unknown`: the `failed` toast with the words of the server, and a line above the form: "The
   server did not say whether it saved your changes. Save them again to ask. The same changes
   cannot apply twice." The form keeps the edits and the key.
@@ -450,6 +458,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.otherHelp`                | The console does not know these settings yet. Edit them in the file on the server.                                 |
 | `settings.tableReadOnly`            | Edit these in {{file}} on the server. The console cannot change them yet.                                          |
 | `settings.wholeNumber`              | Enter a whole number                                                                                               |
+| `settings.wholeTooLarge`            | This number is too large                                                                                           |
 | `settings.limits.range`             | From {{least}} to {{most}}.                                                                                        |
 | `settings.limits.rangeUnit`         | From {{least}} to {{most}} {{unit}}.                                                                               |
 | `settings.limits.least`             | At least {{least}}.                                                                                                |

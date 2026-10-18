@@ -5,30 +5,26 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
-import { Empty, Failure, Loading } from "@/components/feedback/states"
+import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { rowId, RevisionTable } from "@/components/revisions/table"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { readRevisions, rollBack } from "@/lib/api/revisions"
-import { problemMessage } from "@/lib/feedback/problem-message"
-import { failed, info, saved } from "@/lib/feedback/toast"
+import { notify } from "@/lib/feedback/toast"
 import {
+  afterRollBack,
   canRollBack,
   ifMatchOf,
   markedRevision,
   notInListPhrase,
   type PendingRollBack,
   revisionRows,
-  rollBackKey,
-  rollBackPendingAfter,
   rollBackQuestion,
-  rolledBackPhrase,
   runningRevision,
-  stalePhrase,
 } from "@/lib/revisions/view"
-import { stillStoredPhrase } from "@/lib/settings/form"
+import { keyFor } from "@/lib/settings/key"
 import { saveSettings } from "@/lib/settings/save"
 
 // The History page: every revision of the settings files, newest first,
@@ -73,7 +69,7 @@ export function History() {
   const run = async (target: number) => {
     const running = revisions ? runningRevision(revisions) : null
     if (running === null) return
-    const sent = { revision: target, key: rollBackKey(pending.current, target) }
+    const sent = { key: keyFor(pending.current, target), body: target }
     pending.current = sent
     setRolling(target)
     const signal = alive()
@@ -85,29 +81,10 @@ export function History() {
       { signal },
     )
     if (outcome.kind === "aborted") return
-    pending.current = rollBackPendingAfter(outcome, sent)
+    const after = afterRollBack(sent, outcome)
+    pending.current = after.pending
     setRolling(null)
-    switch (outcome.kind) {
-      case "saved": {
-        const phrase = rolledBackPhrase(target, outcome.revision)
-        saved(t(phrase.key, phrase.values))
-        for (const entry of outcome.stillStored) {
-          const words = stillStoredPhrase(entry)
-          info(t(words.key, words.values))
-        }
-        break
-      }
-      case "conflict": {
-        const phrase = stalePhrase()
-        info(t(phrase.key, phrase.values))
-        break
-      }
-      case "refused":
-      case "unknown":
-      case "failed":
-        failed(outcome.problem, t)
-        break
-    }
+    notify(after.notices, t)
     readAgain()
   }
 
@@ -127,11 +104,7 @@ export function History() {
     const byNumber = new Map(revisions.map((revision) => [revision.revision, revision]))
     body = (
       <>
-        {panel.problem ? (
-          <p role="alert" className="text-crimson text-sm font-medium">
-            {problemMessage(panel.problem, t).title}
-          </p>
-        ) : null}
+        <StaleProblem problem={panel.problem} />
         {missing !== null ? (
           <p role="status" className="text-muted-foreground text-sm">
             {t(missing.key, missing.values)}
