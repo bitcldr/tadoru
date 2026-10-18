@@ -230,6 +230,15 @@ fn removal(
 
 /// The order plan of the ACME entries of `node.toml`.
 fn plan(acme: &config::Acme) -> acme::order::Plan {
+    // The addresses that the wait leaves out are part of the plan, so an address added to
+    // `acme_dns01_skip` after a failed wait orders again at once. The setting reads each address
+    // in its canonical form, and the set is sorted, so the order of the list does not count.
+    let mut dns01_skip = match acme.challenge() {
+        config::AcmeChallenge::Dns01 { skip } => skip.clone(),
+        _ => Vec::new(),
+    };
+    dns01_skip.sort_unstable();
+    dns01_skip.dedup();
     acme::order::Plan {
         directory: acme.directory().to_owned(),
         names: acme.names().to_vec(),
@@ -240,6 +249,7 @@ fn plan(acme: &config::Acme) -> acme::order::Plan {
             config::AcmeChallenge::Dns01 { .. } => acme::order::ChallengeKind::Dns01,
         },
         replaces: None,
+        dns01_skip,
     }
 }
 
@@ -495,6 +505,30 @@ mod tests {
         manager.submit(command, 300).unwrap();
         let outcome = submit(request).await;
         assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
+    }
+
+    /// The addresses of `acme_dns01_skip` are part of the plan: another address is another plan,
+    /// and the same addresses in another order or spelling are the same plan.
+    #[test]
+    fn the_skip_list_is_part_of_the_plan() {
+        let plan_of = |skip: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("node.toml");
+            let text = format!(
+                "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                 acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n\
+                 acme_dns01_skip = [{skip}]\n"
+            );
+            std::fs::write(&path, text).unwrap();
+            plan(config::Node::read(&path).unwrap().acme().unwrap())
+        };
+        let one = plan_of("\"192.0.2.1\"");
+        assert_ne!(one, plan_of(""));
+        assert_ne!(one, plan_of("\"192.0.2.1\", \"192.0.2.2\""));
+        assert_eq!(
+            plan_of("\"192.0.2.2\", \"::ffff:192.0.2.1\""),
+            plan_of("\"192.0.2.1\", \"192.0.2.2\"")
+        );
     }
 
     /// The sinks of the binary over `manager` and `live`, with no listener: the place and the

@@ -507,6 +507,7 @@ mod tests {
             contact: Vec::new(),
             challenge: ChallengeKind::Http01,
             replaces: None,
+            dns01_skip: Vec::new(),
         };
         let client = authority.client();
         let mut order = Order::new(plan, &account_key, &certificate_key);
