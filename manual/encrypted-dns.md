@@ -160,8 +160,119 @@ challenges are built:
   your router to an address in `tls_listen` or `https_listen`. Choose this one where port 80 is
   taken or closed.
 
-A wildcard name, such as `*.example.net`, needs a third challenge over DNS, which the server does
-not answer yet.
+A wildcard name, such as `*.example.net`, needs the third challenge, `dns-01`. "The challenge over
+DNS" below sets it up.
+
+### The challenge over DNS
+
+This release does not turn `dns-01` on yet. The server reads the settings and the zones and refuses
+what they lack, as this part describes. Then it refuses the revision with `does not answer it yet`.
+The rest of this part says how the challenge works once a release turns it on.
+
+With `dns-01`, the authority reads a TXT record at `_acme-challenge.` and the name. The server
+writes that record into a zone that it holds. It waits until the name servers of the zone hold it,
+and then it tells the authority to read it. After the order, it removes the record, whatever the
+result. No port 80 or 443 takes part. The authority asks port 53 instead.
+
+```toml
+tls_listen = ["192.168.1.2:853"]
+encrypted_allow_recursion = ["0.0.0.0/0", "::/0"]
+acme_names = ["example.net", "*.example.net"]
+acme_directory = "letsencrypt-staging"
+acme_terms_agreed = true
+acme_challenge = "dns-01"
+```
+
+A wildcard is one `*.` label in front of a host name. `*.example.net` covers `www.example.net`, and
+not `example.net` itself or `a.b.example.net`. List the base name too where the certificate must
+cover it, as the example does. The wildcard and its base name share one record name,
+`_acme-challenge.example.net`. The server writes one record for each there, and removes each on its
+own.
+
+#### The zone that holds the record
+
+The record goes into a zone of yours under `zones/`, with `kind = "primary"` in its `zone.toml`.
+That zone must answer `_acme-challenge.` and the name, and it must answer the public Internet. The
+authority finds the zone through its parent, as any resolver does. So the parent zone must delegate
+the zone to name servers that you run, and each of them must hold the record.
+
+In most homes, this server is the one name server of the zone. Then make sure of three things:
+
+1. The NS records of the zone name this server by a host name that resolves to your public address.
+2. The registrar of the domain lists the same name servers.
+3. The router forwards UDP and TCP port 53 from the outside to this server.
+
+The zone must also be turned on, and its `query_from` must hold every address, as its default does.
+The record name must not be at or below a delegation, or below a DNAME. TXT records that stand at
+the record name stay, and the record joins them. Each of them must have a lifetime of 60 seconds,
+because a set keeps one lifetime and the record of the challenge has 60. The rows of
+`acme_challenge` in [Configuration](configuration.md) list the refusals.
+
+#### A CNAME to another zone
+
+A CNAME at `_acme-challenge.` and the name sends the record to the target of the CNAME. The server
+then writes the record at the target, in the zone that holds it. That zone must be a zone of yours
+too, and the rules above hold for it. The target must not be a CNAME as well. A CNAME lets you keep
+the records of the challenges in a small zone of their own, apart from the zone of the name:
+
+```text
+_acme-challenge  300  IN  CNAME  _acme-challenge.challenges.example.org.
+```
+
+The authority reads the CNAME first and then the record. So the wait below asks the name servers of
+both zones.
+
+#### Your own address and NAT loopback
+
+The server asks each address of each name server of the zone, and that includes its own public
+address. A router passes a query from inside the network back in to its public address only with
+NAT loopback, also called hairpinning. Many routers lack it, and then that address gives no answer
+from inside. The wait fails, though the authority reaches the address from outside.
+
+List such an address in `acme_dns01_skip` in `node.toml`, and the wait does not ask it:
+
+```toml
+acme_dns01_skip = ["203.0.113.7"]
+```
+
+The list holds up to 16 IP addresses, without a port. The authority still asks a skipped address,
+so the router forward must work. A change of the list starts a new order at once.
+
+#### The wait for the name servers
+
+After it writes the records, the server asks every address of every name server in the NS records of
+the zone. It asks with recursion off. It takes only an answer with the AA bit set, because such an
+answer comes from the zone itself rather than from a resolver. The answer must hold the exact
+record. With a CNAME, the name servers of the zone of the CNAME answer first, and then those of the
+zone of the record. The server asks again every 10 seconds, for at most 5 minutes. When every
+address passes, the server tells the authority to read the record.
+
+The server finds the addresses of the name servers itself, as it resolves any name. These lookups
+write no row in the query log. The wait does not read the NS records of the parent zone.
+
+#### The records after the order
+
+The server removes the records of an order after it ends, whatever its result. A removal that a
+zone refuses for now, such as a zone that is frozen, keeps its record. The server tries it again
+every 10 minutes and at each start. `pki/acme/challenges.toml` names each record of a
+challenge that can still stand in a zone. Only the server writes that file.
+
+#### When the challenge over DNS fails
+
+A failed wait fails the order. The `problem` of the health report starts with `a challenge could
+not be served: the name servers did not all hold the record within 5 minutes`. It names each
+server that did not pass, with its address, the zone, the record and the reason. The log shows the
+warning `the wait for the name servers of a DNS-01 record failed`, with the same text.
+Where an address gave no answer, the text names NAT loopback and `acme_dns01_skip`.
+
+A retry after an order whose record the authority was told to read waits at least the negative
+lifetime of the zone of the record. That lifetime is the lower of the lifetime of the SOA record
+and its MINIMUM field. A resolver of the authority can keep the answer "no such record" that long.
+Where that lifetime is longer than the usual wait after a failure, the log says `the retry of a
+DNS-01 order waits the negative lifetime of its zone`. The server keeps this wait in memory, so a
+restart forgets it, as it forgets the usual wait. [An ACME order that
+fails](troubleshooting.md#an-acme-order-that-fails) gives the usual wait and the problems of the
+authority.
 
 ### The limits
 
@@ -188,12 +299,23 @@ Let's Encrypt, and a check that reaches the wrong one fails. Give each server a 
 Forward TCP port 853 from the outside to the address in `tls_listen`. DoT uses TCP alone, so
 there is no UDP rule to add.
 
-Do not forward port 53. A forward of plain DNS turns the server into an open resolver. Anybody can
-then use it to flood a third party with answers, because nothing proves where a UDP query came from.
-`encrypted_allow_recursion` stays out of that, and only while port 53 stays closed to the outside.
+Do not forward port 53, unless `dns-01` needs it, as "The challenge over DNS" above says. Nothing
+proves where a UDP query came from. So anybody can send a query in the name of a third party, and
+the answer goes there. With `allow_recursion` open to the outside, the server becomes an open
+resolver, and anybody can use it to flood a third party with answers. `encrypted_allow_recursion`
+stays out of that, and only while port 53 stays closed to the outside.
 
 A certificate from ACME needs one more forward: TCP port 80 for `http-01`, or TCP port 443 for
 `tls-alpn-01`. "A certificate from ACME" above says which.
+
+`dns-01` is the one case that needs port 53 from the outside, because the zone of the record must
+answer the Internet. Forward UDP and TCP port 53 for it, and keep `allow_recursion` at its default.
+Do not widen `allow_recursion` while port 53 is open. A stranger then gets the answers of your
+zones, and REFUSED for every other name. A REFUSED carries the question back with no records.
+
+Nothing in this build limits the answers of your zones that a stranger gets. The rate limits count
+only the clients that `allow_recursion` holds. So a forged UDP query can still send the answers of
+your zones to a third party. Every server that answers a public zone carries this cost.
 
 ## The phone
 
