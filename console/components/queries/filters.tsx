@@ -1,0 +1,155 @@
+"use client"
+
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { type FormEvent, useEffect, useId, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { Button, buttonVariants } from "@/components/ui/button"
+import { Field, FieldError, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { useApi } from "@/contexts/api"
+import { readTop } from "@/lib/api/stats"
+import { topRows } from "@/lib/overview/top"
+import { filterView, type WaitingFilter } from "@/lib/queries/filters"
+import { LOG_RANGES, type LogFilters, type LogRange, logHref, logSpan } from "@/lib/queries/paging"
+
+// The devices that the device field offers: the busiest of the range.
+const OFFERED_DEVICES = 10
+
+type FiltersProps = {
+  filters: LogFilters
+  // The device of the query string is not an address, so the page reads
+  // nothing until the user fixes it.
+  invalid: boolean
+}
+
+// The filter bar: the time range and the device, which the server filters
+// today, and the name, type and result filters, which wait for the server
+// (ADR-015). The filters live in the query string.
+export function Filters({ filters, invalid }: FiltersProps) {
+  const { t } = useTranslation()
+  const errorId = useId()
+  return (
+    <div className="flex flex-col gap-4">
+      <RangeControl filters={filters} />
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-end gap-3">
+          <DeviceFilter key={filters.device ?? ""} filters={filters} errorId={invalid ? errorId : null} />
+          <WaitingChip filter="name" label={t("queries.name")} />
+          <WaitingChip filter="type" label={t("queries.type")} />
+          <WaitingChip filter="result" label={t("queries.resultLabel")} />
+        </div>
+        {/* The error sits under the whole row, so the chips stay in line
+            with the field. */}
+        {invalid ? <FieldError id={errorId}>{t("queries.deviceInvalid")}</FieldError> : null}
+      </div>
+    </div>
+  )
+}
+
+function RangeControl({ filters }: { filters: LogFilters }) {
+  const { t } = useTranslation()
+  return (
+    <div role="group" aria-label={t("queries.range.label")} className="flex flex-wrap gap-1">
+      {LOG_RANGES.map((range) => (
+        <Link
+          key={range}
+          href={logHref({ range, device: filters.device })}
+          aria-current={range === filters.range ? "true" : undefined}
+          className={buttonVariants({ variant: range === filters.range ? "secondary" : "ghost", size: "sm" })}
+        >
+          {t(`queries.range.${range}`)}
+        </Link>
+      ))}
+    </div>
+  )
+}
+
+// One IP address. "Apply" puts the text in the query string, and the page
+// checks it before a read. An empty field shows the queries of any device.
+// `errorId` names the error under the row, when the address is not valid.
+function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: string | null }) {
+  const invalid = errorId !== null
+  const { t } = useTranslation()
+  const router = useRouter()
+  const id = useId()
+  const offered = useOfferedDevices(filters.range)
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const text = String(new FormData(event.currentTarget).get("device") ?? "").trim()
+    router.push(logHref({ range: filters.range, device: text === "" ? null : text }))
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="flex items-end gap-2">
+      <Field data-invalid={invalid ? true : undefined} className="w-64">
+        <FieldLabel htmlFor={`${id}-device`}>{t("queries.device")}</FieldLabel>
+        <Input
+          id={`${id}-device`}
+          name="device"
+          defaultValue={filters.device ?? ""}
+          placeholder={t("queries.deviceAny")}
+          list={`${id}-offered`}
+          autoComplete="off"
+          spellCheck={false}
+          className="font-mono"
+          aria-invalid={invalid ? true : undefined}
+          aria-describedby={errorId ?? undefined}
+        />
+        <datalist id={`${id}-offered`}>
+          {offered.map((address) => (
+            <option key={address} value={address} />
+          ))}
+        </datalist>
+      </Field>
+      <Button type="submit" variant="outline">
+        {t("queries.deviceApply")}
+      </Button>
+    </form>
+  )
+}
+
+// The busiest devices of the range. The list is only an offer, so a failed
+// read leaves it empty and the user can still type an address.
+function useOfferedDevices(range: LogRange): string[] {
+  const [offered, setOffered] = useState<string[]>([])
+  useEffect(() => {
+    const controller = new AbortController()
+    void readTop({ list: "devices", ...logSpan(range, Date.now()), limit: OFFERED_DEVICES }, controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted) return
+        setOffered(result.ok ? topRows(result.data, OFFERED_DEVICES).map((row) => row.key) : [])
+      },
+    )
+    return () => controller.abort()
+  }, [range])
+  return offered
+}
+
+// A filter that waits for the server keeps its place in the bar. It is not a
+// control. A server with its parameter still shows the chip, because the
+// console has no control for the filter yet.
+function WaitingChip({ filter, label }: { filter: WaitingFilter; label: string }) {
+  const { t } = useTranslation()
+  if (filterView(useApi(), filter) === "loading") return <Skeleton className="h-8 w-24" />
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            tabIndex={0}
+            className="text-muted-foreground focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-lg border border-dashed px-3 text-sm outline-none focus-visible:ring-3"
+          />
+        }
+      >
+        {label}
+        <span className="sr-only">: {t("queries.waiting")}</span>
+      </TooltipTrigger>
+      <TooltipContent>{t("queries.waiting")}</TooltipContent>
+    </Tooltip>
+  )
+}

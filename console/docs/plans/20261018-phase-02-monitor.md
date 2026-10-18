@@ -753,15 +753,15 @@ small, so a change after the review is cheap.
 - Create: `manual/query-log.md`
 - Modify: `manual/README.md`
 
-- [ ] write the page with the filters from the query string inside `<Suspense>`, the poll bar,
+- [x] write the page with the filters from the query string inside `<Suspense>`, the poll bar,
       and the loading, empty and error states
-- [ ] write the time filter and the device filter, which checks the address before a read and
+- [x] write the time filter and the device filter, which checks the address before a read and
       offers the top devices of the range
-- [ ] write the name, type and result filters as waiting filters, from the probes of task 8
-- [ ] show the line of dropped rows
-- [ ] write `manual/query-log.md`: the filters, the filters that arrive with a later Tadoru
+- [x] write the name, type and result filters as waiting filters, from the probes of task 8
+- [x] show the line of dropped rows
+- [x] write `manual/query-log.md`: the filters, the filters that arrive with a later Tadoru
       release, how to pause, and what each error means. Add it to `manual/README.md`
-- [ ] run all five checks, which must pass before task 19
+- [x] run all five checks, which must pass before task 19
 
 ### Task 19: The virtual table and the new rows
 

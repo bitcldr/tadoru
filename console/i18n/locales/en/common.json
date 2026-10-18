@@ -91,7 +91,6 @@
   },
   "emptyPage": {
     "title": "This page is not ready yet",
-    "queries": "It will show each DNS query that the server answered, with filters for the time and the device.",
     "cache": "It will show the names in the DNS cache of the server.",
     "blocklists": "It will show each blocklist source, the number of its rules, and when it was last refreshed.",
     "devices": "It will show the devices that send queries, with their names and groups.",
@@ -177,5 +176,36 @@
     "qtypes": "Record types",
     "transports": "Transports",
     "waiting": "Arrives with a later Tadoru release"
+  },
+  "queries": {
+    "range": {
+      "label": "Time range",
+      "1h": "Last hour",
+      "24h": "Last 24 hours",
+      "7d": "Last 7 days",
+      "all": "Everything"
+    },
+    "device": "Device",
+    "deviceAny": "Any device",
+    "deviceInvalid": "Type one IPv4 or IPv6 address.",
+    "deviceApply": "Apply",
+    "name": "Name",
+    "type": "Type",
+    "resultLabel": "Result",
+    "time": "Time",
+    "elapsed": "Time taken",
+    "waiting": "Arrives with a later Tadoru release",
+    "hidden": "Hidden by privacy settings",
+    "dropped": "The server dropped {{count}} queries in this time range.",
+    "empty": "No queries in this time range.",
+    "result": {
+      "answered": "Answered",
+      "cached": "Cached",
+      "local": "Local",
+      "blocked": "Blocked",
+      "failed": "Failed: {{code}}",
+      "stale": "Stale",
+      "update": "Update"
+    }
   }
 }

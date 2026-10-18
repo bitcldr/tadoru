@@ -1,5 +1,5 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { QueryLog } from "@/components/queries/page"
 
 export default function QueriesPage() {
-  return <EmptyPage title="nav.queries" description="emptyPage.queries" />
+  return <QueryLog />
 }

@@ -167,6 +167,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 
 | Key                                 | Text                                                     |
 | ----------------------------------- | -------------------------------------------------------- |
+| `queries.range.label`               | Time range                                               |
 | `queries.range.1h`                  | Last hour                                                |
 | `queries.range.24h`                 | Last 24 hours                                            |
 | `queries.range.7d`                  | Last 7 days                                              |
@@ -174,9 +175,10 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 | `queries.device`                    | Device                                                   |
 | `queries.deviceAny`                 | Any device                                               |
 | `queries.deviceInvalid`             | Type one IPv4 or IPv6 address.                           |
+| `queries.deviceApply`               | Apply                                                    |
 | `queries.name`                      | Name                                                     |
 | `queries.type`                      | Type                                                     |
-| `queries.result`                    | Result                                                   |
+| `queries.resultLabel`               | Result                                                   |
 | `queries.time`                      | Time                                                     |
 | `queries.elapsed`                   | Time taken                                               |
 | `queries.waiting`                   | Arrives with a later Tadoru release                      |
@@ -239,7 +241,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 - [x] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging
       rule with its overlap of one millisecond.
 - [x] Write `pathOf`, with its tests.
-- [ ] Write the page and its filters. Write `manual/query-log.md`.
+- [x] Write the page and its filters. Write `manual/query-log.md`.
 - [ ] Write the virtual table, "Load older queries" and the line of new rows.
 - [ ] Write the path panel and the layout on a phone.
 
