@@ -35,7 +35,7 @@ const THEMES = [
 // the name and the role.
 export function UserMenu({ identity }: { identity: Identity }) {
   const { t } = useTranslation()
-  const { isMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   const { theme, setTheme } = useTheme()
 
   // On success, the store is empty, and the dashboard layout opens the login
@@ -60,7 +60,9 @@ export function UserMenu({ identity }: { identity: Identity }) {
             <RiExpandUpDownLine aria-hidden="true" className="ml-auto" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
-            <DropdownMenuItem render={<Link href={ACCOUNT_PATH} />}>
+            {/* On a phone, the sidebar is a sheet over the page. It closes, so
+                the account page shows. */}
+            <DropdownMenuItem render={<Link href={ACCOUNT_PATH} />} onClick={() => isMobile && setOpenMobile(false)}>
               <RiUserLine aria-hidden="true" />
               {t("page.account")}
             </DropdownMenuItem>
