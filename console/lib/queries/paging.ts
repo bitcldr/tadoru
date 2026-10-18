@@ -50,10 +50,17 @@ export function firstPage({ range, device }: LogFilters, now: number): QueryFilt
   return read
 }
 
-// The span of a range up to `now`, for a read that needs both ends, such as
-// the top devices that the device field offers. "all" starts at 0.
+const HOUR_MS = 3_600_000
+
+// The span of a range up to `now`, for a read of the counts of the server,
+// such as the top devices that the device field offers. The server counts
+// whole hours, from the first bucket that starts at or after `from`. So
+// `from` goes down to the start of its UTC hour, and the counts hold the
+// whole range. "all" starts at 0.
 export function logSpan(range: LogRange, now: number): { from: number; to: number } {
-  return { from: now - (RANGE_MS[range] ?? now), to: now }
+  const length = RANGE_MS[range]
+  if (length === null) return { from: 0, to: now }
+  return { from: Math.floor((now - length) / HOUR_MS) * HOUR_MS, to: now }
 }
 
 // The address of the query log with these filters. The defaults, the last
@@ -152,16 +159,18 @@ export function showPending(state: RowsState): RowsState {
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
 
 // Each part of an IPv6 address is one to four hex digits. One `::` stands for
-// one or more parts of zero. The last two parts can be an IPv4 address.
+// one or more parts of zero. The last two parts can be an IPv4 address, only
+// at the end of the text, so never before the `::`.
 function isIpv6(text: string): boolean {
   const halves = text.split("::")
   if (halves.length > 2) {
     return false
   }
   const parts = halves.flatMap((half) => (half === "" ? [] : half.split(":")))
+  const last = halves.at(-1) === "" ? -1 : parts.length - 1
   let count = 0
   for (const [index, part] of parts.entries()) {
-    if (index === parts.length - 1 && IPV4.test(part)) {
+    if (index === last && IPV4.test(part)) {
       count += 2
     } else if (/^[\da-f]{1,4}$/i.test(part)) {
       count += 1

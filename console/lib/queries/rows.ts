@@ -1,7 +1,10 @@
 // The words of one row of the query log: its result, its record type, its
 // response code and its device. The rules are in docs/02-monitor/
 // 03-query-log.md. The component calls `t`, so this file gives no English.
+import { format } from "date-fns"
+
 import type { Query } from "../api/queries.ts"
+import type { LogRange } from "./paging.ts"
 
 // A color of the design system, or none.
 export type ResultColor = "crimson" | "ochre" | "pine" | null
@@ -12,14 +15,16 @@ export type RowResult = { key: string; values: Record<string, string>; color: Re
 // cleared.
 export const HIDDEN_KEY = "queries.hidden"
 
-const SERVFAIL = 2
-const REFUSED = 5
+// The codes of an answer. An NXDOMAIN is an answer, not a failure. The
+// server counts every other code as failed, so the log does too.
+const NOERROR = 0
+const NXDOMAIN = 3
 
-// The first rule that matches wins. An NXDOMAIN is an answer, not a failure.
+// The first rule that matches wins.
 export function resultOf(row: Query): RowResult {
   if (row.kind === "update") return word("update", null)
   if (row.source === "blocked") return word("blocked", "crimson")
-  if (row.rcode === SERVFAIL || row.rcode === REFUSED) {
+  if (row.rcode !== NOERROR && row.rcode !== NXDOMAIN) {
     return { key: "queries.result.failed", values: { code: rcodeName(row.rcode) }, color: "crimson" }
   }
   switch (row.source) {
@@ -102,15 +107,21 @@ export function rcodeName(rcode: number): string {
 
 // The device column shows the name of the device, and its address on hover. A
 // device with no name of its own shows its address. The server names such a
-// device `default`.
-export type DeviceLabel =
-  | { kind: "device"; text: string; address: string | null }
-  | { kind: "hidden"; key: string; values: Record<string, string> }
+// device `default`. A device that a privacy setting cleared has no label, and
+// the cell shows the text of HIDDEN_KEY.
+export type DeviceLabel = { text: string; address: string | null }
 
-export function deviceLabel(row: Query): DeviceLabel {
+export function deviceLabel(row: Query): DeviceLabel | null {
   const name = row.client_name && row.client_name !== "default" ? row.client_name : null
   const address = row.client ?? null
-  if (name !== null) return { kind: "device", text: name, address }
-  if (address !== null) return { kind: "device", text: address, address: null }
-  return { kind: "hidden", key: HIDDEN_KEY, values: {} }
+  if (name !== null) return { text: name, address }
+  if (address !== null) return { text: address, address: null }
+  return null
+}
+
+// The time column, in the zone of the browser. The last hour gives the time
+// of day. A longer range holds rows of more than one day, so it gives the
+// month and the day too: "10-18 21:40:12".
+export function timeOf(at: number, range: LogRange): string {
+  return format(at, range === "1h" ? "HH:mm:ss" : "MM-dd HH:mm:ss")
 }

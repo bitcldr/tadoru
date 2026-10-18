@@ -50,8 +50,12 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
 ### The filters
 
 - `?range=` is `1h` (the default), `24h`, `7d` or `all`. Another value gives `1h`.
-- `?device=` is one IP address. `isAddress(text)` checks IPv4 and IPv6 before a read. The device
+- `?device=` is one IP address. `isAddress(text)` checks IPv4 and IPv6 before a read. An IPv6
+  address can end with an IPv4 address, but only at its end, never before its `::`. The device
   field offers the top devices of the range.
+- `logSpan(range, now)` gives the span of the read of the top devices. The server counts whole
+  hours, from the first bucket that starts at or after `from`. So `from` goes down to the start of
+  its UTC hour, and the devices of the whole range count.
 - The page reads the query string inside `<Suspense>`, as the login page reads `next`.
 - The name, type and result filters wait for the server (D4). Each one keeps its place in the
   bar. It is not a control, and its tooltip says "Arrives with a later Tadoru release"
@@ -89,15 +93,24 @@ The rules live in `lib/queries/paging.ts`, and ADR-019 records them.
 `mergeNewRows(state, fresh, atTop)` puts the new rows above the others while the reader is at the
 top. Further down, the new rows wait in `pending`, and a line says "3 new queries. Show them". The
 table does not move under the reader. If a poll answers a full page, the line says "More than
-1,000 new queries. Show the newest". That link reads the first page again. At the top, a full page
-becomes the new first page. `showPending(state)` puts the waiting rows on top.
+1,000 new queries. Show the newest". That link reads the first page again. While it shows, the
+poll reads nothing: rows can be missing between the poll and the table, and another poll would
+read the same full page at each interval. At the top, a full page becomes the new first page.
+`showPending(state)` puts the waiting rows on top. "Show the newest" is disabled while its read
+runs, so a second click sends no second read.
 
 `lib/queries/log.ts` holds the rows of the page and the three reads that change them:
 
 - `firstLog(answer)` gives the rows of a first page. A page that is not full has every row of the
   range, so "Load older queries" goes away.
 - `newerQuery(state, filters, now)` gives the poll after the newest row, pending rows included.
-  With no row, the poll reads the first page again. `applyNewer` merges its answer.
+  With no row, the poll reads the first page again. `applyNewer` merges its answer. At the top,
+  it also drops the rows that the range no longer holds. So an open page of the last hour does
+  not keep rows of hours ago, and does not grow without end. Further down, those rows stay under
+  the reader. The range "all" drops no row.
+- `pollPlan(state, filters, now)` gives what the next poll reads: the first page, the newer rows,
+  or nothing while the table is full. `applyPoll(panel, plan, result, atTop)` puts the answer on
+  the panel. A failure keeps the rows.
 - `olderQuery(state, filters, now)` gives the read of "Load older queries". If the range now starts
   after the oldest row, it is null. `applyOlder` puts its answer below the rows.
 - Each read keeps the row that it started from. If the rows changed before the answer came, such
@@ -119,6 +132,11 @@ becomes the new first page. `showPending(state)` puts the waiting rows on top.
   new rows above it. The page decides that, with `mergeNewRows`.
 - A row is 40 px high. On a phone, a row is 56 px high and shows two lines: the name and the
   result on top, and the device, the type and the time below.
+- The sticky header of the wide table is one row high. The virtual table counts it as a margin
+  above the first row, so the drawn rows match the view.
+- `timeOf(at, range)` in `lib/queries/rows.ts` gives the time column. The last hour gives
+  "21:40:12". A longer range holds rows of more than one day, so it gives "10-18 21:40:12", and
+  its column is wider. The full date and time are on hover.
 - "Load older queries" reads the page of `olderPage`.
 - An absent `name` or `client` shows "Hidden by privacy settings".
 - If `dropped_in_range` is above 0, an `ochre` line says "The server dropped 120 queries in this
@@ -133,14 +151,15 @@ table that matches wins:
 | ------------------------------------- | -------- | --------- |
 | `kind` is `update`                    | Update   | none      |
 | `source` is `blocked`                 | Blocked  | `crimson` |
-| `rcode` 2 (SERVFAIL) or 5 (REFUSED)   | Failed   | `crimson` |
+| `rcode` other than 0 and 3            | Failed   | `crimson` |
 | `source` is `stale`                   | Stale    | `ochre`   |
 | `source` is `cache`                   | Cached   | `pine`    |
 | `source` is `local` or `synthesized`  | Local    | `pine`    |
 | `source` is `forwarded` or `recursed` | Answered | `pine`    |
 
 - A failed row names its code, such as "Failed: SERVFAIL". Its `values` hold the code.
-- An NXDOMAIN from upstream is an answer, not a failure.
+- An NXDOMAIN from upstream is an answer, not a failure. The server counts every other code as
+  failed, so FORMERR, NOTIMP and a code that the console does not know are failures too.
 - A source that the console does not know gives "Answered" with no color.
 - The device label is the name of the device, with its address on hover. A device that
   `clients.toml` does not name (`default`) shows its address.
@@ -173,7 +192,8 @@ of the time taken.
 as a line, with names and addresses in the mono face. Escape closes it. On a phone, it opens as a
 full screen. Under the path, "Show queries of this device" sets the device filter. On a wide screen, the
 line runs from left to right. On a phone, it runs down. The dot of the decision has the color of
-the result. The panel reads `GET /api/clients` once, at its first open. `markValues` and
+the result. The panel reads `GET /api/clients` at its first open. If that read fails, the next
+open of the panel reads again, until a read works. `markValues` and
 `splitMarks` in `lib/queries/path.ts` find the names and addresses in a text, for the mono face.
 Focus goes back to the row when the panel closes.
 
@@ -282,8 +302,9 @@ Focus goes back to the row when the panel closes.
   the oldest millisecond inside and skips the known rows. `mergeNewRows` at the top, further
   down, and with a full page. `isAddress` and the filters of the query string.
 - `tests/lib/queries/log.test.ts`: the first page, the poll at the top, further down and with a
-  full page, the older read inside the range, and an answer that no longer fits.
-- `tests/lib/virtual.test.ts`: the heights of the spacer rows.
+  full page, the older read inside the range, and an answer that no longer fits. The rows that the
+  range no longer holds, `pollPlan` and `applyPoll`.
+- `tests/lib/virtual.test.ts`: the heights of the spacer rows, with and without the header.
 - `tests/lib/queries/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
   a row with `upstream`, the group from the devices, and a relayed query.
 - By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at

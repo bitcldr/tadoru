@@ -2,6 +2,7 @@
 // the first page, the poll for newer rows, and "Load older queries". The
 // paging rule itself is in paging.ts (ADR-019).
 import type { Queries, Query, QueryFilter } from "../api/queries.ts"
+import { nextPanel, type Outcome, type Panel } from "../polling/panel.ts"
 import {
   firstPage,
   type LogFilters,
@@ -21,7 +22,9 @@ import {
 export type LogState = RowsState & { dropped: number; complete: boolean }
 
 // A poll for newer rows. `newest` is the row that the read started after.
-export type NewerStep = { query: QueryFilter; read: NewerRead; newest: Query }
+// `start` is the start of the range at the time of the poll, or null for the
+// range "all".
+export type NewerStep = { query: QueryFilter; read: NewerRead; newest: Query; start: number | null }
 
 // A read of older rows. `oldest` is the row that the read started from.
 export type OlderStep = { query: QueryFilter; read: OlderRead; oldest: Query }
@@ -52,20 +55,52 @@ export function newerQuery(state: LogState, filters: LogFilters, now: number): N
   if (newest === undefined || read === null) {
     return null
   }
-  return { query: { ...firstPage(filters, now), from: read.from }, read, newest }
+  const first = firstPage(filters, now)
+  return { query: { ...first, from: read.from }, read, newest, start: first.from ?? null }
 }
 
 // The answer of a poll. `atTop` says that the reader sees the top of the
 // table. If the table changed after the read started, such as by "Show the
-// newest", the answer no longer fits, and nothing changes.
+// newest", the answer no longer fits, and nothing changes. At the top, the
+// rows that the range no longer holds go, so an open page does not keep rows
+// of hours ago, and does not grow without end. Further down, they stay under
+// the reader.
 export function applyNewer(state: LogState, step: NewerStep, answer: Queries, atTop: boolean): LogState {
   if (newestRow(state) !== step.newest) {
     return state
   }
   const full = answer.rows.length >= PAGE_SIZE
   const merged = mergeNewRows(state, { rows: takeNewer(answer.rows, step.read), full }, atTop)
+  const { start } = step
+  const rows = atTop && start !== null ? merged.rows.filter((row) => row.at >= start) : merged.rows
   // At the top, a full page replaces the rows, so older rows are left again.
-  return { ...state, ...merged, complete: full && atTop ? false : state.complete }
+  return { ...state, ...merged, rows, complete: full && atTop ? false : state.complete }
+}
+
+// What the next poll reads. With no row, it reads the first page. After a
+// full poll further down, rows can be missing between the poll and the table.
+// Another poll would read the same full page at each interval, so the poll
+// waits until "Show the newest" reads the first page again.
+export type PollPlan = { kind: "first"; query: QueryFilter } | { kind: "newer"; step: NewerStep } | { kind: "wait" }
+
+export function pollPlan(state: LogState | null, filters: LogFilters, now: number): PollPlan {
+  if (state?.full) return { kind: "wait" }
+  const step = state === null ? null : newerQuery(state, filters, now)
+  return step === null ? { kind: "first", query: firstPage(filters, now) } : { kind: "newer", step }
+}
+
+// The answer of a poll, on the panel of the page. A failure keeps the rows,
+// and the poll bar names it. A first page, or a poll of a panel that has no
+// rows yet, gives the first rows.
+export function applyPoll(
+  panel: Panel<LogState>,
+  plan: Exclude<PollPlan, { kind: "wait" }>,
+  result: Outcome<Queries>,
+  atTop: boolean,
+): Panel<LogState> {
+  if (!result.ok) return nextPanel(panel, result)
+  if (plan.kind === "first" || panel.data === null) return nextPanel(panel, { ok: true, data: firstLog(result.data) })
+  return nextPanel(panel, { ok: true, data: applyNewer(panel.data, plan.step, result.data, atTop) })
 }
 
 // The read of the rows below the oldest one. It is null if there is no row,
