@@ -1,9 +1,10 @@
 // The three session routes: log in, set up the first administrator, and
 // log out. Tests give their own fetch as the last parameter.
+import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role } from "../session/store.ts"
 import { type Result, request } from "./client.ts"
-import { consoleProblem, UNKNOWN_ROLE_PROBLEM_TYPE } from "./problem.ts"
+import { BAD_BODY_PROBLEM_TYPE, consoleProblem, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "./problem.ts"
 import type { components } from "./schema.d.ts"
 
 type Schemas = components["schemas"]
@@ -14,14 +15,27 @@ function isRole(role: string): role is Role {
   return ROLES.includes(role)
 }
 
+// Login and setup share one series. The user can send a login, go to setup
+// and back, and send another. Only the answer to the newest request counts.
+// An older answer gives a superseded problem and does not touch the store.
+const sessionCalls = latest()
+
+const SUPERSEDED: Result<never> = {
+  ok: false,
+  problem: consoleProblem(SUPERSEDED_PROBLEM_TYPE, "a newer login or setup started"),
+}
+
 // POST /api/session. The server sets the cookie, and the console keeps the
 // identity and the forgery token in the store.
 export async function logIn(login: Schemas["Login"], send?: typeof fetch): Promise<Result<Identity>> {
-  const answer = await request<Schemas["Identity"]>("POST", "/api/session", { body: login }, send)
+  const isNewest = sessionCalls.start()
+  const answer = await request<unknown>("POST", "/api/session", { body: login, ignoreUnauthorized: true }, send)
+  if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
   if (!identity.ok) return identity
-  session.set({ identity: identity.data, csrf: answer.data.csrf ?? undefined })
+  const { csrf } = answer.data as { csrf?: unknown }
+  session.set({ identity: identity.data, csrf: typeof csrf === "string" ? csrf : undefined })
   return identity
 }
 
@@ -29,7 +43,9 @@ export async function logIn(login: Schemas["Login"], send?: typeof fetch): Promi
 // but sets no cookie and sends no forgery token. So the store stays empty,
 // and the user logs in next.
 export async function setUp(setup: Schemas["Setup"], send?: typeof fetch): Promise<Result<Identity>> {
-  const answer = await request<Schemas["Identity"]>("POST", "/api/setup", { body: setup }, send)
+  const isNewest = sessionCalls.start()
+  const answer = await request<unknown>("POST", "/api/setup", { body: setup, ignoreUnauthorized: true }, send)
+  if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   return toIdentity(answer.data)
 }
@@ -51,8 +67,16 @@ export async function logOut(send?: typeof fetch): Promise<Result<undefined>> {
   return answer
 }
 
-function toIdentity(answer: Schemas["Identity"]): Result<Identity> {
-  const { id, user, role } = answer
+// Checks the shape of the answer. The body can be empty or null, or have no
+// id, user or role. Each of those is a problem, and never reaches the store.
+function toIdentity(answer: unknown): Result<Identity> {
+  if (typeof answer !== "object" || answer === null) {
+    return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the answer has no identity") }
+  }
+  const { id, user, role } = answer as Record<string, unknown>
+  if (typeof id !== "string" || typeof user !== "string" || typeof role !== "string") {
+    return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the identity needs an id, a user and a role") }
+  }
   if (!isRole(role)) {
     return { ok: false, problem: consoleProblem(UNKNOWN_ROLE_PROBLEM_TYPE, `the server named the role "${role}"`) }
   }

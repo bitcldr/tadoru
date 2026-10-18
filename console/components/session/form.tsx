@@ -1,7 +1,7 @@
 "use client"
 
 import { RiLoader4Line } from "@remixicon/react"
-import { type FormEvent, useId, useState } from "react"
+import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure } from "@/components/feedback/states"
@@ -9,8 +9,9 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import type { Result } from "@/lib/api/client"
-import type { Problem } from "@/lib/api/problem"
+import { type Problem, SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { type Message, problemMessage } from "@/lib/feedback/problem-message"
+import { latest } from "@/lib/latest"
 
 export type FieldSpec<Name extends string> = {
   name: Name
@@ -35,11 +36,15 @@ type SessionFormProps<Name extends string> = {
 // The one-column form of the login and setup pages. While the server
 // works, the button is busy and the fields do not change. A refusal shows
 // the problem of the server under the refused field, or above the form. The
-// form keeps what the user typed, except the passwords.
+// form keeps what the user typed, except the passwords. An answer that comes
+// after the page closed, or after a newer login or setup, changes nothing
+// and opens no page.
 export function SessionForm<Name extends string>({ fields, submit, send, onDone }: SessionFormProps<Name>) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
+  const [submits] = useState(latest)
+  useEffect(() => () => submits.stop(), [submits])
   // The field that the server refused, when the problem names one of the
   // form in setting. Otherwise the problem shows above the fields.
   const refused = fields.find((field) => field.name === problem?.setting)?.name
@@ -49,14 +54,16 @@ export function SessionForm<Name extends string>({ fields, submit, send, onDone 
     const form = event.currentTarget
     const data = new FormData(form)
     const value = (name: Name) => String(data.get(name) ?? "")
+    const isNewest = submits.start()
     setBusy(true)
     setProblem(null)
     let answer: Result<unknown>
     try {
       answer = await send(value)
     } finally {
-      setBusy(false)
+      if (isNewest()) setBusy(false)
     }
+    if (!isNewest() || (!answer.ok && answer.problem.type === SUPERSEDED_PROBLEM_TYPE)) return
     if (answer.ok) {
       onDone()
       return

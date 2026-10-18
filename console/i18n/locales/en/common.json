@@ -42,7 +42,8 @@
     },
     "network": "The console cannot reach the server.",
     "unknownRole": "The server named a role that this console does not know. Update the console.",
-    "badBody": "The server sent an answer that the console cannot read."
+    "badBody": "The server sent an answer that the console cannot read.",
+    "superseded": "A newer request replaced this one."
   },
   "nav": {
     "monitor": "Monitor",

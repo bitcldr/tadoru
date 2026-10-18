@@ -29,8 +29,10 @@ the JSON files of i18next.
 - If the type is `about:blank`, the `title` is only the status text of HTTP. The message is then
   the text for its HTTP status too. A body that was not a problem document gets this type.
 - In both cases, the message keeps the `detail` of the server.
-- The console makes three problems of its own: `console/network`, `console/bad-body` and
-  `console/unknown-role`. Each one has its own text, and keeps its `detail`.
+- The console makes four problems of its own: `console/network`, `console/bad-body`,
+  `console/unknown-role` and `console/superseded`. Each one has its own text, and keeps its
+  `detail`. The helper looks the type up in a `Map`, so a type such as `toString` from the server
+  is not taken for one of them.
 - The helper gives `{ title, detail? }`, so a toast or a state can show the two parts apart.
 
 ### The toasts
@@ -73,6 +75,7 @@ The question opens with the focus on Cancel. The action button has the destructi
 | `problem.status.other` | The server answered with status {{status}}.                                  |
 | `problem.network`      | The console cannot reach the server.                                         |
 | `problem.badBody`      | The server sent an answer that the console cannot read.                      |
+| `problem.superseded`   | A newer request replaced this one.                                           |
 | `problem.unknownRole`  | The server named a role that this console does not know. Update the console. |
 
 ## Tasks

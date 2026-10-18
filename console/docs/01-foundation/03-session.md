@@ -63,6 +63,15 @@ The state is a union with a tag:
   answered, so that session stays open on the server until it expires. The console has no forgery
   token in the store, so it cannot end that session. This is accepted. A new role comes with a new
   contract number, and the contract line names that mismatch.
+- An answer to `logIn` or `setUp` that is empty, `null`, or has no string `id`, `user` or `role`
+  gives a problem of the type `console/bad-body`, and the store stays empty.
+- `logIn` and `setUp` share one series of `latest()` in `lib/latest.ts`. The user can send a
+  login, go to setup and back, and send another. Only the answer to the newest request counts. An
+  older answer gives a problem of the type `console/superseded`, and does not change the store.
+  The form drops that answer, and also any answer that comes after its page closed. So an old
+  answer opens no page.
+- `logIn` and `setUp` send `ignoreUnauthorized`, so a 401 to them does not call the 401 handler.
+  That 401 means a wrong password or token, not an ended session.
 
 ### The session context
 
@@ -71,7 +80,7 @@ through it: `useSession()` gives the session or null, and `useSessionState()` gi
 state. On mount, it registers `store.clear` as
 the 401 handler with `setUnauthorizedHandler`. On unmount, it removes the handler. The handler
 only clears the store. On the login and setup pages, a 401 is the answer to a wrong password or a
-wrong setup token, so the store is already empty, and the page shows the problem.
+wrong setup token. Those requests do not call the handler, and the page shows the problem.
 
 When the store becomes empty, the dashboard layout of `01-shell.md` opens the login page. No other
 place opens it. It uses `router.replace`, so the Back button does not return to a closed page.
@@ -153,7 +162,9 @@ map. A refused `next` becomes `/`.
   fills the store, and `setUp` leaves it empty. `setUp` sends `token`, `user` and `password`.
   `logOut` sends the token and clears the store. `logOut` takes a 401 as done. A refusal answers
   the problem of the server. A role that the console does not know gives a problem of the type
-  `console/unknown-role`. A `csrf` of `null` gives a session without a token. No code of the
+  `console/unknown-role`. A `csrf` of `null` gives a session without a token. An empty, `null`
+  or partial identity gives `console/bad-body`. An older login answer that comes after a newer
+  login or setup changes nothing, and a 401 to login or setup does not call the 401 handler. No code of the
   console uses `localStorage`, `sessionStorage` or `indexedDB`.
 - `tests/lib/session/login-address.test.ts`: the address holds the current path in `next`, and
   has no `next` after a logout. For each page, `next` comes back through `nextPath` as the page.

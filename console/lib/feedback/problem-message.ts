@@ -1,6 +1,12 @@
 // Turns a Problem into words for the screen. The i18next function comes in
 // as a parameter, so a test gives a stub and Node never loads i18next.
-import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE, type Problem, UNKNOWN_ROLE_PROBLEM_TYPE } from "../api/problem.ts"
+import {
+  BAD_BODY_PROBLEM_TYPE,
+  NETWORK_PROBLEM_TYPE,
+  type Problem,
+  SUPERSEDED_PROBLEM_TYPE,
+  UNKNOWN_ROLE_PROBLEM_TYPE,
+} from "../api/problem.ts"
 
 export type Translate = (key: string, options?: Record<string, unknown>) => string
 
@@ -10,12 +16,14 @@ export type Message = { title: string; detail?: string }
 const KNOWN_STATUSES = new Set([400, 401, 403, 404, 409, 429, 500, 503])
 
 // The problems that the console makes itself. Their titles are not words
-// of the server, so each one has a message in common.json.
-const CONSOLE_PROBLEMS: Record<string, string> = {
-  [NETWORK_PROBLEM_TYPE]: "problem.network",
-  [BAD_BODY_PROBLEM_TYPE]: "problem.badBody",
-  [UNKNOWN_ROLE_PROBLEM_TYPE]: "problem.unknownRole",
-}
+// of the server, so each one has a message in common.json. A Map, and not an
+// object, so a type such as "toString" finds nothing.
+const CONSOLE_PROBLEMS = new Map<string, string>([
+  [NETWORK_PROBLEM_TYPE, "problem.network"],
+  [BAD_BODY_PROBLEM_TYPE, "problem.badBody"],
+  [UNKNOWN_ROLE_PROBLEM_TYPE, "problem.unknownRole"],
+  [SUPERSEDED_PROBLEM_TYPE, "problem.superseded"],
+])
 
 // A problem document of the server gives its title and detail as they are.
 // A problem of the console gives its own message and keeps the detail. The
@@ -23,7 +31,7 @@ const CONSOLE_PROBLEMS: Record<string, string> = {
 // HTTP, so it gives the message for its status, as a problem without a title
 // does. Both keep the detail of the server.
 export function problemMessage(problem: Problem, t: Translate): Message {
-  const consoleKey = CONSOLE_PROBLEMS[problem.type]
+  const consoleKey = CONSOLE_PROBLEMS.get(problem.type)
   if (consoleKey) return withDetail(t(consoleKey), problem.detail)
   if (problem.title && problem.type !== "about:blank") return withDetail(problem.title, problem.detail)
   return withDetail(statusMessage(problem.status, t), problem.detail)
