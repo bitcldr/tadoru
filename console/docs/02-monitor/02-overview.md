@@ -84,8 +84,10 @@ a time zone such as UTC+5:30, it misses every bucket.
 
 ### The health line
 
-`healthProblems(health)` in `lib/overview/health.ts` gives a list of
-`{ key, level, values, href? }`. An empty list means "All systems normal".
+`healthProblems(health, now)` in `lib/overview/health.ts` gives a list of
+`{ key, level, values, href? }`. An empty list means "All systems normal". `now` is the clock of
+the browser. It gives the end time of a timed disable, and the days left of a certificate.
+`healthLevel(problems)` gives the worst level: `failing`, `degraded` or `normal`.
 
 | Part of `Health`                     | Problem                            | Level    | Link                 |
 | ------------------------------------ | ---------------------------------- | -------- | -------------------- |
@@ -101,6 +103,11 @@ a time zone such as UTC+5:30, it misses every bucket.
 
 - A certificate that is `expired` is failing. The states `expires_soon`, `reload_failed`,
   `renewal_failing` and `waiting_for_acme` are degraded.
+- A certificate gives its `file`, and `count`, the whole days left, when `expires_at` is known.
+  The key names its state, such as `overview.health.certificate.expired`. A state that the
+  console does not know gives `overview.health.certificate.other` with the `state`, and is
+  degraded.
+- Each zone gives one problem, with the `zone` and the `reason` of the server.
 - A `last_failure` at or below the running revision is not a problem. A later change that works
   clears it.
 - A clock in the state `unconfirmed` is normal at start, and is not a problem.
@@ -180,41 +187,48 @@ later Tadoru release".
 
 ### Words on the screen
 
-| Key                            | Text                                                                      |
-| ------------------------------ | ------------------------------------------------------------------------- |
-| `overview.range.24h`           | 24 hours                                                                  |
-| `overview.range.7d`            | 7 days                                                                    |
-| `overview.range.30d`           | 30 days                                                                   |
-| `overview.health.normal`       | All systems normal                                                        |
-| `overview.health.blocklists`   | {{failing}} of {{total}} blocklists serve no rules                        |
-| `overview.health.blockingOff`  | Blocking is off                                                           |
-| `overview.health.blockingTill` | Blocking is off until {{time}}                                            |
-| `overview.health.dnssec`       | DNSSEC validation fails                                                   |
-| `overview.health.clock`        | The clock of the server is wrong                                          |
-| `overview.health.discovery`    | Encrypted DNS is not advertised                                           |
-| `overview.health.refused`      | A change was refused                                                      |
-| `overview.cards.queries`       | Queries                                                                   |
-| `overview.cards.blocked`       | Blocked                                                                   |
-| `overview.cards.cached`        | Answered from cache                                                       |
-| `overview.cards.rules`         | Rules on lists                                                            |
-| `overview.cards.noLists`       | No blocklists                                                             |
-| `overview.cards.slowest`       | Slowest answers                                                           |
-| `overview.cards.worstHour`     | Worst hour                                                                |
-| `overview.chart.title`         | Queries per hour, by answer                                               |
-| `overview.series.cached`       | Cached                                                                    |
-| `overview.series.answered`     | Answered                                                                  |
-| `overview.series.blocked`      | Blocked                                                                   |
-| `overview.series.failed`       | Failed                                                                    |
-| `overview.top.names`           | Top names                                                                 |
-| `overview.top.blocked`         | Top blocked names                                                         |
-| `overview.top.devices`         | Top devices                                                               |
-| `overview.donut.answered`      | How answered                                                              |
-| `overview.donut.other`         | Other                                                                     |
-| `overview.donut.waitingParts`  | Authoritative, resolved and forwarded arrive with a later Tadoru release. |
-| `overview.devices`             | Active devices per hour                                                   |
-| `overview.qtypes`              | Record types                                                              |
-| `overview.transports`          | Transports                                                                |
-| `overview.waiting`             | Arrives with a later Tadoru release                                       |
+| Key                                            | Text                                                                      |
+| ---------------------------------------------- | ------------------------------------------------------------------------- |
+| `overview.range.24h`                           | 24 hours                                                                  |
+| `overview.range.7d`                            | 7 days                                                                    |
+| `overview.range.30d`                           | 30 days                                                                   |
+| `overview.health.normal`                       | All systems normal                                                        |
+| `overview.health.blocklists`                   | {{failing}} of {{total}} blocklists serve no rules                        |
+| `overview.health.blockingOff`                  | Blocking is off                                                           |
+| `overview.health.blockingTill`                 | Blocking is off until {{time}}                                            |
+| `overview.health.dnssec`                       | DNSSEC validation fails                                                   |
+| `overview.health.clock`                        | The clock of the server is wrong                                          |
+| `overview.health.discovery`                    | Encrypted DNS is not advertised                                           |
+| `overview.health.refused`                      | A change was refused                                                      |
+| `overview.health.certificate.expired`          | The certificate {{file}} has expired                                      |
+| `overview.health.certificate.expires_soon`     | The certificate {{file}} expires in {{count}} days                        |
+| `overview.health.certificate.reload_failed`    | The certificate {{file}} could not be read again                          |
+| `overview.health.certificate.renewal_failing`  | The certificate {{file}} could not be renewed                             |
+| `overview.health.certificate.waiting_for_acme` | The certificate {{file}} waits for its first ACME order                   |
+| `overview.health.certificate.other`            | The certificate {{file}} is in the state {{state}}                        |
+| `overview.health.zone`                         | The zone {{zone}} takes no update: {{reason}}                             |
+| `overview.cards.queries`                       | Queries                                                                   |
+| `overview.cards.blocked`                       | Blocked                                                                   |
+| `overview.cards.cached`                        | Answered from cache                                                       |
+| `overview.cards.rules`                         | Rules on lists                                                            |
+| `overview.cards.noLists`                       | No blocklists                                                             |
+| `overview.cards.slowest`                       | Slowest answers                                                           |
+| `overview.cards.worstHour`                     | Worst hour                                                                |
+| `overview.chart.title`                         | Queries per hour, by answer                                               |
+| `overview.series.cached`                       | Cached                                                                    |
+| `overview.series.answered`                     | Answered                                                                  |
+| `overview.series.blocked`                      | Blocked                                                                   |
+| `overview.series.failed`                       | Failed                                                                    |
+| `overview.top.names`                           | Top names                                                                 |
+| `overview.top.blocked`                         | Top blocked names                                                         |
+| `overview.top.devices`                         | Top devices                                                               |
+| `overview.donut.answered`                      | How answered                                                              |
+| `overview.donut.other`                         | Other                                                                     |
+| `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release. |
+| `overview.devices`                             | Active devices per hour                                                   |
+| `overview.qtypes`                              | Record types                                                              |
+| `overview.transports`                          | Transports                                                                |
+| `overview.waiting`                             | Arrives with a later Tadoru release                                       |
 
 ## Tasks
 
@@ -222,7 +236,7 @@ later Tadoru release".
 - [x] Write the format helpers and `withQuery`, with their tests.
 - [x] Write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, with their tests.
 - [x] Write `hasParameter` and the probes of the waiting panels, with their tests.
-- [ ] Write `healthProblems`, with a test for each row of its table.
+- [x] Write `healthProblems`, with a test for each row of its table.
 - [ ] Write `rangeOf` and `overviewCards`, with their tests.
 - [ ] Write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts, with their
       tests.

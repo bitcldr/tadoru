@@ -236,7 +236,7 @@ of `Intl`.
   hours. So `from` is a UTC hour, as each `Hour.hour` of the server is. The local `startOfHour` of
   `date-fns` is not used, because in a zone such as UTC+5:30 it misses every bucket.
 - One poll cycle reads health, hourly, top names, top devices and blocklists.
-- `healthProblems(health)` in `lib/overview/health.ts` gives a list of
+- `healthProblems(health, now)` in `lib/overview/health.ts` gives a list of
   `{ key, level, values, href? }`. An empty list means "All systems normal".
 
 | Part of `Health`                     | Problem                            | Level    | Link                 |
@@ -561,15 +561,15 @@ small, so a change after the review is cheap.
 - Create: `lib/overview/health.ts`
 - Create: `tests/lib/overview/health.test.ts`
 
-- [ ] write tests: a health answer with no optional part gives no problem
-- [ ] write tests: each row of the table in Technical Details gives its problem, its level and its
+- [x] write tests: a health answer with no optional part gives no problem
+- [x] write tests: each row of the table in Technical Details gives its problem, its level and its
       link
-- [ ] write tests: a `blocking_disabled` with `remaining_seconds` `null` gives "Blocking is off"
+- [x] write tests: a `blocking_disabled` with `remaining_seconds` `null` gives "Blocking is off"
       with no time
-- [ ] write tests: a `last_failure` at or below the running revision gives no problem, and a
+- [x] write tests: a `last_failure` at or below the running revision gives no problem, and a
       `clock` in state `unconfirmed` gives none
-- [ ] write `healthProblems`
-- [ ] run all five checks, which must pass before task 10
+- [x] write `healthProblems`
+- [x] run all five checks, which must pass before task 10
 
 ### Task 10: The range and the cards of the overview
 
