@@ -2016,6 +2016,96 @@ fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
     }
 }
 
+/// Give the walk of each stub the route of each of its servers named under a private name of this
+/// server: the route that [`Policy::route`] gives that name, as a question of a client takes it
+/// (`09-authoritative-zones/07-zone-types.md`). A zone of this server gives the addresses it holds,
+/// a `[[forward]]` its forwarders, and another stub its walk, which takes no such route of its own,
+/// so one lookup never leads to another. A name of the ordinary route takes that route as before.
+/// Review found such a server passed over, although its name has a route of its own.
+///
+/// Each walk gets its routes, none included, so a publish whose zones hold a server no more drops
+/// the route that the walk kept. Review found it.
+fn route_stub_servers(policy: &mut Policy) {
+    use resolver::stub::PrivateRoute;
+    // The walks as they are, without routes of their own, for a server named under another stub.
+    let walks: Vec<(Name<'static>, resolver::StubWalk)> = policy
+        .stubs
+        .iter()
+        .filter_map(|stub| match &stub.forwarder.as_ref()?.walk {
+            Some(RouteWalk::Stub(walk)) => {
+                Some((stub.apex.clone(), walk.clone().with_routes(Vec::new())))
+            }
+            Some(RouteWalk::Root(_)) | None => None,
+        })
+        .collect();
+    for at in 0..policy.stubs.len() {
+        let Some(forwarder) = policy.stubs[at].forwarder.clone() else {
+            continue;
+        };
+        let Some(RouteWalk::Stub(walk)) = &forwarder.walk else {
+            continue;
+        };
+        let routes: Vec<(Name<'static>, PrivateRoute)> = walk
+            .start()
+            .outside_servers()
+            .filter_map(|server| {
+                let question = Question {
+                    name: server.clone(),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                };
+                let route = policy.route(&question, false);
+                let route = match route {
+                    Route::Zone(zone) => PrivateRoute::Zone(addresses_in(zone, server)),
+                    Route::Forwarded(forward) => {
+                        PrivateRoute::Forward(Box::new(resolver::stub::Forwarders::new(
+                            forward.resolution.clone(),
+                            forward.upstreams.clone(),
+                            Arc::clone(&forward.health),
+                        )))
+                    }
+                    Route::Stub(other) => {
+                        let (_, walk) = walks.iter().find(|(apex, _)| *apex == other.apex)?;
+                        PrivateRoute::Stub(Box::new(walk.clone()))
+                    }
+                    Route::Upstream => return None,
+                };
+                Some((server.clone(), route))
+            })
+            .collect();
+        let walk = RouteWalk::Stub(walk.clone().with_routes(routes));
+        policy.stubs[at].forwarder = Some(Arc::new(forwarder.with_walk(walk)));
+    }
+}
+
+/// The addresses that `zone` holds for `server`: its address sets, or the glue at a cut above it.
+/// An alias gives none (RFC 2181 section 10.3), and a stopped zone gives none.
+fn addresses_in(zone: &zone::Zone, server: &Name<'_>) -> Vec<std::net::IpAddr> {
+    if zone.stopped().is_some() {
+        return Vec::new();
+    }
+    let mut addresses = Vec::new();
+    for rtype in [RecordType::A, RecordType::AAAA] {
+        let records: Vec<Record<'static>> = match zone.look_up(server, rtype) {
+            zone::Found::Data(records) => records.to_vec(),
+            zone::Found::Made(records) => records,
+            zone::Found::Referral(cut) => cut
+                .glue()
+                .chain(cut.sibling_glue())
+                .filter(|record| record.name == *server && record.record_type() == rtype)
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        addresses.extend(records.iter().filter_map(|record| match record.rdata {
+            RData::A(address) => Some(std::net::IpAddr::V4(address)),
+            RData::Aaaa(address) => Some(std::net::IpAddr::V6(address)),
+            _ => None,
+        }));
+    }
+    addresses
+}
+
 /// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
 /// `question` leaves the stub and holds no record of the type asked at its end. The walk of a stub
 /// gives such a chain, and the rest is chased on the route of the name it ends at
@@ -3496,6 +3586,7 @@ impl DnsService {
             settings,
         };
         renew_stub_chains(&mut policy, &running);
+        route_stub_servers(&mut policy);
         self.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
     }
@@ -3577,6 +3668,7 @@ impl DnsService {
             names_epoch,
         };
         renew_stub_chains(&mut policy, &running);
+        route_stub_servers(&mut policy);
         self.policy.store(Arc::new(policy));
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
@@ -3617,7 +3709,7 @@ impl DnsService {
         designation: Option<designation::Designation>,
     ) {
         let running = self.policy.load();
-        self.policy.store(Arc::new(Policy {
+        let mut policy = Policy {
             revision: running.revision,
             settings: Settings {
                 zones,
@@ -3630,7 +3722,12 @@ impl DnsService {
             cache_generation: running.cache_generation,
             asking: Arc::clone(&running.asking),
             names_epoch: Arc::clone(&running.names_epoch),
-        }));
+        };
+        // The addresses that a zone holds for a server of a stub are read again from the zones
+        // in force. The walks keep their fence of private names: a publish carries the zones of
+        // the revision with the same ones on, and only a revision turns a zone on or off.
+        route_stub_servers(&mut policy);
+        self.policy.store(Arc::new(policy));
     }
 
     /// Forward to these upstreams, with the defaults for everything else.
@@ -6999,6 +7096,20 @@ impl Forwarder {
 }
 
 impl Forwarder {
+    /// The same route with `walk` as its walk, its trust epoch and chain store kept.
+    fn with_walk(&self, walk: RouteWalk) -> Self {
+        Self {
+            suffix: self.suffix.clone(),
+            exempt: self.exempt.clone(),
+            walk: Some(walk),
+            validator: self.validator.clone(),
+            resolution: self.resolution.clone(),
+            upstreams: self.upstreams.clone(),
+            health: Arc::clone(&self.health),
+            epoch: self.epoch,
+        }
+    }
+
     /// The same route with `chain` as the chain store of its validator, for a route whose links no
     /// longer hold, at the next trust epoch.
     fn with_chain(&self, chain: Arc<resolver::Chain>) -> Self {
@@ -33592,7 +33703,8 @@ mod tests {
         }
 
         /// A zone that this build serves is a private name as well: a server of a stub named under
-        /// `test.` is passed over, and the forwarders never hear it.
+        /// `test.` takes the route of that zone, which holds no address for it, so the server is
+        /// passed over, and the forwarders never hear it.
         #[tokio::test]
         async fn a_server_under_a_zone_of_this_build_is_passed_over() {
             let (server, asked) = dc1().await;
@@ -33612,6 +33724,232 @@ mod tests {
             assert_eq!(message.rcode(), Rcode::SERVFAIL);
             assert_eq!(forwarded.load(Ordering::SeqCst), 0);
             assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// A server of a stub named under a private name of this server takes the route of that
+        /// name: the address that a zone of the operator holds, the forwarders of a `[[forward]]`,
+        /// or the walk of another stub. The ordinary forwarders hear nothing of it. Review found
+        /// such a server passed over.
+        #[tokio::test]
+        async fn a_server_of_a_stub_under_a_private_name_takes_its_route() {
+            let two = std::net::Ipv4Addr::new(192, 0, 2, 54);
+            for under in ["zone", "forward", "stub"] {
+                let (server, asked) = dc1().await;
+                let (ordinary, forwarded) = answering_with(two).await;
+                // A server of the private route, which knows where the server of the stub is.
+                let (private, heard) = answering_with(DC1).await;
+                let base = resolver::Iteration::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                    Arc::new(resolver::Delegations::default()),
+                    resolver::Limits::default(),
+                )
+                .with_hints(Vec::new())
+                .with_route(std::net::IpAddr::V4(DC1), server)
+                .with_route(std::net::IpAddr::V4(two), private);
+                let (named, zones, forwards, mut stubs) = match under {
+                    "zone" => {
+                        let text = format!(
+                            "$TTL 300\n\
+                             @  IN SOA ns.lab.test. admin.lab.test. ( 1 3600 600 604800 300 )\n\
+                             @  IN NS  ns.lab.test.\n\
+                             ns IN A   {DC1}\n"
+                        );
+                        let lab = zone::Zone::read(
+                            zone::ZoneId::new("lab-test").expect("an id"),
+                            name("lab.test"),
+                            &text,
+                        )
+                        .expect("a zone");
+                        let zones =
+                            zone::Zones::new(vec![lab], zone::Served::Upstream).expect("zones");
+                        ("ns.lab.test", Arc::new(zones), Vec::new(), Vec::new())
+                    }
+                    "forward" => (
+                        "ns.fwd.test",
+                        Arc::default(),
+                        vec![forward_to("fwd.test", private)],
+                        Vec::new(),
+                    ),
+                    _ => {
+                        let text = format!(
+                            "two.example. 300 IN NS dc2.two.example.\n\
+                             dc2.two.example. 300 IN A {two}\n"
+                        );
+                        let other = zone::StubZone::new(
+                            zone::ZoneId::new("two-example").expect("an id"),
+                            name("two.example"),
+                            true,
+                            zone::StubSource::Static(
+                                zone::StubServers::read(&name("two.example"), &text)
+                                    .expect("a stub"),
+                            ),
+                        )
+                        .expect("a stub zone");
+                        ("ns.two.example", Arc::default(), Vec::new(), vec![other])
+                    }
+                };
+                stubs.push(stub_served_by("corp.example", named, true));
+                let stubs = zone::Stubs::new(stubs, &zones).expect("a set of stubs");
+                let service = DnsService::new().built_with(Settings {
+                    forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+                    forwards: tadoru_core::Forwards::of(forwards),
+                    walk: Some(WalkBase::Stubs(base)),
+                    stubs: Arc::new(stubs),
+                    zones,
+                    ..settings()
+                });
+                let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR, "{under}");
+                assert_eq!(
+                    asked.load(Ordering::SeqCst),
+                    1,
+                    "{under}: the server of the stub"
+                );
+                assert_eq!(
+                    forwarded.load(Ordering::SeqCst),
+                    0,
+                    "{under}: the ordinary forwarders"
+                );
+                let private_asked = heard.load(Ordering::SeqCst);
+                match under {
+                    "zone" => assert_eq!(private_asked, 0, "the zone answers"),
+                    _ => assert!(private_asked >= 1, "{under}: the route of the name"),
+                }
+            }
+        }
+
+        /// The publish of new zones reads the address of a server of a stub from the zones in
+        /// force: once the zone holds none, the server is passed over.
+        #[tokio::test]
+        async fn the_publish_of_a_zone_reads_the_address_of_a_server_again() {
+            let (server, asked) = dc1().await;
+            let lab = |address: &str| {
+                let text = format!(
+                    "$TTL 300\n\
+                     @  IN SOA ns.lab.test. admin.lab.test. ( 1 3600 600 604800 300 )\n\
+                     @  IN NS  ns.lab.test.\n\
+                     {address}"
+                );
+                let zone = zone::Zone::read(
+                    zone::ZoneId::new("lab-test").expect("an id"),
+                    name("lab.test"),
+                    &text,
+                )
+                .expect("a zone");
+                Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).expect("zones"))
+            };
+            let zones = lab(&format!("ns IN A {DC1}\n"));
+            // An ordinary route, which a stub whose servers are all named outside it needs.
+            let (ordinary, forwarded) = answering_with(DC1).await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+                ..with_stubs(
+                    server,
+                    vec![stub_served_by("corp.example", "ns.lab.test", true)],
+                    zones,
+                )
+            });
+            let www = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            service.reload_zones(lab(""), None);
+            let ftp = query_for(b"\x03ftp\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &ftp).await.rcode(), Rcode::SERVFAIL);
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "the old address was asked");
+            assert_eq!(forwarded.load(Ordering::SeqCst), 0);
+        }
+
+        /// The zone `lab.example.net` of the operator, which holds `ns.lab.example.net` at
+        /// [`DC1`], on where `enabled`.
+        fn lab_net(enabled: bool) -> Arc<zone::Zones> {
+            let text = format!(
+                "$TTL 300\n\
+                 @  IN SOA ns.lab.example.net. admin.lab.example.net. ( 1 3600 600 604800 300 )\n\
+                 @  IN NS  ns.lab.example.net.\n\
+                 ns IN A   {DC1}\n"
+            );
+            let zone = zone::Zone::read(
+                zone::ZoneId::new("lab-example-net").expect("an id"),
+                name("lab.example.net"),
+                &text,
+            )
+            .expect("a zone")
+            .with_enabled(enabled);
+            Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).expect("zones"))
+        }
+
+        /// A publish of zones without the zone of a server of a stub drops the route that the walk
+        /// of the stub kept, so the old address is not asked again (PR1-002).
+        #[tokio::test]
+        async fn a_publish_without_the_zone_of_a_server_drops_its_route() {
+            let (server, asked) = dc1().await;
+            let (ordinary, _) = answering_with(std::net::Ipv4Addr::new(192, 0, 2, 99)).await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+                ..with_stubs(
+                    server,
+                    vec![stub_served_by("corp.example", "ns.lab.example.net", true)],
+                    lab_net(true),
+                )
+            });
+            let www = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            service.reload_zones(Arc::default(), None);
+            let ftp = query_for(b"\x03ftp\x04corp\x07example\x00", RecordType::A);
+            answer_from(&service, &ftp).await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "the old address was asked");
+        }
+
+        /// A zone of a server of a stub turned off and on again moves the server between the
+        /// route of the zone and the ordinary route, in both modes. The ordinary forwarders know
+        /// the server, and the walk from the root has nowhere to start (PR1-002).
+        #[tokio::test]
+        async fn a_zone_of_a_server_turned_off_and_on_moves_its_route() {
+            for recursive in [false, true] {
+                let (server, asked) = dc1().await;
+                let (ordinary, forwarded) = answering_with(DC1).await;
+                let settings = |enabled: bool| {
+                    let settings = Settings {
+                        forwarding: Forwarding::to(vec![Upstream::udp([ordinary])]),
+                        ..with_stubs(
+                            server,
+                            vec![stub_served_by("corp.example", "ns.lab.example.net", true)],
+                            lab_net(enabled),
+                        )
+                    };
+                    match (recursive, settings.walk) {
+                        (true, Some(WalkBase::Stubs(walk))) => Settings {
+                            walk: Some(WalkBase::Root(walk)),
+                            ..settings
+                        },
+                        (_, walk) => Settings { walk, ..settings },
+                    }
+                };
+                let service = DnsService::new().built_with(settings(true));
+                let ask = |label: &[u8]| {
+                    let mut wire = label.to_vec();
+                    wire.extend_from_slice(b"\x04corp\x07example\x00");
+                    query_for(&wire, RecordType::A)
+                };
+                let counts = || {
+                    (
+                        asked.load(Ordering::SeqCst),
+                        forwarded.load(Ordering::SeqCst),
+                    )
+                };
+                answer_from(&service, &ask(b"\x03one")).await;
+                assert_eq!(counts(), (1, 0), "{recursive}: the zone");
+                service.reload(2, settings(false));
+                answer_from(&service, &ask(b"\x03two")).await;
+                let off = match recursive {
+                    true => (1, 0),
+                    false => (2, 1),
+                };
+                assert_eq!(counts(), off, "{recursive}: the ordinary route");
+                service.reload(3, settings(true));
+                answer_from(&service, &ask(b"\x05three")).await;
+                assert_eq!(counts(), (off.0 + 1, off.1), "{recursive}: the zone again");
+            }
         }
 
         /// An alias of a zone of the operator into a stub with no servers to start at answers
