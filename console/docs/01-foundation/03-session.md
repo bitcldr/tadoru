@@ -46,6 +46,11 @@ The state is a union with a tag:
 - `none`: no session, with the reason. The reason is `start` before the first login, `logout`
   when `clear` ends a `leaving` session, and `expired` when `clear` ends an `active` one.
 
+The store also keeps a generation: a number that changes on each `set` and each `clear`, but not
+on the logout mark. A request keeps the generation of the time it went out. `clear(generation)`
+ends the session only if that generation is still the current one. So a late answer to a request
+of an older session does not end a newer session.
+
 ### The route functions
 
 `logIn`, `setUp` and `logOut` are in `lib/api/session.ts`. Each one calls `request` of
@@ -58,6 +63,9 @@ The state is a union with a tag:
   `logOut` clears the store. A 401 means that the session ended before, so `logOut` clears the
   store and answers a success. On another refusal, `logOut` calls `cancelLogout`, and the session
   stays.
+- Only one logout runs. A second call while one runs gets the same answer and sends no request.
+  The answer clears only the session that sent the logout, by its generation. So a late answer
+  does not end a session that a newer login started.
 - A role that is not `admin`, `operator` or `viewer` gives a problem of the type
   `console/unknown-role`, and the store stays empty. The server set its cookie before it
   answered, so that session stays open on the server until it expires. The console has no forgery
@@ -72,6 +80,23 @@ The state is a union with a tag:
   answer opens no page.
 - `logIn` and `setUp` send `ignoreUnauthorized`, so a 401 to them does not call the 401 handler.
   That 401 means a wrong password or token, not an ended session.
+- At most one login or setup runs. The browser applies the cookie of each answer that it gets,
+  and a check after the answer cannot undo that. So a new login or setup stops the older request
+  with an `AbortController`, and the browser drops its answer and its cookie. A new login or
+  setup also stops a logout that still runs, because the answer to a logout removes the cookie.
+  When the form closes, it calls `stopSessionCalls`, which stops the running request. A stopped
+  logout answers `console/superseded`, and the user menu shows no toast for it. The `latest()`
+  check stays as a second line.
+
+#### Known limit
+
+A stop works only before the answer comes. Assume that the answer to an older login came before
+the user sent the newer one, but the console did not read its body yet. Then the browser has the
+cookie of the older login. If the newer login then fails, that cookie stays, and the store stays
+empty. The console shows the login page, and the next login replaces the cookie. If the newer
+login succeeds, its cookie replaces the older one, because its answer comes later. So the store
+never pairs an identity and a forgery token with the cookie of another session. The console
+cannot do better, because it has no way to read or remove the cookie (`HttpOnly`).
 
 ### The session context
 
@@ -157,15 +182,20 @@ map. A refused `next` becomes `/`.
 - `tests/lib/session/store.test.ts`: the store keeps the identity and the token after a login,
   and clears both. A subscriber hears each change, and stops hearing after it leaves. A
   subscriber that leaves during a change does not stop the others. A new session removes the
-  logout mark.
+  logout mark. `set` and `clear` change the generation, and a `clear` with an older generation
+  keeps the newer session. No code of the console uses `localStorage`, `sessionStorage` or
+  `indexedDB`.
+- `tests/lib/api/client.test.ts`: a 401 to a request that went out before a newer login does not
+  clear the newer session.
 - `tests/lib/api/session.test.ts`: `logIn` and `setUp` call the right method and path. `logIn`
   fills the store, and `setUp` leaves it empty. `setUp` sends `token`, `user` and `password`.
   `logOut` sends the token and clears the store. `logOut` takes a 401 as done. A refusal answers
   the problem of the server. A role that the console does not know gives a problem of the type
   `console/unknown-role`. A `csrf` of `null` gives a session without a token. An empty, `null`
   or partial identity gives `console/bad-body`. An older login answer that comes after a newer
-  login or setup changes nothing, and a 401 to login or setup does not call the 401 handler. No code of the
-  console uses `localStorage`, `sessionStorage` or `indexedDB`.
+  login or setup changes nothing, and a 401 to login or setup does not call the 401 handler. A
+  newer login or setup, and `stopSessionCalls`, stop the older request. A second `logOut` while
+  one runs sends no request. A logout that answers after a newer login keeps the newer session.
 - `tests/lib/session/login-address.test.ts`: the address holds the current path in `next`, and
   has no `next` after a logout. For each page, `next` comes back through `nextPath` as the page.
 - `tests/lib/session/next-path.test.ts`: `next` keeps a path of the console. It refuses another

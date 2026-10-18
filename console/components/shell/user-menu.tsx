@@ -19,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
+import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
 import { ACCOUNT_PATH } from "@/lib/navigation"
@@ -39,10 +40,11 @@ export function UserMenu({ identity }: { identity: Identity }) {
   const { theme, setTheme } = useTheme()
 
   // On success, the store is empty, and the dashboard layout opens the login
-  // page. A refusal keeps the session and shows the problem.
+  // page. A refusal keeps the session and shows the problem. A logout that a
+  // newer login stopped shows nothing.
   async function onLogOut() {
     const answer = await logOut()
-    if (!answer.ok) failed(answer.problem, t)
+    if (!answer.ok && answer.problem.type !== SUPERSEDED_PROBLEM_TYPE) failed(answer.problem, t)
   }
 
   return (

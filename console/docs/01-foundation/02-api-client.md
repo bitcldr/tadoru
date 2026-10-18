@@ -41,15 +41,23 @@ body that is not a problem document has none.
 ### The request function
 
 `request(method, path, options)` is in `lib/api/client.ts`. The options are `body`, `ifMatch`,
-`idempotencyKey` and `accept`. It answers `{ ok: true, data, etag } | { ok: false, problem }`.
+`idempotencyKey`, `accept`, `ignoreUnauthorized` and `signal`. It answers
+`{ ok: true, data, etag } | { ok: false, problem }`.
 
 - Every read sends `Accept: application/json`, and no forgery token.
 - If the session store holds a token, every change sends it in `x-csrf-token`.
 - If the caller gives them, a change sends `If-Match` and `Idempotency-Key`.
 - The `ETag` of an answer comes back as `etag`.
 - A 401 runs the handler that `setUnauthorizedHandler(fn)` registered, one time, and answers the
-  problem. The session context registers `store.clear` as the handler. The dashboard layout then
-  opens the login page, so one place moves the user.
+  problem. The handler gets the generation of the session store at the time the request went
+  out. The session context registers `store.clear` as the handler, and it clears the store only
+  if that generation is still the current one. So a late 401 to a request of an older session
+  does not end a newer session. The dashboard layout then opens the login page, so one place
+  moves the user.
+- With `ignoreUnauthorized`, a 401 does not run the handler. The login and setup routes set it,
+  because a 401 to them means a wrong password or token, not an ended session.
+- `signal` stops the request. If the answer has not come yet, the browser drops it, and also its
+  cookie.
 - A network failure answers a problem with a type of its own.
 - A success with a body that the console cannot read answers a problem of the type
   `console/bad-body`. Broken JSON and a connection that drops in the middle of the body do this.

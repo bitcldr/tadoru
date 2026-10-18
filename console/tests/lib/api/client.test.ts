@@ -6,7 +6,7 @@ import { afterEach, test } from "node:test"
 import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, json, ROOT, sourceFiles, stubFetch } from "../../helpers.ts"
+import { type Call, heldFetch, json, ROOT, sourceFiles, stubFetch } from "../../helpers.ts"
 
 function headersOf(call: Call | undefined): Headers {
   assert.ok(call, "fetch was not called")
@@ -98,6 +98,42 @@ test("a 401 runs the registered handler once and answers the problem", async () 
   const result = await request("GET", "/api/stats", {}, send)
   assert.equal(runs, 1)
   assert.deepEqual(result, { ok: false, problem: { type: "about:blank", title: "Unauthorized", status: 401 } })
+})
+
+// A request that was sent under an older session can answer 401 after a
+// newer login. That 401 is about the old session, so the new one stays.
+test("a 401 to a request sent before a newer login does not clear the newer session", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const held = heldFetch()
+  const late = request("GET", "/api/stats", {}, held.send)
+  session.clear()
+  session.set({ identity: { id: "2", user: "bob", role: "viewer" }, csrf: "token-2" })
+  held.answer(new Response(null, { status: 401 }))
+  await late
+  assert.deepEqual(session.state(), {
+    kind: "active",
+    session: { identity: { id: "2", user: "bob", role: "viewer" }, csrf: "token-2" },
+  })
+})
+
+test("the handler gets the generation of the session that sent the request", async () => {
+  const seen: number[] = []
+  setUnauthorizedHandler((generation) => {
+    seen.push(generation)
+  })
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const sent = session.generation()
+  const { send } = stubFetch(() => new Response(null, { status: 401 }))
+  await request("GET", "/api/stats", {}, send)
+  assert.deepEqual(seen, [sent])
+})
+
+test("the request passes the abort signal of the caller to fetch", async () => {
+  const controller = new AbortController()
+  const { calls, send } = stubFetch(() => json({}))
+  await request("GET", "/api/health", { signal: controller.signal }, send)
+  assert.equal(calls[0]?.init.signal, controller.signal)
 })
 
 test("a cleared handler does not run", async () => {

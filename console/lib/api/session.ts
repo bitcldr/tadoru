@@ -20,16 +20,41 @@ function isRole(role: string): role is Role {
 // An older answer gives a superseded problem and does not touch the store.
 const sessionCalls = latest()
 
+// At most one login or setup runs. The browser applies the cookie of any
+// answer that it gets, and a check after the answer cannot undo that. So a
+// newer login or setup stops the older request before its answer comes.
+let running: AbortController | null = null
+
+// The logout that runs, so a second click gets the same answer.
+let leaving: { promise: Promise<Result<undefined>>; controller: AbortController } | null = null
+
 const SUPERSEDED: Result<never> = {
   ok: false,
   problem: consoleProblem(SUPERSEDED_PROBLEM_TYPE, "a newer login or setup started"),
 }
 
+// Starts a login or setup. It stops the older one, and also a logout that
+// still runs: the answer to a logout removes the cookie, and it must not
+// remove the cookie of the new login.
+function startSessionCall(): { isNewest: () => boolean; signal: AbortSignal } {
+  running?.abort()
+  leaving?.controller.abort()
+  running = new AbortController()
+  return { isNewest: sessionCalls.start(), signal: running.signal }
+}
+
+// Stops the running login or setup. The form calls it when its page closes.
+export function stopSessionCalls(): void {
+  running?.abort()
+  running = null
+  sessionCalls.stop()
+}
+
 // POST /api/session. The server sets the cookie, and the console keeps the
 // identity and the forgery token in the store.
 export async function logIn(login: Schemas["Login"], send?: typeof fetch): Promise<Result<Identity>> {
-  const isNewest = sessionCalls.start()
-  const answer = await request<unknown>("POST", "/api/session", { body: login, ignoreUnauthorized: true }, send)
+  const { isNewest, signal } = startSessionCall()
+  const answer = await request<unknown>("POST", "/api/session", { body: login, ignoreUnauthorized: true, signal }, send)
   if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
@@ -43,27 +68,45 @@ export async function logIn(login: Schemas["Login"], send?: typeof fetch): Promi
 // but sets no cookie and sends no forgery token. So the store stays empty,
 // and the user logs in next.
 export async function setUp(setup: Schemas["Setup"], send?: typeof fetch): Promise<Result<Identity>> {
-  const isNewest = sessionCalls.start()
-  const answer = await request<unknown>("POST", "/api/setup", { body: setup, ignoreUnauthorized: true }, send)
+  const { isNewest, signal } = startSessionCall()
+  const answer = await request<unknown>("POST", "/api/setup", { body: setup, ignoreUnauthorized: true, signal }, send)
   if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   return toIdentity(answer.data)
 }
 
-// DELETE /api/session. The request function sends the forgery token. The
-// store is cleared when the server ends the session, or answers 401 because
-// the session ended before. On any other refusal, the store stays. While the
-// request runs, the store marks the logout. So a clear in that time ends the
-// session with the reason "logout", and the dashboard opens the login page
-// with no next.
-export async function logOut(send?: typeof fetch): Promise<Result<undefined>> {
+// DELETE /api/session. Only one logout runs: a second call while one runs
+// gets the same answer and sends no request.
+export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
+  if (leaving) return leaving.promise
+  const controller = new AbortController()
+  const entry = {
+    controller,
+    promise: endSession(controller.signal, send).finally(() => {
+      if (leaving === entry) leaving = null
+    }),
+  }
+  leaving = entry
+  return entry.promise
+}
+
+// The request function sends the forgery token. The store is cleared when
+// the server ends the session, or answers 401 because the session ended
+// before. On any other refusal, the store stays. While the request runs, the
+// store marks the logout. So a clear in that time ends the session with the
+// reason "logout", and the dashboard opens the login page with no next. The
+// answer acts only on the session that sent the request. A newer login stops
+// the request, and the answer gives a superseded problem.
+async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Result<undefined>> {
+  const generation = session.generation()
   session.beginLogout()
-  const answer = await request<undefined>("DELETE", "/api/session", {}, send)
+  const answer = await request<undefined>("DELETE", "/api/session", { signal }, send)
   if (answer.ok || answer.problem.status === 401) {
-    session.clear()
+    session.clear(generation)
     return { ok: true, data: undefined, etag: undefined }
   }
-  session.cancelLogout()
+  if (signal.aborted) return SUPERSEDED
+  if (session.generation() === generation) session.cancelLogout()
   return answer
 }
 

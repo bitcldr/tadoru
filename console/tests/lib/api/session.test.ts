@@ -3,9 +3,9 @@ import { afterEach, test } from "node:test"
 
 import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { BAD_BODY_PROBLEM_TYPE, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { logIn, logOut, setUp } from "../../../lib/api/session.ts"
+import { logIn, logOut, setUp, stopSessionCalls } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, json, stubFetch } from "../../helpers.ts"
+import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 function problem(status: number, title: string, detail: string) {
   return new Response(JSON.stringify({ type: `/problems/${status}`, title, status, detail }), {
@@ -175,15 +175,6 @@ test("a 401 to another request through the handler ends with the reason expired"
   assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
 })
 
-// A fetch that answers only when the test calls the function it gives back.
-function heldFetch(): { send: typeof fetch; answer: (response: Response) => void } {
-  let answer: (response: Response) => void = () => {}
-  const held = new Promise<Response>((resolve) => {
-    answer = resolve
-  })
-  return { send: (async () => held) as typeof fetch, answer }
-}
-
 const BOB = { id: "c581e0f4b7e12c03", user: "bob", role: "viewer" as const }
 
 // The user sends a login, goes to setup and back, and logs in again. The
@@ -264,4 +255,89 @@ test("a success without an identity is a problem, and the store stays empty", as
       assert.equal(session.get(), null)
     }
   }
+})
+
+// The browser applies the cookie of any answer that it gets. So a newer login
+// or setup stops the older request before its answer comes.
+test("a newer login or setup stops the request of the older one", async () => {
+  const first = heldFetch()
+  const older = logIn({ user: "alice", password: "a long enough passphrase" }, first.send)
+  const second = heldFetch()
+  const middle = setUp({ token: "aa11.bb22", user: "bob", password: "a long enough passphrase" }, second.send)
+  assert.equal(first.calls[0]?.init.signal?.aborted, true)
+  assert.equal(second.calls[0]?.init.signal?.aborted, false)
+  await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
+    json({ ...BOB, csrf: "token-2" })) as typeof fetch)
+  assert.equal(second.calls[0]?.init.signal?.aborted, true)
+  first.answer(json({ ...ADMIN, csrf: "token-1" }))
+  second.answer(json(BOB))
+  for (const result of await Promise.all([older, middle])) {
+    assert.ok(!result.ok)
+    assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
+  }
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
+})
+
+test("stopSessionCalls stops the running login, and its answer changes nothing", async () => {
+  const first = heldFetch()
+  const older = logIn({ user: "alice", password: "a long enough passphrase" }, first.send)
+  stopSessionCalls()
+  assert.equal(first.calls[0]?.init.signal?.aborted, true)
+  first.answer(json({ ...ADMIN, csrf: "token-1" }))
+  const result = await older
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
+  assert.equal(session.get(), null)
+})
+
+test("a second logOut while one runs sends no request and gives the same answer", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const held = heldFetch()
+  const first = logOut(held.send)
+  const second = logOut(held.send)
+  assert.equal(first, second)
+  held.answer(new Response(null, { status: 204 }))
+  assert.equal((await first).ok, true)
+  assert.equal(held.calls.length, 1)
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+  // After the answer, a new logout sends a new request.
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
+  await logOut(send)
+  assert.equal(calls.length, 1)
+})
+
+// Another request got a 401 while the logout ran. The login page opened, and
+// the user logged in again. The late answer to the logout must not end the
+// new session, and the new login stops the logout request.
+test("a logout that answers after a newer login keeps the newer session", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const held = heldFetch()
+  const leaving = logOut(held.send)
+  await request("GET", "/api/health", {}, (async () => problem(401, "Not logged in", "no session")) as typeof fetch)
+  assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
+  await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
+    json({ ...BOB, csrf: "token-2" })) as typeof fetch)
+  assert.equal(held.calls[0]?.init.signal?.aborted, true)
+  held.answer(new Response(null, { status: 204 }))
+  await leaving
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
+})
+
+test("a logout stopped by a newer login is superseded, and keeps the newer session", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const leaving = logOut(
+    (async (_input: RequestInfo | URL, init: RequestInit = {}) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")))
+      })) as typeof fetch,
+  )
+  session.clear()
+  await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
+    json({ ...BOB, csrf: "token-2" })) as typeof fetch)
+  const result = await leaving
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, SUPERSEDED_PROBLEM_TYPE)
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
 })

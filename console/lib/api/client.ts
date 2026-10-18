@@ -12,11 +12,15 @@ export type RequestOptions = {
   // A 401 to this request means wrong credentials, not an ended session. So
   // the 401 handler does not run. The login and setup routes set it.
   ignoreUnauthorized?: boolean
+  // Stops the request. If the answer has not come yet, the browser drops it,
+  // with its cookie.
+  signal?: AbortSignal
 }
 
 export type Result<T> = { ok: true; data: T; etag: string | undefined } | { ok: false; problem: Problem }
 
-type UnauthorizedHandler = () => void
+// Gets the generation of the session store at the time the request went out.
+type UnauthorizedHandler = (generation: number) => void
 
 let onUnauthorized: UnauthorizedHandler | null = null
 
@@ -34,6 +38,7 @@ export async function request<T = unknown>(
   options: RequestOptions = {},
   send: typeof fetch = globalThis.fetch,
 ): Promise<Result<T>> {
+  const generation = session.generation()
   const headers = new Headers({ accept: options.accept ?? "application/json" })
   if (method !== "GET" && method !== "HEAD") {
     const csrf = session.get()?.csrf
@@ -49,7 +54,7 @@ export async function request<T = unknown>(
 
   let response: Response
   try {
-    response = await send(path, { method, headers, body, credentials: "same-origin" })
+    response = await send(path, { method, headers, body, credentials: "same-origin", signal: options.signal })
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     return { ok: false, problem: consoleProblem(NETWORK_PROBLEM_TYPE, detail) }
@@ -57,7 +62,7 @@ export async function request<T = unknown>(
 
   if (!response.ok) {
     const problem = await toProblem(response)
-    if (response.status === 401 && !options.ignoreUnauthorized) onUnauthorized?.()
+    if (response.status === 401 && !options.ignoreUnauthorized) onUnauthorized?.(generation)
     return { ok: false, problem }
   }
   let data: T
