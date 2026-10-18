@@ -1456,4 +1456,186 @@ mod tests {
         assert_eq!(requests(&fake)[0].1, "acme:left");
         assert!(store.challenges().unwrap().is_empty());
     }
+
+    /// An order whose step 5 keeps a line wakes the task for a sweep in 10 minutes, though the
+    /// order failed and its backoff is an hour.
+    #[tokio::test]
+    async fn an_order_that_keeps_a_line_wakes_for_a_sweep() {
+        let authority = Authority::start(Vec::new()).await;
+        let mut answered = crate::testing::dns01_answers(&authority);
+        answered[6] = canned(
+            403,
+            json!({ "type": "urn:ietf:params:acme:error:unauthorized", "detail": "no TXT" }),
+        );
+        *authority.answers.lock().unwrap() = answered;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+        fake.lock().unwrap().script.extend([
+            AcmeOutcome::Applied,
+            AcmeOutcome::Applied,
+            AcmeOutcome::RefusedRetry(String::from("zone example-net is frozen")),
+            AcmeOutcome::Applied,
+        ]);
+        let mut state = State::default();
+        let wake = task.turn(&mut state).await;
+        assert_eq!(task.store.challenges().unwrap().len(), 1);
+        assert!(wake <= now + secs(SWEEP_EVERY), "{wake} is past the sweep");
+    }
+
+    /// A time of the sweep that the task stored holds nothing while the clock is not trusted: the
+    /// sweep looks at the clock first.
+    #[tokio::test]
+    async fn the_sweep_reads_the_clock_before_its_stored_time() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let before = JANUARY - 365 * DAY;
+        let wall = Arc::new(AtomicI64::new(before));
+        let (task, _fake) = dns01_task(&authority, dir.path(), &wall, false);
+        left_line(&task.store, "acme:left", "left-value");
+        let mut state = State {
+            sweep_at: Some(before + 3_600),
+            ..State::default()
+        };
+        assert_eq!(
+            task.sweep(&mut state, Limits::default().removal).await,
+            Some(before + secs(CLOCK_POLL))
+        );
+    }
+
+    /// A line that step 5 of an order kept warns once: the sweep 10 minutes later that keeps it
+    /// again says so at the debug level alone.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_kept_line_warns_once_from_the_order_to_the_sweep() {
+        let authority = Authority::start(Vec::new()).await;
+        let mut answered = crate::testing::dns01_answers(&authority);
+        answered[6] = canned(
+            403,
+            json!({ "type": "urn:ietf:params:acme:error:unauthorized", "detail": "no TXT" }),
+        );
+        *authority.answers.lock().unwrap() = answered;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+        let frozen = || AcmeOutcome::RefusedRetry(String::from("zone example-net is frozen"));
+        fake.lock().unwrap().script.extend([
+            AcmeOutcome::Applied,
+            AcmeOutcome::Applied,
+            frozen(),
+            AcmeOutcome::Applied,
+            frozen(),
+        ]);
+        let (guard, log) = crate::testing::captured();
+        let mut state = State::default();
+        task.turn(&mut state).await;
+        wall.store(now + secs(SWEEP_EVERY), Ordering::SeqCst);
+        task.sweep(&mut state, Limits::default().removal).await;
+        drop(guard);
+        let said = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let warnings = said
+            .lines()
+            .filter(|line| line.contains("cannot be removed now"))
+            .count();
+        assert_eq!(warnings, 1, "{said}");
+        assert_eq!(fake.lock().unwrap().requests.len(), 5);
+    }
+
+    /// A removal that never ends holds the sweep for its limit alone: the line stays, and the
+    /// order of the same turn runs and serves.
+    #[tokio::test]
+    async fn a_hung_removal_does_not_stop_the_turn() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = crate::testing::dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+        left_line(&task.store, "acme:hung", "hung-value");
+        let answers = Arc::clone(&authority.answers);
+        *authority.on_request.lock().unwrap() = Some(Box::new(move |request| {
+            if request.path.ends_with("/finalize") {
+                let chain = crate::testing::issue(request, &["example.net", "*.example.net"]);
+                if let Some(last) = answers.lock().unwrap().last_mut() {
+                    last.body = chain;
+                }
+            }
+        }));
+        fake.lock()
+            .unwrap()
+            .delays
+            .push_back(Duration::from_secs(3_600));
+        let limits = Limits {
+            removal: Duration::from_secs(1),
+            ..Limits::default()
+        };
+        let mut state = State::default();
+        let wake = tokio::time::timeout(
+            Duration::from_secs(60),
+            task.turn_limited(&mut state, limits),
+        )
+        .await
+        .expect("a hung removal held the turn");
+        assert!(
+            task.store.current().unwrap().is_some(),
+            "the order did not serve"
+        );
+        let left = task.store.challenges().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].add, "acme:hung");
+        assert!(wake <= now + secs(SWEEP_EVERY), "{wake} is past the sweep");
+    }
+
+    /// A turn whose sweep waits for the clock leaves no time of its own for the sweep, so the turn
+    /// after the clock is trusted sweeps at once rather than 10 minutes later.
+    #[tokio::test]
+    async fn a_sweep_held_by_the_clock_runs_once_the_clock_is_trusted() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, false);
+        let task = Task {
+            gate: Arc::new(ClockGate::new(
+                SystemTime::UNIX_EPOCH + Duration::from_secs(JANUARY.unsigned_abs()),
+                Instant::now(),
+                Duration::from_secs(3_600),
+            )),
+            ..task
+        };
+        left_line(&task.store, "acme:left", "left-value");
+        let mut state = State::default();
+        let wake = task.turn(&mut state).await;
+        assert_eq!(wake, now + secs(CLOCK_POLL));
+        assert!(fake.lock().unwrap().requests.is_empty());
+        task.gate.witness();
+        wall.store(now + 60, Ordering::SeqCst);
+        task.turn(&mut state).await;
+        assert_eq!(fake.lock().unwrap().requests.len(), 1, "the sweep waited");
+        assert!(task.store.challenges().unwrap().is_empty());
+    }
+
+    /// A file of the lines that does not read after the order counts as work left: the task wakes
+    /// for a sweep in 10 minutes, though the order failed and its backoff is an hour.
+    #[tokio::test]
+    async fn an_unreadable_file_after_the_order_wakes_for_a_sweep() {
+        let authority = Authority::start(Vec::new()).await;
+        let mut answered = crate::testing::dns01_answers(&authority);
+        answered[6] = canned(
+            403,
+            json!({ "type": "urn:ietf:params:acme:error:unauthorized", "detail": "no TXT" }),
+        );
+        *authority.answers.lock().unwrap() = answered;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+        fake.lock().unwrap().break_lines_at = Some(2);
+        let mut state = State::default();
+        let wake = task.turn(&mut state).await;
+        assert!(task.store.challenges().is_err());
+        assert_eq!(state.sweep_at, Some(now + secs(SWEEP_EVERY)));
+        assert!(wake <= now + secs(SWEEP_EVERY), "{wake} is past the sweep");
+    }
 }
