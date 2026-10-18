@@ -78,25 +78,31 @@ map. A refused `next` becomes `/`.
 
 - While a form waits for the server, its button is busy and the fields do not change.
 - A refusal shows the problem of the server above the form, and the form keeps what the user
-  typed, except the password.
+  typed, except the password. When the problem names a field of the form in `setting`, the
+  problem shows under that field. The setup route sends no `setting` today, so its problems show
+  above the form.
+- After a setup, a toast says that the administrator exists, and the login page opens.
 - These pages show no list, so they have no empty state.
 
 ### Words on the screen
 
-| Key                  | Text                                                       |
-| -------------------- | ---------------------------------------------------------- |
-| `login.title`        | Log in to Tadoru                                           |
-| `login.user`         | User name                                                  |
-| `login.password`     | Password                                                   |
-| `login.submit`       | Log in                                                     |
-| `login.setupLink`    | First time here? Set up the first administrator            |
-| `setup.title`        | Set up Tadoru                                              |
-| `setup.token`        | Setup token                                                |
-| `setup.tokenHelp`    | The server writes this token to a file in its state folder |
-| `setup.user`         | User name                                                  |
-| `setup.password`     | Password                                                   |
-| `setup.passwordHelp` | At least 12 characters                                     |
-| `setup.submit`       | Make the administrator                                     |
+| Key                  | Text                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------ |
+| `login.title`        | Log in to Tadoru                                                                     |
+| `login.user`         | User name                                                                            |
+| `login.password`     | Password                                                                             |
+| `login.submit`       | Log in                                                                               |
+| `login.setupLink`    | First time here? Set up the first administrator                                      |
+| `setup.title`        | Set up Tadoru                                                                        |
+| `setup.token`        | Setup token                                                                          |
+| `setup.tokenHelp`    | The server writes this token to a file in its state folder                           |
+| `setup.user`         | User name                                                                            |
+| `setup.password`     | Password                                                                             |
+| `setup.passwordHelp` | At least 12 characters                                                               |
+| `setup.submit`       | Make the administrator                                                               |
+| `setup.userHelp`     | Use lower case letters, digits, and the characters - _ and . (64 characters at most) |
+| `setup.done`         | Administrator made. Log in with the new name and password.                           |
+| `setup.loginLink`    | Have an account? Log in                                                              |
 
 ## Tasks
 
@@ -104,10 +110,10 @@ map. A refused `next` becomes `/`.
 - [x] Write `logIn`, `setUp` and `logOut` in `lib/api/session.ts`.
 - [x] Write the session context, which registers the 401 handler on mount and removes it on
       unmount.
-- [ ] Write the next path in `lib/session/next-path.ts`.
-- [ ] Write the login form.
-- [ ] Write the setup form.
-- [ ] Make Log out call `logOut` and open the login page.
+- [x] Write the next path in `lib/session/next-path.ts`.
+- [x] Write the login form.
+- [x] Write the setup form.
+- [x] Make Log out call `logOut` and open the login page.
 
 ## Testing
 

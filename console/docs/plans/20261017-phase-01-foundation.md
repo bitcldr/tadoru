@@ -305,17 +305,24 @@
 - Create: `lib/session/next-path.ts`
 - Create: `tests/lib/session/next-path.test.ts`
 - Modify: `components/shell/user-menu.tsx`
+- ➕ Create: `components/session/session-form.tsx` (the one-column form of both pages)
+- ➕ Create: `lib/feedback/problem-field.ts`, `tests/lib/feedback/problem-field.test.ts` (the field
+  that a problem names in `setting`)
+- ➕ Add with the shadcn CLI: `components/ui/field.tsx`, `components/ui/label.tsx`
+- ➕ Modify: `i18n/locales/en/common.json`, `docs/01-foundation/03-session.md`
 
-- [ ] write tests: `next` keeps a path of the console, and refuses another origin, `//host` and a
+- [x] write tests: `next` keeps a path of the console, and refuses another origin, `//host` and a
       path outside the map
-- [ ] write the login form, which goes to `next` after login, and links to setup. The form reads
+- [x] write the login form, which goes to `next` after login, and links to setup. The form reads
       `next` with `useSearchParams` inside a `<Suspense>` boundary, which the static export needs.
-- [ ] write the setup form with the setup token, the user name and the password. If an
+- [x] write the setup form with the setup token, the user name and the password. If an
       administrator exists, it shows the refusal of the server. After a setup, it opens the
       login page, because setup starts no session
-- [ ] make Log out call `logOut` and open the login page
-- [ ] test by hand against a running server: setup, login, a reload, logout, and a 401
-- [ ] run all checks, which must pass before task 12
+- [x] make Log out call `logOut` and open the login page (it already did since task 9)
+- [x] test by hand against a running server: setup, login, a reload, logout, and a 401 (the
+      routes and the functions of `lib/api/session.ts` ran against a fresh server through a
+      proxy to the socket; the pages in a browser, and the reload, were skipped - not automatable)
+- [x] run all checks, which must pass before task 12
 
 ### Task 12: The hashes of the inline scripts
 

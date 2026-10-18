@@ -4,7 +4,22 @@
   },
   "login": {
     "title": "Log in to Tadoru",
-    "pending": "The login form arrives with the session work."
+    "user": "User name",
+    "password": "Password",
+    "submit": "Log in",
+    "setupLink": "First time here? Set up the first administrator"
+  },
+  "setup": {
+    "title": "Set up Tadoru",
+    "token": "Setup token",
+    "tokenHelp": "The server writes this token to a file in its state folder",
+    "user": "User name",
+    "userHelp": "Use lower case letters, digits, and the characters - _ and . (64 characters at most)",
+    "password": "Password",
+    "passwordHelp": "At least 12 characters",
+    "submit": "Make the administrator",
+    "done": "Administrator made. Log in with the new name and password.",
+    "loginLink": "Have an account? Log in"
   },
   "feedback": {
     "cancel": "Cancel",
