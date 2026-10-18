@@ -4,6 +4,12 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
+import i18next from "i18next"
+
+import type { SourceReport } from "../../lib/api/blocklists.ts"
+import { refreshAllSummary } from "../../lib/blocklists/refresh-all.ts"
+import { passPhrase } from "../../lib/blocklists/view.ts"
+
 type Messages = { [key: string]: string | Messages }
 
 function texts(node: Messages, prefix = ""): [string, string][] {
@@ -23,5 +29,53 @@ test("each text with a count in common.json has a form for one", () => {
     const one = all.get(`${key}_one`)
     assert.equal(typeof one, "string", `${key}_one`)
     assert.notEqual(one, text, `${key}_one`)
+  }
+})
+
+// The texts of the three actions of the blocklists page, each with a count
+// of one and of more, as i18next gives them on the screen.
+test("the actions of the blocklists page use the form for one with a count of one", async () => {
+  const messages = JSON.parse(readFileSync(new URL("../../i18n/locales/en/common.json", import.meta.url), "utf8"))
+  const i18n = i18next.createInstance()
+  await i18n.init({
+    lng: "en",
+    resources: { en: { common: messages } },
+    defaultNS: "common",
+    interpolation: { escapeValue: false },
+  })
+  const say = ({ key, values }: { key: string; values: Record<string, unknown> }) => i18n.t(key, values)
+  const report = (rules: number): SourceReport => ({
+    id: "tiny",
+    origin: "lists/tiny.txt",
+    state: "ok",
+    serving: {
+      rules,
+      bytes: 40,
+      counts: {
+        lines: 0,
+        candidates: 0,
+        duplicates: 0,
+        ignored: 0,
+        unsupported: 0,
+        invalid: 0,
+        cancelled: 0,
+        cancels_unmatched: 0,
+        unread: { modifier: 0, regex: 0, wildcard: 0, leading_dot: 0, cosmetic: 0, url: 0, other: 0 },
+      },
+    },
+  })
+  const stopped = { kind: "problem" as const, id: "far-away", problem: { type: "x", title: "x", status: 500 } }
+  const cases: [{ key: string; values: Record<string, unknown> } | null, string][] = [
+    [refreshAllSummary({ done: [] }, 1), "1 list refreshed"],
+    [refreshAllSummary({ done: [] }, 3), "3 lists refreshed"],
+    [refreshAllSummary({ done: [], stopped }, 1), "0 of 1 list refreshed. far-away stopped the run."],
+    [refreshAllSummary({ done: [], stopped }, 3), "0 of 3 lists refreshed. far-away stopped the run."],
+    [passPhrase("tiny", { kind: "done", source: report(1) }), "tiny serves 1 rule"],
+    [passPhrase("tiny", { kind: "done", source: report(1200) }), "tiny serves 1,200 rules"],
+    [{ key: "blocklists.refreshing", values: { current: 2, total: 3 } }, "Refreshing 2 of 3"],
+  ]
+  for (const [phrase, text] of cases) {
+    assert.ok(phrase, text)
+    assert.equal(say(phrase), text)
   }
 })

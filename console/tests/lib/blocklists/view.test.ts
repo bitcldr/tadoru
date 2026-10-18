@@ -5,6 +5,7 @@ import type { SourceReport } from "../../../lib/api/blocklists.ts"
 import {
   acceptOf,
   acceptQuestion,
+  afterPass,
   attemptOf,
   canChange,
   countParts,
@@ -233,10 +234,21 @@ test("acceptQuestion gives the question, the problem of the server and the butto
     question: { key: "blocklists.askAccept", values: { id: "tiny" } },
     detail: {
       key: "blocklists.askAcceptDetail",
-      values: { problem: "It holds 3 block rules, and the fewest this source is allowed is 10" },
+      values: { problem: "It holds 3 block rules, and the fewest this source is allowed is 10." },
     },
     button: "blocklists.askAcceptButton",
   })
+})
+
+// The words of the server start the description, and a second sentence
+// follows them. So they start with a capital and end with a period.
+test("acceptQuestion makes the problem of the server a sentence", () => {
+  const ask = (problem: string) =>
+    acceptQuestion(source({ id: "tiny", state: "refused", last_attempt: { state: "refused", at: AT, problem } })).detail
+      .values.problem
+  assert.equal(ask("it holds 3 block rules"), "It holds 3 block rules.")
+  assert.equal(ask("The body is too big."), "The body is too big.")
+  assert.equal(ask("Is the body cut?"), "Is the body cut?")
 })
 
 test("acceptQuestion gives an empty problem when the server names none", () => {
@@ -294,4 +306,33 @@ test("isNotRunning is true for a 503 only", () => {
   assert.equal(isNotRunning(problem), true)
   assert.equal(isNotRunning({ ...problem, type: "/problems/pass-failed", status: 500 }), false)
   assert.equal(isNotRunning({ ...problem, type: "console/network", status: 0 }), false)
+})
+
+const PASS_FAILED = { type: "/problems/pass-failed", title: "The pass failed", status: 500 }
+
+test("afterPass of a done answer replaces the row of its id and keeps the order", () => {
+  const sources = [source({ id: "a" }), source({ id: "tiny", state: "refused" }), source({ id: "c" })]
+  const report = source({ id: "tiny", serving: serving(3, 40) })
+  const next = afterPass(sources, { ok: true, data: { kind: "done", source: report }, etag: undefined })
+  assert.deepEqual(
+    next?.map((row) => row.id),
+    ["a", "tiny", "c"],
+  )
+  assert.equal(next?.[1], report)
+  assert.equal(next?.[0], sources[0])
+  assert.equal(sources[1]?.state, "refused")
+})
+
+test("afterPass of a done answer for an id that the page does not show reads again", () => {
+  const sources = [source({ id: "a" })]
+  const report = source({ id: "new" })
+  assert.equal(afterPass(sources, { ok: true, data: { kind: "done", source: report }, etag: undefined }), null)
+})
+
+test("afterPass of a running answer or a failure reads the whole list again", () => {
+  const sources = [source({ id: "a" })]
+  assert.equal(afterPass(sources, { ok: true, data: { kind: "running" }, etag: undefined }), null)
+  assert.equal(afterPass(sources, { ok: false, problem: PASS_FAILED }), null)
+  const another = { type: "/problems/another-body", title: "Another body", status: 409 }
+  assert.equal(afterPass(sources, { ok: false, problem: another }), null)
 })

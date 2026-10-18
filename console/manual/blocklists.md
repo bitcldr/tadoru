@@ -77,11 +77,47 @@ see the counts of the copy. The page shows only the counts that are above 0.
 - "rules that a badfilter line took out": a `$badfilter` line in the copy removes these rules.
 - "badfilter lines that matched no rule": `$badfilter` lines with no rule to remove.
 
+## Refresh a list
+
+Only an `operator` and an `admin` see the buttons of this section. A `viewer` sees the lists,
+but no button that changes them.
+
+- "Refresh" is under each row. Click it to make the server read that list now. The row is gray
+  while the server reads the list. When the read is done, the row shows the new state at once.
+  A message then says what the list serves, for example "ours serves 12 rules". If the list
+  serves nothing, the message says "far-away serves no rules", with the words of the server.
+- "Refresh all" is next to "Read again". Click it to read each list again, one after the other,
+  in the order of the page. While it runs, the button counts the lists, for example "Refreshing 2
+  of 3". At the end, one message says "3 lists refreshed", and the page reads the lists again.
+- The server reads one list at a time. So while one read runs, the other buttons wait for it.
+- If one list fails, "Refresh all" stops at that list. The message then says, for example, "1 of
+  3 lists refreshed. tiny stopped the run.", with the words of the server.
+- If you leave the page, "Refresh all" stops before the next list. The read of the current list
+  goes on in the server.
+
+## Accept a refused copy
+
+A check of the server can refuse a copy of a list that is correct. For example, a small list of
+your own can have fewer rules than the server expects. Then the row says "Refused", and under the
+row is "Accept this copy".
+
+1. Click "Accept this copy".
+2. Read the question, for example "Serve the refused copy of tiny?". Under it are the words of the
+   server about the copy. For this one copy, the server skips four of its checks.
+3. Click "Serve this copy" to serve the copy, or "Cancel" to keep the list as it is.
+
+When the server serves the copy, the row shows "Serving", and a message says how many rules the
+list serves. The server still checks the size of a copy that you accept.
+
+If the server did not read all of the copy, you cannot accept it. Then the row says "The server
+did not read all of this copy, so it cannot be accepted." in place of the button. Fix the list or
+its address, then click "Refresh".
+
 ## On a phone
 
 On a narrow screen, the page shows no column titles. Each row shows the name and the address of
 the list first. Under them are the state, the rules, the size and the last read. The lines and
-"Details" come after that.
+"Details" come after that, and the buttons are at the bottom of the row.
 
 ## When there is nothing to show
 
@@ -98,3 +134,17 @@ the screen and shows the error above the table.
 
 - The console cannot reach the server: check that the server runs and that your network works.
 - Your session ended: the console opens the login page. Log in again.
+
+When "Refresh", "Refresh all" or "Accept this copy" fails, a red message gives the words of the
+server, and the page reads the lists again:
+
+- "The read of ... goes on. Read again in a minute.": the read takes longer than 20 seconds. The
+  server goes on with it. Click "Read again" after a minute to see the result.
+- The server runs another read: the server reads one list at a time, and its timer also starts
+  reads. Wait a moment, then try again.
+- The server read another copy: the list changed after the page showed it. Look at the row again
+  before you accept a copy.
+- Nothing is refused: the server serves the list already, or it refused nothing.
+- No list with this name: someone removed the list from `blocking.toml`.
+- Your role cannot do this: only `operator` and `admin` can refresh or accept a list.
+- The read failed: the server did not finish the read. The words of the server say why.

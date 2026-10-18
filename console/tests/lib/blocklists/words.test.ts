@@ -76,6 +76,27 @@ test("the empty page of the blocklists is gone", () => {
   assert.equal(english("emptyPage.blocklists"), undefined)
 })
 
+const PASS_FAILED = { type: "/problems/pass-failed", title: "The pass failed", status: 500 }
+
+// The buttons of the three actions, which components/blocklists/actions.tsx
+// names with these keys.
+test("each action of the page has its text", () => {
+  const texts: Record<string, string> = {
+    "blocklists.refresh": "Refresh",
+    "blocklists.refreshAll": "Refresh all",
+    "blocklists.refreshing": "Refreshing {{current, number}} of {{total, number}}",
+    "blocklists.accept": "Accept this copy",
+    "blocklists.askAcceptButton": "Serve this copy",
+  }
+  for (const [key, text] of Object.entries(texts)) {
+    assert.equal(english(key), text, key)
+  }
+  const source = readFileSync(new URL("../../../components/blocklists/actions.tsx", import.meta.url), "utf8")
+  for (const key of ["blocklists.refresh", "blocklists.refreshAll", "blocklists.refreshing", "blocklists.accept"]) {
+    assert.ok(source.includes(`"${key}"`), `actions.tsx does not use ${key}`)
+  }
+})
+
 test("each key that the helpers give has a text", () => {
   const counts = {
     lines: 1,
@@ -116,7 +137,9 @@ test("each key that the helpers give has a text", () => {
     passPhrase("tiny", { kind: "done", source }),
     passPhrase("tiny", { kind: "running" }),
     refreshAllSummary({ done: [] }, 3),
+    refreshAllSummary({ done: [], stopped: { kind: "running", id: "tiny" } }, 3),
     refreshAllSummary({ done: [], stopped: { kind: "running", id: "tiny" } }, 3)?.detail ?? null,
+    refreshAllSummary({ done: [], stopped: { kind: "problem", id: "tiny", problem: PASS_FAILED } }, 3),
   ]
   const noChecksum = acceptOf({ ...source, last_attempt: { state: "refused", at: 1 } })
   if (noChecksum?.kind === "no-checksum") phrases.push(noChecksum.line)
