@@ -5,8 +5,7 @@ import Link from "next/link"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Loading } from "@/components/feedback/states"
-import { problemMessage } from "@/lib/feedback/problem-message"
+import { Loading, PanelFailure } from "@/components/feedback/states"
 import { formatCount, formatShare } from "@/lib/format"
 import { deviceHref, type TopRow } from "@/lib/overview/top"
 import type { Panel } from "@/lib/polling/panel"
@@ -20,18 +19,18 @@ type TopTableProps = {
   // and each one links to its queries in the query log.
   list: "names" | "devices"
   panel: Panel<TopRow[]>
+  // Reads again after a failed first read.
+  onRetry: () => void
 }
 
 // One top list of the overview: the key, its queries, and the share that a
 // blocklist answered. Names and addresses use the mono face.
-export function TopTable({ title, list, panel }: TopTableProps) {
+export function TopTable({ title, list, panel, onRetry }: TopTableProps) {
   const { t } = useTranslation()
   let body: React.ReactNode
   if (panel.data === null) {
     body = panel.problem ? (
-      <p role="alert" className="text-crimson text-sm">
-        {problemMessage(panel.problem, t).title}
-      </p>
+      <PanelFailure problem={panel.problem} onRetry={onRetry} />
     ) : (
       <Loading rows={5} className="h-6" />
     )

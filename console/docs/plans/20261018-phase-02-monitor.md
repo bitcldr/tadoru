@@ -880,15 +880,15 @@ small, so a change after the review is cheap.
 
 ### Task 25: Verify acceptance criteria
 
-- [ ] make sure that each exit criterion of `docs/02-monitor/00-phase.md` is met
-- [ ] make sure that the loading, empty and error states exist on each page of this phase
-- [ ] make sure that each waiting panel and filter turns on with its probe, and no rule filters
+- [x] make sure that each exit criterion of `docs/02-monitor/00-phase.md` is met
+- [x] make sure that the loading, empty and error states exist on each page of this phase
+- [x] make sure that each waiting panel and filter turns on with its probe, and no rule filters
       rows in the browser (ADR-015)
-- [ ] make sure that no bare string is in JSX, no `style` prop is outside `components/ui/`, and
+- [x] make sure that no bare string is in JSX, no `style` prop is outside `components/ui/`, and
       no helper in `lib/` gives words
-- [ ] make sure that `manual/overview.md`, `manual/query-log.md` and `manual/cache.md` match the
+- [x] make sure that `manual/overview.md`, `manual/query-log.md` and `manual/cache.md` match the
       screens
-- [ ] run all five checks: `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`
+- [x] run all five checks: `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`
       and `pnpm build`
 
 ### Task 26: [Final] Update documentation

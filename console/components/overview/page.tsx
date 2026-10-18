@@ -138,13 +138,13 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
     <>
       <PollBar polling={polling} failure={pollFailure([health, hours, rules, topNames, topDevices])} />
       <HealthLine panel={health} onRetry={polling.readNow} />
-      <Cards hours={hours} rules={rules} />
-      <QueriesChart panel={series} range={range} />
+      <Cards hours={hours} rules={rules} onRetry={polling.readNow} />
+      <QueriesChart panel={series} range={range} onRetry={polling.readNow} />
       <WaitingPanel title={t("overview.devices")} probe="devicesPerHour" />
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <TopTable title={t("overview.top.names")} list="names" panel={topNames} />
+        <TopTable title={t("overview.top.names")} list="names" panel={topNames} onRetry={polling.readNow} />
         <WaitingPanel title={t("overview.top.blocked")} probe="topBlocked" />
-        <TopTable title={t("overview.top.devices")} list="devices" panel={topDevices} />
+        <TopTable title={t("overview.top.devices")} list="devices" panel={topDevices} onRetry={polling.readNow} />
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <Donut
@@ -152,6 +152,7 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
           panel={answered}
           colors={ANSWER_COLORS}
           note={t("overview.donut.waitingParts")}
+          onRetry={polling.readNow}
         />
         <WaitingPanel title={t("overview.qtypes")} probe="recordTypes" />
         <WaitingPanel title={t("overview.transports")} probe="transports" />

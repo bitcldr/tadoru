@@ -129,7 +129,9 @@ gives the card "Rules on lists" from its own read.
 - Slowest answers: the `p95_us` of the newest hour, and the highest `p95_us` of the range as
   "Worst hour". Percentiles of hours cannot be added into one percentile of the range.
 
-Each card has its own loading and error state.
+Each card has its own loading and error state. The error state names the problem and has a
+small "Try again" button, which reads the whole page again (`PanelFailure` in
+`components/feedback/states.tsx`).
 
 ### The chart
 
@@ -301,5 +303,6 @@ a ready probe.
     lists show, and the page does not scroll to the side.
   - Loading: with each read of `/api/stats` held for 8 seconds, each card shows gray rows.
   - Error: with a 503 for each read of `/api/stats`, each card shows the words of the problem
-    in crimson. A card has no "Try again" button. "Read now" in the poll bar reads again.
+    in crimson. A card had no "Try again" button then. Task 25 added one to each card, the
+    chart, the top lists and the donut. It reads again, as "Read now" in the poll bar does.
   - Empty: a range with no queries says "No queries in this range".

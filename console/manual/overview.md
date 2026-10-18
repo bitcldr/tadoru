@@ -146,7 +146,8 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
 - If the first read of the health line fails, the line names the problem and shows "Try again".
   Click it to read again.
 - If the first read of a card, the chart, a top list or the ring fails, it names the problem in
-  red, for example "The console cannot reach the server.". The next read tries again.
+  red, for example "The console cannot reach the server.", and shows "Try again". Click it to
+  read again. The next read of the poll also tries again.
 - If a later read fails, the page keeps the last numbers. The poll bar then says "The last read
   failed:" and names the problem.
 - The cards of queries can say "The server is busy. Try again soon.". The usual cause is a query
