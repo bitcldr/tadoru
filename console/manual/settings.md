@@ -18,11 +18,12 @@ read again by itself.
 
 ### The header
 
-The header gives the name of the page and the file that the page shows. The line under it says
-"Running revision 41". A revision is one saved version of all the settings files of the server.
-The number goes up by one at each change. The running revision is the one that the server uses
-now. A change of any settings file makes a new revision. So the number can change after a change
-of another file.
+The header gives the name of the page and the file that the page shows. The line under it gives
+the running revision, who made it and what changed, for example "Running revision 41, by dana:
+set max_retries to 4 in server.toml". A revision is one saved version of all the settings files of
+the server. The number goes up by one at each change. The running revision is the one that the
+server uses now. A change of any settings file makes a new revision. So the number can change
+after a change of another file.
 
 On the right is "Read again". Click it to read the file again, for example after somebody changed
 it on the server.
@@ -137,8 +138,8 @@ Click "Read again" first.
 ### After the save
 
 When the save works, a message says "Changes saved as revision 42". Click "Show in History" in the
-message to open the row of that revision on the History page. The History page comes in a later
-release. The form then reads the file again, and your changes are now the values of the server.
+message to open the row of that revision on the [History](history.md) page. The form then reads
+the file again, and your changes are now the values of the server.
 
 If you turned off "Store the names" or "Store the clients", another message can say "The query
 log still holds the names of 4,120 rows". The old rows keep that data until the query log removes

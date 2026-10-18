@@ -103,7 +103,11 @@
   "settings": {
     "readAgain": "Read again",
     "header": {
-      "revision": "Running revision {{revision}}"
+      "revision": "Running revision {{revision}}",
+      "byActor": "Running revision {{revision}}, by {{actor}}: {{summary}}",
+      "byFile": "Running revision {{revision}}, edited in the file on the server: {{summary}}",
+      "byCluster": "Running revision {{revision}}, from the cluster: {{summary}}",
+      "byOther": "Running revision {{revision}}, {{origin}}: {{summary}}"
     },
     "tabs": "Groups of settings",
     "tabMark": {
@@ -624,10 +628,39 @@
   "accounts": {
     "adminOnly": "Only an administrator can see this page"
   },
+  "revisions": {
+    "title": "History",
+    "intro": "Every change of the settings files, newest first. The newest 200.",
+    "readAgain": "Read again",
+    "empty": "No revisions yet.",
+    "revision": "Revision",
+    "when": "When",
+    "who": "Who",
+    "what": "What",
+    "state": "State",
+    "origin": {
+      "filesystem": "On the server",
+      "cluster": "From the cluster",
+      "other": "{{origin}}"
+    },
+    "stateWord": {
+      "running": "Running",
+      "applied": "Applied",
+      "refused": "Refused",
+      "interrupted": "Interrupted",
+      "other": "{{state}}"
+    },
+    "rollBackTo": "Roll back to this",
+    "askTitle": "Roll back to revision {{revision}}?",
+    "askDescription": "Every settings file goes back to its content at revision {{revision}}, as a new revision. The changes after it are undone. Accounts do not change.",
+    "askAction": "Roll back",
+    "rolledBack": "Rolled back to revision {{revision}} as revision {{created}}",
+    "stale": "Another change came first. Look at the list again before you roll back.",
+    "notInList": "Revision {{revision}} is not in the newest 200"
+  },
   "emptyPage": {
     "title": "This page is not ready yet",
     "accounts": "It will show the accounts, their roles, their tokens and their history.",
-    "history": "It will show every revision of the settings, and who saved it.",
     "account": "It will show your password and your tokens."
   },
   "role": {

@@ -1170,18 +1170,21 @@ task 17 is ADR-026.
 - Create: `manual/history.md`
 - Modify: `manual/README.md`
 
-- [ ] build the draft design of `04-history.md`. The maintainer has not approved it yet, and the
+- [x] build the draft design of `04-history.md`. The maintainer has not approved it yet, and the
       work goes on (decision 1).
-- [ ] write the page with "Read again", the table with TanStack Table, the phone layout, and the
+- [x] write the page with "Read again", the table with TanStack Table, the phone layout, and the
       loading, empty and error states.
-- [ ] write "Roll back to this" with `Ask`, `rollBack`, the resend rule and the rule of the key,
+- [x] write "Roll back to this" with `Ask`, `rollBack`, the resend rule and the rule of the key,
       for `operator` and `admin` only, on the rows of `canRollBack`.
-- [ ] mark the row of `?revision=` and scroll to it, inside a `Suspense` boundary.
-- [ ] read `GET /api/revisions` in `useSettingsForm` too. The header of each form says "Running
+- [x] mark the row of `?revision=` and scroll to it, inside a `Suspense` boundary.
+- [x] read `GET /api/revisions` in `useSettingsForm` too. The header of each form says "Running
       revision 43", with who and the summary of the server.
-- [ ] add the strings, remove `emptyPage.history`, and write the words test. Write
+- [x] add the strings, remove `emptyPage.history`, and write the words test. Write
       `manual/history.md`, and add it to `manual/README.md`.
-- [ ] run all five checks, which must pass before task 19.
+- [x] ➕ add `rollBackKey`, `rollBackPendingAfter`, `ifMatchOf`, `markedRevision` and
+      `notInListPhrase` to `lib/revisions/view.ts`, with tests, so the rule of the key and the
+      `?revision=` value are tested outside React. Update `manual/settings.md` for the header.
+- [x] run all five checks, which must pass before task 19.
 
 ### Task 19: The helpers of the Accounts pages
 

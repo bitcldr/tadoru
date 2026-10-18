@@ -1,0 +1,115 @@
+// Holds the words of the History page to the table "Words on the screen" of
+// docs/04-server/04-history.md. Each key of the table has its text in
+// common.json, and each key that the helpers of lib/revisions/ can give has
+// a text.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+
+import type { Revision } from "../../../lib/api/revisions.ts"
+import type { Phrase } from "../../../lib/phrase.ts"
+import {
+  headerPhrase,
+  notInListPhrase,
+  revisionRows,
+  rollBackQuestion,
+  rolledBackPhrase,
+  stalePhrase,
+} from "../../../lib/revisions/view.ts"
+import { english, wordsTable } from "../../helpers.ts"
+
+const FEATURE = "docs/04-server/04-history.md"
+
+test("each key of the table has the text of the table", () => {
+  const rows = wordsTable(FEATURE)
+  assert.ok(rows.length >= 24, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+test("no key of the table is both a text and the parent of other keys", () => {
+  const keys = wordsTable(FEATURE).map(([key]) => key)
+  for (const key of keys) {
+    assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
+  }
+})
+
+test("the empty page of the history is gone", () => {
+  assert.equal(english("emptyPage.history"), undefined)
+})
+
+// The keys that the page and its table name in their source.
+test("the page and the table use the keys of the table", () => {
+  const source = ["components/revisions/page.tsx", "components/revisions/table.tsx"]
+    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .join("\n")
+  const used = [
+    "revisions.title",
+    "revisions.intro",
+    "revisions.readAgain",
+    "revisions.empty",
+    "revisions.revision",
+    "revisions.when",
+    "revisions.who",
+    "revisions.what",
+    "revisions.state",
+    "revisions.rollBackTo",
+  ]
+  for (const key of used) {
+    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
+  }
+})
+
+function revision(parts: Partial<Revision>): Revision {
+  return {
+    revision: 42,
+    command: "c-42",
+    summary: "set max_retries to 4 in server.toml",
+    origin: "api",
+    actor: "dana",
+    state: "activated",
+    at: 1,
+    ...parts,
+  }
+}
+
+test("each key that the helpers give has a text", () => {
+  const rows = revisionRows([
+    revision({ revision: 47, state: "something-new" }),
+    revision({ revision: 46, state: "received", origin: "cluster" }),
+    revision({ revision: 45, state: "staged", origin: "filesystem" }),
+    revision({ revision: 44, state: "failed", origin: "replica" }),
+    revision({ revision: 43 }),
+    revision({ revision: 42 }),
+  ])
+  const question = rollBackQuestion(38)
+  const phrases: Phrase[] = [
+    ...rows.flatMap((row) => [row.state, ...(typeof row.who === "string" ? [] : [row.who])]),
+    question.title,
+    question.description,
+    question.action,
+    rolledBackPhrase(38, 44),
+    stalePhrase(),
+    notInListPhrase(42),
+  ]
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 14)
+  for (const phrase of phrases) {
+    assert.equal(typeof english(phrase.key), "string", phrase.key)
+  }
+})
+
+// The header line of a settings form, in the words of the frame table of
+// docs/04-server/01-forms.md, which tests/lib/settings/words.test.ts holds.
+test("each header line of a form has a text", () => {
+  const revisions = [
+    revision({ revision: 44, origin: "replica" }),
+    revision({ revision: 43, origin: "cluster" }),
+    revision({ revision: 42, origin: "filesystem" }),
+    revision({ revision: 41 }),
+  ]
+  for (const number of [45, 44, 43, 42, 41]) {
+    const phrase = headerPhrase(number, revisions)
+    assert.equal(typeof english(phrase.key), "string", phrase.key)
+  }
+})

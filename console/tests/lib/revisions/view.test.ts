@@ -5,7 +5,12 @@ import type { Revision } from "../../../lib/api/revisions.ts"
 import {
   canRollBack,
   headerPhrase,
+  ifMatchOf,
+  markedRevision,
+  notInListPhrase,
   revisionRows,
+  rollBackKey,
+  rollBackPendingAfter,
   rollBackQuestion,
   rolledBackPhrase,
   runningRevision,
@@ -217,4 +222,47 @@ test("headerPhrase gives the revision alone with no row of it", () => {
     values: { revision: 43 },
   })
   assert.deepEqual(headerPhrase(43, []), { key: "settings.header.revision", values: { revision: 43 } })
+})
+
+// A random source that gives the same bytes each time, so a new key is known.
+const ONES = (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(1)
+const NEW_KEY = "01".repeat(16)
+const PROBLEM = { type: "/problems/network", title: "No answer", status: 0 }
+
+test("rollBackKey keeps the key of the same revision after no answer", () => {
+  assert.equal(rollBackKey({ revision: 38, key: "k-38" }, 38, ONES), "k-38")
+})
+
+test("rollBackKey gives a new key for another revision or with nothing pending", () => {
+  assert.equal(rollBackKey({ revision: 38, key: "k-38" }, 39, ONES), NEW_KEY)
+  assert.equal(rollBackKey(null, 38, ONES), NEW_KEY)
+})
+
+test("rollBackPendingAfter keeps the key only while the outcome is not known", () => {
+  const sent = { revision: 38, key: "k-38" }
+  assert.equal(rollBackPendingAfter({ kind: "saved", revision: 44, stillStored: [] }, sent), null)
+  assert.equal(rollBackPendingAfter({ kind: "refused", problem: PROBLEM, field: null }, sent), null)
+  assert.equal(rollBackPendingAfter({ kind: "conflict", problem: PROBLEM }, sent), null)
+  assert.deepEqual(rollBackPendingAfter({ kind: "unknown", problem: PROBLEM }, sent), sent)
+  assert.deepEqual(rollBackPendingAfter({ kind: "failed", problem: PROBLEM }, sent), sent)
+  assert.deepEqual(rollBackPendingAfter({ kind: "aborted" }, sent), sent)
+})
+
+test("ifMatchOf gives the running revision as an entity tag", () => {
+  assert.equal(ifMatchOf(43), '"43"')
+})
+
+test("markedRevision reads a whole revision from the address", () => {
+  assert.equal(markedRevision("42"), 42)
+  assert.equal(markedRevision("0"), 0)
+})
+
+test("markedRevision gives null for no value or a value that is not a revision", () => {
+  for (const value of [null, "", "-1", "4.2", "42a", " 42", "1e3"]) {
+    assert.equal(markedRevision(value), null, String(value))
+  }
+})
+
+test("notInListPhrase names the revision that the list does not hold", () => {
+  assert.deepEqual(notInListPhrase(42), { key: "revisions.notInList", values: { revision: 42 } })
 })

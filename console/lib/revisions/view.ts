@@ -9,6 +9,8 @@ import { formatDayClock } from "../format.ts"
 import { SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
+import { newKey, type Random } from "../settings/key.ts"
+import type { SaveOutcome } from "../settings/save.ts"
 
 export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
 
@@ -112,6 +114,50 @@ export function rolledBackPhrase(revision: number, created: number): Phrase {
 // The toast after a 409 of type /problems/stale-revision.
 export function stalePhrase(): Phrase {
   return { key: "revisions.stale", values: {} }
+}
+
+// The rollback that waits for its outcome: the revision and its key. The key
+// follows the rule of the form (ADR-023): it stays until the outcome is
+// known, so a second "Roll back" of the same revision sends the same key,
+// and the server answers with the first outcome.
+export type PendingRollBack = { revision: number; key: string }
+
+// The key of the pending rollback of this revision, or a new key.
+export function rollBackKey(pending: PendingRollBack | null, revision: number, random?: Random): string {
+  return pending !== null && pending.revision === revision ? pending.key : newKey(random)
+}
+
+// The pending rollback after an outcome. After saved, refused or conflict
+// the outcome is known, so the next rollback takes a new key. After unknown,
+// failed or aborted the key stays.
+export function rollBackPendingAfter(outcome: SaveOutcome, sent: PendingRollBack): PendingRollBack | null {
+  switch (outcome.kind) {
+    case "saved":
+    case "refused":
+    case "conflict":
+      return null
+    case "unknown":
+    case "failed":
+    case "aborted":
+      return sent
+  }
+}
+
+// The running revision in If-Match, as the ETag of a settings read: "43".
+export function ifMatchOf(revision: number): string {
+  return `"${revision}"`
+}
+
+// The revision of ?revision= in the address, which the toast of a save
+// links to. A value that is not a whole number gives null.
+export function markedRevision(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value)) return null
+  return Number(value)
+}
+
+// The line when the marked revision is not in the answer.
+export function notInListPhrase(revision: number): Phrase {
+  return { key: "revisions.notInList", values: { revision } }
 }
 
 // The second line of the header of a settings form: "Running revision 43,
