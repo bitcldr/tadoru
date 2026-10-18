@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 
-const SECOND_MS = 1000
+import { SECOND_MS } from "@/lib/hours"
 
 // The time of the browser, in epoch milliseconds. While `active` is true, it
 // renders again each second. While it is false, no timer runs, and the time
