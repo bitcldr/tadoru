@@ -7,13 +7,13 @@ release of the console is a zip file that the server can embed.
 
 ## Exit criteria
 
-- [ ] The shell works: the sidebar with the groups of the page map, the top bar, the theme, and the menu on a
+- [x] The shell works: the sidebar with the groups of the page map, the top bar, the theme, and the menu on a
       narrow screen.
-- [ ] Setup and login work against a running server, and a 401 opens the login page.
+- [x] Setup and login work against a running server, and a 401 opens the login page.
 - [x] The API client sends every request through one function, with the types generated from the
       OpenAPI document.
-- [ ] The console reads the contract number of the API at start, and shows a mismatch.
-- [ ] The build writes the SHA-256 of each inline script, and the pages load under the content
+- [x] The console reads the contract number of the API at start, and shows a mismatch.
+- [x] The build writes the SHA-256 of each inline script, and the pages load under the content
       security policy of `01-architecture.md`.
 - [ ] A release workflow publishes the zip file and its SHA-256.
 

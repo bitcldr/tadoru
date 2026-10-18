@@ -1,14 +1,17 @@
 import type { Metadata } from "next"
 
 import { Providers } from "@/components/providers"
+import en from "@/i18n/locales/en/common.json"
 import { cn } from "@/lib/utils"
 
 import { atkinson, atkinsonMono } from "./fonts"
 import "./globals.css"
 
+// The metadata is static in the export, so it reads the English strings from the locale file. The
+// root layout is a server component, and the react-i18next instance of i18n/ runs in the browser.
 export const metadata: Metadata = {
-  title: "Tadoru",
-  description: "The console of a Tadoru DNS and DHCP server",
+  title: en.app.name,
+  description: en.app.description,
 }
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

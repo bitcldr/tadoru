@@ -34,7 +34,9 @@ file in `out/`, and writes `out/csp-hashes.json`:
 The `script-src` list holds the hash of every inline script of every page, sorted and with no
 duplicates. A script with `src` gives no hash. The `style-src` list holds the hash of the CSS text
 that Sonner adds in a `<style>` element (ADR-017). The script reads that text from the
-`__insertCSS("...")` call in `node_modules/sonner/dist/index.mjs`. `pnpm build` runs the script
+`__insertCSS("...")` call in `node_modules/sonner/dist/index.mjs`. The list also holds the hash of
+the empty string. Sonner adds the empty `<style>` element to the page first and adds the CSS text
+after, so the browser checks the empty element once. An empty element does nothing. `pnpm build` runs the script
 after `next build`. `scripts/serve-csp.ts` of `01-shell.md` sends both lists with the policy, so a
 person can make sure that the browser console shows no violation.
 

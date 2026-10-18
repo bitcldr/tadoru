@@ -377,10 +377,11 @@
 
 ### Task 14: Verify acceptance criteria
 
-- [ ] make sure that each exit criterion of `00-phase.md` is met
-- [ ] make sure that the loading, empty and error states exist on each page of this phase
-- [ ] run `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run` and `pnpm build`
-- [ ] make sure that no bare string is in JSX
+- [x] make sure that each exit criterion of `00-phase.md` is met (the release workflow is not
+      met: it never ran, because the repository has no remote)
+- [x] make sure that the loading, empty and error states exist on each page of this phase
+- [x] run `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run` and `pnpm build`
+- [x] make sure that no bare string is in JSX
 
 ### Task 15: Update documentation
 

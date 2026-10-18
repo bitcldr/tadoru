@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 
 import {
+  cspHashes,
+  EMPTY_STYLE_HASH,
   hashSource,
   inlineScripts,
   readSonnerCss,
@@ -63,4 +65,9 @@ test("the hash of the CSS text of the installed Sonner is the known one", () => 
   const css = readSonnerCss(ROOT)
   assert.match(css, /^\[data-sonner-toaster\]/)
   assert.equal(hashSource(css), SONNER_STYLE_HASH)
+})
+
+test("the style hashes hold the Sonner CSS and the empty <style> element that Sonner adds first", () => {
+  assert.equal(EMPTY_STYLE_HASH, "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='")
+  assert.deepEqual(cspHashes(PAGES, ROOT)["style-src"], sortedUnique([SONNER_STYLE_HASH, EMPTY_STYLE_HASH]))
 })
