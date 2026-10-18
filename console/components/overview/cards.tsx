@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
+import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import type { Hour } from "@/lib/api/stats"
 import { formatCount, formatDuration, formatShare } from "@/lib/format"
 import { overviewCards, worstHourTime } from "@/lib/overview/cards"
@@ -58,7 +58,7 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
             </p>
           </>
         ) : null}
-        {cards && !cards.slowest ? <p className="text-muted-foreground">{t("overview.cards.noQueries")}</p> : null}
+        {cards && !cards.slowest ? <p className="text-muted-foreground">{t("overview.noQueries")}</p> : null}
       </Card>
     </div>
   )
@@ -72,19 +72,14 @@ type CardProps = {
   children: React.ReactNode
 }
 
-// One card. Before the first read, it shows a gray bar. If the first read
-// failed, it names the problem and offers to try again. A later failure keeps
-// the last numbers, and the poll bar names it.
+// One card, with the states of its read.
 function Card({ title, panel, retry, children }: CardProps) {
-  let body = children
-  if (panel.data === null) {
-    body = panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-8" />
-  }
   return (
-    <section className="flex min-w-0 flex-col gap-1 rounded-lg border p-4">
-      <h2 className="text-muted-foreground text-sm">{title}</h2>
-      {body}
-    </section>
+    <PanelSection title={title} card className="gap-1">
+      <PanelState panel={panel} retry={retry} loadingClass="h-8">
+        {() => children}
+      </PanelState>
+    </PanelSection>
   )
 }
 

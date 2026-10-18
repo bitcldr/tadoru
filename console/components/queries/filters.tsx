@@ -1,11 +1,11 @@
 "use client"
 
-import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Button, buttonVariants } from "@/components/ui/button"
+import { RangeControl } from "@/components/polling/range-control"
+import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -42,7 +42,13 @@ export function Filters({ filters, invalid }: FiltersProps) {
   const errorId = useId()
   return (
     <div className="flex flex-col gap-4">
-      <RangeControl filters={filters} />
+      <RangeControl
+        label={t("queries.range.label")}
+        ranges={LOG_RANGES}
+        current={filters.range}
+        href={(range) => logHref({ range, device: filters.device })}
+        text={(range) => t(`queries.range.${range}`)}
+      />
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-end gap-3">
           <DeviceFilter key={filters.device ?? ""} filters={filters} errorId={invalid ? errorId : null} />
@@ -54,24 +60,6 @@ export function Filters({ filters, invalid }: FiltersProps) {
             with the field. */}
         {invalid ? <FieldError id={errorId}>{t("queries.deviceInvalid")}</FieldError> : null}
       </div>
-    </div>
-  )
-}
-
-function RangeControl({ filters }: { filters: LogFilters }) {
-  const { t } = useTranslation()
-  return (
-    <div role="group" aria-label={t("queries.range.label")} className="flex flex-wrap gap-1">
-      {LOG_RANGES.map((range) => (
-        <Link
-          key={range}
-          href={logHref({ range, device: filters.device })}
-          aria-current={range === filters.range ? "true" : undefined}
-          className={buttonVariants({ variant: range === filters.range ? "secondary" : "ghost", size: "sm" })}
-        >
-          {t(`queries.range.${range}`)}
-        </Link>
-      ))}
     </div>
   )
 }

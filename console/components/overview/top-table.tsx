@@ -5,7 +5,8 @@ import Link from "next/link"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
+import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
+import type { TopList } from "@/lib/api/stats"
 import { formatCount, formatShare } from "@/lib/format"
 import type { OverviewRange } from "@/lib/overview/range"
 import { deviceHref, type TopRow } from "@/lib/overview/top"
@@ -18,7 +19,7 @@ type TopTableProps = {
   title: string
   // `names` lists the busiest names. `devices` lists the busiest devices,
   // and each one links to its queries in the query log, over the range.
-  list: "names" | "devices"
+  list: TopList
   panel: Panel<TopRow[]>
   range: OverviewRange
   // Reads again after a failed first read.
@@ -29,23 +30,22 @@ type TopTableProps = {
 // blocklist answered. Names and addresses use the mono face.
 export function TopTable({ title, list, panel, range, retry }: TopTableProps) {
   const { t } = useTranslation()
-  let body: React.ReactNode
-  if (panel.data === null) {
-    body = panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : <Loading rows={5} className="h-6" />
-  } else if (panel.data.length === 0) {
-    body = <p className="text-muted-foreground text-sm">{t("overview.cards.noQueries")}</p>
-  } else {
-    body = <Rows list={list} rows={panel.data} range={range} />
-  }
   return (
-    <section className="flex min-w-0 flex-col gap-2 rounded-lg border p-4">
-      <h2 className="font-medium">{title}</h2>
-      {body}
-    </section>
+    <PanelSection title={title} className="gap-2">
+      <PanelState
+        panel={panel}
+        retry={retry}
+        loadingRows={5}
+        loadingClass="h-6"
+        empty={{ when: (rows) => rows.length === 0, text: t("overview.noQueries") }}
+      >
+        {(rows) => <Rows list={list} rows={rows} range={range} />}
+      </PanelState>
+    </PanelSection>
   )
 }
 
-function Rows({ list, rows, range }: { list: TopTableProps["list"]; rows: TopRow[]; range: OverviewRange }) {
+function Rows({ list, rows, range }: { list: TopList; rows: TopRow[]; range: OverviewRange }) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(

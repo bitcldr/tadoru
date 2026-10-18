@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { EMPTY_PANEL, nextPanel, pollFailure } from "../../../lib/polling/panel.ts"
+import { EMPTY_PANEL, mapOutcome, nextPanel, pollFailure } from "../../../lib/polling/panel.ts"
 
 const PROBLEM: Problem = { type: "console/network", title: "No answer", status: 0 }
 const OTHER: Problem = { type: "about:blank", title: "Busy", status: 503 }
@@ -40,4 +40,18 @@ test("the poll bar names no problem when every panel works or shows its own erro
     ]),
     null,
   )
+})
+
+test("mapOutcome applies the function to the data of a read that worked", () => {
+  assert.deepEqual(
+    mapOutcome({ ok: true, data: 7 }, (n) => n * 2),
+    { ok: true, data: 14 },
+  )
+})
+
+test("mapOutcome keeps the problem of a failed read, and never calls the function", () => {
+  const failure = mapOutcome({ ok: false, problem: PROBLEM }, (): number => {
+    throw new Error("called")
+  })
+  assert.deepEqual(failure, { ok: false, problem: PROBLEM })
 })

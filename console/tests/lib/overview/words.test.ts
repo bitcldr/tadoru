@@ -10,7 +10,8 @@ import { healthProblems } from "../../../lib/overview/health.ts"
 import { SERIES } from "../../../lib/overview/series.ts"
 
 // The parts of the page that are built: the range control, the health line,
-// the cards, the chart, the top lists, the donuts and the waiting panels.
+// the cards, the chart, the top lists, the donuts, the waiting panels and the
+// line of a panel with no queries.
 const BUILT = [
   "overview.range.",
   "overview.health.",
@@ -23,6 +24,7 @@ const BUILT = [
   "overview.qtypes",
   "overview.transports",
   "overview.waiting",
+  "overview.noQueries",
 ]
 
 function tableRows(): [string, string][] {

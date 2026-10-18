@@ -3,20 +3,11 @@
 import { useTranslation } from "react-i18next"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
-import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
+import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import { formatCount, formatDay, formatHour, formatHourOfDate } from "@/lib/format"
 import type { OverviewRange } from "@/lib/overview/range"
-import { axisTicks, hasQueries, SERIES, type SeriesKey, type SeriesPoint } from "@/lib/overview/series"
+import { axisTicks, hasQueries, SERIES, type SeriesPoint } from "@/lib/overview/series"
 import type { Panel } from "@/lib/polling/panel"
-
-// The swatch of each part, for the legend and the tip. Tailwind finds each
-// class name only when it is written in full.
-export const SWATCH: Record<SeriesKey, string> = {
-  cached: "bg-series-cached",
-  answered: "bg-series-answered",
-  blocked: "bg-series-blocked",
-  failed: "bg-series-failed",
-}
 
 type QueriesChartProps = {
   panel: Panel<SeriesPoint[]>
@@ -32,22 +23,17 @@ type QueriesChartProps = {
 // page holds the gray bars of the loading state.
 export function QueriesChart({ panel, range, retry }: QueriesChartProps) {
   const { t } = useTranslation()
-  let body: React.ReactNode
-  if (panel.data === null) {
-    body = panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-64" />
-  } else if (!hasQueries(panel.data)) {
-    body = <p className="text-muted-foreground text-sm">{t("overview.cards.noQueries")}</p>
-  } else {
-    body = <Bars points={panel.data} range={range} />
-  }
   return (
-    <section className="flex min-w-0 flex-col gap-3 rounded-lg border p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
-        <h2 className="font-medium">{t("overview.chart.title")}</h2>
-        <Legend />
-      </div>
-      {body}
-    </section>
+    <PanelSection title={t("overview.chart.title")} aside={<Legend />} className="gap-3">
+      <PanelState
+        panel={panel}
+        retry={retry}
+        loadingClass="h-64"
+        empty={{ when: (points) => !hasQueries(points), text: t("overview.noQueries") }}
+      >
+        {(points) => <Bars points={points} range={range} />}
+      </PanelState>
+    </PanelSection>
   )
 }
 
@@ -55,9 +41,9 @@ function Legend() {
   const { t } = useTranslation()
   return (
     <ul className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-sm">
-      {SERIES.map(({ key, label }) => (
+      {SERIES.map(({ key, label, swatch }) => (
         <li key={key} className="flex items-center gap-1.5">
-          <span aria-hidden="true" className={`size-3 rounded-sm ${SWATCH[key]}`} />
+          <span aria-hidden="true" className={`size-3 rounded-sm ${swatch}`} />
           {t(label)}
         </li>
       ))}
@@ -137,9 +123,9 @@ function Tip({ active, point }: { active: boolean; point: SeriesPoint | undefine
         <span className="tabular-nums">{formatCount(point.queries, lang)}</span>
       </p>
       <ul className="flex flex-col gap-0.5">
-        {SERIES.toReversed().map(({ key, label }) => (
+        {SERIES.toReversed().map(({ key, label, swatch }) => (
           <li key={key} className="text-muted-foreground flex items-center gap-1.5">
-            <span aria-hidden="true" className={`size-2.5 rounded-sm ${SWATCH[key]}`} />
+            <span aria-hidden="true" className={`size-2.5 rounded-sm ${swatch}`} />
             <span className="flex-1">{t(label)}</span>
             <span className="text-foreground ml-4 tabular-nums">{formatCount(point[key], lang)}</span>
           </li>

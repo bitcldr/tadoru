@@ -3,8 +3,7 @@
 import { useTranslation } from "react-i18next"
 import { Pie, PieChart } from "recharts"
 
-import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
-import { SWATCH } from "@/components/overview/queries-chart"
+import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import { formatCount, formatShare } from "@/lib/format"
 import type { DonutPart } from "@/lib/overview/donuts"
 import { SERIES, type SeriesKey } from "@/lib/overview/series"
@@ -33,20 +32,18 @@ const LOOK = Object.fromEntries(SERIES.map((series) => [series.key, series])) as
 // (ADR-017). So the ring draws only in the browser, after its data arrives.
 export function Donut({ title, panel, note, retry }: DonutProps) {
   const { t } = useTranslation()
-  let body: React.ReactNode
-  if (panel.data === null) {
-    body = panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : <Loading rows={1} className="h-32" />
-  } else if (panel.data.length === 0) {
-    body = <p className="text-muted-foreground text-sm">{t("overview.cards.noQueries")}</p>
-  } else {
-    body = <Ring parts={panel.data} />
-  }
   return (
-    <section className="flex min-w-0 flex-col gap-3 rounded-lg border p-4">
-      <h2 className="font-medium">{title}</h2>
-      {body}
+    <PanelSection title={title} className="gap-3">
+      <PanelState
+        panel={panel}
+        retry={retry}
+        loadingClass="h-32"
+        empty={{ when: (parts) => parts.length === 0, text: t("overview.noQueries") }}
+      >
+        {(parts) => <Ring parts={parts} />}
+      </PanelState>
       {note ? <p className="text-muted-foreground text-sm">{note}</p> : null}
-    </section>
+    </PanelSection>
   )
 }
 
@@ -76,7 +73,7 @@ function Ring({ parts }: { parts: DonutPart<SeriesKey>[] }) {
       <ul className="flex min-w-48 flex-1 flex-col gap-1 text-sm">
         {parts.map((part) => (
           <li key={part.key} className="flex items-center gap-1.5">
-            <span aria-hidden="true" className={`size-3 shrink-0 rounded-sm ${SWATCH[part.key]}`} />
+            <span aria-hidden="true" className={`size-3 shrink-0 rounded-sm ${LOOK[part.key].swatch}`} />
             <span className="flex-1">{t(LOOK[part.key].label)}</span>
             <span className="tabular-nums">{formatCount(part.count, lang)}</span>
             <span className="text-muted-foreground w-14 text-right tabular-nums">
