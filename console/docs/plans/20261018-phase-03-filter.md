@@ -429,17 +429,17 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `docs/03-filter/00-phase.md`
 - Modify: `docs/README.md`, `AGENTS.md`
 
-- [ ] write each file from the template of `04-doc-style.md`, with the routes, roles, states and
+- [x] write each file from the template of `04-doc-style.md`, with the routes, roles, states and
       a table of the words on the screen from this plan
-- [ ] put a line at the top of `02-blocklists.md` and `03-devices.md`: the design is a draft for
+- [x] put a line at the top of `02-blocklists.md` and `03-devices.md`: the design is a draft for
       the review of the maintainer, and the page map does not change until the maintainer
       approves it.
-- [ ] in `02-blocklists.md`, say that "Refresh all" is a sequence in the console, because the
+- [x] in `02-blocklists.md`, say that "Refresh all" is a sequence in the console, because the
       server has no such route. In `03-devices.md`, name C11 and the missing addresses.
-- [ ] in `01-blocking-switch.md`, say that a restart of the server ends an off with no end
-- [ ] set phase 03 to `docs written` in `docs/README.md`, and the current phase in `AGENTS.md`
+- [x] in `01-blocking-switch.md`, say that a restart of the server ends an off with no end
+- [x] set phase 03 to `docs written` in `docs/README.md`, and the current phase in `AGENTS.md`
       to 03. Run the plain-English lint on each file and fix every hit
-- [ ] run all five checks, which must pass before task 2
+- [x] run all five checks, which must pass before task 2
 
 ### Task 2: The routes of the switch
 

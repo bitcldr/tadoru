@@ -1,0 +1,198 @@
+# The Blocking Switch
+
+## What
+
+The blocking switch sits at the right end of the top bar on every page. It shows whether the server
+blocks names now. An `operator` or an `admin` can turn blocking off for 5 minutes, 30 minutes,
+1 hour, or until the user turns it on. While blocking is off, the switch counts down and shows the
+time at which blocking turns on again. One click on "Turn on" ends the off.
+
+## Why
+
+A user who finds a page that a blocklist breaks needs blocking off for a short time, and then on
+again. Without the switch, the user must call the API by hand, and can forget to turn blocking on
+again. A timed off ends by itself.
+
+## Routes
+
+| Route                     | Role                  | What the console does with the answer           |
+| ------------------------- | --------------------- | ----------------------------------------------- |
+| `GET /api/blocking/state` | Any role              | Shows the state, every 15 seconds on every page |
+| `PUT /api/blocking/state` | `operator` or `admin` | Takes the answer as the new state, with a toast |
+| `GET /api/health`         | Any role              | The overview shows the problem of blocking      |
+
+- `GET /api/blocking/state` answers `BlockingState`: `{ state, remaining_seconds? }`. `state` is
+  `on` or `off`. `remaining_seconds` is absent for `on` and for an off with no end. A timed off
+  past its end reads as `on`.
+- `PUT /api/blocking/state` takes `x-csrf-token`. The body is `SetBlockingState`:
+  `{ disabled, seconds? }`. `seconds` is 1 to 86,400. With no `seconds`, blocking stays off until a
+  `disabled: false`.
+- The server refuses an unknown field, `seconds` out of range, and `seconds` with
+  `disabled: false`. Each gives 422. A `viewer` gets 403. The answer of a change is the new
+  `BlockingState`.
+- The server keeps the switch in memory. So the switch has no revision and no `ETag`.
+- A restart of the server ends every off, also an off with no end. After a restart, blocking is
+  on. The manual says so, because a user who turned blocking off until further notice can find it
+  on again.
+- `GET /api/health` holds the same `BlockingState` in `blocking_disabled`. That field is absent
+  while blocking is on.
+
+## Design
+
+```
+On:                [shield] Blocking on  v
+                            +--------------------------------+
+                            | Turn off for 5 minutes         |
+                            | Turn off for 30 minutes        |
+                            | Turn off for 1 hour            |
+                            | Turn off until you turn it on  |
+                            +--------------------------------+
+Off with an end:   [shield] Blocking off  4:32 left  Turns on at 21:40  [Turn on]
+Off with no end:   [shield] Blocking off  [Turn on]
+```
+
+### The route functions
+
+- `readBlockingState(signal?, send?)` and `setBlockingState(change, send?)` live in
+  `lib/api/blocking.ts`.
+- `setBlockingState` takes `{ kind: "off"; seconds: number }`, `{ kind: "off-until-on" }` or
+  `{ kind: "on" }`. It builds the body that the server accepts: `{ disabled: true, seconds }`,
+  `{ disabled: true }` or `{ disabled: false }`. So the console never sends `seconds` with
+  `disabled: false`.
+- No change sends an `Idempotency-Key`. A second `PUT` of one state leaves what the first left.
+
+### The rules
+
+The rules are pure functions in `lib/blocking/switch.ts`. Each text is a `Phrase`.
+
+- `Switch` is `{ kind: "on" }`, `{ kind: "off"; until: number | null }` or
+  `{ kind: "other"; state: string }`. `until` is the end in epoch milliseconds of the browser, or
+  `null` for an off with no end. The server sends only `on` or `off` today. `other` keeps a state
+  that a newer server can send.
+- `switchOf(state, now)` gives the `Switch` of a `BlockingState`. `now` is the time of the read.
+  `until` is `now + remaining_seconds * 1000`. The end comes from the time left, not from the clock
+  of the server. So a wrong browser clock does not move the end.
+- `switchAt(current, now)` gives `on` for an off whose `until` is at or before `now`.
+- `countdownOf(until, now)` gives the time left as digits: "4:32" below one hour, and "1:00:00"
+  from one hour. It rounds the seconds up, so "0:00" never shows while blocking is off.
+- `endPhrase(until)` gives "Turns on at 21:40", in the local time of the browser.
+- `changedPhrase(change)` gives the words of the toast after a change.
+- `canSwitch(role)` is true for `operator` and `admin`.
+
+The choices are data, in the order of the page map:
+
+| Choice          | Body of the `PUT`                   | Menu item                       |
+| --------------- | ----------------------------------- | ------------------------------- |
+| 5 minutes       | `{ disabled: true, seconds: 300 }`  | "Turn off for 5 minutes"        |
+| 30 minutes      | `{ disabled: true, seconds: 1800 }` | "Turn off for 30 minutes"       |
+| 1 hour          | `{ disabled: true, seconds: 3600 }` | "Turn off for 1 hour"           |
+| Until turned on | `{ disabled: true }`                | "Turn off until you turn it on" |
+| Turn on         | `{ disabled: false }`               | The "Turn on" button            |
+
+### The shared state
+
+- `BlockingProvider` in `contexts/blocking.tsx` sits in the dashboard layout, around the top bar
+  and the page. So every page shares one copy of the state.
+- It reads `GET /api/blocking/state` with `usePolling`, every 15 seconds while the tab is visible
+  (ADR-020). It keeps a `Panel<Switch>`.
+- The poll has no pause and no `PollBar`. The top bar has no room for one. A paused switch also
+  shows a stale state of a control that changes what the server blocks.
+- `useBlocking()` gives `{ current, problem, reading, readNow, change }`. `change(choice)` sends
+  `setBlockingState`. If the change works, the provider takes `switchOf(answer, Date.now())` as the
+  new state, with no second read. `change` gives the `Result`, so the caller shows the toast.
+- When a timed off ends, the switch calls `readNow`. So the state comes from the server, not from
+  the clock of the browser alone.
+- `useNow(active)` in `hooks/use-now.ts` gives the time of the browser. It renders again each
+  second while `active` is true. Only the switch uses it, and only while a timed off runs.
+
+### The states of the switch
+
+`components/shell/blocking-switch.tsx` draws one of these states:
+
+- On: a button with a shield icon in `pine` and "Blocking on". A click opens a menu with the four
+  choices to turn blocking off. Turning blocking off asks no question.
+- Off with an end: a shield icon in `ochre`, "Blocking off", "4:32 left", the end time "Turns on at
+  21:40" in small muted text, and a "Turn on" button.
+- Off with no end: the same, with "Blocking off", no countdown and no end time.
+- A state that the console does not know: the word of the server in `ochre`, and the "Turn on"
+  button.
+- Before the first read: a gray bar.
+- If the first read fails: a muted "Blocking state unknown", with the problem in its tooltip. The
+  poll tries again.
+- A `viewer` sees the state and the countdown, with no menu and no button. ADR-007 refuses a
+  disabled stand-in.
+- While a change runs, the controls wait for it. A change that works shows the `saved` toast of
+  `changedPhrase`. A failure shows the `failed` toast with the words of the server.
+
+### Screen readers and narrow screens
+
+- The countdown is `aria-hidden`. Screen readers read the end time, "Turns on at 21:40". So a
+  reader does not hear each second.
+- At 360 px, the words "Blocking on" and "Blocking off" are `sr-only`. The icon, the countdown and
+  "Turn on" stay visible. The end time moves into the tooltip of the countdown, and stays in the
+  text for screen readers.
+
+### The health line
+
+- `healthProblems(health, now, current?)` in `lib/overview/health.ts` takes an optional `Switch`.
+  With it, the problem of blocking comes from that `Switch`, and the console does not use
+  `blocking_disabled`. Without it, nothing changes.
+- The overview keeps the health answer in its panel, and builds the problems at each render. If the
+  provider has a `Switch`, the overview passes it. So a change of the switch shows in the health
+  line at once, with no read of `/api/health`.
+- Both reads poll every 15 seconds. So the console does not compare the times of the two reads.
+- "Blocking is off" in the health line has no link, because the switch is in the top bar of the
+  same page. ADR-020 records this deviation from ADR-014.
+- The health line uses the keys `overview.problems.blockingOff`, `overview.problems.blockingTill`
+  and `overview.problems.blockingState` of phase 02.
+
+### Words on the screen
+
+| Key                             | Text                                          |
+| ------------------------------- | --------------------------------------------- |
+| `blocking.on`                   | Blocking on                                   |
+| `blocking.off`                  | Blocking off                                  |
+| `blocking.other`                | Blocking {{state}}                            |
+| `blocking.left`                 | {{time}} left                                 |
+| `blocking.endsAt`               | Turns on at {{time}}                          |
+| `blocking.unknown`              | Blocking state unknown                        |
+| `blocking.loading`              | Reading the state of blocking                 |
+| `blocking.turnOn`               | Turn on                                       |
+| `blocking.choice.fiveMinutes`   | Turn off for 5 minutes                        |
+| `blocking.choice.thirtyMinutes` | Turn off for 30 minutes                       |
+| `blocking.choice.oneHour`       | Turn off for 1 hour                           |
+| `blocking.choice.untilOn`       | Turn off until you turn it on                 |
+| `blocking.changed.offMinutes`   | Blocking is off for {{count, number}} minutes |
+| `blocking.changed.offHours`     | Blocking is off for {{count, number}} hours   |
+| `blocking.changed.offUntilOn`   | Blocking is off until you turn it on          |
+| `blocking.changed.on`           | Blocking is on                                |
+
+A text with a count also has a form for one, in the key that ends in `_one`, such as
+`blocking.changed.offHours_one`: "Blocking is off for {{count, number}} hour".
+
+## Tasks
+
+- [ ] Write `readBlockingState` and `setBlockingState`, with their tests.
+- [ ] Write the rules of `lib/blocking/switch.ts`, with their tests.
+- [ ] Give `healthProblems` the optional `Switch`, with its tests.
+- [ ] Write `BlockingProvider`, `useBlocking` and `useNow`, and put the provider in the dashboard
+      layout. Write ADR-020.
+- [ ] Build the switch in the top bar, with its words test. Write the switch into
+      `manual/the-console.md`.
+- [ ] Make the overview follow the switch. Update `manual/overview.md`.
+
+## Testing
+
+- `tests/lib/api/blocking.test.ts`: the read of `on` and of an off with `remaining_seconds`. The
+  three bodies of a change with the forgery token, and no `seconds` with `{ kind: "on" }`. The
+  problem of a 400, a 403, a 415 and a 422.
+- `tests/lib/blocking/switch.test.ts`: `switchOf` of each state, `switchAt` past the end,
+  `countdownOf` of "4:32", "0:01" and "1:00:00", `endPhrase` inside
+  `withZone("America/New_York", ...)`, the choices and their bodies, `changedPhrase` of each
+  change, and `canSwitch` of each role.
+- `tests/lib/overview/health.test.ts`: the problem of blocking with a `Switch` of `on`, with an
+  off `Switch`, and without a `Switch`.
+- `tests/lib/blocking/words.test.ts`: holds `common.json` to the table above.
+- By hand: the switch at 360 px and wide, in both themes, and with the keyboard only. Check each
+  choice, the countdown, the end time, "Turn on", the health line of the overview, and a `viewer`
+  with no controls. Check the first read and a failed first read.
