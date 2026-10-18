@@ -186,6 +186,9 @@ async fn pebble_issues_with_both_challenges() {
         remove_tls_alpn01: Arc::new(move |name: &str| {
             removes.lock().unwrap().remove(name);
         }),
+        place_dns01: Arc::new(|_name: &str, _value: &str| {
+            Err(String::from("this test serves no zone"))
+        }),
         submit_dns01: Arc::new(|_request| {
             Box::pin(async {
                 config::command::acme::AcmeOutcome::RefusedFinal(String::from(

@@ -149,16 +149,7 @@ impl AcmeRecord {
     /// The SHA-256 of the zone, the owner in lowercase and the value, which an add and each
     /// removal of it share.
     fn digest(&self) -> [u8; 32] {
-        let mut hasher = sha2::Sha256::new();
-        for part in [
-            self.zone.as_str().as_bytes(),
-            &self.owner.wire().to_ascii_lowercase(),
-            self.value.as_bytes(),
-        ] {
-            hasher.update((part.len() as u64).to_le_bytes());
-            hasher.update(part);
-        }
-        hasher.finalize().into()
+        digest_of(self.zone.as_str(), &self.owner, &self.value)
     }
 
     /// The entry that the ledger keeps with the row of the command.
@@ -214,6 +205,20 @@ impl AcmeRecord {
             }
         }
     }
+}
+
+/// The SHA-256 of the id of a zone, an owner in lowercase and a value, each with its length first.
+fn digest_of(zone: &str, owner: &Name<'_>, value: &str) -> [u8; 32] {
+    let mut hasher = sha2::Sha256::new();
+    for part in [
+        zone.as_bytes(),
+        &owner.wire().to_ascii_lowercase(),
+        value.as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    hasher.finalize().into()
 }
 
 /// The digest that the transaction of the command `id` with `entry` carries, which the recovery
@@ -346,6 +351,30 @@ pub(super) fn taken(
     })
 }
 
+/// Why the removal `record` waits for its add, or `None`: the ledger holds that add, of the same
+/// record, at `received`, so it may have applied and its outcome is not known yet. Such a removal
+/// is unsettled rather than refused, and keeps its line.
+pub(super) fn unsettled_add(
+    record: &AcmeRecord,
+    control: &ControlStore,
+) -> Result<Option<String>, StoreError> {
+    let AcmeChange::Remove { add } = &record.change else {
+        return Ok(None);
+    };
+    let added = AcmeEntry {
+        action: AcmeAction::Add,
+        digest: record.digest(),
+    };
+    Ok(match control.acme_row(add)? {
+        Some((row, Some(entry))) if entry == added && row.state == CommandState::Received => {
+            Some(format!(
+                "the add {add} of this record has no outcome yet, and the next start settles it"
+            ))
+        }
+        _ => None,
+    })
+}
+
 /// Whether `record` is a removal that the ledger proves: the add it names is applied, of the same
 /// zone, and its entry has the digest of the record.
 pub(super) fn proves(record: &AcmeRecord, control: &ControlStore) -> Result<bool, StoreError> {
@@ -387,22 +416,86 @@ impl ConfigManager {
             revision: None,
             payload: Payload::AcmeRecord(record),
         };
-        match self.submit_change(command, now, &|| true, &|| now) {
-            // A repeat is the change that went in before under this id. An add that changed
-            // nothing found its value standing, which its check refuses first.
-            Ok(UpdateDone::Applied | UpdateDone::Repeated) => AcmeOutcome::Applied,
-            Ok(UpdateDone::Unchanged) if removal => AcmeOutcome::Gone,
-            Ok(UpdateDone::Unchanged) => AcmeOutcome::Applied,
-            Err(UpdateFailed::Refused { reason, .. }) => AcmeOutcome::RefusedFinal(reason),
-            Err(UpdateFailed::Waits { reason } | UpdateFailed::Failed { reason }) => {
-                AcmeOutcome::RefusedRetry(reason)
+        outcome_of(self.submit_change(command, now, &|| true, &|| now), removal)
+    }
+
+    /// The answer to a try of the add `id` that the ledger holds already, from its row, under the
+    /// lock of the applier, or `None` where the ledger holds no row of `id`. A retry of an add whose
+    /// outcome was lost gets its outcome here before anything places its name again, so a name
+    /// that moved since cannot refuse an add that may have applied (ADR-082). The row must be the
+    /// add of the record at `owner` with `value` in the zone of id `zone`, as its line says. A row
+    /// of another command, or of another record, is refused for good, as the applier refuses it. A
+    /// failed row whose reason does not read is unsettled, as the applier answers it.
+    pub fn answer_acme_repeat(
+        &self,
+        id: &CommandId,
+        zone: &str,
+        owner: &str,
+        value: &str,
+    ) -> Option<AcmeOutcome> {
+        let Some(owner) = Name::from_text(owner) else {
+            return Some(AcmeOutcome::RefusedFinal(format!(
+                "{owner:?} is not a name"
+            )));
+        };
+        let added = AcmeEntry {
+            action: AcmeAction::Add,
+            digest: digest_of(zone, &owner, value),
+        };
+        let _applying = match self.hold_applying() {
+            Ok(applying) => applying,
+            Err(closed) => {
+                let error = super::CommandError::from(closed);
+                return Some(AcmeOutcome::Unsettled(error.to_string()));
             }
-            Err(
-                unsettled @ (UpdateFailed::Unsettled { .. }
-                | UpdateFailed::Command(_)
-                | UpdateFailed::Abandoned),
-            ) => AcmeOutcome::Unsettled(unsettled.to_string()),
+        };
+        let (row, entry) = match self.control.acme_row(id) {
+            Ok(Some(found)) => found,
+            Ok(None) => return None,
+            Err(error) => return Some(AcmeOutcome::Unsettled(error.to_string())),
+        };
+        if entry != Some(added) {
+            return Some(AcmeOutcome::RefusedFinal(format!(
+                "command {id} was another command"
+            )));
         }
+        Some(match row.state {
+            CommandState::Activated => AcmeOutcome::Applied,
+            CommandState::Failed => {
+                match row.problem.as_deref().and_then(UpdateFailed::from_problem) {
+                    Some(failed) => outcome_of(Err(failed), false),
+                    None => AcmeOutcome::Unsettled(format!(
+                        "the add {id} failed, and its reason does not read: {:?}",
+                        row.problem
+                    )),
+                }
+            }
+            state => AcmeOutcome::Unsettled(format!(
+                "the add {id} is {}, and the next start settles it",
+                state.label()
+            )),
+        })
+    }
+}
+
+/// The outcome of a command of a record, from the answer of the applier. `removal` tells a removal
+/// that found nothing from an add.
+fn outcome_of(result: Result<UpdateDone, UpdateFailed>, removal: bool) -> AcmeOutcome {
+    match result {
+        // A repeat is the change that went in before under this id. An add that changed nothing
+        // found its value standing, which its check refuses first.
+        Ok(UpdateDone::Applied | UpdateDone::Repeated) => AcmeOutcome::Applied,
+        Ok(UpdateDone::Unchanged) if removal => AcmeOutcome::Gone,
+        Ok(UpdateDone::Unchanged) => AcmeOutcome::Applied,
+        Err(UpdateFailed::Refused { reason, .. }) => AcmeOutcome::RefusedFinal(reason),
+        Err(UpdateFailed::Waits { reason } | UpdateFailed::Failed { reason }) => {
+            AcmeOutcome::RefusedRetry(reason)
+        }
+        Err(
+            unsettled @ (UpdateFailed::Unsettled { .. }
+            | UpdateFailed::Command(_)
+            | UpdateFailed::Abandoned),
+        ) => AcmeOutcome::Unsettled(unsettled.to_string()),
     }
 }
 
@@ -816,6 +909,114 @@ mod tests {
         assert_eq!(txt(&live).len(), 1);
         let row = manager.control.get(&add).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Received);
+    }
+
+    /// The removal of an add that applied while the ledger took its place alone waits: the add is at
+    /// `received`, so the removal is unsettled, writes no row, and the record and its hold stay.
+    /// A repeat of the add answers from its row, whatever its name places now: unsettled while it
+    /// waits, and refused for good for an id of another command.
+    #[test]
+    fn a_removal_waits_for_an_add_that_has_no_outcome_yet() {
+        let (_dir, manager, live) = serving();
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER no_journal_places BEFORE INSERT ON journal_places \
+                 BEGIN SELECT RAISE(ABORT, 'no journal_places'); END;",
+            )
+            .unwrap();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let add = acme_id();
+        let outcome = manager.submit_acme_record(record, add.clone(), 200);
+        assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("DROP TRIGGER no_journal_places")
+            .unwrap();
+        let removing = acme_id();
+        let outcome = manager.submit_acme_record(removal(VALUE, &add), removing.clone(), 210);
+        let AcmeOutcome::Unsettled(reason) = outcome else {
+            panic!("a removal of an add with no outcome waits: {outcome:?}");
+        };
+        assert!(reason.contains("has no outcome yet"), "{reason}");
+        assert_eq!(manager.control.get(&removing).unwrap(), None, "no row");
+        assert_eq!(txt(&live).len(), 1);
+        assert!(held(&manager, &add));
+        let applied = added(&manager, &live, OTHER);
+
+        change(
+            &manager,
+            "other-names",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from(crate::node::FILE),
+                content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                          acme_challenge = \"dns-01\"\nacme_names = [\"ns.example.test\"]\n"
+                    .into(),
+            },
+        );
+        let owner_text = "_acme-challenge.example.test.";
+        let repeat = manager.answer_acme_repeat(&add, "example-test", owner_text, VALUE);
+        assert!(
+            matches!(repeat, Some(AcmeOutcome::Unsettled(_))),
+            "{repeat:?}"
+        );
+        assert_eq!(
+            manager.answer_acme_repeat(&acme_id(), "example-test", owner_text, VALUE),
+            None
+        );
+        assert_eq!(
+            manager.answer_acme_repeat(&applied, "example-test", owner_text, OTHER),
+            Some(AcmeOutcome::Applied)
+        );
+        let outcome = manager.answer_acme_repeat(&removing, "example-test", owner_text, VALUE);
+        assert_eq!(outcome, None, "the waiting removal wrote no row");
+        let taken = acme_id();
+        change(&manager, taken.as_str(), Payload::Adopt);
+        let outcome = manager.answer_acme_repeat(&taken, "example-test", owner_text, VALUE);
+        assert!(
+            matches!(outcome, Some(AcmeOutcome::RefusedFinal(_))),
+            "{outcome:?}"
+        );
+    }
+
+    /// A repeat of an add answers from its row only for the same record: an id of an applied add
+    /// asked for another value is refused for good. A failed row whose reason is missing, or does
+    /// not read, is unsettled.
+    #[test]
+    fn a_repeat_answers_for_its_own_record_alone() {
+        let (_dir, manager, live) = serving();
+        let add = added(&manager, &live, VALUE);
+        let owner = "_acme-challenge.example.test.";
+        let outcome = manager.answer_acme_repeat(&add, "example-test", owner, OTHER);
+        assert!(
+            matches!(outcome, Some(AcmeOutcome::RefusedFinal(_))),
+            "{outcome:?}"
+        );
+        let outcome = manager.answer_acme_repeat(&add, "other-zone", owner, VALUE);
+        assert!(
+            matches!(outcome, Some(AcmeOutcome::RefusedFinal(_))),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            manager.answer_acme_repeat(&add, "example-test", owner, VALUE),
+            Some(AcmeOutcome::Applied)
+        );
+        for problem in ["NULL", "'no code at all'"] {
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!(
+                    "UPDATE commands SET state = 'failed', problem = {problem} WHERE id = '{add}'"
+                ))
+                .unwrap();
+            let outcome = manager.answer_acme_repeat(&add, "example-test", owner, VALUE);
+            assert!(
+                matches!(outcome, Some(AcmeOutcome::Unsettled(_))),
+                "{problem}: {outcome:?}"
+            );
+        }
     }
 
     /// The add stays proved past a checkpoint, which takes its transaction into the files, and its
