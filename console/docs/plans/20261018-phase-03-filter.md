@@ -565,14 +565,14 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `lib/api/blocklists.ts`
 - Modify: `tests/lib/api/blocklists.test.ts`
 
-- [ ] write tests: `refreshBlocklist` sends `POST` to the path with the id encoded, with the
+- [x] write tests: `refreshBlocklist` sends `POST` to the path with the id encoded, with the
       forgery token and no body, and gives `done` with the report
-- [ ] write tests: `acceptBlocklist` sends `{ checksum }`, and gives `done` with the report
-- [ ] write tests: a 202 with a problem body gives `running` with its detail
-- [ ] write tests: a 400, a 403, a 404, a 409 of each type, a 500 and a 503 each give their
+- [x] write tests: `acceptBlocklist` sends `{ checksum }`, and gives `done` with the report
+- [x] write tests: a 202 with a problem body gives `running` with its detail
+- [x] write tests: a 400, a 403, a 404, a 409 of each type, a 500 and a 503 each give their
       problem
-- [ ] write `refreshBlocklist`, `acceptBlocklist` and `PassAnswer`
-- [ ] run all five checks, which must pass before task 9
+- [x] write `refreshBlocklist`, `acceptBlocklist` and `PassAnswer`
+- [x] run all five checks, which must pass before task 9
 
 ### Task 9: The helpers of the blocklists page
 
