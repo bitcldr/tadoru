@@ -9,6 +9,9 @@ import type { components } from "./schema.d.ts"
 export type CacheView = components["schemas"]["CacheView"]
 export type CacheFlushed = components["schemas"]["CacheFlushed"]
 export type FlushCounts = components["schemas"]["FlushCounts"]
+export type CacheEntry = components["schemas"]["CacheEntry"]
+export type EntryKind = components["schemas"]["EntryKind"]
+export type ValidationState = components["schemas"]["ValidationState"]
 type FlushCache = components["schemas"]["FlushCache"]
 
 // Each part is optional, and the browse leaves out each part that it does

@@ -2,15 +2,11 @@
 // breadcrumb, the keys of an entry, and the question and the toast of a
 // flush. The design is in docs/02-monitor/04-cache.md. The component calls
 // `t`, so this file gives keys of common.json and no English.
-import type { CacheView, FlushCounts, FlushTarget } from "../api/cache.ts"
+import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../api/cache.ts"
 import type { Problem } from "../api/problem.ts"
-import type { components } from "../api/schema.d.ts"
 import type { Translate } from "../feedback/problem-message.ts"
 import type { Phrase } from "../phrase.ts"
 import type { Role } from "../session/store.ts"
-
-type EntryKind = components["schemas"]["EntryKind"]
-type ValidationState = components["schemas"]["ValidationState"]
 
 export type AsciiName = { ok: true; name: string } | { ok: false; error: Phrase }
 
@@ -19,7 +15,8 @@ export type Crumb = { label: string; name: string }
 
 export type ValidationWord = Phrase & { color: "pine" | "crimson" | null }
 
-const ROOT = "."
+// The name of the root of DNS. The page opens it when no name is given.
+export const ROOT = "."
 
 const INVALID: AsciiName = { ok: false, error: { key: "cache.nameInvalid", values: {} } }
 

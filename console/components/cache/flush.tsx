@@ -1,11 +1,12 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
+import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type CacheView, flushCache, type FlushTarget } from "@/lib/api/cache"
 import { canFlush, flushedMessage, flushQuestion, isBusy } from "@/lib/cache/view"
 import { failed, saved } from "@/lib/feedback/toast"
@@ -32,15 +33,7 @@ export function Flush({ view, busy, onFlushed }: FlushProps) {
   // words do not go blank during the close animation.
   const [shown, setShown] = useState<FlushTarget | null>(null)
   const [running, setRunning] = useState(false)
-  // A flush can end after the page closed. Its toast still says what went,
-  // because the flush happened, but the page reads nothing again.
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const alive = useUnmountSignal()
 
   if (!session || !canFlush(session.identity.role)) return null
 
@@ -49,26 +42,22 @@ export function Flush({ view, busy, onFlushed }: FlushProps) {
     setAsked(target)
   }
 
+  // The flush gets no signal, so it runs to its end after the page closed.
+  // Its toast still says what went, because the flush happened, but the page
+  // reads nothing again.
   const run = async (target: FlushTarget) => {
+    const signal = alive()
     setRunning(true)
     const result = await flushCache(target)
-    if (!mounted.current) {
-      if (result.ok) saved(flushedMessage(result.data.flushed, t, i18n.language))
-      else failed(result.problem, t)
-      return
-    }
-    setRunning(false)
-    if (result.ok) {
-      saved(flushedMessage(result.data.flushed, t, i18n.language))
-      onFlushed()
-      return
-    }
     // The words of the server say what happened: another flush runs (429),
     // the file on disk still holds what went (500), or the outcome is not
     // known (503).
-    failed(result.problem, t)
+    if (result.ok) saved(flushedMessage(result.data.flushed, t, i18n.language))
+    else failed(result.problem, t)
+    if (signal.aborted) return
+    setRunning(false)
     // A 429 changed nothing. After a 500 or a 503, the cache can differ.
-    if (!isBusy(result.problem)) onFlushed()
+    if (result.ok || !isBusy(result.problem)) onFlushed()
   }
 
   const words = shown ? flushQuestion(shown, view) : null

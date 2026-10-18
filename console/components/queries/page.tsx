@@ -10,6 +10,7 @@ import { Filters } from "@/components/queries/filters"
 import { QueryTable, ROW_HEIGHT } from "@/components/queries/table"
 import { Button } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
+import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type QueryFilter, readQueries } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
 import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
@@ -65,21 +66,12 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
 
   // "Load older queries" and "Show the newest" each read once, outside the
   // poll. An unmount stops them.
-  const clicks = useRef(new Set<AbortController>())
-  useEffect(() => {
-    const flights = clicks.current
-    return () => flights.forEach((flight) => flight.abort())
-  }, [])
-  const readOnce = useCallback(async (query: QueryFilter) => {
-    const flight = new AbortController()
-    clicks.current.add(flight)
-    try {
-      const result = await readQueries(query, flight.signal)
-      return flight.signal.aborted ? null : result
-    } finally {
-      clicks.current.delete(flight)
-    }
-  }, [])
+  const alive = useUnmountSignal()
+  const readOnce = async (query: QueryFilter) => {
+    const signal = alive()
+    const result = await readQueries(query, signal)
+    return signal.aborted ? null : result
+  }
 
   const toTop = () => box.current?.scrollTo({ top: 0 })
 

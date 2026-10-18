@@ -22,10 +22,11 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { browseCache, type CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
-import { appendBelow, cacheHref, crumbsOf, isBusy, busyRetryMs, serverName, toAsciiName } from "@/lib/cache/view"
-import { problemMessage } from "@/lib/feedback/problem-message"
+import { appendBelow, busyRetryMs, cacheHref, crumbsOf, isBusy, ROOT, serverName, toAsciiName } from "@/lib/cache/view"
+import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import { failed } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
+import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
 
 // The cache page: the name field, the breadcrumb, the totals, the entries of
 // the name and the names below it. The design is a draft in
@@ -52,7 +53,7 @@ export function CacheBrowser() {
 function NamedCache() {
   const params = useSearchParams()
   const typed = params.get("name")
-  const ascii = params.get("server") === "1" && typed !== null ? serverName(typed) : toAsciiName(typed ?? ".")
+  const ascii = params.get("server") === "1" && typed !== null ? serverName(typed) : toAsciiName(typed ?? ROOT)
   // The two keys differ, because siblings with one key break the list.
   return (
     <>
@@ -74,7 +75,7 @@ function LookUp({ typed, invalid }: { typed: string; invalid: boolean }) {
     event.preventDefault()
     const text = String(new FormData(event.currentTarget).get("name") ?? "").trim()
     if (text === "") {
-      router.push(cacheHref("."))
+      router.push(cacheHref(ROOT))
       return
     }
     const ascii = toAsciiName(text)
@@ -106,19 +107,15 @@ function LookUp({ typed, invalid }: { typed: string; invalid: boolean }) {
   )
 }
 
-type Reader = {
-  view: CacheView | null
-  // The problem of the last read, or null. A failed read keeps the view
-  // that the page had.
-  problem: Problem | null
-  // The read that runs now: the name itself, or the next page of the names
-  // below.
-  reading: "name" | "more" | null
-}
+// The read that runs now: the name itself, or the next page of the names
+// below.
+type Reading = "name" | "more" | null
 
 function CacheName({ name }: { name: string }) {
   const { t } = useTranslation()
-  const [reader, setReader] = useState<Reader>({ view: null, problem: null, reading: "name" })
+  // A failed read keeps the view that the page had, with its problem.
+  const [panel, setPanel] = useState<Panel<CacheView>>(EMPTY_PANEL)
+  const [reading, setReading] = useState<Reading>("name")
 
   // One read at a time, because the server refuses a second browse while
   // one runs. A new read and an unmount stop the read before.
@@ -145,11 +142,8 @@ function CacheName({ name }: { name: string }) {
           timer = setTimeout(() => browse(tries + 1), waitMs)
           return
         }
-        setReader((old) =>
-          result.ok
-            ? { view: result.data, problem: null, reading: null }
-            : { view: old.view, problem: result.problem, reading: null },
-        )
+        setPanel((old) => nextPanel(old, result))
+        setReading(null)
       })
     }
     browse(0)
@@ -160,25 +154,22 @@ function CacheName({ name }: { name: string }) {
   }, [name, round, start])
 
   const readAgain = () => {
-    setReader((old) => ({ ...old, reading: "name" }))
+    setReading("name")
     setRound((count) => count + 1)
   }
 
   const showMore = async (view: CacheView) => {
     if (!view.more) return
     const signal = start()
-    setReader((old) => ({ ...old, reading: "more" }))
+    setReading("more")
     const result = await browseCache({ name, after: view.more }, signal)
     if (signal.aborted) return
-    setReader((old) => ({
-      ...old,
-      view: result.ok && old.view ? appendBelow(old.view, result.data) : old.view,
-      reading: null,
-    }))
+    setPanel((old) => (result.ok && old.data ? { ...old, data: appendBelow(old.data, result.data) } : old))
+    setReading(null)
     if (!result.ok) failed(busyProblem(result.problem, t), t)
   }
 
-  const { view, problem, reading } = reader
+  const { data: view, problem } = panel
   let body: React.ReactNode
   if (view === null) {
     body =
@@ -219,7 +210,7 @@ function CacheName({ name }: { name: string }) {
 }
 
 // A 429 of a browse gets the words that say that another browse runs.
-function busyProblem(problem: Problem, t: (key: string) => string): Problem {
+function busyProblem(problem: Problem, t: Translate): Problem {
   return isBusy(problem) ? { ...problem, detail: t("cache.busy") } : problem
 }
 
