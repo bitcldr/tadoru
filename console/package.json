@@ -16,6 +16,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test:run": "node --test \"tests/**/*.test.ts\"",
+    "serve:csp": "node scripts/serve-csp.ts",
     "api:types": "openapi-typescript \"${TADORU_OPENAPI:-http://127.0.0.1:8080/api/openapi.json}\" -o lib/api/schema.d.ts"
   },
   "packageManager": "pnpm@12.14.0",

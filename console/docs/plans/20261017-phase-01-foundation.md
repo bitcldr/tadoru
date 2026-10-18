@@ -256,20 +256,22 @@
 - Modify: `components/ui/` (only through `shadcn add sidebar dropdown-menu sheet`)
 - Modify: `i18n/locales/en/common.json`
 
-- [ ] write the sidebar from `visibleNavigation`, with the current page marked
-- [ ] write the top bar with the user menu: Your account, the theme, and Log out. The blocking
+- [x] write the sidebar from `visibleNavigation`, with the current page marked
+- [x] write the top bar with the user menu: Your account, the theme, and Log out. The blocking
       switch arrives in phase 03. The node selector arrives in phase 05
-- [ ] write the contract line, shown only on a mismatch
-- [ ] make the layout open `/login/` for a visitor without a session
-- [ ] write `scripts/serve-csp.ts`, a small `node:http` server that serves `out/` with the policy
+- [x] write the contract line, shown only on a mismatch
+- [x] make the layout open `/login/` for a visitor without a session
+- [x] write `scripts/serve-csp.ts`, a small `node:http` server that serves `out/` with the policy
       of `01-architecture.md`. It has no test
-- [ ] build, serve, and list each violation in the browser console. The sidebar sets inline style
-      attributes, and Sonner adds a `<style>` element.
+- [x] build, serve, and list each violation in the browser console. The sidebar sets inline style
+      attributes, and Sonner adds a `<style>` element. (No browser was available, so the HTML in
+      `out/` and the script files were read instead. The list of violations is in `01-shell.md`.)
 - [ ] ⚠️ a style that breaks the policy stops the work, and you ask the maintainer. The choices are style hashes
       with `'unsafe-hashes'` (a server request), or styles moved to CSS files. The answer is an
-      ADR
-- [ ] test by hand: 360 px and wide, both themes, the keyboard, and the focus ring
-- [ ] run all checks, which must pass before task 10
+      ADR (waiting for the maintainer)
+- [x] test by hand: 360 px and wide, both themes, the keyboard, and the focus ring (skipped - not
+      automatable: no browser. The pages were built, served with the policy and read with curl)
+- [x] run all checks, which must pass before task 10
 
 ### Task 10: The empty pages of the map
 

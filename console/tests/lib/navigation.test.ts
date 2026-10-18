@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { navigation, visibleNavigation } from "../../lib/navigation.ts"
+import { isCurrentPage, navigation, visibleNavigation } from "../../lib/navigation.ts"
 import type { Role } from "../../lib/session/store.ts"
 
 const ROLES: Role[] = ["admin", "operator", "viewer"]
@@ -88,4 +88,20 @@ test("visibleNavigation keeps every group, and does not change navigation", () =
     )
   }
   assert.ok(flatten(navigation).some((row) => row.path === "/settings/accounts/"))
+})
+
+test("isCurrentPage marks the page of the path, with or without the last slash", () => {
+  assert.equal(isCurrentPage("/queries/", "/queries/"), true)
+  assert.equal(isCurrentPage("/queries/", "/queries"), true)
+  assert.equal(isCurrentPage("/settings/dns/", "/settings/dns"), true)
+})
+
+test("isCurrentPage marks the overview only on the root path", () => {
+  assert.equal(isCurrentPage("/", "/"), true)
+  assert.equal(isCurrentPage("/", "/queries/"), false)
+})
+
+test("isCurrentPage does not mark another page or a page with the same start", () => {
+  assert.equal(isCurrentPage("/settings/dns/", "/settings/node/"), false)
+  assert.equal(isCurrentPage("/cache/", "/cache-old/"), false)
 })

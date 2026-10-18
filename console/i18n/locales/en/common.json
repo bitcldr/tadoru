@@ -43,5 +43,20 @@
     "node": "This node",
     "accounts": "Accounts",
     "history": "History"
+  },
+  "shell": {
+    "openMenu": "Open the menu"
+  },
+  "userMenu": {
+    "account": "Your account",
+    "theme": "Theme",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "themeSystem": "System",
+    "logOut": "Log out"
+  },
+  "contract": {
+    "mismatch": "This console supports API contract {{supported}}. The server sends contract {{actual}}.",
+    "missing": "This console supports API contract {{supported}}. The server sends no contract number."
   }
 }

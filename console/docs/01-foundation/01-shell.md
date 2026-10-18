@@ -68,6 +68,20 @@ policy. `scripts/serve-csp.ts` is a small `node:http` server that serves `out/` 
 so a person can read each violation in the browser console. If a style breaks the policy, the
 maintainer picks the fix, and the answer is an ADR (ADR stands for architecture decision record).
 
+Run `pnpm build`, then `pnpm serve:csp`. The first check read the built files, not a browser
+console. It found these styles that the policy blocks:
+
+- Sonner adds a `<style>` element with the styles of its toasts when its code loads. This happens
+  on every page, so toasts show without their styles.
+- `next-themes` adds a `<style>` element that stops transitions while the theme changes. The
+  provider asks for it with `disableTransitionOnChange`.
+- The default "not found" page of Next.js (`out/404.html` and `out/_not-found/index.html`) has a
+  `<style>` element and four `style` attributes.
+- The default error page of Next.js adds a `<style>` element when the console fails.
+
+The sidebar sets its style properties from script after the page loads. The policy does not block
+a style that script sets this way, so the sidebar is not on the list.
+
 ### The states
 
 The pages of this phase show no server data, so each one has only its empty state. The layout
@@ -103,12 +117,12 @@ shows nothing while it opens `/login/` for a visitor without a session.
 ## Tasks
 
 - [x] Write `navigation` and `visibleNavigation(role)` in `lib/navigation.ts`.
-- [ ] Add the shadcn `sidebar`, `dropdown-menu` and `sheet` primitives with the shadcn CLI.
-- [ ] Write the sidebar from `visibleNavigation`, with the current page marked.
-- [ ] Write the top bar and the user menu.
-- [ ] Write the contract line, shown only on a mismatch.
-- [ ] Make the layout open `/login/` for a visitor without a session.
-- [ ] Write `scripts/serve-csp.ts`, and list each violation of the policy.
+- [x] Add the shadcn `sidebar`, `dropdown-menu` and `sheet` primitives with the shadcn CLI.
+- [x] Write the sidebar from `visibleNavigation`, with the current page marked.
+- [x] Write the top bar and the user menu.
+- [x] Write the contract line, shown only on a mismatch.
+- [x] Make the layout open `/login/` for a visitor without a session.
+- [x] Write `scripts/serve-csp.ts`, and list each violation of the policy.
 - [ ] Write the empty page of each path, with its title and its empty state.
 - [ ] Make Accounts say "Only an administrator can see this page" to a user who is not an
       administrator.

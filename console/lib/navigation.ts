@@ -54,3 +54,10 @@ export function visibleNavigation(role: Role): NavigationGroup[] {
     }))
     .filter((group) => group.items.length > 0)
 }
+
+// Tells whether the item is the page at the path. The browser can give the
+// path without its last slash, so both forms match.
+export function isCurrentPage(itemPath: string, pathname: string): boolean {
+  const page = pathname.endsWith("/") ? pathname : `${pathname}/`
+  return page === itemPath
+}
