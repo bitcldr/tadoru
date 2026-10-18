@@ -188,7 +188,7 @@ impl Zone {
     fn measure(&self, apex: usize) -> usize {
         let via = match &self.via {
             Via::Upstream => 0,
-            Via::Forward(name) | Via::Stub(name) => name.wire_len(),
+            Via::Forward(name) | Via::Stub(name, _) => name.wire_len(),
         };
         let soa = self.soa.as_ref().map_or(0, |entry| entry.measure(0));
         let nsec: usize = self
@@ -620,15 +620,6 @@ impl Spans {
         removed
     }
 
-    /// Drop every zone proven on the route `via`, and answer how many. A reload that gives a stub
-    /// a new chain store calls it, because the spans rest on the links of the old one.
-    pub(crate) fn forget(&self, via: &Via) -> usize {
-        self.shards
-            .iter()
-            .map(|shard| self.remove_where(shard, |_, zone| zone.via == *via))
-            .sum()
-    }
-
     /// Drop every zone of a generation other than `current`, and answer how many. A reload that
     /// moves the generation leaves those zones unreachable, and the store is small enough to walk.
     pub(crate) fn retire(&self, current: Generation) -> usize {
@@ -1053,12 +1044,12 @@ mod tests {
             store.spans.accounted_bytes()
         };
         let route = name("corp.example.");
-        let stub = accounted(&Via::Stub(route.clone()));
+        let stub = accounted(&Via::Stub(route.clone(), 0));
         assert_eq!(stub, accounted(&Via::Forward(route.clone())));
         assert_eq!(stub, accounted(&Via::Upstream) + route.wire_len());
         let store = Store::new(0);
         let nsec = [nsec("b.example.", "d.example.", 3600)];
-        store.fill_via(&Via::Stub(route.clone()), 1, &nsec, None, 1);
+        store.fill_via(&Via::Stub(route.clone(), 0), 1, &nsec, None, 1);
         store.fill_via(&Via::Forward(route.clone()), 1, &nsec, None, 1);
         assert_eq!(store.spans.zones(), 2);
     }

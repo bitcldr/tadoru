@@ -55,6 +55,9 @@ pub struct CacheKey {
     pub generation: Generation,
     /// The apex of the stub whose route answered, or `None` for every other route.
     pub stub: Option<Name<'static>>,
+    /// The trust epoch of the route of the stub, which moves where its chain store is new, and 0
+    /// for every other route ([`Partition::at_epoch`]).
+    pub epoch: u64,
 }
 
 impl CacheKey {
@@ -65,6 +68,7 @@ impl CacheKey {
             class,
             generation,
             stub: None,
+            epoch: 0,
         }
     }
 
@@ -85,6 +89,7 @@ impl CacheKey {
     pub fn within(name: Name<'static>, class: Class, partition: &Partition) -> Self {
         Self {
             stub: partition.stub.clone(),
+            epoch: partition.epoch,
             ..Self::new(name, class, partition.generation)
         }
     }
@@ -104,15 +109,26 @@ pub struct Partition {
     pub generation: Generation,
     /// The apex of the stub, or `None` for every other route.
     pub stub: Option<Name<'static>>,
+    /// The trust epoch of the route of the stub, and 0 for every other route.
+    pub epoch: u64,
 }
 
 impl Partition {
-    /// The part of the route of the stub at `apex`, under `generation`.
+    /// The part of the route of the stub at `apex`, under `generation`, at epoch 0.
     pub fn in_stub(generation: Generation, apex: Name<'static>) -> Self {
         Self {
             generation,
             stub: Some(apex),
+            epoch: 0,
         }
+    }
+
+    /// The same part at the trust epoch `epoch`. A reload that gives a stub a new chain store
+    /// moves its epoch, so what the old store proved, an answer that lands after the reload
+    /// included, is never read under the new one (`09-authoritative-zones/07-zone-types.md`).
+    #[must_use]
+    pub fn at_epoch(self, epoch: u64) -> Self {
+        Self { epoch, ..self }
     }
 }
 
@@ -121,6 +137,7 @@ impl From<Generation> for Partition {
         Self {
             generation,
             stub: None,
+            epoch: 0,
         }
     }
 }

@@ -289,9 +289,10 @@ pub enum Via {
     Upstream,
     /// A `[[forward]]` entry, named by its suffix.
     Forward(Name<'static>),
-    /// The walk of a stub zone, named by its apex. Apart from a forward at the same name, because
-    /// the two are two routes.
-    Stub(Name<'static>),
+    /// The walk of a stub zone, named by its apex, at the trust epoch of its route. Apart from a
+    /// forward at the same name, because the two are two routes. A span proven at an older epoch,
+    /// under a chain store the stub no longer reads, answers nothing.
+    Stub(Name<'static>, u64),
 }
 
 #[cfg(test)]
