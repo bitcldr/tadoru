@@ -9,8 +9,8 @@ and what an error means. It assumes that you have a Tadoru server with its conso
   setup token.
 - [Logging In and Out](logging-in.md): log in, log out, and what the console does at the end of
   your session.
-- [Moving Around the Console](the-console.md): the sidebar, the top bar, the user menu and the
-  theme, the contract line, and the error pages.
+- [Moving Around the Console](the-console.md): the sidebar, the top bar, the blocking switch,
+  the user menu and the theme, the contract line, and the error pages.
 - [The Overview](overview.md): the health of the server, the counts of the queries, the time
   range, and how to pause the reads.
 - [The Query Log](query-log.md): the queries that the server answered, how to filter them by time
