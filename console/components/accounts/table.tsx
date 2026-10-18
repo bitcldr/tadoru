@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { AccountViewRow } from "@/lib/accounts/view"
 import { ACCOUNT_PATH } from "@/lib/navigation"
-import type { Phrase } from "@/lib/phrase"
+import { textOf } from "@/lib/phrase"
 
 type ColumnId = "name" | "display" | "role" | "password" | "changed" | "actions"
 
@@ -50,7 +50,6 @@ export type RowActions = {
 export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; actions: RowActions }) {
   const { t } = useTranslation()
   const columns = useMemo(() => {
-    const say = (text: Phrase | string) => (typeof text === "string" ? text : t(text.key, text.values))
     return helper.columns([
       helper.display({
         id: "name" satisfies ColumnId,
@@ -59,12 +58,12 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           const account = row.original
           return (
             <div className="flex min-w-0 flex-col">
-              <span className="font-mono font-medium max-md:break-all">{say(account.label)}</span>
+              <span className="font-mono font-medium max-md:break-all">{textOf(account.label, t)}</span>
               {/* On a phone, the other columns follow on a second line. */}
               <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
                 {account.display !== null ? <span className="break-words">{account.display}</span> : null}
-                <span>{say(account.role)}</span>
-                <span>{t("accounts.passwordLine", { state: say(account.password) })}</span>
+                <span>{textOf(account.role, t)}</span>
+                <span>{t("accounts.passwordLine", { state: textOf(account.password, t) })}</span>
                 <span className="tabular-nums">{account.changed}</span>
               </span>
             </div>
@@ -79,12 +78,12 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
       helper.display({
         id: "role" satisfies ColumnId,
         header: t("accounts.role"),
-        cell: ({ row }) => say(row.original.role),
+        cell: ({ row }) => textOf(row.original.role, t),
       }),
       helper.display({
         id: "password" satisfies ColumnId,
         header: t("accounts.password"),
-        cell: ({ row }) => say(row.original.password),
+        cell: ({ row }) => textOf(row.original.password, t),
       }),
       helper.accessor("changed", {
         id: "changed" satisfies ColumnId,

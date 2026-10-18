@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { changesOf, newDraft } from "../../../lib/settings/draft.ts"
-import { mergeAfterConflict, mergePhrase } from "../../../lib/settings/merge.ts"
+import { mergeAfterConflict, mergeNotice } from "../../../lib/settings/merge.ts"
 
 const BASE = {
   resolution: "forward",
@@ -62,17 +62,15 @@ test("two conflicts and one kept edit give the right counts, and the new base is
   assert.deepEqual(merged.conflicts, ["max_retries", "cache_bytes"])
   const draft = { ...newDraft(theirs, '"43"'), edits: merged.edits }
   assert.equal(changesOf(draft).changes.length, 3)
-  assert.deepEqual(mergePhrase(43, merged.conflicts.length), {
-    message: { key: "settings.merged", values: { revision: 43 } },
+  assert.deepEqual(mergeNotice(43, merged.conflicts.length), {
+    kind: "info",
+    phrase: { key: "settings.merged", values: { revision: 43 } },
     description: { key: "settings.pickCount", values: { count: 2 } },
   })
 })
 
 test("the toast with no conflict has no second line", () => {
-  assert.deepEqual(mergePhrase(43, 0), {
-    message: { key: "settings.merged", values: { revision: 43 } },
-    description: null,
-  })
+  assert.deepEqual(mergeNotice(43, 0), { kind: "info", phrase: { key: "settings.merged", values: { revision: 43 } } })
 })
 
 test("a new read of the same revision keeps every edit with no conflict", () => {

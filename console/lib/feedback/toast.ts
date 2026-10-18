@@ -4,7 +4,7 @@ import { toast } from "sonner"
 
 import type { Problem } from "../api/problem.ts"
 import type { Phrase } from "../phrase.ts"
-import { problemMessage, type Translate } from "./problem-message.ts"
+import { problemMessage, problemText, type Translate } from "./problem-message.ts"
 
 // A button in a toast, such as "Show in History". The page gives onClick,
 // because lib/ cannot use the router.
@@ -29,8 +29,7 @@ export function failed(problem: Problem, t: Translate): void {
 // A run of changes stopped at a failure. The message says what was done,
 // such as "2 of 3 lists refreshed", and the words of the problem go under it.
 export function stopped(message: string, problem: Problem, t: Translate): void {
-  const { title, detail } = problemMessage(problem, t)
-  toast.error(message, { description: detail ?? title })
+  toast.error(message, { description: problemText(problem, t) })
 }
 
 // A fact that needs no action. The description is a second line, such as
@@ -41,10 +40,10 @@ export function info(message: string, description?: string): void {
 
 // One toast that a rule of lib/ asks for, as keys and not words, so a test
 // can hold it. A saved toast keeps its revision, so the page can give it an
-// action, such as "Show in History".
+// action, such as "Show in History". An info toast can have a second line.
 export type Notice =
   | { kind: "saved"; phrase: Phrase; revision: number }
-  | { kind: "info"; phrase: Phrase }
+  | { kind: "info"; phrase: Phrase; description?: Phrase }
   | { kind: "failed"; problem: Problem }
 
 // Shows each notice, in order. action gives the button of a saved toast.
@@ -55,7 +54,10 @@ export function notify(notices: readonly Notice[], t: Translate, action?: (revis
         saved(t(notice.phrase.key, notice.phrase.values), action?.(notice.revision))
         break
       case "info":
-        info(t(notice.phrase.key, notice.phrase.values))
+        info(
+          t(notice.phrase.key, notice.phrase.values),
+          notice.description ? t(notice.description.key, notice.description.values) : undefined,
+        )
         break
       case "failed":
         failed(notice.problem, t)

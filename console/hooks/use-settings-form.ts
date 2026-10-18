@@ -9,21 +9,24 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
 import { readRevisions, type Revision } from "@/lib/api/revisions"
 import {
+  type Applied,
   changeNodeSettings,
   changeServerSettings,
+  type Guard,
   readNodeSettings,
   readServerSettings,
   type Settings,
+  type SettingsBody,
 } from "@/lib/api/settings"
-import { info, notify, type ToastAction } from "@/lib/feedback/toast"
+import { notify, type ToastAction } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
 import type { Panel } from "@/lib/polling/panel"
 import { headerPhrase } from "@/lib/revisions/view"
 import {
+  type Choice,
   type Conflict,
   conflictsAfterRead,
   editConflict,
-  type Choice,
   pickValue,
   waiting,
 } from "@/lib/settings/conflicts"
@@ -31,7 +34,7 @@ import { changesOf, type Changes, type Draft, editDraft, newDraft, revisionOf } 
 import type { SettingsFile } from "@/lib/settings/fields"
 import { afterRead, changeCount } from "@/lib/settings/form"
 import { afterSave, type Refusal, saveRequest } from "@/lib/settings/outcome"
-import { type ChangeSettings, type SaveOutcome, saveSettings } from "@/lib/settings/save"
+import { sendGuarded } from "@/lib/settings/save"
 import type { Answer, Input } from "@/lib/settings/values"
 
 type Read = (signal: AbortSignal) => Promise<Result<Settings<Answer>>>
@@ -41,7 +44,7 @@ const READS: Record<SettingsFile, Read> = {
   node: readNodeSettings,
 }
 
-const CHANGES: Record<SettingsFile, ChangeSettings> = {
+const CHANGES: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<Applied>>> = {
   server: changeServerSettings,
   node: changeNodeSettings,
 }
@@ -74,10 +77,9 @@ export type SettingsForm = {
   discard: () => void
   // True while "Save changes" runs.
   saving: boolean
-  // Sends the changes, and gives the outcome. The page gives the action of
-  // the toast after a save, "Show in History", because lib/ cannot use the
-  // router.
-  save: (show: (revision: number) => ToastAction) => Promise<SaveOutcome["kind"] | null>
+  // Sends the changes. The page gives the action of the toast after a save,
+  // "Show in History", because lib/ cannot use the router.
+  save: (show: (revision: number) => ToastAction) => Promise<void>
   refusal: Refusal | null
   // The last save gave no outcome, and its key waits on the draft.
   unknown: boolean
@@ -145,11 +147,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
         put(next.draft)
         putConflicts(kept)
         setMerged(next.conflicts)
-        if (next.toast) {
-          const say = latest.current.t
-          const { message, description } = next.toast
-          info(say(message.key, message.values), description ? say(description.key, description.values) : undefined)
-        }
+        notify(next.notices, latest.current.t)
       }
       return result
     },
@@ -206,15 +204,16 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   // same key, so the change never applies twice. afterSave of
   // lib/settings/outcome.ts holds the state after each outcome.
   const save = useCallback(
-    async (show: (revision: number) => ToastAction): Promise<SaveOutcome["kind"] | null> => {
+    async (show: (revision: number) => ToastAction): Promise<void> => {
       const request = saveRequest(latest.current.draft, latest.current.conflicts)
-      if (request === null) return null
+      if (request === null) return
       const { pending: sent, etag } = request
       put(request.draft)
       setSaving(true)
       setRefusal(null)
-      const outcome = await saveSettings(CHANGES[file], sent.body, etag, sent.key, { signal: life() })
-      if (outcome.kind === "aborted") return outcome.kind
+      const change = CHANGES[file]
+      const outcome = await sendGuarded((guard) => change(sent.body, guard), etag, sent.key, { signal: life() })
+      if (outcome.kind === "aborted") return
       setSaving(false)
       const { draft: now, conflicts: picks, unknown: before, t: say } = latest.current
       const after = afterSave(file, { draft: now ?? request.draft, conflicts: picks, unknown: before }, sent, outcome)
@@ -225,7 +224,6 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
       setRefusal(after.refusal)
       notify(after.notices, say, show)
       if (after.readAgain) readAgain()
-      return outcome.kind
     },
     [file, life, put, putConflicts, putUnknown, readAgain],
   )

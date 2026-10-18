@@ -14,7 +14,7 @@ type SaveBarProps = {
   waiting: number
   onDiscard: () => void
   // "Review and save" with its dialog, from the form.
-  review?: React.ReactNode
+  review: React.ReactNode
 }
 
 // The bar at the bottom of a form while the draft has changes: "2 changes",

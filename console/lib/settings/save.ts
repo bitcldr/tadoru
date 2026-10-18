@@ -1,11 +1,12 @@
-// The save sequence of a settings form: one PATCH, and two resends with the
-// same key and body while the outcome is not known. The server hashes the key
-// with the body, so a resend never applies the change twice. The design is in
-// docs/04-server/01-forms.md, under "When the server refuses" (ADR-023).
+// The guarded send of a settings form and of a rollback: one try, and two
+// resends with the same key and body while the outcome is not known. The
+// server hashes the key with the body, so a resend never applies the change
+// twice. The design is in docs/04-server/01-forms.md, under "When the server
+// refuses" (ADR-023), and the rollback uses it too (ADR-026).
 
 import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
-import type { Applied, Guard, SettingsBody } from "../api/settings.ts"
+import type { Applied, Guard } from "../api/settings.ts"
 
 export type StillStored = NonNullable<Applied["still_stored"]>[number]
 
@@ -21,8 +22,10 @@ export type SaveOutcome =
   | { kind: "failed"; problem: Problem }
   | { kind: "aborted" }
 
-// changeServerSettings or changeNodeSettings, or a stand-in in a test.
-export type ChangeSettings = (body: SettingsBody, guard: Guard) => Promise<Result<Applied>>
+// One try of the change with the guard: a PATCH of a settings file with its
+// body, a rollback, or a stand-in in a test. The caller closes the body over,
+// so each resend sends the same body.
+export type GuardedChange = (guard: Guard) => Promise<Result<Applied>>
 
 export type SaveOptions = {
   // The signal of the page. An abort gives aborted, never a resend.
@@ -43,13 +46,12 @@ const STALE_REVISION = "/problems/stale-revision"
 const ALREADY_REFUSED = "/problems/already-refused"
 const UNFINISHED = "/problems/unfinished"
 
-// Sends the body with If-Match and the key. A 503 still-writing, a network
+// Sends the change with If-Match and the key. A 503 still-writing, a network
 // problem or the deadline makes the outcome unknown: the sequence waits 2
-// seconds and sends the same body with the same key, at most twice. Every
+// seconds and sends the same change with the same key, at most twice. Every
 // other answer settles the outcome at once.
-export async function saveSettings(
-  change: ChangeSettings,
-  body: SettingsBody,
+export async function sendGuarded(
+  change: GuardedChange,
   etag: string,
   key: string,
   options: SaveOptions = {},
@@ -61,7 +63,7 @@ export async function saveSettings(
     if (page?.aborted) return { kind: "aborted" }
     const limit = deadline(TRY_DEADLINE_MS)
     const signal = page === undefined ? limit : AbortSignal.any([page, limit])
-    const result = await change(body, { ifMatch: etag, idempotencyKey: key, signal })
+    const result = await change({ ifMatch: etag, idempotencyKey: key, signal })
     // request turns any abort into the network problem, so the signal of the
     // page tells a closed page from a deadline.
     if (page?.aborted) return { kind: "aborted" }

@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 import { ValueView } from "@/components/settings/value"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import type { Conflict, Choice } from "@/lib/settings/conflicts"
+import type { Choice, Conflict } from "@/lib/settings/conflicts"
 import type { Field } from "@/lib/settings/fields"
 import { valueOf } from "@/lib/settings/values"
 
@@ -26,8 +26,8 @@ export function conflictId(settingId: string): string {
 
 // A field that both the user and a newer revision changed. It shows "Your
 // value" and "Value of revision 43", each with its value in the words of
-// ValueView, as two choices.
-// The save waits until the user picks one (01-forms.md).
+// ValueView, as two choices. The save waits until the user picks one
+// (01-forms.md).
 export function ConflictChoice({ id, field, conflict, theirs, onPick }: ConflictChoiceProps) {
   const { t } = useTranslation()
   // The value of the user, as the save would send it. An input that does

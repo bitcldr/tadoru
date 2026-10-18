@@ -8,7 +8,6 @@ import {
   changeCount,
   historyHref,
   otherSettings,
-  reviewShape,
   savedPhrase,
   stillStoredPhrase,
 } from "../../../lib/settings/form.ts"
@@ -37,7 +36,7 @@ test("the first read gives a draft of the flat answer with no edits", () => {
     pending: null,
   })
   assert.deepEqual(read.conflicts, [])
-  assert.equal(read.toast, null)
+  assert.deepEqual(read.notices, [])
 })
 
 test("a read again with no edits only replaces the base, with no toast", () => {
@@ -46,7 +45,7 @@ test("a read again with no edits only replaces the base, with no toast", () => {
   assert.equal(read.draft.base.max_retries, 5)
   assert.equal(read.draft.etag, '"43"')
   assert.deepEqual(read.draft.edits, {})
-  assert.equal(read.toast, null)
+  assert.deepEqual(read.notices, [])
 })
 
 test("a read again of the same revision keeps the edits, with no toast", () => {
@@ -57,7 +56,7 @@ test("a read again of the same revision keeps the edits, with no toast", () => {
   assert.deepEqual(read.draft.edits, { max_retries: "4" })
   assert.deepEqual(read.draft.pending, { key: "k1", body: { max_retries: 4 } })
   assert.deepEqual(read.conflicts, [])
-  assert.equal(read.toast, null)
+  assert.deepEqual(read.notices, [])
 })
 
 test("a read again of a newer revision merges the edits and gives the toast of the merge", () => {
@@ -69,10 +68,13 @@ test("a read again of a newer revision merges the edits and gives the toast of t
   assert.equal(read.draft.etag, '"43"')
   assert.deepEqual(read.draft.edits, { max_retries: "4", resolution: "recurse" })
   assert.deepEqual(read.conflicts, ["max_retries"])
-  assert.deepEqual(read.toast, {
-    message: { key: "settings.merged", values: { revision: 43 } },
-    description: { key: "settings.pickCount", values: { count: 1 } },
-  })
+  assert.deepEqual(read.notices, [
+    {
+      kind: "info",
+      phrase: { key: "settings.merged", values: { revision: 43 } },
+      description: { key: "settings.pickCount", values: { count: 1 } },
+    },
+  ])
 })
 
 test("a read again of a newer revision with no conflict gives the toast with one line", () => {
@@ -80,7 +82,7 @@ test("a read again of a newer revision with no conflict gives the toast with one
   draft = editDraft(draft, "resolution", "recurse")
   const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, '"43"')
   assert.deepEqual(read.conflicts, [])
-  assert.deepEqual(read.toast, { message: { key: "settings.merged", values: { revision: 43 } }, description: null })
+  assert.deepEqual(read.notices, [{ kind: "info", phrase: { key: "settings.merged", values: { revision: 43 } } }])
 })
 
 test("a read again whose tag is not a revision gives no toast", () => {
@@ -88,7 +90,7 @@ test("a read again whose tag is not a revision gives no toast", () => {
   draft = editDraft(draft, "resolution", "recurse")
   const read = afterRead(draft, ANSWER, undefined)
   assert.deepEqual(read.draft.edits, { resolution: "recurse" })
-  assert.equal(read.toast, null)
+  assert.deepEqual(read.notices, [])
 })
 
 test("an edit that the newer revision already made leaves the draft", () => {
@@ -99,7 +101,7 @@ test("an edit that the newer revision already made leaves the draft", () => {
   assert.deepEqual(read.draft.edits, {})
   assert.equal(read.draft.pending, null)
   // No change is kept, so no toast says that the changes are kept.
-  assert.equal(read.toast, null)
+  assert.deepEqual(read.notices, [])
 })
 
 test("the count of changes holds each edit, also one that does not parse", () => {
@@ -158,16 +160,4 @@ test("a draft can save only with a revision, at least one change and no field er
   assert.equal(canSave(broken, changesOf(broken)), false)
   const untagged = { ...changed, etag: undefined }
   assert.equal(canSave(untagged, changesOf(untagged)), false)
-})
-
-test("the review list shows no value, an empty list and an empty text as not set", () => {
-  assert.deepEqual(reviewShape(null), { kind: "notSet" })
-  assert.deepEqual(reviewShape(undefined), { kind: "notSet" })
-  assert.deepEqual(reviewShape([]), { kind: "notSet" })
-  assert.deepEqual(reviewShape(""), { kind: "notSet" })
-  assert.deepEqual(reviewShape(true), { kind: "switch", on: true })
-  assert.deepEqual(reviewShape(false), { kind: "switch", on: false })
-  assert.deepEqual(reviewShape(["1.1.1.1", 53]), { kind: "list", entries: ["1.1.1.1", "53"] })
-  assert.deepEqual(reviewShape("127.0.0.1:9100"), { kind: "text", text: "127.0.0.1:9100" })
-  assert.deepEqual(reviewShape(0), { kind: "text", text: "0" })
 })

@@ -9,7 +9,7 @@ import type { Problem } from "../api/problem.ts"
 import type { SettingsBody } from "../api/settings.ts"
 import type { Notice } from "../feedback/toast.ts"
 import { type Conflict, waiting } from "./conflicts.ts"
-import { bodyOf, changesOf, type Draft, editDraft, fieldOfProblem, newDraft, type Pending } from "./draft.ts"
+import { bodyOf, changesOf, type Draft, editDraft, etagOf, fieldOfProblem, newDraft, type Pending } from "./draft.ts"
 import type { SettingsFile } from "./fields.ts"
 import { canSave, savedPhrase, stillStoredPhrase } from "./form.ts"
 import { keyFor, pendingAfter, type Random } from "./key.ts"
@@ -102,7 +102,7 @@ export function stillStoredNotices(entries: readonly StillStored[]): Notice[] {
 // If-Match. An edit made during the save stays when it differs from the
 // saved value.
 function savedDraft(draft: Draft, body: SettingsBody, revision: number): Draft {
-  let next = newDraft({ ...draft.base, ...body }, `"${revision}"`)
+  let next = newDraft({ ...draft.base, ...body }, etagOf(revision))
   for (const [key, input] of Object.entries(draft.edits)) next = editDraft(next, key, input)
   return next
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { FIELDS, type Field } from "../../../lib/settings/fields.ts"
-import { flatten, inputOf, sameValue, valueOf } from "../../../lib/settings/values.ts"
+import { flatten, inputOf, sameValue, valueOf, valueShape } from "../../../lib/settings/values.ts"
 
 function field(key: string): Field {
   const found = FIELDS.find((entry) => entry.key === key)
@@ -147,4 +147,16 @@ test("sameValue compares null, booleans and tables", () => {
   assert.equal(sameValue(true, false), false)
   assert.equal(sameValue([{ zone: "lan", to: ["192.0.2.1"] }], [{ zone: "lan", to: ["192.0.2.1"] }]), true)
   assert.equal(sameValue([{ zone: "lan" }], [{ zone: "lan", to: [] }]), false)
+})
+
+test("a value shows no value, an empty list and an empty text as not set", () => {
+  assert.deepEqual(valueShape(null), { kind: "notSet" })
+  assert.deepEqual(valueShape(undefined), { kind: "notSet" })
+  assert.deepEqual(valueShape([]), { kind: "notSet" })
+  assert.deepEqual(valueShape(""), { kind: "notSet" })
+  assert.deepEqual(valueShape(true), { kind: "switch", on: true })
+  assert.deepEqual(valueShape(false), { kind: "switch", on: false })
+  assert.deepEqual(valueShape(["1.1.1.1", 53]), { kind: "list", entries: ["1.1.1.1", "53"] })
+  assert.deepEqual(valueShape("127.0.0.1:9100"), { kind: "text", text: "127.0.0.1:9100" })
+  assert.deepEqual(valueShape(0), { kind: "text", text: "0" })
 })

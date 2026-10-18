@@ -6,8 +6,8 @@ import { useTranslation } from "react-i18next"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { rolePhrase } from "@/lib/accounts/view"
-import type { Phrase } from "@/lib/phrase"
+import { type PasswordProblem, rolePhrase } from "@/lib/accounts/view"
+import { type Phrase, textOf } from "@/lib/phrase"
 
 type TextFieldProps = {
   // The i18next keys of the label and the help.
@@ -55,10 +55,60 @@ export function TextField({
         aria-describedby={describedBy || undefined}
       />
       {help ? <FieldDescription id={helpId}>{t(help)}</FieldDescription> : null}
-      {error ? (
-        <FieldError id={errorId}>{typeof error === "string" ? error : t(error.key, error.values)}</FieldError>
-      ) : null}
+      {error ? <FieldError id={errorId}>{textOf(error, t)}</FieldError> : null}
     </Field>
+  )
+}
+
+type NewPasswordProps = {
+  password: string
+  again: string
+  onPassword: (value: string) => void
+  onAgain: (value: string) => void
+  // The check of the console, under the field that it names.
+  check: PasswordProblem | null
+  // The words of the server for the new password, as they come.
+  problem?: string | null
+  // The i18next keys of the two labels and of the help of the first field.
+  labels?: { password: string; again: string; help?: string }
+}
+
+const NEW_PASSWORD_LABELS = { password: "accounts.newPassword", again: "accounts.passwordAgain" }
+
+// The new password and the new password again, of "New account", "Set
+// password" and Your account. passwordProblem checks the pair, and its
+// problem shows under the field that it names.
+export function NewPasswordFields({
+  password,
+  again,
+  onPassword,
+  onAgain,
+  check,
+  problem = null,
+  labels = NEW_PASSWORD_LABELS,
+}: NewPasswordProps) {
+  return (
+    <>
+      <TextField
+        label={labels.password}
+        help={labels.help}
+        type="password"
+        value={password}
+        onChange={onPassword}
+        autoComplete="new-password"
+        required
+        error={check?.field === "password" ? check.phrase : problem}
+      />
+      <TextField
+        label={labels.again}
+        type="password"
+        value={again}
+        onChange={onAgain}
+        autoComplete="new-password"
+        required
+        error={check?.field === "again" ? check.phrase : null}
+      />
+    </>
   )
 }
 

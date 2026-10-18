@@ -215,22 +215,31 @@ test("ownTokens keeps only the tokens of the user", () => {
 })
 
 test("passwordProblem asks for at least 12 characters", () => {
-  assert.deepEqual(passwordProblem("short", "short"), { key: "accounts.tooShort", values: {} })
-  assert.deepEqual(passwordProblem("", ""), { key: "accounts.tooShort", values: {} })
+  assert.deepEqual(passwordProblem("short", "short"), {
+    field: "password",
+    phrase: { key: "accounts.tooShort", values: {} },
+  })
+  assert.deepEqual(passwordProblem("", ""), { field: "password", phrase: { key: "accounts.tooShort", values: {} } })
   // Eleven characters, one of them outside the basic plane, as the server
   // counts them.
-  assert.deepEqual(passwordProblem("abcdefghij😀", "abcdefghij😀"), { key: "accounts.tooShort", values: {} })
+  assert.deepEqual(passwordProblem("abcdefghij😀", "abcdefghij😀"), {
+    field: "password",
+    phrase: { key: "accounts.tooShort", values: {} },
+  })
 })
 
 test("passwordProblem says that the two passwords do not match", () => {
   assert.deepEqual(passwordProblem("correct horse battery", "correct horse battery!"), {
-    key: "accounts.noMatch",
-    values: {},
+    field: "again",
+    phrase: { key: "accounts.noMatch", values: {} },
   })
 })
 
 test("passwordProblem names a short password before a mismatch", () => {
-  assert.deepEqual(passwordProblem("short", "other"), { key: "accounts.tooShort", values: {} })
+  assert.deepEqual(passwordProblem("short", "other"), {
+    field: "password",
+    phrase: { key: "accounts.tooShort", values: {} },
+  })
 })
 
 test("passwordProblem gives nothing for a good pair", () => {

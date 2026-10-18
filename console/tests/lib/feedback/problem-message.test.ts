@@ -8,7 +8,7 @@ import {
   SUPERSEDED_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "../../../lib/api/problem.ts"
-import { problemMessage } from "../../../lib/feedback/problem-message.ts"
+import { problemMessage, problemText } from "../../../lib/feedback/problem-message.ts"
 
 // A stub of the i18next function. It gives the key, and the status when the
 // key has one, so a test sees which text the helper asked for.
@@ -106,4 +106,10 @@ test("a problem type such as toString or __proto__ gives the title of the server
 test("a superseded request gives its own message", () => {
   const problem: Problem = { type: SUPERSEDED_PROBLEM_TYPE, title: "Superseded", status: 0 }
   assert.deepEqual(problemMessage(problem, t), { title: "problem.superseded" })
+})
+
+test("problemText gives the detail, or the title when there is no detail", () => {
+  const base: Problem = { type: "/problems/invalid-setting", title: "Invalid setting", status: 422 }
+  assert.equal(problemText({ ...base, detail: "99 is outside 0 to 10" }, t), "99 is outside 0 to 10")
+  assert.equal(problemText(base, t), "Invalid setting")
 })

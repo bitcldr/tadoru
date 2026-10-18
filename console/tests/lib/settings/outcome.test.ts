@@ -7,7 +7,7 @@ import type { Applied, Guard, SettingsBody } from "../../../lib/api/settings.ts"
 import type { Conflict } from "../../../lib/settings/conflicts.ts"
 import { type Draft, editDraft, newDraft } from "../../../lib/settings/draft.ts"
 import { afterSave, type FormState, saveRequest, type Settled } from "../../../lib/settings/outcome.ts"
-import { saveSettings } from "../../../lib/settings/save.ts"
+import { sendGuarded } from "../../../lib/settings/save.ts"
 
 // Fills the bytes with 0, 1, 2, ... and then with the next number on each
 // call, so each key is known and each call gives another key.
@@ -189,7 +189,8 @@ async function twoSaves(first: Result<Applied>[]): Promise<string[]> {
   for (let save = 0; save < 2; save += 1) {
     const request = saveRequest(form.draft, form.conflicts, random)
     if (request === null) throw new Error("no save")
-    const outcome = await saveSettings(change, request.pending.body, request.etag, request.pending.key, options)
+    const body = request.pending.body
+    const outcome = await sendGuarded((guard) => change(body, guard), request.etag, request.pending.key, options)
     if (outcome.kind === "aborted") throw new Error("aborted")
     // A save after saved needs an edit again, as after the read.
     const after = afterSave("server", { ...form, draft: request.draft }, request.pending, outcome)

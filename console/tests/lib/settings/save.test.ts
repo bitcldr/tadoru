@@ -4,7 +4,7 @@ import { test } from "node:test"
 import type { Result } from "../../../lib/api/client.ts"
 import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
 import type { Applied, Guard, SettingsBody } from "../../../lib/api/settings.ts"
-import { type SaveOptions, saveSettings } from "../../../lib/settings/save.ts"
+import { type SaveOptions, sendGuarded } from "../../../lib/settings/save.ts"
 
 const BODY: SettingsBody = { max_retries: 4, "zones.retry": 600 }
 const ETAG = '"41"'
@@ -60,7 +60,7 @@ const STILL_STORED = [{ column: "name", rows: 4120, clear_with: "DELETE /api/que
 test("a 200 gives saved after one try, with the revision and still_stored", async () => {
   const { change, tries } = changes(ok({ revision: 42, command: "c1", still_stored: STILL_STORED }))
   const { waits, deadlines, options: opts } = options()
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, opts)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, opts)
   assert.deepEqual(outcome, { kind: "saved", revision: 42, stillStored: STILL_STORED })
   assert.equal(tries.length, 1)
   assert.deepEqual(tries[0]?.body, BODY)
@@ -73,7 +73,7 @@ test("a 200 gives saved after one try, with the revision and still_stored", asyn
 test("a 503 still-writing, then a 200, gives saved after two tries with the same key and body", async () => {
   const { change, tries } = changes(STILL_WRITING, ok({ revision: 42, command: "c1" }))
   const { waits, options: opts } = options()
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, opts)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, opts)
   assert.deepEqual(outcome, { kind: "saved", revision: 42, stillStored: [] })
   assert.equal(tries.length, 2)
   assert.equal(tries[1]?.body, tries[0]?.body)
@@ -85,7 +85,7 @@ test("a 503 still-writing, then a 200, gives saved after two tries with the same
 test("three unknown outcomes give unknown, with the problem of the last try", async () => {
   const { change, tries } = changes(STILL_WRITING, NETWORK, STILL_WRITING)
   const { waits, options: opts } = options()
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, opts)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, opts)
   assert.equal(outcome.kind, "unknown")
   assert.equal(outcome.kind === "unknown" && outcome.problem.type, "/problems/still-writing")
   assert.equal(tries.length, 3)
@@ -95,7 +95,7 @@ test("three unknown outcomes give unknown, with the problem of the last try", as
 
 test("a network problem on each try gives unknown after two resends", async () => {
   const { change, tries } = changes(NETWORK, NETWORK, NETWORK)
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, options().options)
   assert.equal(outcome.kind, "unknown")
   assert.equal(outcome.kind === "unknown" && outcome.problem.type, NETWORK_PROBLEM_TYPE)
   assert.equal(tries.length, 3)
@@ -115,7 +115,11 @@ test("a deadline abort during a try gives a resend", async () => {
     return NETWORK
   }
   const { change, tries } = changes(timedOut, ok({ revision: 42, command: "c1" }))
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, { ...options().options, deadline, signal: page.signal })
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, {
+    ...options().options,
+    deadline,
+    signal: page.signal,
+  })
   assert.equal(outcome.kind, "saved")
   assert.equal(tries.length, 2)
   assert.equal(tries[1]?.guard.signal?.aborted, false)
@@ -130,7 +134,7 @@ test("a page abort during a try gives aborted with no resend", async () => {
   }
   const { change, tries } = changes(closed, ok({ revision: 42, command: "c1" }))
   const { waits, options: opts } = options({ signal: page.signal })
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, opts)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, opts)
   assert.deepEqual(outcome, { kind: "aborted" })
   assert.equal(tries.length, 1)
   assert.deepEqual(waits, [])
@@ -143,7 +147,11 @@ test("a page abort during the wait gives aborted with no resend", async () => {
     page.abort()
     return Promise.resolve()
   }
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, { ...options().options, wait, signal: page.signal })
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, {
+    ...options().options,
+    wait,
+    signal: page.signal,
+  })
   assert.deepEqual(outcome, { kind: "aborted" })
   assert.equal(tries.length, 1)
 })
@@ -151,7 +159,7 @@ test("a page abort during the wait gives aborted with no resend", async () => {
 test("a 422 gives refused, not a replay", async () => {
   const refusal = problem(422, "invalid-configuration", { setting: "forwarders[2]", detail: "not an address" })
   const { change, tries } = changes(refusal)
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, options().options)
   assert.equal(outcome.kind, "refused")
   if (outcome.kind !== "refused") return
   assert.equal(outcome.replay, false)
@@ -162,7 +170,7 @@ test("a 422 gives refused, not a replay", async () => {
 
 test("a 409 stale-revision gives conflict", async () => {
   const { change, tries } = changes(problem(409, "stale-revision", { current_revision: 43 }))
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, options().options)
   assert.equal(outcome.kind, "conflict")
   assert.equal(outcome.kind === "conflict" && outcome.problem.current_revision, 43)
   assert.equal(tries.length, 1)
@@ -172,7 +180,7 @@ for (const kind of ["stopping", "too-many-changes"]) {
   test(`a 503 ${kind} gives failed with no resend`, async () => {
     const { change, tries } = changes(problem(503, kind))
     const { waits, options: opts } = options()
-    const outcome = await saveSettings(change, BODY, ETAG, KEY, opts)
+    const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, opts)
     assert.equal(outcome.kind, "failed")
     assert.equal(outcome.kind === "failed" && outcome.problem.type, `/problems/${kind}`)
     assert.equal(tries.length, 1)
@@ -183,7 +191,7 @@ for (const kind of ["stopping", "too-many-changes"]) {
 test("another 409 type and a 400 give failed", async () => {
   for (const answer of [problem(409, "not-a-revision"), problem(400, "bad-request")]) {
     const { change, tries } = changes(answer)
-    const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
+    const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, options().options)
     assert.equal(outcome.kind, "failed")
     assert.equal(tries.length, 1)
   }
@@ -195,7 +203,7 @@ test("a 409 already-refused replay gives a refused replay with the detail of the
     setting: "max_retries",
   })
   const { change, tries } = changes(STILL_WRITING, replay)
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, options().options)
   assert.equal(outcome.kind, "refused")
   if (outcome.kind !== "refused") return
   assert.equal(outcome.replay, true)
@@ -206,7 +214,7 @@ test("a 409 already-refused replay gives a refused replay with the detail of the
 test("a 409 unfinished replay gives unknown with no more resends", async () => {
   const { change, tries } = changes(STILL_WRITING, problem(409, "unfinished"), ok({ revision: 42, command: "c1" }))
   const { waits, options: opts } = options()
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, opts)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, opts)
   assert.equal(outcome.kind, "unknown")
   assert.equal(outcome.kind === "unknown" && outcome.problem.type, "/problems/unfinished")
   assert.equal(tries.length, 2)
@@ -217,7 +225,7 @@ test("a page that closed before the first try gives aborted and sends nothing", 
   const page = new AbortController()
   page.abort()
   const { change, tries } = changes(ok({ revision: 42, command: "c1" }))
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, options({ signal: page.signal }).options)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, options({ signal: page.signal }).options)
   assert.deepEqual(outcome, { kind: "aborted" })
   assert.equal(tries.length, 0)
 })
@@ -230,7 +238,7 @@ function settle(): Promise<void> {
 test("the default wait sends again after 2 seconds", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] })
   const { change, tries } = changes(NETWORK, ok({ revision: 42, command: "c1" }))
-  const saving = saveSettings(change, BODY, ETAG, KEY)
+  const saving = sendGuarded((guard) => change(BODY, guard), ETAG, KEY)
   await settle()
   assert.equal(tries.length, 1)
   context.mock.timers.tick(1_999)
@@ -245,7 +253,7 @@ test("a page abort ends the default wait at once, with no resend", async (contex
   context.mock.timers.enable({ apis: ["setTimeout"] })
   const page = new AbortController()
   const { change, tries } = changes(NETWORK, ok({ revision: 42, command: "c1" }))
-  const saving = saveSettings(change, BODY, ETAG, KEY, { signal: page.signal })
+  const saving = sendGuarded((guard) => change(BODY, guard), ETAG, KEY, { signal: page.signal })
   await settle()
   page.abort()
   assert.deepEqual(await saving, { kind: "aborted" })
@@ -254,14 +262,17 @@ test("a page abort ends the default wait at once, with no resend", async (contex
 
 test("a 200 replay with an empty still_stored gives saved with no entries", async () => {
   const { change } = changes(NETWORK, ok({ revision: 42, command: "c1", still_stored: [] }))
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
+  const outcome = await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, options().options)
   assert.deepEqual(outcome, { kind: "saved", revision: 42, stillStored: [] })
 })
 
 test("with no page signal, each try still has the deadline", async () => {
   const controller = new AbortController()
   const { change, tries } = changes(ok({ revision: 42, command: "c1" }))
-  await saveSettings(change, BODY, ETAG, KEY, { wait: () => Promise.resolve(), deadline: () => controller.signal })
+  await sendGuarded((guard) => change(BODY, guard), ETAG, KEY, {
+    wait: () => Promise.resolve(),
+    deadline: () => controller.signal,
+  })
   controller.abort()
   assert.equal(tries[0]?.guard.signal?.aborted, true)
 })

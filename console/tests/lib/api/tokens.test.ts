@@ -4,25 +4,13 @@ import { afterEach, test } from "node:test"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { createToken, readTokens, revokeToken } from "../../../lib/api/tokens.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
+import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const VIEWER = { id: "3", user: "eve", role: "viewer" as const }
 
 afterEach(() => {
   session.clear()
 })
-
-function problem(status: number, body: Record<string, unknown>): Response {
-  return new Response(JSON.stringify({ status, ...body }), {
-    status,
-    headers: { "content-type": "application/problem+json" },
-  })
-}
-
-function headersOf(call: Call | undefined): Headers {
-  assert.ok(call, "fetch was not called")
-  return new Headers(call.init.headers)
-}
 
 const ROW = { id: "7a9282af6cc6", label: "a dashboard", account: "3", created_at: 1_760_000_000 }
 const CREATED = { id: "7a9282af6cc6", token: "tdr_7a9282af6cc6_secret" }

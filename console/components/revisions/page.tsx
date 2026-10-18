@@ -16,7 +16,6 @@ import { notify } from "@/lib/feedback/toast"
 import {
   afterRollBack,
   canRollBack,
-  ifMatchOf,
   markedRevision,
   notInListPhrase,
   type PendingRollBack,
@@ -24,8 +23,9 @@ import {
   rollBackQuestion,
   runningRevision,
 } from "@/lib/revisions/view"
+import { etagOf } from "@/lib/settings/draft"
 import { keyFor } from "@/lib/settings/key"
-import { saveSettings } from "@/lib/settings/save"
+import { sendGuarded } from "@/lib/settings/save"
 
 // The History page: every revision of the settings files, newest first,
 // and "Roll back to this" for an operator and an admin. The design is a
@@ -73,13 +73,9 @@ export function History() {
     pending.current = sent
     setRolling(target)
     const signal = alive()
-    const outcome = await saveSettings(
-      (_body, guard) => rollBack(target, guard),
-      {},
-      ifMatchOf(running.revision),
-      sent.key,
-      { signal },
-    )
+    const outcome = await sendGuarded((guard) => rollBack(target, guard), etagOf(running.revision), sent.key, {
+      signal,
+    })
     if (outcome.kind === "aborted") return
     const after = afterRollBack(sent, outcome)
     pending.current = after.pending

@@ -1,11 +1,14 @@
 "use client"
 
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useId, useMemo } from "react"
+import { type ReactNode, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
 import type { TokenViewRow } from "@/lib/accounts/view"
+import { revokeToken } from "@/lib/api/tokens"
+import { failed, saved } from "@/lib/feedback/toast"
 
 type ColumnId = "token" | "label" | "account" | "made" | "actions"
 
@@ -136,4 +139,51 @@ export function TokenTable({ rows, onRevoke, waiting, withAccount = true }: Toke
       </table>
     </div>
   )
+}
+
+export type Revoke = {
+  // Opens the question for the token of the row.
+  ask: (row: TokenViewRow) => void
+  // True while the revoke runs.
+  busy: boolean
+  // The question "Revoke token …?", for the page to place.
+  dialog: ReactNode
+}
+
+// "Revoke" of the Accounts page and of Your account: the question first,
+// then DELETE /api/tokens/{id}, a toast, and onDone, which reads the lists
+// again. The server answers 204, and 404 for a token that is already gone.
+// The row stays after the question closes, so its words do not go blank
+// during the close animation.
+export function useRevoke(onDone: () => void): Revoke {
+  const { t } = useTranslation()
+  const [revoking, setRevoking] = useState<TokenViewRow | null>(null)
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const revoke = async (id: string) => {
+    setBusy(true)
+    const answer = await revokeToken(id)
+    setBusy(false)
+    if (answer.ok) saved(t("tokens.revoked", { id }))
+    else failed(answer.problem, t)
+    onDone()
+  }
+
+  const ask = (row: TokenViewRow) => {
+    setRevoking(row)
+    setAsking(true)
+  }
+
+  const dialog = revoking ? (
+    <Ask
+      open={asking}
+      onOpenChange={setAsking}
+      question={t("tokens.revokeTitle", { id: revoking.id })}
+      action={t("tokens.revokeAction")}
+      onConfirm={() => void revoke(revoking.id)}
+    />
+  ) : null
+
+  return { ask, busy, dialog }
 }

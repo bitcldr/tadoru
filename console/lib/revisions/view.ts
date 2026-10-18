@@ -5,13 +5,13 @@
 // keys of common.json and no English. The server gives each time in seconds
 // since the Unix epoch.
 import type { Revision } from "../api/revisions.ts"
+import type { Notice } from "../feedback/toast.ts"
 import { formatDayClock } from "../format.ts"
 import { SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
 import type { Pending } from "../settings/draft.ts"
 import { pendingAfter } from "../settings/key.ts"
-import type { Notice } from "../feedback/toast.ts"
 import { type Settled, stillStoredNotices } from "../settings/outcome.ts"
 
 export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
@@ -148,11 +148,6 @@ export function afterRollBack(
     case "failed":
       return { pending, notices: [{ kind: "failed", problem: outcome.problem }] }
   }
-}
-
-// The running revision in If-Match, as the ETag of a settings read: "43".
-export function ifMatchOf(revision: number): string {
-  return `"${revision}"`
 }
 
 // The revision of ?revision= in the address, which the toast of a save

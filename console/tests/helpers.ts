@@ -1,4 +1,5 @@
 // Helpers that more than one test file uses.
+import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -22,6 +23,21 @@ export function json(body: unknown, status = 200, headers: Record<string, string
     status,
     headers: { "content-type": "application/json", ...headers },
   })
+}
+
+// A problem document of the server with its status, such as a 422 with
+// its type and detail.
+export function problem(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify({ status, ...body }), {
+    status,
+    headers: { "content-type": "application/problem+json" },
+  })
+}
+
+// The headers of a call of the stub of fetch.
+export function headersOf(call: Call | undefined): Headers {
+  assert.ok(call, "fetch was not called")
+  return new Headers(call.init.headers)
 }
 
 // The folder of the repository.

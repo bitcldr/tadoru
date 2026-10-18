@@ -29,12 +29,12 @@ test("each text with a count in common.json has a form for one", () => {
   const counted = [...all].filter(([key, text]) => text.includes("{{count") && !key.endsWith("_one"))
   assert.ok(counted.length > 10, `only ${counted.length} texts with a count`)
   for (const [key, text] of counted) {
-    // A key that ends in "_other" has its form for one in the key that ends
-    // in "_one", such as unsaved.description_other and unsaved.description_one.
-    const base = key.endsWith("_other") ? key.slice(0, -"_other".length) : key
-    const one = all.get(`${base}_one`)
-    assert.equal(typeof one, "string", `${base}_one`)
-    assert.notEqual(one, text, `${base}_one`)
+    // The form for more is the key with no ending, such as
+    // unsaved.description, next to unsaved.description_one.
+    assert.ok(!key.endsWith("_other"), `${key}: use the key with no ending, not _other`)
+    const one = all.get(`${key}_one`)
+    assert.equal(typeof one, "string", `${key}_one`)
+    assert.notEqual(one, text, `${key}_one`)
   }
 })
 

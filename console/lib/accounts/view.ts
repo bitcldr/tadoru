@@ -159,11 +159,17 @@ export function ownTokens(tokens: readonly TokenRow[], me: string): TokenRow[] {
   return tokens.filter((token) => token.account === me)
 }
 
-// The problem of a new password and its second copy, or null for a good
-// pair. The form checks this before it sends the request.
-export function passwordProblem(password: string, again: string): Phrase | null {
-  if ([...password].length < PASSWORD_LENGTH) return { key: "accounts.tooShort", values: {} }
-  if (password !== again) return { key: "accounts.noMatch", values: {} }
+// The problem of a new password and its second copy, with the field that it
+// shows under: a short password under the first field, a pair that does not
+// match under the second.
+export type PasswordProblem = { field: "password" | "again"; phrase: Phrase }
+
+// The problem of the pair, or null for a good pair. The form checks this
+// before it sends the request.
+export function passwordProblem(password: string, again: string): PasswordProblem | null {
+  if ([...password].length < PASSWORD_LENGTH)
+    return { field: "password", phrase: { key: "accounts.tooShort", values: {} } }
+  if (password !== again) return { field: "again", phrase: { key: "accounts.noMatch", values: {} } }
   return null
 }
 

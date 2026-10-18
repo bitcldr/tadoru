@@ -8,7 +8,13 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { AccountChangeRow, AccountRow } from "../../../lib/api/accounts.ts"
-import { accountRows, historyRows, passwordProblem, rolePhrase } from "../../../lib/accounts/view.ts"
+import {
+  accountRows,
+  historyRows,
+  type PasswordProblem,
+  passwordProblem,
+  rolePhrase,
+} from "../../../lib/accounts/view.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -61,7 +67,11 @@ test("the empty page of Your account is gone", () => {
   assert.equal(english("emptyPage.account"), undefined)
 })
 
-const TOKEN_SOURCES = ["components/accounts/own-tokens.tsx", "components/accounts/new-token.tsx"]
+const TOKEN_SOURCES = [
+  "components/accounts/own-tokens.tsx",
+  "components/accounts/new-token.tsx",
+  "components/accounts/tokens.tsx",
+]
 
 // The source of a file with no comments, so a key named only in a comment
 // does not count. These scans are a guard against a key that the code no
@@ -130,6 +140,7 @@ test("the new token goes to no storage and no log", () => {
 test("the page and its dialogs use the keys of the table", () => {
   const source = [
     "components/accounts/page.tsx",
+    "components/accounts/form.tsx",
     "components/accounts/table.tsx",
     "components/accounts/new-form.tsx",
     "components/accounts/edit-form.tsx",
@@ -227,8 +238,8 @@ test("each key that the helpers give has a text", () => {
       ...(typeof row.who === "string" ? [] : [row.who]),
     ]),
     rolePhrase("viewer"),
-    passwordProblem("short", "short") as Phrase,
-    passwordProblem("a long password", "another long one") as Phrase,
+    (passwordProblem("short", "short") as PasswordProblem).phrase,
+    (passwordProblem("a long password", "another long one") as PasswordProblem).phrase,
   ]
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)

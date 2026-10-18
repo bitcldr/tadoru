@@ -28,7 +28,7 @@ type ReviewProps = {
   tagged: boolean
   saving: boolean
   // Runs the save. The dialog closes when the save gives an outcome.
-  onSave: () => Promise<unknown>
+  onSave: () => Promise<void>
 }
 
 // "Review and save" and its dialog: one row for each change, with the label

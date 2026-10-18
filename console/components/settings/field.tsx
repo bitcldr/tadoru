@@ -10,8 +10,8 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { Translate } from "@/lib/feedback/problem-message"
-import type { Conflict, Choice } from "@/lib/settings/conflicts"
 import type { Phrase } from "@/lib/phrase"
+import type { Choice, Conflict } from "@/lib/settings/conflicts"
 import { type Field as SettingField, limitsPhrase } from "@/lib/settings/fields"
 import type { Input } from "@/lib/settings/values"
 import { cn } from "@/lib/utils"
@@ -62,7 +62,7 @@ export function Setting(props: SettingProps) {
   return (
     <Field className={cn(ROW, mark)}>
       <FieldLabel
-        htmlFor={editable && field.kind !== "table" ? id : undefined}
+        htmlFor={editable ? id : undefined}
         className={cn(LABEL, editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}
       >
         {t(`${names}.label`)}

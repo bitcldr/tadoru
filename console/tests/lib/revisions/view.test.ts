@@ -7,7 +7,6 @@ import {
   afterRollBack,
   canRollBack,
   headerPhrase,
-  ifMatchOf,
   markedRevision,
   notInListPhrase,
   revisionRows,
@@ -268,10 +267,6 @@ test("afterRollBack gives the toasts of each outcome", () => {
   assert.deepEqual(afterRollBack(sent, { kind: "refused", problem: PROBLEM, replay: false }).notices, [
     { kind: "failed", problem: PROBLEM },
   ])
-})
-
-test("ifMatchOf gives the running revision as an entity tag", () => {
-  assert.equal(ifMatchOf(43), '"43"')
 })
 
 test("markedRevision reads a whole revision from the address", () => {

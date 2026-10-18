@@ -5,7 +5,7 @@ import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { ChangeWhat, HistoryViewRow } from "@/lib/accounts/view"
-import type { Phrase } from "@/lib/phrase"
+import { textOf } from "@/lib/phrase"
 
 type ColumnId = "when" | "who" | "what"
 
@@ -25,10 +25,9 @@ const helper = createColumnHelper<typeof features, HistoryViewRow>()
 export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
   const { t } = useTranslation()
   const columns = useMemo(() => {
-    const say = (text: Phrase | string) => (typeof text === "string" ? text : t(text.key, text.values))
     // A role in "What" gets its text first, and goes in as the value `role`.
     const sayWhat = (what: ChangeWhat) =>
-      t(what.key, what.role ? { ...what.values, role: say(what.role) } : what.values)
+      t(what.key, what.role ? { ...what.values, role: textOf(what.role, t) } : what.values)
     return helper.columns([
       helper.accessor("time", {
         id: "when" satisfies ColumnId,
@@ -38,7 +37,7 @@ export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
       helper.display({
         id: "who" satisfies ColumnId,
         header: t("accounts.historyWho"),
-        cell: ({ row }) => say(row.original.who),
+        cell: ({ row }) => textOf(row.original.who, t),
       }),
       helper.display({
         id: "what" satisfies ColumnId,
