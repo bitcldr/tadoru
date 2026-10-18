@@ -1,0 +1,50 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { formatClock, formatCount, formatDateTime, formatDuration, formatShare } from "../../lib/format.ts"
+
+// 2026-10-18 21:40:12.345 UTC. `pnpm test:run` sets TZ=UTC.
+const AT = Date.UTC(2026, 9, 18, 21, 40, 12, 345)
+
+test("formatCount groups the thousands", () => {
+  assert.equal(formatCount(48210, "en"), "48,210")
+  assert.equal(formatCount(0, "en"), "0")
+  assert.equal(formatCount(1234567, "en"), "1,234,567")
+})
+
+test("formatShare gives a share with one decimal", () => {
+  assert.equal(formatShare(18, 100, "en"), "18.0%")
+  assert.equal(formatShare(1, 3, "en"), "33.3%")
+  assert.equal(formatShare(5, 5, "en"), "100.0%")
+})
+
+test("formatShare of a whole of 0 gives 0%", () => {
+  assert.equal(formatShare(0, 0, "en"), "0%")
+  assert.equal(formatShare(7, 0, "en"), "0%")
+})
+
+test("formatDuration gives tenths of a millisecond below 1 ms", () => {
+  assert.equal(formatDuration(80, "en"), "0.1 ms")
+  assert.equal(formatDuration(450, "en"), "0.5 ms")
+})
+
+test("formatDuration gives whole milliseconds below 1 second", () => {
+  assert.equal(formatDuration(1000, "en"), "1 ms")
+  assert.equal(formatDuration(14_000, "en"), "14 ms")
+  assert.equal(formatDuration(14_400, "en"), "14 ms")
+  assert.equal(formatDuration(999_000, "en"), "999 ms")
+})
+
+test("formatDuration gives seconds with one decimal from 1 second", () => {
+  assert.equal(formatDuration(999_600, "en"), "1.0 s")
+  assert.equal(formatDuration(1_200_000, "en"), "1.2 s")
+  assert.equal(formatDuration(3_000_000, "en"), "3.0 s")
+})
+
+test("formatClock gives the time of day in the zone of the machine", () => {
+  assert.equal(formatClock(AT), "21:40:12")
+})
+
+test("formatDateTime gives the date and the time of day", () => {
+  assert.equal(formatDateTime(AT), "2026-10-18 21:40:12")
+})

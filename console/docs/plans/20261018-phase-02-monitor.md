@@ -475,16 +475,16 @@ small, so a change after the review is cheap.
 - Modify: `package.json`
 - Modify: `components/polling/poll-bar.tsx`
 
-- [ ] set `TZ=UTC` in the `test:run` script, so the tests do not depend on the zone of the
+- [x] set `TZ=UTC` in the `test:run` script, so the tests do not depend on the zone of the
       machine
-- [ ] write tests: "48,210", "18.0%", a whole of 0 as "0%", and durations from 80 microseconds
+- [x] write tests: "48,210", "18.0%", a whole of 0 as "0%", and durations from 80 microseconds
       to 3 seconds
-- [ ] write tests: `formatClock` and `formatDateTime` of a fixed time give the UTC clock
-- [ ] write tests: `withQuery` leaves out an `undefined` value and encodes an IPv6 address
-- [ ] write the helpers
-- [ ] ➕ make the poll bar take its time from `formatClock`. Task 3 used `format` of
+- [x] write tests: `formatClock` and `formatDateTime` of a fixed time give the UTC clock
+- [x] write tests: `withQuery` leaves out an `undefined` value and encodes an IPv6 address
+- [x] write the helpers
+- [x] ➕ make the poll bar take its time from `formatClock`. Task 3 used `format` of
       `date-fns` in its place, because `lib/format.ts` did not exist yet
-- [ ] run all five checks, which must pass before task 5
+- [x] run all five checks, which must pass before task 5
 
 ### Task 5: The reads of health, statistics and blocklists
 

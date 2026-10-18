@@ -62,8 +62,11 @@ leaves out an `undefined` value and encodes the rest.
 
 - `formatCount(n, lang)` gives "48,210".
 - `formatShare(part, whole, lang)` gives "18.0%". A whole of 0 gives "0%".
-- `formatDuration(microseconds, lang)` gives "0.1 ms", "14 ms" or "1.2 s".
-- `formatClock(ms)` and `formatDateTime(ms)` use `date-fns` in the time zone of the browser.
+- `formatDuration(microseconds, lang)` gives "0.1 ms", "14 ms" or "1.2 s". Below 1 ms, it gives
+  one decimal. Below 1 second, it gives whole milliseconds. From 1 second, it gives seconds with
+  one decimal. The rounded value selects the form, so 999.6 ms gives "1.0 s".
+- `formatClock(ms)` gives "21:40:12", and `formatDateTime(ms)` gives "2026-10-18 21:40:12". Both
+  use `date-fns` in the time zone of the browser.
 
 The page map sketch shows "48 210" and "18.0 %". `Intl` cannot give those forms for English
 without a format of our own. So the console uses the forms that `Intl` gives for English:
@@ -215,8 +218,8 @@ later Tadoru release".
 
 ## Tasks
 
-- [ ] Set `TZ=UTC` in the `test:run` script.
-- [ ] Write the format helpers and `withQuery`, with their tests.
+- [x] Set `TZ=UTC` in the `test:run` script.
+- [x] Write the format helpers and `withQuery`, with their tests.
 - [ ] Write `readHealth`, `readHourly`, `readTop` and `readBlocklists`, with their tests.
 - [ ] Write `hasParameter` and the probes of the waiting panels, with their tests.
 - [ ] Write `healthProblems`, with a test for each row of its table.
