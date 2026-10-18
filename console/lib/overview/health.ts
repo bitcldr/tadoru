@@ -2,9 +2,11 @@
 // GET /api/health that can fail gives a problem with a key of common.json,
 // its values and a link. The component calls `t`, so this file gives no
 // words. The rules are in docs/02-monitor/02-overview.md.
-import { format } from "date-fns"
+import { isSameDay } from "date-fns"
 
 import type { Health } from "../api/health.ts"
+import { formatHour, formatHourOfDate } from "../format.ts"
+import { DAY_MS } from "../hours.ts"
 
 export type HealthLevel = "failing" | "degraded" | "normal"
 
@@ -20,8 +22,6 @@ export type HealthProblem = {
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 type BlockingState = NonNullable<Health["blocking_disabled"]>
-
-const DAY_MS = 86_400_000
 
 // The states of a certificate that the console has words for. An expired
 // certificate is failing. The others still serve, so they are degraded.
@@ -87,8 +87,7 @@ function blockingProblem(disabled: BlockingState, now: number): HealthProblem | 
   const seconds = disabled.remaining_seconds
   if (typeof seconds !== "number") return { key: "overview.health.blockingOff", level: "degraded", values: {} }
   const end = now + seconds * 1000
-  const time =
-    format(end, "yyyy-MM-dd") === format(now, "yyyy-MM-dd") ? format(end, "HH:mm") : format(end, "yyyy-MM-dd HH:mm")
+  const time = isSameDay(end, now) ? formatHour(end) : formatHourOfDate(end)
   return { key: "overview.health.blockingTill", level: "degraded", values: { time } }
 }
 

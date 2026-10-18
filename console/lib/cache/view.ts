@@ -195,9 +195,12 @@ export function isBusy(problem: Problem): boolean {
   return problem.status === 429
 }
 
+// How long the page waits after the first 429 of a read.
+const BUSY_RETRY_MS = 1000
+
 // A browse that the page stopped still runs on the server, so the next
-// browse can get a 429. After the first 429 of a read, the page waits this
-// long and reads once more. A second 429 shows.
-export function retryAfterBusy(problem: Problem, tries: number): number | null {
-  return isBusy(problem) && tries === 0 ? 1000 : null
+// browse can get a 429. After the first 429 of a read, the page waits
+// BUSY_RETRY_MS and reads once more. A second 429 shows.
+export function busyRetryMs(problem: Problem, tries: number): number | null {
+  return isBusy(problem) && tries === 0 ? BUSY_RETRY_MS : null
 }

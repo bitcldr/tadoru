@@ -7,6 +7,7 @@ import {
   formatCount,
   formatDateTime,
   formatDay,
+  formatDayClock,
   formatDuration,
   formatHour,
   formatHourOfDate,
@@ -79,6 +80,12 @@ test("formatDay gives the month and the day, for the axis of a long range", () =
 test("formatHourOfDate gives the date and the hour, for the tip of a bar", () => {
   withZone("UTC", () => {
     assert.equal(formatHourOfDate(Date.UTC(2026, 9, 18, 21)), "2026-10-18 21:00")
+  })
+})
+
+test("formatDayClock gives the month, the day and the time of day", () => {
+  withZone("UTC", () => {
+    assert.equal(formatDayClock(Date.UTC(2026, 9, 18, 21, 40, 12)), "10-18 21:40:12")
   })
 })
 

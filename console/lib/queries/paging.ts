@@ -3,6 +3,7 @@
 // (request D5). So each read keeps one millisecond of overlap with the rows
 // that the console holds, and skips the known rows of that millisecond.
 import type { Query, QueryFilter } from "../api/queries.ts"
+import { DAY_MS, floorToUtcHour, HOUR_MS } from "../hours.ts"
 
 // The most rows that the server sends in one answer.
 export const PAGE_SIZE = 1000
@@ -13,9 +14,9 @@ export const LOG_RANGES: readonly LogRange[] = ["1h", "24h", "7d", "all"]
 
 // The length of each range in milliseconds. "all" has no start.
 const RANGE_MS: Readonly<Record<LogRange, number | null>> = {
-  "1h": 3_600_000,
-  "24h": 86_400_000,
-  "7d": 604_800_000,
+  "1h": HOUR_MS,
+  "24h": DAY_MS,
+  "7d": 7 * DAY_MS,
   all: null,
 }
 
@@ -50,8 +51,6 @@ export function firstPage({ range, device }: LogFilters, now: number): QueryFilt
   return read
 }
 
-const HOUR_MS = 3_600_000
-
 // The span of a range up to `now`, for a read of the counts of the server,
 // such as the top devices that the device field offers. The server counts
 // whole hours, from the first bucket that starts at or after `from`. So
@@ -60,7 +59,7 @@ const HOUR_MS = 3_600_000
 export function logSpan(range: LogRange, now: number): { from: number; to: number } {
   const length = RANGE_MS[range]
   if (length === null) return { from: 0, to: now }
-  return { from: Math.floor((now - length) / HOUR_MS) * HOUR_MS, to: now }
+  return { from: floorToUtcHour(now - length), to: now }
 }
 
 // The address of the query log with these filters. The defaults, the last

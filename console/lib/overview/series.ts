@@ -2,9 +2,8 @@
 // only the hours that have a bucket, so this file fills the holes with zeros.
 // The rules are in docs/02-monitor/02-overview.md.
 import type { Hour } from "../api/stats.ts"
+import { HOUR_MS } from "../hours.ts"
 import type { OverviewRange } from "./range.ts"
-
-const HOUR_MS = 3_600_000
 
 // The four parts of a bar.
 export type SeriesKey = "cached" | "answered" | "blocked" | "failed"

@@ -4,7 +4,9 @@
 import type { SourceReport } from "../api/blocklists.ts"
 import type { Result } from "../api/client.ts"
 import type { Hour } from "../api/stats.ts"
+import { formatHour, formatHourOfDate } from "../format.ts"
 import type { Outcome } from "../polling/panel.ts"
+import type { OverviewRange } from "./range.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
 // the card gives the p95 of the newest hour, and the highest p95 of the range
@@ -62,4 +64,11 @@ function slowestCard(hours: readonly Hour[]): SlowestCard | null {
     if (hour.p95_us > worst.p95_us) worst = hour
   }
   return { newest: newest.p95_us, worst: worst.p95_us, worstHour: worst.hour }
+}
+
+// The start of the worst hour, in the zone of the browser. A range of 24
+// hours gives the time of day. A longer range has more than one day, so it
+// gives the date too.
+export function worstHourTime(hour: number, range: OverviewRange): string {
+  return range === "24h" ? formatHour(hour) : formatHourOfDate(hour)
 }

@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next"
 
 import { Loading, PanelFailure, type Retry } from "@/components/feedback/states"
 import type { Hour } from "@/lib/api/stats"
-import { formatCount, formatDuration, formatHour, formatHourOfDate, formatShare } from "@/lib/format"
-import { overviewCards } from "@/lib/overview/cards"
+import { formatCount, formatDuration, formatShare } from "@/lib/format"
+import { overviewCards, worstHourTime } from "@/lib/overview/cards"
 import type { OverviewRange } from "@/lib/overview/range"
 import type { Panel } from "@/lib/polling/panel"
 
@@ -54,10 +54,7 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
             <p className="text-muted-foreground flex flex-wrap gap-x-2 text-sm">
               <span>{t("overview.cards.worstHour")}</span>
               <span className="tabular-nums">{formatDuration(cards.slowest.worst, lang)}</span>
-              {/* The start of the worst hour. A longer range has more than one day, so it gives the date too. */}
-              <span className="tabular-nums">
-                {range === "24h" ? formatHour(cards.slowest.worstHour) : formatHourOfDate(cards.slowest.worstHour)}
-              </span>
+              <span className="tabular-nums">{worstHourTime(cards.slowest.worstHour, range)}</span>
             </p>
           </>
         ) : null}

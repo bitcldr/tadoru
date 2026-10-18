@@ -108,7 +108,7 @@ The design stays small, so a change after the review is cheap.
   runs.
 - A 429 of a browse says that another browse runs. A browse that the page stopped, such as for a
   new name, still runs on the server. So after the first 429 of a read, the page waits one second
-  and reads once more (`retryAfterBusy`). A second 429 shows.
+  and reads once more (`busyRetryMs`). A second 429 shows.
 
 ### The flush
 
@@ -208,7 +208,7 @@ in the form of the language, such as "4,120".
 - `tests/lib/cache/view.test.ts`: `toAsciiName` with each edge above, a name of 253 and of 254
   octets, `serverName`, `crumbsOf`, the keys of each entry kind and validation state,
   `flushQuestion` for each target, `flushSummary` without the parts of 0, `flushedMessage` with
-  one, two and three parts, `appendBelow`, and `retryAfterBusy`.
+  one, two and three parts, `appendBelow`, and `busyRetryMs`.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and a flush as `viewer` and as `operator`.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh

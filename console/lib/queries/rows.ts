@@ -1,9 +1,8 @@
 // The words of one row of the query log: its result, its record type, its
 // response code and its device. The rules are in docs/02-monitor/
 // 03-query-log.md. The component calls `t`, so this file gives no English.
-import { format } from "date-fns"
-
 import type { Query } from "../api/queries.ts"
+import { formatClock, formatDayClock } from "../format.ts"
 import type { LogRange } from "./paging.ts"
 
 // A color of the design system, or none.
@@ -123,5 +122,5 @@ export function deviceLabel(row: Query): DeviceLabel | null {
 // of day. A longer range holds rows of more than one day, so it gives the
 // month and the day too: "10-18 21:40:12".
 export function timeOf(at: number, range: LogRange): string {
-  return format(at, range === "1h" ? "HH:mm:ss" : "MM-dd HH:mm:ss")
+  return range === "1h" ? formatClock(at) : formatDayClock(at)
 }
