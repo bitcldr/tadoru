@@ -59,7 +59,10 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   On a narrow screen, it opens as a `sheet`. The button in the top bar does both, and so does
   Ctrl+B or Cmd+B.
 - The sidebar primitive keeps its open or folded state in a cookie named `sidebar_state`. The
-  cookie holds no secret (ADR-003).
+  cookie holds no secret (ADR-003). The primitive writes the cookie but does not read it. The
+  dashboard layout reads it in the browser with `sidebarOpenFromCookie` in
+  `lib/sidebar-state.ts`, and gives the result to `SidebarProvider` as `defaultOpen`. The
+  sidebar shows only with a session, so the static HTML never holds it, and there is no flash.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
   Its button shows the first letter of the user name, the name and the role.
 - The top bar holds the button of the sidebar, and the group and name of the current page.
