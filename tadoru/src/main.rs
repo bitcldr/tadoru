@@ -8,6 +8,7 @@ mod aname;
 mod anchors;
 mod cache_routes;
 mod certificates;
+mod challenges;
 mod cli;
 mod clock;
 mod designation;

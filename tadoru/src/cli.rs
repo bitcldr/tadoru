@@ -1273,25 +1273,44 @@ fn restore(
         revision: None,
         payload: Payload::Adopt,
     };
-    match manager.submit(command, now) {
-        Ok(applied) => println!(
-            "the restored configuration is revision {}, recorded as {id}",
+    let revision = match manager.submit(command, now) {
+        Ok(applied) => {
+            println!(
+                "the restored configuration is revision {}, recorded as {id}",
+                applied.revision
+            );
             applied.revision
-        ),
+        }
         // The archive holds the configuration that is already running, so there is
         // nothing to record and no revision to spend. A restore onto the machine the
         // archive came from is the ordinary way to meet this.
-        Err(config::CommandError::AlreadyApplied(applied)) => println!(
-            "the restored configuration is what revision {} already holds",
+        Err(config::CommandError::AlreadyApplied(applied)) => {
+            println!(
+                "the restored configuration is what revision {} already holds",
+                applied.revision
+            );
             applied.revision
-        ),
+        }
         Err(error) => {
             return Err(format!(
                 "the files are restored and the revision could not be recorded: {error}. \
                  Roll back to a revision that verifies, or run an older archive"
             ));
         }
-    }
+    };
+
+    // The lines of the DNS-01 challenges and the held adds of the ledger, held to each other
+    // (ADR-082). Before the mark goes, so a restore that stops here runs this again.
+    let snapshot = manager.snapshot_of(revision).map_err(|error| {
+        format!("the files are restored and the configuration cannot be read back: {error}")
+    })?;
+    let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
+        format!("the files are restored and the ledger cannot be opened: {error}")
+    })?;
+    let reconciled = crate::challenges::reconcile(&roots.state.path, &control, &snapshot)
+        .map_err(|error| format!("the files are restored, and {error}"))?;
+    crate::challenges::report(&reconciled, &mut std::io::stdout())
+        .map_err(|error| format!("the files are restored, and the report failed: {error}"))?;
 
     // Last, so everything before it is done. A failure here leaves a server that
     // refuses to start and an archive that finishes the job when it is run again,
@@ -7120,6 +7139,68 @@ mod tests {
         assert!(
             !state::backup::unfinished(&roots.state.path),
             "a finished restore left the mark, so the server will not start"
+        );
+    }
+
+    /// The end of a restore holds the lines of the DNS-01 challenges and the held adds of the
+    /// restored ledger to each other: a held add with no line gets one, and a line whose add the
+    /// ledger does not hold goes (ADR-082).
+    #[test]
+    fn a_restore_gives_each_held_add_a_line() {
+        let (dir, roots) = adopted();
+        {
+            let control = state::ControlStore::open(&roots.state.path).unwrap();
+            let id = config::CommandId::new("acme:held").unwrap();
+            let origin = config::ChangeOrigin::Acme {
+                zone: "example-test".into(),
+            };
+            let entry = state::AcmeEntry {
+                action: state::AcmeAction::Add,
+                digest: [7; 32],
+            };
+            let record = state::AcmeTxt {
+                zone: "example-test".into(),
+                owner: "_acme-challenge.example.test.".into(),
+                value: "held-value".into(),
+            };
+            control
+                .record_acme(&id, &origin, "held", &entry, &record, 200)
+                .unwrap();
+            control
+                .set_state(&id, tadoru_core::CommandState::Activated, None, 210)
+                .unwrap();
+        }
+        let stale = acme::store::ChallengeLine {
+            name: None,
+            zone: "example-test".into(),
+            owner: "_acme-challenge.example.test.".into(),
+            value: "stale-value".into(),
+            placement: None,
+            add: "acme:gone".into(),
+            removal: None,
+        };
+        let store = acme::store::Store::new(&roots.state.path);
+        store.write_challenges(&[stale]).unwrap();
+        let passphrase = dir.path().join("passphrase");
+        std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(
+            &roots,
+            Some(archive.clone()),
+            false,
+            Some(&passphrase),
+            "0.1.0",
+        )
+        .unwrap();
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+
+        restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap();
+        let lines = store.challenges().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            (lines[0].add.as_str(), lines[0].value.as_str()),
+            ("acme:held", "held-value")
         );
     }
 

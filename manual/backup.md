@@ -129,6 +129,25 @@ that the restored files do not hold is gone from it. A rollback reads a zone wit
 way. [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
 says what each state of a zone means.
 
+A server that answers DNS-01 adds a TXT record for each challenge, and removes it after the
+order. `pki/acme/challenges.toml` lists each such record until its removal commits, and the
+control database keeps the add of each one. The archive carries both, each as it was at its own
+moment, so at its end a restore holds them to each other:
+
+- A record that the control database still holds and the file does not list gets a line. The
+  server then removes it, or finds it gone.
+- A line whose add the control database does not hold goes. Its record is listed.
+- Each other TXT record at the name of a challenge in `acme_names` is listed too, such as one
+  that a checkpoint of the zone wrote while a challenge stood.
+
+A listed record can be yours, or another ACME client's. So check each one before you delete it.
+The restore deletes none of them, and a start lists nothing. The list reads the zone files that
+the restore put back, and not the journal of a zone, so a record that only a journal holds is not
+on it.
+
+Without the passphrase, `pki/` stays sealed in the archive, so the lines on this machine are held
+to the restored control database instead.
+
 Without the passphrase it restores everything else, leaves the sealed secrets alone on
 disk, and says how many stayed in the archive.
 
