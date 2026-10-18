@@ -166,6 +166,7 @@ hidden, the page stops reading. When you show the tab again, the page reads at o
 The poll bar shows the time of the last read, for example "Read at 21:40:12".
 
 - To stop the rows from changing while you read them, click "Pause". The bar then says "Paused".
+  The pause ends when you click "Resume", choose another range or device, or reload the page.
 - To start the reads again, click "Resume". The page reads at once.
 - To read at once, click "Read now".
 
