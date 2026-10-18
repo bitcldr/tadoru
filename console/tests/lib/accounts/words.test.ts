@@ -61,6 +61,12 @@ test("the empty page of Your account is gone", () => {
   assert.equal(english("emptyPage.account"), undefined)
 })
 
+const TOKEN_SOURCES = ["components/accounts/own-tokens.tsx", "components/accounts/new-token.tsx"]
+
+function readSource(path: string): string {
+  return readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8")
+}
+
 // The keys that the password part of Your account names in its source.
 test("Your account uses the keys of the table", () => {
   const source = ["components/accounts/your-account.tsx", "components/accounts/own-password.tsx"]
@@ -80,6 +86,37 @@ test("Your account uses the keys of the table", () => {
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `Your account does not use ${key}`)
+  }
+})
+
+// The keys that the tokens part of Your account names in its source.
+test("the tokens of Your account use the keys of the table", () => {
+  const source = TOKEN_SOURCES.map(readSource).join("\n")
+  const used = [
+    "yourAccount.tokens",
+    "yourAccount.noTokens",
+    "yourAccount.newToken",
+    "yourAccount.tokenLabel",
+    "yourAccount.tokenLabelHelp",
+    "yourAccount.makeToken",
+    "yourAccount.tokenOnce",
+    "yourAccount.copy",
+    "yourAccount.copied",
+    "yourAccount.close",
+    "tokens.revokeTitle",
+    "tokens.revokeAction",
+    "tokens.revoked",
+  ]
+  for (const key of used) {
+    assert.ok(source.includes(`"${key}"`), `the tokens of Your account do not use ${key}`)
+  }
+})
+
+// A new token is shown once, and goes to no storage and no log (ADR-003).
+test("the new token goes to no storage and no log", () => {
+  const source = TOKEN_SOURCES.map(readSource).join("\n")
+  for (const word of ["localStorage", "sessionStorage", "indexedDB", "document.cookie", "console."]) {
+    assert.ok(!source.includes(word), `the tokens of Your account use ${word}`)
   }
 })
 

@@ -4,7 +4,7 @@
 > the page and this text can change.
 
 Your account is the page of the account that you logged in with. On this page, you change your own
-password. Every role can open it: administrator, operator and viewer. To open the page, click your
+password, and you make and revoke your own tokens. Every role can open it: administrator, operator and viewer. To open the page, click your
 user name at the bottom of the sidebar, then click "Your account".
 
 ## The header
@@ -58,4 +58,58 @@ The server can also refuse the change:
   too many passwords wait for their check, the server asks you to try again later.
 
 The password of another account is not on this page. An administrator sets it on the
+[Accounts](accounts.md) page.
+
+## Your tokens
+
+A token is a long secret text. A script sends it to the API of the server, and the server then
+treats the script as you. The token has your role. The "Your tokens" part lists your own tokens,
+newest first. Each row shows:
+
+- "Token": the first part of the token, before the dot. It names the token. It is not the secret.
+- "Label": the words that you gave the token, such as "a dashboard". A token can have no label.
+- "Made": the date and the time of the new token.
+
+On a phone, the label and the time show on a second line, under the token.
+
+When you have no token, the part says "No tokens yet. A token lets a script use the API as you."
+
+An administrator sees the tokens of every account on the [Accounts](accounts.md) page. This page
+shows only your own tokens, also for an administrator.
+
+### Make a token
+
+1. Click "New token".
+2. Optional: in "Label", type some words that tell what the token is for. The label can have at
+   most 200 characters.
+3. Click "Make token". To stop, click "Cancel".
+
+The dialog then shows the token in a box, with the words "Copy this token now. The server shows
+it only once." Copy the token now, and keep it in a safe place:
+
+- Click "Copy". The button then says "Copied", and the token is on your clipboard.
+- When the button "Copy" is not there, the browser does not let the page use the clipboard. For
+  example, the console is open over plain HTTP. Click in the box: the console selects the whole
+  token. Then copy it with the keyboard of your system.
+
+Then click "Close". When you close the dialog, the console forgets the token. The console does
+not keep the token in the browser, in the address or in a message. A click outside the dialog
+does not close it while the token shows, so you do not lose the token by mistake. The new token
+is then in the list.
+
+If the server refuses the token, its words show at the top of the dialog, and the label stays.
+
+If you lose a token, you cannot see it again. Revoke it, and make a new one.
+
+### Revoke a token
+
+1. In the row of the token, click "Revoke".
+2. The console asks "Revoke the token 7a9282af6cc6?", with the first part of that token.
+3. Click "Revoke token". To keep the token, click "Cancel".
+
+A message says "Revoked the token 7a9282af6cc6", and the token goes from the list. A script that
+uses the token can no longer use the API. If the server refuses, a message shows the words of the
+server.
+
+The tokens of other accounts are not on this page. An administrator revokes them on the
 [Accounts](accounts.md) page.

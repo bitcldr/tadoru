@@ -187,6 +187,9 @@ script.
 - "Copy" shows only where `navigator.clipboard` exists, because it needs a secure context. The
   token stays in the state of the dialog only, and goes to no storage and no log. Closing the
   dialog drops it.
+- While the token shows, a click outside the dialog does not close it. "Close" and Escape close
+  it. If "Copy" fails, the input selects the token, so the user copies it by hand.
+- Your account uses the tokens table of the Accounts page, with no "Account" column.
 - "Revoke" asks with `Ask`, as on the Accounts page. Then the page reads the tokens again.
 - An empty list says "No tokens yet. A token lets a script use the API as you."
 
@@ -288,7 +291,7 @@ script.
 - [x] Add the tokens table and the history table to the Accounts page (task 21).
 - [x] Build Your account with the password form. Write `manual/your-account.md`, and add the
       password to `manual/logging-in.md` (task 22).
-- [ ] Add the tokens of the user, "New token" and "Revoke" to Your account (task 23).
+- [x] Add the tokens of the user, "New token" and "Revoke" to Your account (task 23).
 - [ ] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 

@@ -1292,14 +1292,16 @@ task 17 is ADR-026.
 - Modify: `i18n/locales/en/common.json`
 - Modify: `tests/lib/accounts/words.test.ts`
 - Modify: `manual/your-account.md`
+- ➕ Modify: `components/accounts/tokens.tsx` (`withAccount`, so Your account leaves out the account)
+- ➕ Modify: `docs/04-server/05-accounts.md`, `docs/04-server/00-phase.md` (task and exit criterion 4)
 
-- [ ] write the list of the tokens of the user with `ownTokens`, its empty state and "Revoke".
-- [ ] write "New token": the label, then the token once in a read-only input, and "Copy" only
+- [x] write the list of the tokens of the user with `ownTokens`, its empty state and "Revoke".
+- [x] write "New token": the label, then the token once in a read-only input, and "Copy" only
       where `navigator.clipboard` exists.
-- [ ] drop the token from the state on close. Make sure that the token goes to no storage and no
+- [x] drop the token from the state on close. Make sure that the token goes to no storage and no
       log.
-- [ ] add the strings, extend the words test, and update `manual/your-account.md` with the tokens.
-- [ ] run all five checks, which must pass before task 24.
+- [x] add the strings, extend the words test, and update `manual/your-account.md` with the tokens.
+- [x] run all five checks, which must pass before task 24.
 
 ### Task 24: Check the pages in Chrome against a scratch Tadoru
 
