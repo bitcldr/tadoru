@@ -9,6 +9,8 @@
 //! - Where `Message::parse` reads the same bytes as well, the two agree: each condition and each
 //!   change names the owner and the type of the record at its place, a record that both read is
 //!   the same record, and the additional section and EDNS are the same.
+//! - An update of class IN with no condition, built again by `Update::build` from its changes,
+//!   reads back with the same id, the same zone and the same changes in the same order.
 //!
 //! `docs/09-authoritative-zones/05-dynamic-updates.md` has the rules.
 
@@ -36,6 +38,13 @@ fuzz_target!(|data: &[u8]| {
             );
             assert_eq!(record.ttl, Ttl::ZERO, "a condition has no lifetime");
         }
+    }
+    if class == Class::IN && update.prerequisites().is_empty() {
+        let built = Update::build(update.id(), &update.zone().name, update.updates())
+            .expect("an update that reads builds again");
+        assert_eq!(built.id(), update.id());
+        assert!(built.zone().name.eq_exact(&update.zone().name));
+        assert_eq!(built.updates(), update.updates());
     }
     for change in update.updates() {
         match change {

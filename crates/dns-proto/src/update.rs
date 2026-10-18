@@ -205,6 +205,85 @@ impl<'a> Update<'a> {
     }
 }
 
+impl Update<'static> {
+    /// An update of the zone `zone`, of class IN, that makes `changes` in order and names no
+    /// prerequisite. The server writes such an update for itself, as the record of an ACME challenge
+    /// (ADR-082).
+    ///
+    /// It is written as a message of RFC 2136 and read back by [`Update::parse`], so it holds every
+    /// rule of the format that an update from the wire holds. An add keeps its record. A deletion of
+    /// one record is written with class NONE and a lifetime of zero, whatever its record holds, and
+    /// a deletion of a set or a name with class ANY. A change that breaks a rule, such as an add of
+    /// another class than IN, is the refusal of the reader. More changes than a count holds, and
+    /// data longer than its length field holds, are refused before anything is read.
+    pub fn build(
+        id: u16,
+        zone: &Name<'_>,
+        changes: &[UpdateRecord<'_>],
+    ) -> Result<Self, ProtoError> {
+        Update::parse(&built_wire(id, zone, changes)?).map(Update::into_owned)
+    }
+}
+
+/// The message of [`Update::build`], as it goes on the wire.
+fn built_wire(
+    id: u16,
+    zone: &Name<'_>,
+    changes: &[UpdateRecord<'_>],
+) -> Result<Vec<u8>, ProtoError> {
+    let mut out = Vec::with_capacity(Header::LEN + 64 * changes.len());
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&Flags::query(crate::Opcode::UPDATE).to_wire().to_be_bytes());
+    // RFC 2136 puts the changes in the third section, the authority section of a query.
+    let count = u16::try_from(changes.len()).map_err(|_| ProtoError::SectionTooLong {
+        section: crate::Section::Authority,
+        len: changes.len(),
+    })?;
+    for section in [1, 0, count, 0] {
+        out.extend_from_slice(&section.to_be_bytes());
+    }
+    zone.write(&mut out);
+    out.extend_from_slice(&RecordType::SOA.value().to_be_bytes());
+    out.extend_from_slice(&Class::IN.value().to_be_bytes());
+    // The fields of a change that carries no record of its own: its owner, type, class, a
+    // lifetime of zero, and its data.
+    let fields =
+        |out: &mut Vec<u8>, name: &Name<'_>, rtype: RecordType, class: Class, data: &[u8]| {
+            let len = u16::try_from(data.len())
+                .map_err(|_| ProtoError::RdataTooLong { len: data.len() })?;
+            name.write(out);
+            out.extend_from_slice(&rtype.value().to_be_bytes());
+            out.extend_from_slice(&class.value().to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(data);
+            Ok::<(), ProtoError>(())
+        };
+    for change in changes {
+        match change {
+            UpdateRecord::Add(record) => record.write(&mut out)?,
+            UpdateRecord::DeleteRecord(record) => {
+                let mut data = Vec::new();
+                record.rdata.write(&mut data);
+                fields(
+                    &mut out,
+                    &record.name,
+                    record.record_type(),
+                    Class::NONE,
+                    &data,
+                )?;
+            }
+            UpdateRecord::DeleteSet { name, rtype } => {
+                fields(&mut out, name, *rtype, Class::ANY, &[])?;
+            }
+            UpdateRecord::DeleteName(name) => {
+                fields(&mut out, name, RecordType::ANY, Class::ANY, &[])?;
+            }
+        }
+    }
+    Ok(out)
+}
+
 impl Prerequisite<'_> {
     /// The same condition, owning its name and its record.
     pub fn into_owned(self) -> Prerequisite<'static> {
@@ -486,6 +565,117 @@ mod tests {
 
     fn laptop() -> Name<'static> {
         Name::from_text("laptop.home.arpa").unwrap()
+    }
+
+    /// `Update::build` writes what it is given, and the reader reads it back the same: every kind
+    /// of change, in order, over many names, types and values from a seeded walk. A deletion of one
+    /// record comes back with class NONE and a lifetime of zero, whatever its record held. An add of
+    /// another class than IN is refused.
+    #[test]
+    fn a_built_update_reads_back_as_it_was_built() {
+        let zone = Name::from_text("home.arpa").unwrap();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..500 {
+            let mut changes = Vec::new();
+            let mut expected = Vec::new();
+            for _ in 0..(next() % 6) {
+                let label = format!("n{}", next() % 1000);
+                let owner = Name::from_text(&format!("{label}.home.arpa")).unwrap();
+                let value = format!("v{}", next());
+                let ttl = Ttl::new(u32::try_from(next() % 86_400).unwrap()).unwrap();
+                let rdata = match next() % 3 {
+                    0 => RData::A(Ipv4Addr::from(u32::try_from(next() >> 32).unwrap())),
+                    1 => {
+                        let mut bytes = vec![u8::try_from(value.len()).unwrap()];
+                        bytes.extend_from_slice(value.as_bytes());
+                        RData::Txt(crate::rdata::TxtData::new(&bytes).unwrap().into_owned())
+                    }
+                    _ => RData::Ptr(
+                        Name::from_text(&format!("t{}.example.net", next() % 99)).unwrap(),
+                    ),
+                };
+                let record = Record::new(owner.clone(), Class::IN, ttl, rdata);
+                match next() % 4 {
+                    0 => {
+                        changes.push(UpdateRecord::Add(record.clone()));
+                        expected.push(UpdateRecord::Add(record));
+                    }
+                    1 => {
+                        let mut gone = record.clone();
+                        gone.class = Class::NONE;
+                        gone.ttl = Ttl::ZERO;
+                        changes.push(UpdateRecord::DeleteRecord(record));
+                        expected.push(UpdateRecord::DeleteRecord(gone));
+                    }
+                    2 => {
+                        let set = UpdateRecord::DeleteSet {
+                            name: owner,
+                            rtype: record.record_type(),
+                        };
+                        changes.push(set.clone());
+                        expected.push(set);
+                    }
+                    _ => {
+                        changes.push(UpdateRecord::DeleteName(owner.clone()));
+                        expected.push(UpdateRecord::DeleteName(owner));
+                    }
+                }
+            }
+            let id = u16::try_from(next() % 65_536).unwrap();
+            let built = Update::build(id, &zone, &changes).expect("an update that reads");
+            assert_eq!(built.id(), id, "round {round}");
+            assert_eq!(built.zone().name, zone);
+            assert_eq!(built.zone().qclass, Class::IN);
+            assert_eq!(built.flags().opcode(), crate::Opcode::UPDATE);
+            assert!(built.prerequisites().is_empty());
+            assert_eq!(built.updates(), expected.as_slice(), "round {round}");
+        }
+        let chaos = Record::new(
+            laptop(),
+            Class::CH,
+            Ttl::new(60).unwrap(),
+            RData::A(Ipv4Addr::new(192, 0, 2, 5)),
+        );
+        assert!(Update::build(1, &zone, &[UpdateRecord::Add(chaos)]).is_err());
+    }
+
+    /// The bytes of a built update are those of RFC 2136, written here by hand: the header of
+    /// opcode 5 with one zone and four changes, the zone section, then an add as it is, one record
+    /// deleted with class NONE and no lifetime, a set deleted and a name deleted with class ANY and
+    /// no data. More changes than a count holds are refused.
+    #[test]
+    fn a_built_update_is_the_message_of_rfc_2136() {
+        let zone = Name::from_text("home.arpa").unwrap();
+        let address = RData::A(Ipv4Addr::new(192, 0, 2, 5));
+        let added = Record::new(laptop(), Class::IN, Ttl::new(300).unwrap(), address);
+        let changes = [
+            UpdateRecord::Add(added.clone()),
+            UpdateRecord::DeleteRecord(added),
+            UpdateRecord::DeleteSet {
+                name: laptop(),
+                rtype: RecordType::AAAA,
+            },
+            UpdateRecord::DeleteName(laptop()),
+        ];
+        let mut after = record(LAPTOP, 1, 1, 300, &[192, 0, 2, 5]);
+        after.extend(record(LAPTOP, 1, 254, 0, &[192, 0, 2, 5]));
+        after.extend(record(LAPTOP, 28, 255, 0, b""));
+        after.extend(record(LAPTOP, 255, 255, 0, b""));
+        assert_eq!(
+            built_wire(0x1234, &zone, &changes).unwrap(),
+            update([1, 0, 4, 0], &after)
+        );
+        let many = vec![UpdateRecord::DeleteName(laptop()); 65_536];
+        assert!(matches!(
+            Update::build(1, &zone, &many),
+            Err(ProtoError::SectionTooLong { len: 65_536, .. })
+        ));
     }
 
     /// What a DHCP server sends for a new lease (RFC 4703 section 5.3.1): the name not in use,
