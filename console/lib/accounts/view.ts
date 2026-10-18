@@ -3,7 +3,7 @@
 // design is in docs/04-server/05-accounts.md. The component calls `t`, so
 // this file gives keys of common.json and no English. The server gives each
 // time in seconds since the Unix epoch, and each account by its id.
-import type { AccountChangeRow, AccountRow } from "../api/accounts.ts"
+import type { AccountChangeRow, AccountRow, ChangeAccount, NewAccount } from "../api/accounts.ts"
 import type { TokenRow } from "../api/tokens.ts"
 import { formatDayClock } from "../format.ts"
 import { SECOND_MS } from "../hours.ts"
@@ -39,12 +39,39 @@ export type TokenViewRow = { id: string; label: string | null; account: string; 
 // counts characters, not bytes (PASSWORD_LENGTH in crates/api/src/routes.rs).
 const PASSWORD_LENGTH = 12
 
-const ROLES: ReadonlySet<string> = new Set(["admin", "operator", "viewer"])
+const ROLE_NAMES = ["admin", "operator", "viewer"] as const
+const ROLES: ReadonlySet<string> = new Set(ROLE_NAMES)
 
 // The word of a role. A role that a newer server sends shows as it comes.
 export function rolePhrase(role: string): Phrase {
   if (ROLES.has(role)) return { key: `role.${role}`, values: {} }
   return { key: "accounts.roleOther", values: { role } }
+}
+
+// The roles of the select of a dialog. A role of the server that the console
+// does not know stays a choice, so "Edit" does not change it by mistake.
+export function roleChoices(current?: string): string[] {
+  return current === undefined || ROLES.has(current) ? [...ROLE_NAMES] : [...ROLE_NAMES, current]
+}
+
+// The fields of an account dialog, as the user typed them. An empty shown
+// name means no shown name.
+export type AccountFields = { name: string; role: string; display: string }
+
+// The body of "New account". An empty shown name stays out of it.
+export function newAccountBody(fields: AccountFields): NewAccount {
+  const { name, role, display } = fields
+  return display === "" ? { name, role } : { name, role, display }
+}
+
+// The body of "Edit": only the fields that changed, or null when none did.
+// An emptied shown name sends "", which clears it on the server.
+export function accountChange(before: AccountRow, after: AccountFields): ChangeAccount | null {
+  const change: ChangeAccount = {}
+  if (after.name !== before.name) change.name = after.name
+  if (after.role !== before.role) change.role = after.role
+  if (after.display !== (before.display ?? "")) change.display = after.display
+  return Object.keys(change).length === 0 ? null : change
 }
 
 // The rows by name. `me` is the id of the user, as the session holds it.

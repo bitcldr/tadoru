@@ -110,6 +110,9 @@ script.
   yet", with the words of the server. The row then shows "None" and its "Set password".
 - "Edit" opens a dialog with the name, the shown name and the role. It sends only the changed
   fields. An emptied shown name sends `""`, which clears it.
+- `newAccountBody`, `accountChange` and `roleChoices` in `lib/accounts/view.ts`, and `makeAccount`
+  in `lib/accounts/make.ts`, hold these rules outside React. A role that the console does not know
+  stays a choice of "Edit", so a save does not change it by mistake.
 - "Set password" opens a dialog with the password and the password again. It says that every
   session of that account ends.
 - "Remove" asks with `Ask`: "Remove the account bob?" The description says "Its tokens and its
@@ -203,6 +206,7 @@ script.
 | `accounts.password`            | Password                                                       |
 | `accounts.passwordSet`         | Set                                                            |
 | `accounts.passwordNone`        | None                                                           |
+| `accounts.passwordLine`        | Password: {{state}}                                            |
 | `accounts.changed`             | Changed                                                        |
 | `accounts.you`                 | {{name}} (you)                                                 |
 | `accounts.yourAccount`         | Your account                                                   |
@@ -277,7 +281,7 @@ script.
 - [x] Write the nine functions of accounts, passwords and tokens, with their tests (task 4).
 - [x] Write `accountRows`, `historyRows`, `tokenRows`, `ownTokens` and `passwordProblem`, with
       their tests (task 19).
-- [ ] Build the Accounts page with the accounts table, "New account", "Edit", "Set password" and
+- [x] Build the Accounts page with the accounts table, "New account", "Edit", "Set password" and
       "Remove". Write the words test and `manual/accounts.md` (task 20).
 - [ ] Add the tokens table and the history table to the Accounts page (task 21).
 - [ ] Build Your account with the password form. Write `manual/your-account.md`, and add the
@@ -298,7 +302,10 @@ script.
   and "Command line", and the word of the server for an unknown action. `tokenRows` names the
   account or keeps the id. `ownTokens` keeps only the tokens of the user. `passwordProblem` of a
   short password, two passwords that differ, and a good pair. Each time inside `withZone`.
-- `tests/lib/accounts/words.test.ts`: holds `common.json` to the table above.
+- `tests/lib/accounts/make.test.ts`: `makeAccount` sends the password with no `current` after the
+  account exists, sends no password after a refusal, and names an account with no password.
+- `tests/lib/accounts/words.test.ts`: holds `common.json` to the table above. Task 20 holds the
+  `accounts.*` rows. Tasks 21 to 23 add the rows of the tokens and of Your account.
 - By hand: each account action and each of its errors, a password change that opens the login
   page with no `next`, a new token with "Copy", and a revoke. Both pages at 360 px and wide, in
   both themes, and with the keyboard only.

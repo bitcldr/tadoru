@@ -1,0 +1,130 @@
+# The Accounts
+
+> This page is a first draft. The maintainer has not yet approved the design of the Accounts page,
+> so the page and this text can change.
+
+The Accounts page shows every account of the server. An account is a name and a role that a person
+or a script uses to log in. On this page, an administrator makes new accounts, changes them, sets
+their passwords and removes them. To open the page, click "Accounts" in the sidebar, under
+"Settings".
+
+The page reads the list at three times: on open, after a click on "Read again", and after each
+change. It does not read again by itself.
+
+## Who can open the page
+
+Only an administrator sees "Accounts" in the sidebar. An operator or a viewer who opens the address
+of the page sees "Only an administrator can see this page".
+
+The three roles are:
+
+- "Administrator": can do everything, and can change the accounts.
+- "Operator": can change the settings, but not the accounts.
+- "Viewer": can read the pages, but cannot change anything.
+
+## The header
+
+The header says "Accounts". On the right are two buttons:
+
+- "New account": opens the dialog that makes a new account.
+- "Read again": reads the list again, for example after another administrator changed an account.
+
+## The table
+
+The table has one row for each account, sorted by name:
+
+- "Name": the name that the account uses to log in. Your own row says "(you)" after the name, such
+  as "dana (you)".
+- "Shown as": the shown name of the account, such as "Bob Smith". An account with no shown name
+  has an empty cell.
+- "Role": "Administrator", "Operator" or "Viewer". Another word comes from a newer server, with a
+  role that this console does not know.
+- "Password": "Set" or "None". An account with "Set" has a password and can log in. An account
+  with "None" has no password yet and cannot log in.
+- "Changed": the date and the time of the last change of the account, in the time zone of your
+  browser.
+
+At the end of each row is a menu button with three dots. It holds "Edit", "Set password" and
+"Remove". Your own row has no menu. It has the link "Your account" instead. There you change your
+own password.
+
+On a phone, the name and the menu are on the first line of each row. The shown name, the role, the
+password, such as "Password: Set", and the time are on the second line.
+
+## Make a new account
+
+1. Click "New account".
+2. Type the name in "Name". The name holds lower case letters, digits, `-`, `_` and `.`, and at
+   most 64 characters.
+3. If you want a shown name, type it in "Shown as". It holds at most 128 characters.
+4. Select the role in "Role". The role is "Viewer" until you change it.
+5. Type the password in "Password", and again in "Password again".
+6. Click "Make account", or "Cancel" to stop.
+
+The console first makes sure that the password holds at least 12 characters and that the two
+passwords are the same. If not, a line under the field says "At least 12 characters" or "The two
+passwords do not match", and the console sends nothing.
+
+The console then sends two requests. The first one makes the account with no password. The second
+one sets its password. When both work, a message says "Made the account bob".
+
+If the second request fails, the account exists with no password. A message says "bob exists, but
+has no password yet", with the words of the server under it. The row then shows "None". Use "Set
+password" on that row to give the account its password.
+
+## Edit an account
+
+1. Open the menu of the row, and click "Edit".
+2. Change the name, the shown name or the role.
+3. Click "Save", or "Cancel" to stop.
+
+The console sends only the fields that you changed. If you changed nothing, it sends nothing and
+closes the dialog. To remove the shown name, empty the field "Shown as". When the change works, a
+message says "Changed the account bob".
+
+## Set the password of an account
+
+1. Open the menu of the row, and click "Set password".
+2. Type the new password in "Password", and again in "Password again".
+3. Click "Set password", or "Cancel" to stop.
+
+The dialog says "Every session of this account ends." A session is one login. So the person who
+uses the account must log in again with the new password. The console makes the same checks as for
+a new account. When the change works, a message says "Set the password of bob", and the row shows
+"Set".
+
+## Remove an account
+
+1. Open the menu of the row, and click "Remove".
+2. Read the question, such as "Remove the account bob?". The text under it says "Its tokens and its
+   sessions end too."
+3. Click "Remove account" to remove it, or "Cancel" to stop.
+
+When the removal works, a message says "Removed the account bob". A token is a key that a script
+uses in place of a password. The tokens of the account stop working.
+
+## When a change fails
+
+A dialog that the server refuses stays open. It shows the words of the server at the top, and it
+keeps what you typed. Fix the values and try again. The server gives these refusals:
+
+- "That name is taken": another account already has that name. Pick another name.
+- For a new account, another message with the name in it: another account has that name. Pick
+  another name.
+- "That is not an account this server can carry": the name, the shown name or the role breaks a
+  rule of the server. The words under it say which rule.
+- "That is the last administrator who can log in": after the change, no
+  administrator can log in. Give another account the role "Administrator" and a password first.
+- "That password is too short": the server needs at least 12 characters.
+
+A removal that fails shows a message with the words of the server, and the account stays. The last
+administrator who can log in cannot be removed.
+
+Another message with the words of the server, for example that the server is busy, means that
+nothing changed. Wait a moment, then try again.
+
+## When the list does not load
+
+If the page cannot read the list, it shows the words of the server and "Try again". Click "Try
+again" to read the list again. Did the list load before? Then the page keeps it and shows the
+error above it.

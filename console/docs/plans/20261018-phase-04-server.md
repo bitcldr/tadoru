@@ -1214,22 +1214,28 @@ task 17 is ADR-026.
 - Create: `components/accounts/new-form.tsx`
 - Create: `components/accounts/edit-form.tsx`
 - Create: `components/accounts/password-form.tsx`
+- ➕ Create: `components/accounts/fields.tsx` (the fields and the problem line that the three
+  dialogs share)
+- ➕ Create: `lib/accounts/make.ts` and `tests/lib/accounts/make.test.ts` (the two requests of
+  "New account")
+- ➕ Modify: `lib/accounts/view.ts` and `tests/lib/accounts/view.test.ts` (`roleChoices`,
+  `newAccountBody` and `accountChange`)
 - Modify: `i18n/locales/en/common.json`
 - Create: `tests/lib/accounts/words.test.ts`
 - Create: `manual/accounts.md`
 - Modify: `manual/README.md`
 
-- [ ] build the draft design of `05-accounts.md`. The maintainer has not approved it yet, and the
+- [x] build the draft design of `05-accounts.md`. The maintainer has not approved it yet, and the
       work goes on (decision 1).
-- [ ] write the page with "Read again", the table, the phone layout, and the loading, empty and
+- [x] write the page with "Read again", the table, the phone layout, and the loading, empty and
       error states. Keep the closed page for another role.
-- [ ] write "New account" with its two requests, "Edit" with only the changed fields, and "Set
+- [x] write "New account" with its two requests, "Edit" with only the changed fields, and "Set
       password".
-- [ ] write "Remove" with `Ask`. Give the row of the user no menu, and a link to Your account.
-- [ ] add the strings, remove `emptyPage.accounts`, and write the words test.
-- [ ] write `manual/accounts.md`: each column, each action, the roles and each error. Add it to
+- [x] write "Remove" with `Ask`. Give the row of the user no menu, and a link to Your account.
+- [x] add the strings, remove `emptyPage.accounts`, and write the words test.
+- [x] write `manual/accounts.md`: each column, each action, the roles and each error. Add it to
       `manual/README.md`.
-- [ ] run all five checks, which must pass before task 21.
+- [x] run all five checks, which must pass before task 21.
 
 ### Task 21: Tokens and history on the Accounts page
 

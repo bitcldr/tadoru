@@ -1,5 +1,6 @@
 "use client"
 
+import { Accounts } from "@/components/accounts/page"
 import { EmptyPage } from "@/components/shell/empty-page"
 import { useSession } from "@/contexts/session"
 import { ACCOUNTS_PATH, canOpen } from "@/lib/navigation"
@@ -12,5 +13,5 @@ export default function AccountsPage() {
   // is there for the type only.
   const allowed = session ? canOpen(session.identity.role, ACCOUNTS_PATH) : false
   if (!allowed) return <EmptyPage title="nav.accounts" emptyTitle="accounts.adminOnly" />
-  return <EmptyPage title="nav.accounts" description="emptyPage.accounts" />
+  return <Accounts />
 }
