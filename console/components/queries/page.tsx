@@ -170,7 +170,7 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
         {log.data.rows.length === 0 ? (
           <Empty title={t("queries.empty")} />
         ) : (
-          <QueryTable rows={log.data.rows} box={box} />
+          <QueryTable rows={log.data.rows} box={box} range={range} />
         )}
         {complete || log.data.rows.length === 0 ? null : (
           <Button variant="outline" className="self-center" disabled={olderBusy} onClick={loadOlder}>

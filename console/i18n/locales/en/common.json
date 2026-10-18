@@ -209,6 +209,62 @@
       "failed": "Failed: {{code}}",
       "stale": "Stale",
       "update": "Update"
+    },
+    "path": {
+      "title": "Path of this answer",
+      "byDevice": "Show queries of this device",
+      "close": "Close",
+      "device": {
+        "named": "{{device}} ({{address}})",
+        "name": "{{device}}",
+        "address": "{{address}}"
+      },
+      "via": "Relayed by {{via}}",
+      "group": {
+        "applied": "Group {{group}}. Blocking ran",
+        "bypassed": "Group {{group}}. The device skips blocking",
+        "disabled": "Group {{group}}. Blocking was off",
+        "group-off": "Group {{group}}. The group blocks nothing",
+        "other": "Group {{group}}. Policy {{policy}}",
+        "update": "Group {{group}}"
+      },
+      "groupUnknown": {
+        "applied": "Blocking ran",
+        "bypassed": "The device skips blocking",
+        "disabled": "Blocking was off",
+        "group-off": "The group blocks nothing",
+        "other": "Policy {{policy}}",
+        "update": "Group not known"
+      },
+      "decision": {
+        "blocked": "Blocked",
+        "cache": "Answered from the cache",
+        "stale": "Answered from the cache, past its time to live",
+        "forwarded": "Forwarded to an upstream server",
+        "recursed": "Resolved",
+        "local": "Answered from a local zone",
+        "synthesized": "Made by this server",
+        "update": "Dynamic update",
+        "other": "Source {{source}}"
+      },
+      "upstream": "Upstream {{upstream}}",
+      "origin": {
+        "source": "A rule on a list",
+        "baseline": "A rule of blocking.toml",
+        "group": "A rule of the group",
+        "regex": "A pattern rule",
+        "canary": "The Firefox canary name",
+        "private-relay": "A Private Relay name",
+        "other": "Origin {{origin}}"
+      },
+      "rule": "Rule {{rule}}",
+      "list": "List {{list}}",
+      "blockName": "Matched name {{name}}",
+      "chain": "Alias chain {{chain}}",
+      "answer": "{{code}}, {{count}} records, in {{elapsed}}",
+      "answer_one": "{{code}}, {{count}} record, in {{elapsed}}",
+      "extendedError": "Extended error {{code}}: {{name}}",
+      "extendedErrorUnknown": "Extended error {{code}}"
     }
   }
 }

@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { ClientPolicy } from "../../../lib/api/devices.ts"
 import type { Query } from "../../../lib/api/queries.ts"
-import { extendedErrorName, pathOf } from "../../../lib/queries/path.ts"
+import { extendedErrorName, markValues, pathOf, splitMarks } from "../../../lib/queries/path.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {
@@ -226,4 +226,50 @@ test("extendedErrorName gives the name of the IANA registry, or null", () => {
   assert.equal(extendedErrorName(15), "Blocked")
   assert.equal(extendedErrorName(35), "Blocked by Upstream DNS Server")
   assert.equal(extendedErrorName(36), null)
+})
+
+test("markValues marks each name and address, and keeps numbers and words", () => {
+  const values = { device: "laptop", address: "192.168.1.20", count: 2, code: "NOERROR", elapsed: "14 ms" }
+  const marked = markValues({ key: "queries.path.device.named", values })
+  assert.equal(marked.count, 2)
+  assert.equal(marked.code, "NOERROR")
+  assert.equal(marked.elapsed, "14 ms")
+  assert.notEqual(marked.device, "laptop")
+  assert.notEqual(marked.address, "192.168.1.20")
+})
+
+test("splitMarks gives the plain text and each marked value in the mono face", () => {
+  const values = { device: "laptop", address: "192.168.1.20" }
+  const marked = markValues({ key: "queries.path.device.named", values })
+  // The text as i18next gives it for "{{device}} ({{address}})".
+  const text = `${String(marked.device)} (${String(marked.address)})`
+  assert.deepEqual(splitMarks(text, values), [
+    { text: "laptop", mono: true },
+    { text: " (", mono: false },
+    { text: "192.168.1.20", mono: true },
+    { text: ")", mono: false },
+  ])
+})
+
+test("markValues keeps the name of an extended error as a word", () => {
+  const values = { code: 4, name: "Forged Answer" }
+  assert.deepEqual(markValues({ key: "queries.path.extendedError", values }), values)
+  // The name that a rule matched is a domain name.
+  assert.notEqual(markValues({ key: "queries.path.blockName", values: { name: "ads.example" } }).name, "ads.example")
+})
+
+test("splitMarks keeps a text with no mark as one plain part", () => {
+  assert.deepEqual(splitMarks("Answered from the cache", {}), [{ text: "Answered from the cache", mono: false }])
+})
+
+test("splitMarks keeps a value that holds the characters of a text", () => {
+  const values = { chain: "a.example → b.example", rule: "<b>" }
+  const marked = markValues({ key: "queries.path.chain", values })
+  const text = `Alias chain ${String(marked.chain)}, rule ${String(marked.rule)}`
+  assert.deepEqual(splitMarks(text, values), [
+    { text: "Alias chain ", mono: false },
+    { text: "a.example → b.example", mono: true },
+    { text: ", rule ", mono: false },
+    { text: "<b>", mono: true },
+  ])
 })

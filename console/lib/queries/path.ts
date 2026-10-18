@@ -177,3 +177,55 @@ function answerStop(row: Query, lang: string): PathStop {
   const values = { code: rcodeName(row.rcode), count: row.answers, elapsed: formatDuration(row.elapsed_us, lang) }
   return stop("queries.path.answer", values, details)
 }
+
+// The values that hold a name, an address or a word of the server. The panel
+// shows them in the mono face, as the table shows names and addresses.
+const MONO_VALUES = new Set([
+  "device",
+  "address",
+  "via",
+  "group",
+  "policy",
+  "source",
+  "upstream",
+  "origin",
+  "rule",
+  "list",
+  "name",
+  "chain",
+])
+
+// A character that no name, address or text holds. It closes each side of a
+// marked value.
+const MARK = "\u0000"
+
+// One part of a line of the path: plain text, or a value in the mono face.
+export type TextPart = { text: string; mono: boolean }
+
+// The lines whose values are words, not names. The name of an extended DNS
+// error comes from the IANA registry.
+const PLAIN_LINES = new Set(["queries.path.extendedError"])
+
+// Gives the values of a line with each mono value as its own name between two
+// marks. The component gives these values to `t`, and then `splitMarks` finds
+// each value in the text. Numbers stay as they are, so a text keeps its
+// plural.
+export function markValues({ key, values }: PathLine): PathValues {
+  if (PLAIN_LINES.has(key)) return values
+  const marked: PathValues = {}
+  for (const [name, value] of Object.entries(values)) {
+    marked[name] = MONO_VALUES.has(name) && typeof value === "string" ? `${MARK}${name}${MARK}` : value
+  }
+  return marked
+}
+
+// Splits a text that `t` gave from `markValues` into its parts. `values` are
+// the values before `markValues`.
+export function splitMarks(text: string, values: PathValues): TextPart[] {
+  return text
+    .split(MARK)
+    .map((part, index): TextPart =>
+      index % 2 === 1 ? { text: String(values[part]), mono: true } : { text: part, mono: false },
+    )
+    .filter((part) => part.text !== "")
+}
