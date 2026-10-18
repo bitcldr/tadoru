@@ -5,6 +5,7 @@
 // English. Each time is in epoch milliseconds of the browser.
 import type { BlockingChange, BlockingState } from "../api/blocking.ts"
 import { formatHour } from "../format.ts"
+import { hoursOrMinutes, SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 
 // `until` is the end of a timed off, or null for an off with no end. The
@@ -23,7 +24,6 @@ export const CHOICES: readonly SwitchChoice[] = [
   { label: { key: "blocking.choice.untilOn", values: {} }, change: { kind: "off-until-on" } },
 ]
 
-const SECOND_MS = 1000
 const MINUTE_SECONDS = 60
 const HOUR_SECONDS = 3600
 
@@ -66,11 +66,11 @@ export function endPhrase(until: number): Phrase {
 // hours. Another time gives minutes, rounded up.
 export function changedPhrase(change: BlockingChange): Phrase {
   switch (change.kind) {
-    case "off":
-      if (change.seconds % HOUR_SECONDS === 0) {
-        return { key: "blocking.changed.offHours", values: { count: change.seconds / HOUR_SECONDS } }
-      }
-      return { key: "blocking.changed.offMinutes", values: { count: Math.ceil(change.seconds / MINUTE_SECONDS) } }
+    case "off": {
+      const { unit, count } = hoursOrMinutes(change.seconds / MINUTE_SECONDS)
+      const key = unit === "hours" ? "blocking.changed.offHours" : "blocking.changed.offMinutes"
+      return { key, values: { count } }
+    }
     case "off-until-on":
       return { key: "blocking.changed.offUntilOn", values: {} }
     case "on":
