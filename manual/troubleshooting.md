@@ -887,8 +887,8 @@ A failed order leaves the old certificate serving, where there is one. The healt
 `renewal_failing`, or `expired` where the old certificate expired, and `problem` says why. The log shows the warning `an ACME order failed`, with
 the same text. The server tries again after 1 hour, then after 2, 4 and so on, up to once a day. A renewal adds its
 random delay of up to an hour to that wait. A
-change of `acme_names`, `acme_directory`, `acme_challenge` or `acme_contact` ends the wait, and the
-server decides again at once. After you fix the router, or `acme_http_listen`, restart the server
+change of `acme_names`, `acme_directory`, `acme_challenge`, `acme_contact` or `acme_dns01_skip`
+ends the wait, and the server decides again at once. After you fix the router, or `acme_http_listen`, restart the server
 to try again at once.
 
 A refusal of the authority reads `the <step> step failed with <type>: <detail>`. The type is a name

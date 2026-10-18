@@ -373,7 +373,7 @@ memory, as the backoff does, so a restart forgets both.
       loopback.
 - [x] `manual/configuration.md`: the third value of `acme_challenge`, the wildcard names, and the
       refusal of this build.
-- [ ] `manual/encrypted-dns.md`: DNS-01, wildcard names, and the zone that must answer the internet.
+- [x] `manual/encrypted-dns.md`: DNS-01, wildcard names, and the zone that must answer the internet.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 8555 stays `partial`, and `06-acme.md` moves DNS-01 and
       wildcard names from "not built" to "built".
       `manual/rfcs.md` gets the same change for the operator.
