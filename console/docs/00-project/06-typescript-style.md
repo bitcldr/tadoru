@@ -42,6 +42,11 @@ do not.
   state.
 - Every string that a user reads comes from i18next. Review refuses a bare string in JSX.
 - Use the feedback helpers in `lib/feedback/` for toasts and for questions before an action.
+  `info(message, description)` takes an optional second line. `stopped(message, problem, t)` is
+  the error toast of a run that stopped part way, with the problem as its second line.
+- An effect sets no state in its own body, because the `react-hooks` lint rule refuses it. Set the
+  state in a timer or in a callback instead. Example: `useNow` in `hooks/use-now.ts` sets its first
+  tick in a timer of 0 ms.
 - A helper in `lib/` gives no English. It gives a key of `common.json` and its values as
   `{ key, values }`, the type `Phrase` of `lib/phrase.ts`, and the component calls
   `t(key, values)`. A name, an address or a number is data, not words, so the helper gives it as
@@ -76,6 +81,10 @@ do not.
   not throw.
 - `send` is the `fetch` to use, and it defaults to `globalThis.fetch`. A test gives its own `send`
   and never patches the global.
+- A 202 with a problem body is a success for `request`. A route function that can get one gives
+  its own union with a tag, such as `PassAnswer` (`done` or `running`) in `lib/api/blocklists.ts`.
+  It tells the two shapes apart by the `type` and the `status` of the body, so the page never
+  does.
 - A problem that the console makes itself has a type that starts with `console/`, exported as a
   constant from `lib/api/problem.ts`: `NETWORK_PROBLEM_TYPE`, `BAD_BODY_PROBLEM_TYPE`,
   `UNKNOWN_ROLE_PROBLEM_TYPE`. `consoleProblem(type, detail)` makes it. Its status is 0, so no
@@ -105,6 +114,12 @@ do not.
 - Put a rule that a test must reach in `lib/`, as data or as a pure function. Example: the sidebar
   is the data `navigation` in `lib/navigation.ts`, and `visibleNavigation` and `canOpen` apply the
   roles.
+- A context or a page keeps its rules in `lib/` too, and only wires them. Examples: `takeRead`
+  and `takeChange` in `lib/blocking/state.ts` for `BlockingProvider`, `lineProblems` in
+  `lib/overview/health.ts` for the health line, and `afterPass` in `lib/blocklists/view.ts` for
+  the blocklists page.
+- A sequence of requests takes the request function as a parameter, so a test gives a stub.
+  Example: `refreshAll(ids, refresh, options)` in `lib/blocklists/refresh-all.ts`.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table
   of `05-page-map.md`, so a change to the page map fails the test until the code follows.
 - `pnpm test:run` sets `TZ=UTC`. A test that reads a time of day still sets its zone itself with
@@ -112,8 +127,8 @@ do not.
 - A text with a count has a form for one, in the key that ends in `_one`.
   `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
-  `tests/lib/overview/`, `tests/lib/queries/` and `tests/lib/cache/` hold `common.json` to those
-  tables. i18next cannot give one key a text and keys below it. So in the query log and the cache,
+  `tests/lib/overview/`, `tests/lib/queries/`, `tests/lib/cache/`, `tests/lib/blocking/`,
+  `tests/lib/blocklists/` and `tests/lib/devices/` hold `common.json` to those tables. i18next cannot give one key a text and keys below it. So in the query log and the cache,
   such a key fails the test.
 - A test can scan the source for a hard rule. Three tests do now. The first finds `fetch(`,
   `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second

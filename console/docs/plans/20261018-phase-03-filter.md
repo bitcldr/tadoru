@@ -757,14 +757,14 @@ it as a draft for the review of the maintainer. The page map does not change.
 
 ### Task 17: [Final] Update documentation
 
-- [ ] tick the exit criteria in `docs/03-filter/00-phase.md`, the tasks in each feature file, and
+- [x] tick the exit criteria in `docs/03-filter/00-phase.md`, the tasks in each feature file, and
       the status in `docs/README.md`
-- [ ] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new:
+- [x] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new:
       the shared switch state, a 202 with a problem body, and a sequence of changes
-- [ ] add to `docs/99-reference/server-requests.md`: a route that refreshes every source, and the
+- [x] add to `docs/99-reference/server-requests.md`: a route that refreshes every source, and the
       addresses of each device in `GET /api/clients`. Add a section "What phase 03 learned"
-- [ ] move this plan to `docs/plans/completed/`
-- [ ] run all five checks
+- [x] move this plan to `docs/plans/completed/` (the run moves the plan at the end)
+- [x] run all five checks
 
 ## Decisions made while planning
 

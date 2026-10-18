@@ -4,30 +4,32 @@ Each row is a change in the Tadoru server that a page of the console waits for. 
 column are the IDs of `docs/99-reference/admin-portal-gaps.md` in the server repository. The
 maintainer decides where each request goes there. This file only tracks what the console waits for.
 
-| Request                                                                    | Gap     | Needed by                       |
-| -------------------------------------------------------------------------- | ------- | ------------------------------- |
-| `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                      |
-| `GET /api/session`: the account, the role, the expiry, the forgery token   | E3      | A reload that keeps the session |
-| An open answer that says whether setup is still needed                     | E5      | Setup and login                 |
-| The version, the build, the start time and the node name                   | D6      | The top bar, the overview       |
-| SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                      |
-| Defaults, limits and closed choices of each setting in the schema          | C4      | The forms of phase 04           |
-| `PATCH` of an array of tables, such as `[[forward]]`                       | C3      | Forwarders                      |
-| `PATCH` that puts a setting back to its default                            | C6      | The forms of phase 04           |
-| A dry run of a change                                                      | C5      | The forms of phase 04           |
-| Which settings apply only after a restart, in the schema                   | none    | The review list of a save       |
-| Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | Rules, devices, groups          |
-| Query log filters by name, type, response and group, and a cursor          | D4, D5  | The query log                   |
-| The servers that recursion asked, in each row of the query log             | none    | The path of one answer          |
-| Routes that forward a per-node request to another node                     | none    | Phase 05                        |
-| Which list or rule blocks a name for a device                              | E6      | Search lists                    |
-| Top blocked names                                                          | D7      | The overview                    |
-| Active devices per hour                                                    | D8      | The overview                    |
-| Queries per hour by record type                                            | D9      | The overview                    |
-| Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                    |
-| Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                    |
-| Zone routes                                                                | C2      | Phase 06                        |
-| The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                    |
+| Request                                                                    | Gap     | Needed by                             |
+| -------------------------------------------------------------------------- | ------- | ------------------------------------- |
+| `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
+| `GET /api/session`: the account, the role, the expiry, the forgery token   | E3      | A reload that keeps the session       |
+| An open answer that says whether setup is still needed                     | E5      | Setup and login                       |
+| The version, the build, the start time and the node name                   | D6      | The top bar, the overview             |
+| SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
+| Defaults, limits and closed choices of each setting in the schema          | C4      | The forms of phase 04                 |
+| `PATCH` of an array of tables, such as `[[forward]]`                       | C3      | Forwarders                            |
+| `PATCH` that puts a setting back to its default                            | C6      | The forms of phase 04                 |
+| A dry run of a change                                                      | C5      | The forms of phase 04                 |
+| Which settings apply only after a restart, in the schema                   | none    | The review list of a save             |
+| Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | The blocklists and devices pages      |
+| A route that refreshes every blocklist source in one request (ADR-021)     | none    | Refresh all of the blocklists page    |
+| The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
+| Query log filters by name, type, response and group, and a cursor          | D4, D5  | The query log                         |
+| The servers that recursion asked, in each row of the query log             | none    | The path of one answer                |
+| Routes that forward a per-node request to another node                     | none    | Phase 05                              |
+| Which list or rule blocks a name for a device                              | E6      | Search lists                          |
+| Top blocked names                                                          | D7      | The overview                          |
+| Active devices per hour                                                    | D8      | The overview                          |
+| Queries per hour by record type                                            | D9      | The overview                          |
+| Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                          |
+| Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                          |
+| Zone routes                                                                | C2      | Phase 06                              |
+| The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
 
 ## What phase 02 learned
 
@@ -59,3 +61,30 @@ or its waiting chip. A change of the console follows each server change.
 `POST /api/queries/redact` exists in the server. The console does not use it yet, because a
 destructive action needs a design of its own (`02-monitor/03-query-log.md`). This needs no server
 change.
+
+## What phase 03 learned
+
+The server has no route that refreshes every source of a blocklist in one request. So "Refresh
+all" sends one refresh after the other, and a pass of the timer of the server can stop the run
+with a 409 (ADR-021). A route of the server that refreshes every source ends this sequence, and
+then a new ADR supersedes ADR-021.
+
+`GET /api/clients` gives the name and the group of each device, but not the addresses that pick
+it. The query log filters by address. So the devices page cannot link a device to its queries.
+If the answer holds the addresses, each row of the devices page can open the query log for that
+device.
+
+The blocklists page and the devices page are read-only. The server has no form read or write of
+`blocking.toml` (C1) or of `clients.toml` (C11). So the console cannot add a source or a rule, and
+it cannot name a device or change a group (ADR-007). The edit controls come in the release of the
+server that writes these files.
+
+The live checks of the phase found these facts about the server. They need no server change:
+
+- A refresh or an accept that takes longer than 20 seconds answers 202 with a problem body of type
+  `/problems/pass-running`. The console tells it apart from a report in the route function.
+- `GET /api/blocking/state` gives `remaining_seconds`, not the time at which a timed off ends. The
+  console adds it to the time of the read, in the clock of the browser.
+- The server takes a request on its socket with no credential as an `operator`. So a check of a
+  role through a bridge to the socket is valid only with the cookie of an account.
+- The server refuses a blocklist source with a plain `http` URL.

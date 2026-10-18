@@ -79,7 +79,7 @@ server. A value that is not an `http` URL stops the script.
 | `app/`        | Routes and layouts. A page composes components and hooks                                  | Every layer below             |
 | `components/` | UI. `components/ui/` holds the shadcn primitives                                          | `hooks/`, `contexts/`, `lib/` |
 | `hooks/`      | Hooks of the browser: polling, the size of a node, a phone screen, the end of a component | `contexts/`, `lib/`           |
-| `contexts/`   | The session, the selected node                                                            | `lib/`                        |
+| `contexts/`   | The session, the selected node, the state of the blocking switch                          | `lib/`                        |
 | `lib/api/`    | The API client and the types generated from the OpenAPI document                          | Nothing of the console        |
 | `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page                          | `lib/` only                   |
 
@@ -134,6 +134,28 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
   `usePolling` (ADR-020). Its poll has no pause and no poll bar. The rules of each read and each
   change are in `lib/blocking/state.ts`. `useNow` in `hooks/use-now.ts` renders the countdown of
   the switch again each second, only while a timed off runs.
+- The health line of the overview takes the state of the switch through `lineProblems` in
+  `lib/overview/health.ts`. Its time is the later of `useNow` and the time of the read. So a clock
+  that stopped never moves the days left of a certificate back.
+- The blocklists page and the devices page do not poll. Each page reads on open, on "Read again"
+  and after each action.
+
+## A pass of a blocklist
+
+A refresh or an accept of a blocklist runs a pass on the server. If the pass takes longer than 20
+seconds, the server answers 202 with a problem body, and the pass goes on. `request` gives a 202
+as a success, because 202 is a success of HTTP. So `refreshBlocklist` and `acceptBlocklist` in
+`lib/api/blocklists.ts` look at the `type` and the `status` of the body. They give
+`{ kind: "running" }` for a 202, and `{ kind: "done", source }` for a report. No other route
+answers 202, so `request` stays the same for every route.
+
+- `afterPass` in `lib/blocklists/view.ts` gives the list after a pass. A done pass replaces its
+  row with the report of the answer. A failure, a 202 or an unknown id gives `null`, and the page
+  reads the whole list again.
+- "Refresh all" is a sequence of refreshes in the console (ADR-021). `refreshAll` in
+  `lib/blocklists/refresh-all.ts` sends one refresh after the other. It stops at the first
+  failure, at a 202 or at an abort. The page gives it the refresh function, an abort signal and a
+  progress callback. `refreshAllSummary` gives the toast at the end.
 
 ## Panels and filters that wait for the server
 
