@@ -1,0 +1,374 @@
+# Phase 01: Foundation
+
+## Overview
+
+- Build the base that every later page uses: the shell, the API client, the session, the feedback
+  helpers and the release.
+- At the end, a user can set up or log in to a running Tadoru, move between the empty pages of the
+  page map, and log out. A release is a zip file with its SHA-256 that the server can embed.
+- The exit criteria are in `docs/01-foundation/00-phase.md`. This plan is the order of the work.
+
+## Context (from discovery)
+
+- The scaffold exists: Next.js 16 as a static export (`output: "export"` only on build), a dev
+  rewrite of `/api` to `TADORU_API_URL`, shadcn `base-nova` with Remix Icon, Atkinson fonts, the
+  tokens in `app/globals.css`, i18next in English, and `node:test`.
+- `lib/api/` and `lib/feedback/` are empty. `components/ui/` holds only `button.tsx`.
+- Tests import the source with relative paths that end in `.ts`, because `node --test` does not
+  know the `@/` alias. Code that a test loads uses the same import style.
+- Server routes used in this phase (read in `crates/api/src/routes.rs` of the server):
+  - `POST /api/setup`: makes the first administrator.
+  - `POST /api/session`: logs in. It answers `{ id, user, role, csrf }` and sets the cookie.
+  - `DELETE /api/session`: logs out. It needs `x-csrf-token`.
+  - `GET /api/openapi.json`: the schema, with the contract number in `info.version`.
+  - `GET /api/health`: used to see that the server answers.
+- Gaps that shape this phase: no `GET /api/session` (E3), so a reload opens the login page. No open
+  answer for "setup is still needed" (E5), so the login page links to setup. If an administrator
+  exists, setup shows the refusal of the server.
+- The decisions are ADR-001 to ADR-016 in `docs/00-project/02-decisions.md`.
+
+## Development Approach
+
+- Testing approach: TDD. Write the test, see it fail, then write the code (AGENTS.md).
+- Complete each task before the next. All checks pass before the next task: `mise run` or
+  `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run`, and `pnpm build` where
+  the task touches a page.
+- Every task with code includes its tests, for the success cases and the error cases.
+- Each feature starts with its feature file in `docs/01-foundation/`, from the template in
+  `docs/00-project/04-doc-style.md`. Tick its tasks in the same change as the code.
+- About 400 lines per pull request. Do not commit unless the maintainer asks.
+- Never change `~/Projects/tadoru`. Never edit `components/ui/` by hand: add primitives with
+  `pnpm dlx shadcn@latest add`.
+- Every string on the screen comes from i18next. Docs follow `04-doc-style.md` and the
+  `simple-english` skill.
+
+## Testing Strategy
+
+- Unit tests with `node:test` for every function in `lib/`: the client, the problem type, the
+  capability helper, the contract check, the session store, the navigation and the build scripts.
+- The network is mocked at the API client: the client takes `fetch` as a parameter in tests.
+- React components hold no logic that a test needs. Logic moves into `lib/` functions that a test
+  can call. The pages get tests by hand: 360 px and wide, both themes, keyboard only, and each
+  state.
+- There are no e2e tests in this phase. A browser test framework is a decision for a later ADR.
+
+## Progress Tracking
+
+- When an item is done, mark it `[x]`.
+- Add a new task with the ➕ prefix, and a blocker with the ⚠️ prefix.
+- If the scope changes, change this plan.
+
+## Solution Overview
+
+- `lib/api/` is the only code that calls `fetch`. One `request` function adds the headers, reads
+  the problem document on a failure, and calls one handler on a 401.
+- `lib/api/` cannot import `next/navigation`. So `client.ts` offers `setUnauthorizedHandler(fn)`,
+  and the session context registers the handler. The handler clears the store and opens
+  `/login/?next=<path>`.
+- The session lives in memory: a small store with the identity and the forgery token, and a React
+  context over it in `contexts/session.tsx`. Nothing goes to web storage (ADR-003).
+- At start, an `ApiProvider` reads the open route `/api/openapi.json` once and gives the schema
+  through a context. The contract check and the capability helper (ADR-013, ADR-015) both use that
+  one read.
+- The shell is the shadcn sidebar with the groups of the page map. The navigation is data in
+  `lib/navigation.ts`, so a test can hold it to the page map.
+- Two Node scripts run after the build: one writes the SHA-256 of each inline script, and one makes
+  the zip file and its SHA-256.
+
+## Technical Details
+
+- `Problem`: `{ type, title, status, detail?, instance?, setting?, line? }`. A body that is not
+  `application/problem+json` becomes a problem with the type `about:blank` and the HTTP status.
+- `request(method, path, options)`: options are `body`, `ifMatch`, `idempotencyKey`, `accept`. It
+  answers `{ ok: true, data, etag } | { ok: false, problem }`. Every read sends
+  `Accept: application/json`. If the store holds a token, every change sends it in `x-csrf-token`.
+- `SUPPORTED_CONTRACT` is the string `"1"` in `lib/api/contract.ts`, because the server sends
+  `info.version` as a string. A different value shows a line at the top of every page that names
+  both values.
+- `hasRoute(spec, method, path)` and `hasField(spec, schemaName, field)` read the schema.
+- `problemMessage(problem, t)` takes the i18next function as a parameter. A test passes a stub, so
+  Node never loads the JSON files of i18next.
+- Code in `lib/` uses no `enum` and no parameter property, because the type stripping of Node
+  cannot run them.
+- `out/csp-hashes.json`: `{ "script-src": ["'sha256-...'", ...] }`, the set of every inline
+  script of every page, sorted.
+- `next.config.ts` sets `generateBuildId` to the git commit, because the default build ID is
+  random and changes the files of each build.
+- The zip is written with `node:zlib` (`deflateRawSync` and `crc32`), so it needs no new
+  dependency. Every entry has the time 1980-01-01 00:00, and the entries are sorted by path.
+- `dist/tadoru-console-<version>.zip` and `dist/tadoru-console-<version>.zip.sha256`, in the
+  format of `sha256sum`. The version comes from `package.json`.
+
+## What Goes Where
+
+- Implementation Steps: code, tests and docs in this repository.
+- Post-Completion: work in the server repository and checks against a running server.
+
+## Implementation Steps
+
+### Task 1: Write the feature files of phase 01
+
+**Files:**
+
+- Create: `docs/01-foundation/01-shell.md`
+- Create: `docs/01-foundation/02-api-client.md`
+- Create: `docs/01-foundation/03-session.md`
+- Create: `docs/01-foundation/04-feedback.md`
+- Create: `docs/01-foundation/05-release.md`
+
+- [ ] write each file from the template, with the routes, the states and the words of this plan
+- [ ] run the plain-English lint on each file and fix every hit
+- [ ] run `pnpm format:check`
+
+### Task 2: The problem type
+
+**Files:**
+
+- Create: `lib/api/problem.ts`
+- Create: `tests/lib/api/problem.test.ts`
+
+- [ ] write tests: a problem document is read as is, with `setting` and `line` kept
+- [ ] write tests: a body that is not a problem document, an empty body and broken JSON each give
+      a problem with the HTTP status
+- [ ] write `toProblem(response)` in `lib/api/problem.ts`
+- [ ] run tests, which must pass before task 3
+
+### Task 3: The session store
+
+**Files:**
+
+- Create: `lib/session/store.ts`
+- Create: `tests/lib/session/store.test.ts`
+
+- [ ] write tests: the store keeps the identity and the token after a sign-in, and clears both
+- [ ] write tests: a subscriber hears each change, and stops hearing after it leaves
+- [ ] write the store as a plain module with `get`, `set`, `clear` and `subscribe`
+- [ ] run tests, which must pass before task 4
+
+### Task 4: The request function
+
+**Files:**
+
+- Create: `lib/api/client.ts`
+- Create: `tests/lib/api/client.test.ts`
+
+- [ ] write tests: a read sends `Accept: application/json` and sends no forgery token
+- [ ] write tests: if the caller gives them, a change sends `x-csrf-token` from the store,
+      `If-Match` and `Idempotency-Key`
+- [ ] write tests: the `ETag` of an answer comes back as `etag`
+- [ ] write tests: a 401 runs the registered handler once and answers the problem, a cleared
+      handler does not run, and a network failure answers a problem with its own type
+- [ ] write `request` and `setUnauthorizedHandler` in `lib/api/client.ts`. A key generator waits
+      for its first user in phase 04
+- [ ] write a test that no file outside `lib/api/` calls `fetch`
+- [ ] run tests, which must pass before task 5
+
+### Task 5: Generated types, the contract check and the capability helper
+
+**Files:**
+
+- Create: `tests/fixtures/openapi.json`
+- Create: `lib/api/schema.d.ts` (generated)
+- Create: `lib/api/openapi.ts`
+- Create: `lib/api/contract.ts`
+- Create: `lib/api/capabilities.ts`
+- Create: `tests/lib/api/contract.test.ts`
+- Create: `tests/lib/api/capabilities.test.ts`
+
+- [ ] save the schema of a running server to `tests/fixtures/openapi.json`, and make sure that
+      its paths start with `/api`
+- [ ] run `TADORU_OPENAPI=tests/fixtures/openapi.json pnpm api:types` and keep the output
+- [ ] write tests: a matching `info.version` passes, a different one and a missing one each give a
+      mismatch with both values
+- [ ] write tests: `hasRoute` and `hasField` answer true for a route and a field of the fixture,
+      and false for `/api/stats/top-blocked` and a field that is not there
+- [ ] write `readOpenApi`, `readContract` and the two helpers
+- [ ] run tests, which must pass before task 6
+
+### Task 6: The session routes and the providers
+
+**Files:**
+
+- Create: `lib/api/session.ts`
+- Create: `contexts/session.tsx`
+- Create: `contexts/api.tsx`
+- Create: `tests/lib/api/session.test.ts`
+- Modify: `components/providers.tsx`
+
+- [ ] write tests: `logIn` and `setUp` call the right method and path, and both fill the store
+      with the identity and the token of the answer
+- [ ] write tests: `logOut` sends the token and clears the store, and a refusal answers the
+      problem of the server
+- [ ] write tests: `setUp` sends `token`, `user` and `password`
+- [ ] write the three route functions
+- [ ] write the session context, which registers the 401 handler on mount and removes it on
+      unmount, and the `ApiProvider`, which reads the schema once.
+- [ ] write a test that no code in `lib/` uses `localStorage`, `sessionStorage` or `indexedDB`
+- [ ] run tests, which must pass before task 7
+
+### Task 7: Feedback helpers
+
+**Files:**
+
+- Create: `lib/feedback/toast.ts`
+- Create: `lib/feedback/problem-message.ts`
+- Create: `components/feedback/ask.tsx`
+- Create: `components/feedback/states.tsx`
+- Create: `tests/lib/feedback/problem-message.test.ts`
+- Modify: `components/ui/` (only through `shadcn add alert-dialog skeleton`)
+
+- [ ] write tests with a stub `t`: a problem gives its `title` and `detail` as they are, and a
+      problem without a title gives the message for its status
+- [ ] write `problemMessage`, and the `saved`, `failed` and `info` toasts over Sonner
+- [ ] write the question before an action, which names what the action removes, and the
+      loading, empty and error states
+- [ ] add the strings to `i18n/locales/en/common.json`
+- [ ] run tests, which must pass before task 8
+
+### Task 8: The navigation data
+
+**Files:**
+
+- Create: `lib/navigation.ts`
+- Create: `tests/lib/navigation.test.ts`
+
+- [ ] write tests: the groups and paths match the sidebar of `05-page-map.md`, and every path ends
+      in `/`
+- [ ] write tests: Accounts is in the list for `admin` and not for any other role
+- [ ] write `navigation` and `visibleNavigation(role)`
+- [ ] run tests, which must pass before task 9
+
+### Task 9: The shell, and a first look at the content security policy
+
+**Files:**
+
+- Create: `app/(dashboard)/layout.tsx`
+- Create: `components/shell/sidebar.tsx`
+- Create: `components/shell/top-bar.tsx`
+- Create: `components/shell/user-menu.tsx`
+- Create: `components/shell/contract-line.tsx`
+- Create: `scripts/serve-csp.ts`
+- Modify: `components/ui/` (only through `shadcn add sidebar dropdown-menu sheet`)
+- Modify: `i18n/locales/en/common.json`
+
+- [ ] write the sidebar from `visibleNavigation`, with the current page marked
+- [ ] write the top bar with the user menu: Your account, the theme, and Log out. The blocking
+      switch arrives in phase 03. The node selector arrives in phase 05
+- [ ] write the contract line, shown only on a mismatch
+- [ ] make the layout open `/login/` for a visitor without a session
+- [ ] write `scripts/serve-csp.ts`, a small `node:http` server that serves `out/` with the policy
+      of `01-architecture.md`. It has no test
+- [ ] build, serve, and list each violation in the browser console. The sidebar sets inline style
+      attributes, and Sonner adds a `<style>` element.
+- [ ] ⚠️ a style that breaks the policy stops the work, and you ask the maintainer. The choices are style hashes
+      with `'unsafe-hashes'` (a server request), or styles moved to CSS files. The answer is an
+      ADR
+- [ ] test by hand: 360 px and wide, both themes, the keyboard, and the focus ring
+- [ ] run all checks, which must pass before task 10
+
+### Task 10: The empty pages of the map
+
+**Files:**
+
+- Modify: `app/(dashboard)/page.tsx`
+- Create: `app/(dashboard)/queries/page.tsx`, `cache/`, `blocklists/`, `devices/`
+- Create: `app/(dashboard)/settings/dns/page.tsx`, `node/`, `accounts/`, `history/`
+- Create: `app/(dashboard)/account/page.tsx`
+- Modify: `tests/lib/navigation.test.ts`
+
+- [ ] write a test: every path of the navigation has a `page.tsx` under `app/(dashboard)/`
+- [ ] write each page with its title and the empty state, which says what goes there
+- [ ] make Accounts say "Only an administrator can see this page" to a user who is not an
+      administrator and opens the address
+- [ ] run `pnpm build`, and make sure that each path is a folder with `index.html` in `out/`
+- [ ] run tests, which must pass before task 11
+
+### Task 11: Setup, login and logout
+
+**Files:**
+
+- Modify: `app/(auth)/login/page.tsx`
+- Create: `app/(auth)/setup/page.tsx`
+- Create: `lib/session/next-path.ts`
+- Create: `tests/lib/session/next-path.test.ts`
+- Modify: `components/shell/user-menu.tsx`
+
+- [ ] write tests: `next` keeps a path of the console, and refuses another origin, `//host` and a
+      path outside the map
+- [ ] write the login form, which goes to `next` after login, and links to setup. The form reads
+      `next` with `useSearchParams` inside a `<Suspense>` boundary, which the static export needs.
+- [ ] write the setup form with the setup token, the user name and the password. If an
+      administrator exists, it shows the refusal of the server
+- [ ] make Log out call `logOut` and open the login page
+- [ ] test by hand against a running server: setup, login, a reload, logout, and a 401
+- [ ] run all checks, which must pass before task 12
+
+### Task 12: The hashes of the inline scripts
+
+**Files:**
+
+- Create: `scripts/csp-hashes.ts`
+- Create: `tests/scripts/csp-hashes.test.ts`
+- Create: `tests/fixtures/pages/` (two small HTML files)
+- Modify: `package.json` (`build` runs the script after `next build`)
+- Modify: `scripts/serve-csp.ts` (it sends the hashes)
+
+- [ ] write tests: each inline script of the fixtures gives its hash, a script with `src` gives
+      none, and the list is sorted and has no duplicates
+- [ ] write the script, which reads every `.html` file in `out/` and writes `out/csp-hashes.json`
+- [ ] serve `out/` with the policy and the hashes, and make sure that the browser console shows no
+      violation
+- [ ] run tests, which must pass before task 13
+
+### Task 13: The release
+
+**Files:**
+
+- Create: `scripts/release.ts`
+- Create: `tests/scripts/release.test.ts`
+- Create: `.github/workflows/release.yml`
+- Modify: `next.config.ts` (`generateBuildId` from the git commit)
+- Modify: `package.json` (`release` script)
+
+- [ ] write tests: two runs over one folder give one digest, and the `.sha256` file has the
+      format of `sha256sum`
+- [ ] write a test that reads the central directory of the zip back, and finds each file with its
+      size and its CRC
+- [ ] write the script, which zips `out/` with `node:zlib`, fixed times and a sorted order into
+      `dist/`
+- [ ] set `generateBuildId` from the git commit
+- [ ] write the workflow: on a tag `v*`, refuse a tag that differs from the version in
+      `package.json`, run the checks, build twice and compare the digests, then publish the zip
+      and its digest.
+- [ ] run tests, which must pass before task 14
+
+### Task 14: Verify acceptance criteria
+
+- [ ] make sure that each exit criterion of `00-phase.md` is met
+- [ ] make sure that the loading, empty and error states exist on each page of this phase
+- [ ] run `pnpm type-check`, `pnpm lint`, `pnpm format:check`, `pnpm test:run` and `pnpm build`
+- [ ] make sure that no bare string is in JSX
+
+### Task 15: Update documentation
+
+- [ ] tick the exit criteria in `docs/01-foundation/00-phase.md`, and the status in
+      `docs/README.md`
+- [ ] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new
+- [ ] write the first manual pages: `manual/` setup, login and logout
+- [ ] move this plan to `docs/plans/completed/`
+
+## Post-Completion
+
+Manual verification:
+
+- Run the console against a real Tadoru through the dev rewrite, and against the socat bridge of
+  `.env.example`.
+- Look at each page at 360 px and wide, in both themes, with the keyboard only.
+- Make sure that the contrast is WCAG 2.1 AA in both themes.
+
+External system updates (the maintainer decides, in the server repository):
+
+- An ADR for `console_listen`, the pinned console build, and the CSP hashes in `script-src`
+  (A1, A2).
+- `GET /api/session` (E3) and an open answer for "setup is still needed" (E5).
+- The server records the version and the SHA-256 of the first console release.
