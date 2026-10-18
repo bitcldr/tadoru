@@ -851,17 +851,17 @@ This design is a draft in `05-accounts.md` too.
 - Create: `lib/settings/draft.ts`
 - Create: `tests/lib/settings/draft.test.ts`
 
-- [ ] write tests: an edit back to the old value is no change, and an empty input on a `null`
+- [x] write tests: an edit back to the old value is no change, and an empty input on a `null`
       value is no change.
-- [ ] write tests: `changesOf` keeps the order of the table, marks the restart settings, and
+- [x] write tests: `changesOf` keeps the order of the table, marks the restart settings, and
       gives a field error for an input that does not parse.
-- [ ] write tests: `bodyOf` holds only the changed keys, never a `null`, and `zones.retry` by its
+- [x] write tests: `bodyOf` holds only the changed keys, never a `null`, and `zones.retry` by its
       dotted name.
-- [ ] write tests: `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and
+- [x] write tests: `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and
       `forward[0].to`, and `revisionOf` of `"41"` and of a bad tag.
-- [ ] write the functions and `restartPhrase`. A new draft has `pending` at `null`, and an empty
+- [x] write the functions and `restartPhrase`. A new draft has `pending` at `null`, and an empty
       `edits` drops `pending`.
-- [ ] run all five checks, which must pass before task 9.
+- [x] run all five checks, which must pass before task 9.
 
 ### Task 9: The merge after a conflict
 
