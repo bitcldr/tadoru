@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
 import { rangeOf } from "../../../lib/overview/range.ts"
-import { hourlySeries } from "../../../lib/overview/series.ts"
+import { axisTicks, hasQueries, hourlySeries, SERIES } from "../../../lib/overview/series.ts"
 
 const HOUR_MS = 3_600_000
 const START = Date.UTC(2026, 9, 18, 0, 0, 0)
@@ -66,6 +66,56 @@ test("each bucket meets its point under TZ=Asia/Kolkata", () => {
       assert.equal(point.hour, hours[index]?.hour)
       assert.equal(point.answered, index + 1)
     })
+  } finally {
+    if (old === undefined) delete process.env.TZ
+    else process.env.TZ = old
+  }
+})
+
+test("the bars stack cached, answered, blocked and failed, each with its words and color", () => {
+  assert.deepEqual(SERIES, [
+    { key: "cached", label: "overview.series.cached", color: "var(--series-cached)" },
+    { key: "answered", label: "overview.series.answered", color: "var(--series-answered)" },
+    { key: "blocked", label: "overview.series.blocked", color: "var(--series-blocked)" },
+    { key: "failed", label: "overview.series.failed", color: "var(--series-failed)" },
+  ])
+})
+
+test("hasQueries is false for a range of empty hours", () => {
+  assert.equal(hasQueries(hourlySeries([], START, START + 2 * HOUR_MS)), false)
+  assert.equal(hasQueries([]), false)
+})
+
+test("hasQueries is true when one hour has a query of any part", () => {
+  assert.equal(
+    hasQueries(hourlySeries([hour(START + HOUR_MS, { queries: 1, failed: 1 })], START, START + 2 * HOUR_MS)),
+    true,
+  )
+})
+
+test("axisTicks of 24 hours marks every third hour", () => {
+  const points = hourlySeries([], START + HOUR_MS, START + 24 * HOUR_MS)
+  assert.deepEqual(
+    axisTicks(points, "24h"),
+    [3, 6, 9, 12, 15, 18, 21, 24].map((hours) => START + hours * HOUR_MS),
+  )
+})
+
+test("axisTicks of 7 and 30 days marks the first hour of each day", () => {
+  const points = hourlySeries([], START - 5 * HOUR_MS, START + 50 * HOUR_MS)
+  const days = [START, START + 24 * HOUR_MS, START + 48 * HOUR_MS]
+  assert.deepEqual(axisTicks(points, "7d"), days)
+  assert.deepEqual(axisTicks(points, "30d"), days)
+})
+
+test("axisTicks marks the first hour of each local day under TZ=Asia/Kolkata", () => {
+  const old = process.env.TZ
+  process.env.TZ = "Asia/Kolkata"
+  try {
+    // The buckets are UTC hours, so a local day starts at 00:30.
+    const ticks = axisTicks(hourlySeries([], START, START + 48 * HOUR_MS), "7d")
+    assert.deepEqual(ticks, [Date.UTC(2026, 9, 18, 19), Date.UTC(2026, 9, 19, 19)])
+    for (const tick of ticks) assert.equal(new Date(tick).getHours(), 0)
   } finally {
     if (old === undefined) delete process.env.TZ
     else process.env.TZ = old

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { PANEL_PROBES, panelState, type WaitingPanel } from "../../../lib/overview/waiting.ts"
+import { PANEL_PROBES, panelState, waitingView, type WaitingPanel } from "../../../lib/overview/waiting.ts"
 import { readFixture, withProbe } from "../../helpers.ts"
 
 const fixture = readFixture()
@@ -28,3 +28,18 @@ for (const panel of panels) {
     assert.equal(panelState(withProbe(fixture, PANEL_PROBES[panel]), panel), "ready")
   })
 }
+
+test("waitingView loads while the OpenAPI document loads", () => {
+  assert.equal(waitingView({ kind: "loading" }, "devicesPerHour"), "loading")
+})
+
+test("waitingView waits when the OpenAPI document cannot be read", () => {
+  const problem = { type: "about:blank", title: "Bad Gateway", status: 502 }
+  assert.equal(waitingView({ kind: "error", problem }, "devicesPerHour"), "waiting")
+})
+
+test("waitingView follows the probe once the OpenAPI document is read", () => {
+  assert.equal(waitingView({ kind: "ready", spec: fixture }, "devicesPerHour"), "waiting")
+  const spec = withProbe(fixture, PANEL_PROBES.devicesPerHour)
+  assert.equal(waitingView({ kind: "ready", spec }, "devicesPerHour"), "ready")
+})

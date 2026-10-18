@@ -149,6 +149,17 @@
       "slowest": "Slowest answers",
       "worstHour": "Worst hour",
       "noQueries": "No queries in this range"
-    }
+    },
+    "chart": {
+      "title": "Queries per hour, by answer"
+    },
+    "series": {
+      "cached": "Cached",
+      "answered": "Answered",
+      "blocked": "Blocked",
+      "failed": "Failed"
+    },
+    "devices": "Active devices per hour",
+    "waiting": "Arrives with a later Tadoru release"
   }
 }

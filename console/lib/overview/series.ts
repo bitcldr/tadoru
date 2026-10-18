@@ -2,6 +2,7 @@
 // only the hours that have a bucket, so this file fills the holes with zeros.
 // The rules are in docs/02-monitor/02-overview.md.
 import type { Hour } from "../api/stats.ts"
+import type { OverviewRange } from "./range.ts"
 
 const HOUR_MS = 3_600_000
 
@@ -28,4 +29,35 @@ export function hourlySeries(hours: readonly Hour[], from: number, to: number): 
     points.push(hour ? { hour: at, ...partsOf(hour) } : { hour: at, cached: 0, answered: 0, blocked: 0, failed: 0 })
   }
   return points
+}
+
+export type SeriesKey = Exclude<keyof SeriesPoint, "hour">
+
+// The parts of a bar, from the bottom up, with the key of their words and
+// their color. The colors are tokens of app/globals.css (ADR-018): two steps
+// of gray for the normal mass, and two steps of crimson for blocked and
+// failed.
+export const SERIES: readonly { key: SeriesKey; label: string; color: string }[] = [
+  { key: "cached", label: "overview.series.cached", color: "var(--series-cached)" },
+  { key: "answered", label: "overview.series.answered", color: "var(--series-answered)" },
+  { key: "blocked", label: "overview.series.blocked", color: "var(--series-blocked)" },
+  { key: "failed", label: "overview.series.failed", color: "var(--series-failed)" },
+]
+
+// Whether one hour of the series has a query. A range without one shows a
+// line of words, and no empty chart.
+export function hasQueries(points: readonly SeriesPoint[]): boolean {
+  return points.some((point) => SERIES.some(({ key }) => point[key] > 0))
+}
+
+// The hours that the time axis names, in the zone of the browser. A range of
+// 24 hours names every third hour. A longer range names the first hour of
+// each day. The points are UTC hours, so in a zone such as UTC+5:30 a day
+// starts at 00:30.
+export function axisTicks(points: readonly SeriesPoint[], range: OverviewRange): number[] {
+  const marks =
+    range === "24h"
+      ? (at: number) => new Date(at).getHours() % 3 === 0
+      : (at: number) => new Date(at).getDate() !== new Date(at - HOUR_MS).getDate()
+  return points.map((point) => point.hour).filter(marks)
 }

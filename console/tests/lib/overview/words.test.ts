@@ -5,9 +5,17 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-// The parts of the page that are built: the range control, the health line
-// and the cards.
-const BUILT = ["overview.range.", "overview.health.", "overview.cards."]
+// The parts of the page that are built: the range control, the health line,
+// the cards, the chart and the waiting panel.
+const BUILT = [
+  "overview.range.",
+  "overview.health.",
+  "overview.cards.",
+  "overview.chart.",
+  "overview.series.",
+  "overview.devices",
+  "overview.waiting",
+]
 
 function tableRows(): [string, string][] {
   const text = readFileSync(new URL("../../../docs/02-monitor/02-overview.md", import.meta.url), "utf8")

@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build && node scripts/csp-hashes.ts",
+    "build": "next build && node scripts/csp-hashes.ts && node scripts/inline-styles.ts",
     "lint": "eslint",
     "lint:fix": "eslint --fix",
     "type-check": "tsc --noEmit",
