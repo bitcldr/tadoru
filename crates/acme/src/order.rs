@@ -97,6 +97,9 @@ pub struct Plan {
     pub challenge: ChallengeKind,
     /// The certificate ID of the certificate this order replaces (RFC 9773 section 5).
     pub replaces: Option<String>,
+    /// The addresses that the wait for the name servers of DNS-01 leaves out, sorted, and empty
+    /// for another challenge. A change of them is a new plan, so it orders again at once.
+    pub dns01_skip: Vec<std::net::IpAddr>,
 }
 
 /// The method of a request.
@@ -1124,6 +1127,7 @@ mod tests {
             contact: vec!["mailto:admin@example.net".to_owned()],
             challenge: ChallengeKind::Http01,
             replaces: None,
+            dns01_skip: Vec::new(),
         }
     }
 

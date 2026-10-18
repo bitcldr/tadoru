@@ -823,6 +823,7 @@ mod tests {
             contact: Vec::new(),
             challenge: ChallengeKind::Http01,
             replaces: None,
+            dns01_skip: Vec::new(),
         }
     }
 
@@ -1272,6 +1273,61 @@ mod tests {
         assert!(
             task.store.current().unwrap().is_some(),
             "the released task did not order"
+        );
+    }
+
+    /// A plan whose skip list changed after a failed order is a new plan: the next turn orders
+    /// again at once rather than after the backoff.
+    #[tokio::test]
+    async fn a_new_skip_list_orders_again_at_once() {
+        let authority = Authority::start(Vec::new()).await;
+        let failing = || {
+            let mut answered = crate::testing::dns01_answers(&authority);
+            answered[6] = canned(
+                403,
+                json!({ "type": "urn:ietf:params:acme:error:unauthorized", "detail": "no TXT" }),
+            );
+            answered
+        };
+        // The first order stops at its failed check, so the second takes the answers after it.
+        let mut answered = failing();
+        answered.truncate(7);
+        answered.extend(failing());
+        *authority.answers.lock().unwrap() = answered;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+        let mut planned = plan(&authority, ChallengeKind::Dns01);
+        planned.names = vec!["example.net".to_owned(), "*.example.net".to_owned()];
+        let current = Arc::new(Mutex::new(planned));
+        let read = Arc::clone(&current);
+        let task = Task {
+            source: Arc::new(move || {
+                Some(Target {
+                    generation: 1,
+                    plan: read.lock().unwrap().clone(),
+                })
+            }),
+            ..task
+        };
+        let adds = || {
+            requests(&fake)
+                .iter()
+                .filter(|(kind, _)| kind == "add")
+                .count()
+        };
+        let mut state = State::default();
+        task.turn(&mut state).await;
+        assert_eq!(adds(), 2);
+        assert!(state.retry_at.is_some_and(|at| at > now));
+        current.lock().unwrap().dns01_skip = vec![std::net::IpAddr::from([192, 0, 2, 53])];
+        wall.store(now + 60, Ordering::SeqCst);
+        task.turn(&mut state).await;
+        assert_eq!(
+            adds(),
+            4,
+            "the new plan waited for the backoff of the old one"
         );
     }
 

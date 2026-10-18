@@ -597,6 +597,7 @@ pub(crate) fn plan(authority: &Authority, challenge: ChallengeKind) -> Plan {
         contact: Vec::new(),
         challenge,
         replaces: None,
+        dns01_skip: Vec::new(),
     }
 }
 
