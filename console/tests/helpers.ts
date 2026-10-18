@@ -95,3 +95,28 @@ export function withZone<T>(zone: string, fn: () => T): T {
     else process.env.TZ = old
   }
 }
+
+// The rows of the table "Words on the screen" of a feature file, as pairs of
+// a key and its English text. The path is from the folder of the repository.
+export function wordsTable(docPath: string): [string, string][] {
+  const text = readFileSync(join(ROOT, docPath), "utf8")
+  const section = text.split("### Words on the screen")[1]?.split("\n## ")[0] ?? ""
+  return section
+    .split("\n")
+    .filter((line) => line.startsWith("|"))
+    .slice(2)
+    .map((line) => {
+      const [key = "", text = ""] = line
+        .split("|")
+        .slice(1, 3)
+        .map((cell) => cell.trim().replaceAll("`", ""))
+      return [key, text]
+    })
+}
+
+// The text of a key of common.json, such as "blocklists.stateOf.ok". A key
+// that holds other keys gives an object, and a missing key gives undefined.
+export function english(key: string): unknown {
+  const messages: unknown = JSON.parse(readFileSync(join(ROOT, "i18n/locales/en/common.json"), "utf8"))
+  return key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], messages)
+}
