@@ -58,5 +58,14 @@
   "contract": {
     "mismatch": "This console supports API contract {{supported}}. The server sends contract {{actual}}.",
     "missing": "This console supports API contract {{supported}}. The server sends no contract number."
+  },
+  "notFound": {
+    "title": "This page does not exist",
+    "description": "The address is not a page of the console.",
+    "home": "Go to the overview"
+  },
+  "crash": {
+    "title": "The console failed",
+    "description": "Something in the console broke. Try again. If it fails again, reload the page."
   }
 }
