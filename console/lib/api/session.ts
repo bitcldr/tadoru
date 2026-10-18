@@ -4,7 +4,13 @@ import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role } from "../session/store.ts"
 import { type Result, request } from "./client.ts"
-import { BAD_BODY_PROBLEM_TYPE, consoleProblem, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "./problem.ts"
+import {
+  BAD_BODY_PROBLEM_TYPE,
+  consoleProblem,
+  endsSession,
+  SUPERSEDED_PROBLEM_TYPE,
+  UNKNOWN_ROLE_PROBLEM_TYPE,
+} from "./problem.ts"
 import type { components } from "./schema.d.ts"
 
 type Schemas = components["schemas"]
@@ -35,10 +41,15 @@ const SUPERSEDED: Result<never> = {
 
 // Starts a login or setup. It stops the older one, and also a logout that
 // still runs: the answer to a logout removes the cookie, and it must not
-// remove the cookie of the new login.
+// remove the cookie of the new login. It also ends the session in the store,
+// with the reason "start". The user can go Back to the login page while
+// logged in. The answer to the new login replaces the cookie, even when the
+// login fails later or stops. So the old forgery token is of no use after
+// that, and the store must not keep it.
 function startSessionCall(): { isNewest: () => boolean; signal: AbortSignal } {
   running?.abort()
   leaving?.controller.abort()
+  session.clear(undefined, "start")
   running = new AbortController()
   return { isNewest: sessionCalls.start(), signal: running.signal }
 }
@@ -92,7 +103,9 @@ export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
 
 // The request function sends the forgery token. The store is cleared when
 // the server ends the session, or answers 401 because the session ended
-// before. On any other refusal, the store stays. While the request runs, the
+// before. A 403 that refuses the forgery token also clears it: a login in
+// another tab replaced the cookie, so this session is over. On any other
+// refusal, the store stays. While the request runs, the
 // store marks the logout. So a clear in that time ends the session with the
 // reason "logout", and the dashboard opens the login page with no next. The
 // answer acts only on the session that sent the request. A newer login stops
@@ -101,7 +114,7 @@ async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Res
   const generation = session.generation()
   session.beginLogout()
   const answer = await request<undefined>("DELETE", "/api/session", { signal }, send)
-  if (answer.ok || answer.problem.status === 401) {
+  if (answer.ok || endsSession(answer.problem)) {
     session.clear(generation)
     return { ok: true, data: undefined, etag: undefined }
   }

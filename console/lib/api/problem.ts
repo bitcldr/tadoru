@@ -32,6 +32,19 @@ export const BAD_BODY_PROBLEM_TYPE = "console/bad-body"
 export const UNKNOWN_ROLE_PROBLEM_TYPE = "console/unknown-role"
 export const SUPERSEDED_PROBLEM_TYPE = "console/superseded"
 
+// The server refuses a change with this type and the status 403 when the
+// forgery token is missing or wrong. The console sends the token of its
+// store. So this answer means that the cookie belongs to another session:
+// a login in another tab replaced it. The console takes it as an ended
+// session.
+export const FORGERY_TOKEN_PROBLEM_TYPE = "/problems/forgery-token"
+
+// True when the problem means that the session of the store is over: a 401,
+// or a 403 that refuses the forgery token.
+export function endsSession(problem: Problem): boolean {
+  return problem.status === 401 || (problem.status === 403 && problem.type === FORGERY_TOKEN_PROBLEM_TYPE)
+}
+
 export type ConsoleProblemType =
   | typeof NETWORK_PROBLEM_TYPE
   | typeof BAD_BODY_PROBLEM_TYPE

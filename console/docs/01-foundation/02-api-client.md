@@ -54,6 +54,10 @@ body that is not a problem document has none.
   if that generation is still the current one. So a late 401 to a request of an older session
   does not end a newer session. The dashboard layout then opens the login page, so one place
   moves the user.
+- A 403 of the type `/problems/forgery-token` also runs the handler. The server sends it when the
+  forgery token is missing or wrong. The console sends the token of its store, so this answer
+  means that a login in another tab replaced the cookie. The session of this tab is over. Any
+  other 403 does not run the handler.
 - With `ignoreUnauthorized`, a 401 does not run the handler. The login and setup routes set it,
   because a 401 to them means a wrong password or token, not an ended session.
 - `signal` stops the request. If the answer has not come yet, the browser drops it, and also its
@@ -119,7 +123,8 @@ The client shows nothing on the screen. The contract line of `01-shell.md` shows
 - `tests/lib/api/client.test.ts`: a read sends `Accept: application/json` and no forgery token. A
   change sends `x-csrf-token` from the store. If the caller gives them, a change also sends
   `If-Match` and `Idempotency-Key`. The `ETag` comes back as `etag`. A 401 runs the handler one
-  time and answers the problem. A cleared handler does not run. A network failure answers a
+  time and answers the problem. A 403 that refuses the forgery token ends the session, but not a
+  newer one. A cleared handler does not run. A network failure answers a
   problem with its own type. A success with broken JSON, or with a body that stops early, answers
   a problem and does not throw. No file outside `lib/api/` calls `fetch`, `XMLHttpRequest`,
   `sendBeacon`, `EventSource` or `WebSocket`.

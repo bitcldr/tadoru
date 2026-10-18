@@ -1,6 +1,13 @@
 // The one function that calls the server. Only lib/api/ calls fetch.
 import * as session from "../session/store.ts"
-import { BAD_BODY_PROBLEM_TYPE, consoleProblem, NETWORK_PROBLEM_TYPE, type Problem, toProblem } from "./problem.ts"
+import {
+  BAD_BODY_PROBLEM_TYPE,
+  consoleProblem,
+  endsSession,
+  NETWORK_PROBLEM_TYPE,
+  type Problem,
+  toProblem,
+} from "./problem.ts"
 
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
 
@@ -20,6 +27,7 @@ export type RequestOptions = {
 export type Result<T> = { ok: true; data: T; etag: string | undefined } | { ok: false; problem: Problem }
 
 // Gets the generation of the session store at the time the request went out.
+// It runs on a 401, and on a 403 that refuses the forgery token.
 type UnauthorizedHandler = (generation: number) => void
 
 let onUnauthorized: UnauthorizedHandler | null = null
@@ -62,7 +70,7 @@ export async function request<T = unknown>(
 
   if (!response.ok) {
     const problem = await toProblem(response)
-    if (response.status === 401 && !options.ignoreUnauthorized) onUnauthorized?.(generation)
+    if (endsSession(problem) && !options.ignoreUnauthorized) onUnauthorized?.(generation)
     return { ok: false, problem }
   }
   let data: T

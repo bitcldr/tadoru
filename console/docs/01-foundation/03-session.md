@@ -43,8 +43,9 @@ The state is a union with a tag:
 - `active`: a session.
 - `leaving`: a session that the user asked to end. `beginLogout` sets it, and `cancelLogout`
   sets it back to `active`.
-- `none`: no session, with the reason. The reason is `start` before the first login, `logout`
-  when `clear` ends a `leaving` session, and `expired` when `clear` ends an `active` one.
+- `none`: no session, with the reason. The reason is `start` before the first login, and when a
+  new login or setup starts. It is `logout` when `clear` ends a `leaving` session, and `expired`
+  when `clear` ends an `active` one. A caller can give the reason to `clear`.
 
 The store also keeps a generation: a number that changes on each `set` and each `clear`, but not
 on the logout mark. A request keeps the generation of the time it went out. `clear(generation)`
@@ -61,8 +62,9 @@ of an older session does not end a newer session.
   session.
 - `logOut` calls `beginLogout`, then sends the request. When the server ends the session,
   `logOut` clears the store. A 401 means that the session ended before, so `logOut` clears the
-  store and answers a success. On another refusal, `logOut` calls `cancelLogout`, and the session
-  stays.
+  store and answers a success. A 403 of the type `/problems/forgery-token` means that a login in
+  another tab replaced the cookie, so `logOut` also clears the store and answers a success. On
+  another refusal, `logOut` calls `cancelLogout`, and the session stays.
 - Only one logout runs. A second call while one runs gets the same answer and sends no request.
   The answer clears only the session that sent the logout, by its generation. So a late answer
   does not end a session that a newer login started.
@@ -84,19 +86,35 @@ of an older session does not end a newer session.
   and a check after the answer cannot undo that. So a new login or setup stops the older request
   with an `AbortController`, and the browser drops its answer and its cookie. A new login or
   setup also stops a logout that still runs, because the answer to a logout removes the cookie.
-  When the form closes, it calls `stopSessionCalls`, which stops the running request. A stopped
+  When the form closes, it calls `stopSessionCalls`, which stops the running request.
+- A new login or setup first clears the store, with the reason `start`, before its request goes
+  out. The user can go Back from the dashboard to the login page while logged in. The answer to
+  the new login replaces the cookie, also when the login fails later or stops. So the store must
+  not keep the old identity and forgery token next to the new cookie. The login page does not
+  send a user who is logged in to `next`. It shows the form, and the session ends only when the
+  user sends it. A stopped
   logout answers `console/superseded`, and the user menu shows no toast for it. The `latest()`
   check stays as a second line.
 
-#### Known limit
+#### Known limits
 
 A stop works only before the answer comes. Assume that the answer to an older login came before
 the user sent the newer one, but the console did not read its body yet. Then the browser has the
 cookie of the older login. If the newer login then fails, that cookie stays, and the store stays
-empty. The console shows the login page, and the next login replaces the cookie. If the newer
-login succeeds, its cookie replaces the older one, because its answer comes later. So the store
-never pairs an identity and a forgery token with the cookie of another session. The console
-cannot do better, because it has no way to read or remove the cookie (`HttpOnly`).
+empty, because the newer login cleared it when it started. The console shows the login page, and
+the next login replaces the cookie. If the newer login succeeds, its cookie replaces the older
+one, because its answer comes later. So the store never pairs an identity and a forgery token
+with the cookie of another session. The console cannot do better, because it has no way to read
+or remove the cookie (`HttpOnly`).
+
+The tabs of one browser share the cookie, but each tab has its own store. A login in one tab
+replaces the session of the other tabs. The other tab still shows its old identity until its
+next change. The server then refuses its old forgery token with a 403 of the type
+`/problems/forgery-token`. The console takes that as an ended session: the store is cleared, and
+the login page opens. A Log out in that tab is done, and does not end the session of the other
+tab. A read in that tab before its next change uses the cookie of the new session. The console
+does not share the session between tabs, because the forgery token stays in the memory of one
+tab (ADR-003).
 
 ### The session context
 
@@ -183,7 +201,7 @@ map. A refused `next` becomes `/`.
   and clears both. A subscriber hears each change, and stops hearing after it leaves. A
   subscriber that leaves during a change does not stop the others. A new session removes the
   logout mark. `set` and `clear` change the generation, and a `clear` with an older generation
-  keeps the newer session. No code of the console uses `localStorage`, `sessionStorage` or
+  keeps the newer session. A `clear` with a reason uses that reason. No code of the console uses `localStorage`, `sessionStorage` or
   `indexedDB`.
 - `tests/lib/api/client.test.ts`: a 401 to a request that went out before a newer login does not
   clear the newer session.
@@ -195,7 +213,9 @@ map. A refused `next` becomes `/`.
   or partial identity gives `console/bad-body`. An older login answer that comes after a newer
   login or setup changes nothing, and a 401 to login or setup does not call the 401 handler. A
   newer login or setup, and `stopSessionCalls`, stop the older request. A second `logOut` while
-  one runs sends no request. A logout that answers after a newer login keeps the newer session.
+  one runs sends no request. A logout that answers after a newer login keeps the newer session. A login or setup clears a
+  stored session before its request goes out, so a stopped or failed login leaves the store
+  empty. `logOut` takes a 403 that refuses the forgery token as done.
 - `tests/lib/session/login-address.test.ts`: the address holds the current path in `next`, and
   has no `next` after a logout. For each page, `next` comes back through `nextPath` as the page.
 - `tests/lib/session/next-path.test.ts`: `next` keeps a path of the console. It refuses another
