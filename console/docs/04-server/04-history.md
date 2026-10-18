@@ -138,7 +138,7 @@ The design stays small, so a change after the review is cheap.
 
 ## Tasks
 
-- [ ] Write `readRevisions` and `rollBack`, with their tests (task 3).
+- [x] Write `readRevisions` and `rollBack`, with their tests (task 3).
 - [ ] Write `revisionRows`, `runningRevision`, `canRollBack`, the words of the rollback and the
       header line of a form, with their tests. Write ADR-024 (task 17).
 - [ ] Build the page with "Read again", the table, the phone layout, the rollback, the row of

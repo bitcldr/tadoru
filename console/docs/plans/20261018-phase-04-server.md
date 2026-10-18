@@ -764,12 +764,12 @@ This design is a draft in `05-accounts.md` too.
 - Create: `lib/api/revisions.ts`
 - Create: `tests/lib/api/revisions.test.ts`
 
-- [ ] write tests: `readRevisions` sends `GET /api/revisions` and gives the rows.
-- [ ] write tests: `rollBack` sends `POST` to the path with the revision, with `If-Match`,
+- [x] write tests: `readRevisions` sends `GET /api/revisions` and gives the rows.
+- [x] write tests: `rollBack` sends `POST` to the path with the revision, with `If-Match`,
       `Idempotency-Key`, the forgery token and no body.
-- [ ] write tests: a 409, a 422 and a 503 each give the problem of the server.
-- [ ] write `readRevisions` and `rollBack`.
-- [ ] run all five checks, which must pass before task 4.
+- [x] write tests: a 409, a 422 and a 503 each give the problem of the server.
+- [x] write `readRevisions` and `rollBack`.
+- [x] run all five checks, which must pass before task 4.
 
 ### Task 4: The routes of accounts, passwords and tokens
 
