@@ -708,10 +708,13 @@ The RFC index marks these `partial` or `done`, and this section is what each mar
 
 - RFC 8555, `partial`. Built: the directory, the nonce, the account with `onlyReturnExisting`, the
   order, the authorizations, HTTP-01, finalize with the poll, the download of the default chain, and
-  `keyChange` through `tadoru acme rotate-account-key`. Not built: DNS-01 and wildcard names (phase
-  09), external account binding (an order to an authority that requires it fails with a problem that
-  says so), `revokeCert`, the deactivation of an account or of an authorization, alternate chains in
-  `Link` fields, and pre-authorization through `newAuthz`. One deviation: a `Retry-After` of more
+  `keyChange` through `tadoru acme rotate-account-key`. Built in phase 09, and not in force: DNS-01
+  (section 8.4) and wildcard names (sections 7.1.3 and 7.1.4), with the record, the wait for the
+  name servers and the removal of `09-authoritative-zones/09-acme-dns01.md`. The preflight of this
+  build still refuses `acme_challenge = "dns-01"`, so no order uses them yet. Not built: external account
+  binding (an order to an authority that requires it fails with a problem that says so),
+  `revokeCert`, the deactivation of an account or of an authorization, alternate chains in `Link`
+  fields, and pre-authorization through `newAuthz`. One deviation: a `Retry-After` of more
   than 60 seconds inside one order counts as 60, so a slow authority cannot hold an order past its
   10 minutes.
 - RFC 8737, `done` for the client: the challenge certificate with the critical `acmeIdentifier`
