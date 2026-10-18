@@ -90,6 +90,24 @@ test("visibleNavigation keeps every group, and does not change navigation", () =
   assert.ok(flatten(navigation).some((row) => row.path === "/settings/accounts/"))
 })
 
+test("visibleNavigation removes a group with no item left for the role", () => {
+  const groups = [
+    { label: "nav.monitor", items: [{ label: "nav.overview", path: "/" }] },
+    {
+      label: "nav.settings",
+      items: [{ label: "nav.accounts", path: "/settings/accounts/", roles: ["admin"] as const }],
+    },
+  ]
+  assert.deepEqual(
+    visibleNavigation("viewer", groups).map((group) => group.label),
+    ["nav.monitor"],
+  )
+  assert.deepEqual(
+    visibleNavigation("admin", groups).map((group) => group.label),
+    ["nav.monitor", "nav.settings"],
+  )
+})
+
 test("isCurrentPage marks the page of the path, with or without the last slash", () => {
   assert.equal(isCurrentPage("/queries/", "/queries/"), true)
   assert.equal(isCurrentPage("/queries/", "/queries"), true)
@@ -128,6 +146,13 @@ test("canOpen keeps Accounts from a user who is not an administrator", () => {
     assert.equal(canOpen(role, "/settings/accounts/"), false, role)
     assert.equal(canOpen(role, "/settings/dns/"), true, role)
   }
+})
+
+test("canOpen reads a path without its last slash as the page", () => {
+  for (const role of ROLES.filter((r) => r !== "admin")) {
+    assert.equal(canOpen(role, "/settings/accounts"), false, role)
+  }
+  assert.equal(canOpen("admin", "/settings/accounts"), true)
 })
 
 test("canOpen lets every role open a path that is not in navigation", () => {
