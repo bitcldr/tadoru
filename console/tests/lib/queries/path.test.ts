@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
+
+import i18next from "i18next"
 
 import type { ClientPolicy } from "../../../lib/api/devices.ts"
 import type { Query } from "../../../lib/api/queries.ts"
@@ -271,5 +274,41 @@ test("splitMarks keeps a value that holds the characters of a text", () => {
     { text: "a.example → b.example", mono: true },
     { text: ", rule ", mono: false },
     { text: "<b>", mono: true },
+  ])
+})
+
+// The text of i18next itself, with the settings of i18n/index.ts, so a mark
+// survives the real interpolation.
+async function english(): Promise<typeof i18next.t> {
+  const messages: unknown = JSON.parse(
+    readFileSync(new URL("../../../i18n/locales/en/common.json", import.meta.url), "utf8"),
+  )
+  const instance = i18next.createInstance()
+  await instance.init({
+    lng: "en",
+    resources: { en: { common: messages as Record<string, string> } },
+    defaultNS: "common",
+    interpolation: { escapeValue: false },
+  })
+  return instance.t
+}
+
+test("splitMarks finds the marks in a text of i18next", async () => {
+  const t = await english()
+  const line = { key: "queries.path.device.named", values: { device: "laptop", address: "192.168.1.20" } }
+  const parts = splitMarks(t(line.key, markValues(line)), line.values)
+  assert.deepEqual(
+    parts.filter((part) => part.mono).map((part) => part.text),
+    ["laptop", "192.168.1.20"],
+  )
+  assert.ok(parts.every((part) => !part.text.includes("\u0000")))
+})
+
+// A mark with a name that is not in the values can come only from a broken
+// text. It stays out, and never shows as "undefined".
+test("splitMarks leaves out a mark with no value", () => {
+  assert.deepEqual(splitMarks("a\u0000missing\u0000b", {}), [
+    { text: "a", mono: false },
+    { text: "b", mono: false },
   ])
 })

@@ -141,20 +141,27 @@ function Line({ line }: { line: PathLine }) {
 }
 
 // The devices of GET /api/clients, which name the group of a query that no
-// rule blocked. The first open of the panel reads them once. A failed read
-// gives null, and the path then leaves out the group it cannot know.
+// rule blocked. The first open of the panel reads them. A failed read gives
+// null, and the path then leaves out the group it cannot know. The next open
+// of the panel reads them again, until a read works.
 function useDevices(wanted: boolean): ClientPolicy | null {
   const [devices, setDevices] = useState<ClientPolicy | null>(null)
-  const [asked, setAsked] = useState(false)
-  if (wanted && !asked) setAsked(true)
+  // The count of reads asked for. Each open of the panel without the devices
+  // asks for one more.
+  const [attempt, setAttempt] = useState(0)
+  const [wasWanted, setWasWanted] = useState(false)
+  if (wanted !== wasWanted) {
+    setWasWanted(wanted)
+    if (wanted && devices === null) setAttempt(attempt + 1)
+  }
   useEffect(() => {
-    if (!asked) return
+    if (attempt === 0) return
     const controller = new AbortController()
     void readDevices(controller.signal).then((result) => {
       if (controller.signal.aborted) return
       setDevices(result.ok ? result.data : null)
     })
     return () => controller.abort()
-  }, [asked])
+  }, [attempt])
   return devices
 }

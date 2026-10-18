@@ -50,8 +50,9 @@ complete.
 
 Each row is one query, and the newest query is at the top. The columns are:
 
-- "Time": the time of day of the query, in the time zone of your browser. Put the pointer on it to
-  see the date.
+- "Time": the time of day of the query, in the time zone of your browser. In a range longer than
+  the last hour, the time also has the month and the day, for example "10-18 21:40:12". Put the
+  pointer on it to see the full date.
 - "Device": the name of the device, or its IP address. Put the pointer on a name to see the
   address.
 - "Name": the name that the device asked for. Put the pointer on a long name to see all of it.
@@ -72,18 +73,19 @@ If the range has no queries, the page says "No queries in this time range.".
 Each result has a word, and most words also have a color. The word always tells the result, so
 you do not need the color.
 
-| Word               | Color  | What the server did                                                      |
-| ------------------ | ------ | ------------------------------------------------------------------------ |
-| "Answered"         | Green  | It got the answer from an upstream server, or found it by recursion.     |
-| "Cached"           | Green  | It answered from its cache.                                              |
-| "Local"            | Green  | It answered from a local zone, or made the answer itself.                |
-| "Blocked"          | Red    | A rule of the blocking blocked the name.                                 |
-| "Failed: SERVFAIL" | Red    | It did not get an answer. The word after "Failed:" is the response code. |
-| "Stale"            | Orange | It answered from its cache with an old record, past its time to live.    |
-| "Update"           | None   | A device sent a dynamic update, not a question.                          |
+| Word               | Color  | What the server did                                                       |
+| ------------------ | ------ | ------------------------------------------------------------------------- |
+| "Answered"         | Green  | It got the answer from an upstream server, or found it by recursion.      |
+| "Cached"           | Green  | It answered from its cache.                                               |
+| "Local"            | Green  | It answered from a local zone, or made the answer itself.                 |
+| "Blocked"          | Red    | A rule of the blocking blocked the name.                                  |
+| "Failed: SERVFAIL" | Red    | It answered with an error. The word after "Failed:" is the response code. |
+| "Stale"            | Orange | It answered from its cache with an old record, past its time to live.     |
+| "Update"           | None   | A device sent a dynamic update, not a question.                           |
 
 An answer that says the name does not exist (NXDOMAIN) is an answer, not a failure. It shows as
-"Answered" or "Cached".
+"Answered" or "Cached". Every other error code is a failure, for example "Failed: REFUSED" or
+"Failed: FORMERR".
 
 ## The path of one answer
 
@@ -112,7 +114,8 @@ The dot of the decision has the color of the result word. For example, it is red
 The path ends at "Resolved". The server does not record the servers that it asked during a
 recursion, so the panel cannot show them.
 
-If the console cannot read the devices of the server, the group stop shows the policy alone.
+If the console cannot read the devices of the server, the group stop shows the policy alone. The
+next time that you open the panel, the console tries to read the devices again.
 
 To see all the queries of the same device, click "Show queries of this device". The panel closes,
 and the device filter gets the address of the device. The time range stays the same. If a privacy
@@ -145,12 +148,14 @@ of the range under the rows. When no older query is left in the range, the butto
 
 At each read, the page asks the server for the queries that came after the newest row.
 
-- If the top row is in view, the new queries go on top of the rows at once.
+- If the top row is in view, the new queries go on top of the rows at once. The queries that are
+  older than the time range go from the bottom of the rows.
 - If you scrolled down, the rows do not move. A line above the rows says how many new queries
   wait, for example "3 new queries. Show them". Click the line to put them on top and go to the
   top of the rows.
 - If more than 1,000 new queries came in, the line says "More than 1,000 new queries. Show the
-  newest". Click it to read the newest 1,000 queries again. They take the place of the rows.
+  newest". Click it to read the newest 1,000 queries again. They take the place of the rows. Until
+  you click it, the page does not read new queries.
 
 ## Dropped queries
 

@@ -12,9 +12,9 @@ import { Button } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
 import { type QueryFilter, readQueries } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
-import { applyNewer, applyOlder, firstLog, type LogState, newerQuery, olderQuery } from "@/lib/queries/log"
+import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
 import { firstPage, isAddress, type LogRange, parseFilters, showPending } from "@/lib/queries/paging"
-import { EMPTY_PANEL, nextPanel, type Panel, pollFailure } from "@/lib/polling/panel"
+import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
 
 // The query log: the filters, the poll bar, the line of dropped rows and the
 // rows. The design is in docs/02-monitor/03-query-log.md.
@@ -52,6 +52,7 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
   const { t } = useTranslation()
   const [log, setLog] = useState<Panel<LogState>>(EMPTY_PANEL)
   const [olderBusy, setOlderBusy] = useState(false)
+  const [newestBusy, setNewestBusy] = useState(false)
   const box = useRef<HTMLDivElement>(null)
 
   // The reads below start from the rows of the last render.
@@ -81,23 +82,20 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
   const toTop = () => box.current?.scrollTo({ top: 0 })
 
   // The poll reads the rows after the newest one. With no row yet, it reads
-  // the first page.
+  // the first page. After a full poll further down, it waits for "Show the
+  // newest" (pollPlan in lib/queries/log.ts).
   const read = useCallback(
     async (signal: AbortSignal) => {
-      const filters = { range, device }
-      const step = rows.current === null ? null : newerQuery(rows.current, filters, Date.now())
-      const result = await readQueries(step?.query ?? firstPage(filters, Date.now()), signal)
+      const plan = pollPlan(rows.current, { range, device }, Date.now())
+      if (plan.kind === "wait") return
+      const result = await readQueries(plan.kind === "first" ? plan.query : plan.step.query, signal)
       // A stopped read gives a problem of its own. The page has closed or
       // has new filters, so the answer is dropped.
       if (signal.aborted) return
       // The reader is at the top while less than half a row is above the
       // view. Further down, new rows wait, and the table does not move.
       const atTop = (box.current?.scrollTop ?? 0) < ROW_HEIGHT / 2
-      setLog((panel) => {
-        if (!result.ok) return nextPanel(panel, result)
-        if (step === null || panel.data === null) return nextPanel(panel, { ok: true, data: firstLog(result.data) })
-        return nextPanel(panel, { ok: true, data: applyNewer(panel.data, step, result.data, atTop) })
-      })
+      setLog((panel) => applyPoll(panel, plan, result, atTop))
     },
     [range, device],
   )
@@ -112,9 +110,14 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
       return
     }
     setOlderBusy(true)
-    const result = await readOnce(step.query)
+    let result
+    try {
+      result = await readOnce(step.query)
+    } finally {
+      setOlderBusy(false)
+    }
+    // A stopped read: the page has closed.
     if (result === null) return
-    setOlderBusy(false)
     if (!result.ok) {
       failed(result.problem, t)
       return
@@ -128,9 +131,15 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
   }
 
   // More than a full page of new rows came in. The first page is read again,
-  // and it replaces the rows.
+  // and it replaces the rows. A second click waits for the first read.
   const showNewest = async () => {
-    const result = await readOnce(firstPage({ range, device }, Date.now()))
+    setNewestBusy(true)
+    let result
+    try {
+      result = await readOnce(firstPage({ range, device }, Date.now()))
+    } finally {
+      setNewestBusy(false)
+    }
     if (result === null) return
     if (!result.ok) {
       failed(result.problem, t)
@@ -143,7 +152,7 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
   let body: React.ReactNode
   if (log.data === null) {
     body = log.problem ? (
-      <Failure problem={log.problem} onRetry={polling.readNow} />
+      <Failure problem={log.problem} onRetry={polling.readNow} busy={polling.reading} />
     ) : (
       <Loading rows={8} className="h-10" />
     )
@@ -158,7 +167,7 @@ function LogPanel({ range, device }: { range: LogRange; device: string | null })
         ) : null}
         <div aria-live="polite" className="empty:hidden">
           {full ? (
-            <Button variant="link" className="h-auto p-0" onClick={showNewest}>
+            <Button variant="link" className="h-auto p-0" disabled={newestBusy} onClick={showNewest}>
               {t("queries.newRowsFull")}
             </Button>
           ) : pending.length > 0 ? (

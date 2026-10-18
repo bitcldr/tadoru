@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Query } from "../../../lib/api/queries.ts"
-import { deviceLabel, HIDDEN_KEY, rcodeName, resultOf, typeName } from "../../../lib/queries/rows.ts"
+import { deviceLabel, HIDDEN_KEY, rcodeName, resultOf, timeOf, typeName } from "../../../lib/queries/rows.ts"
+import { withZone } from "../../helpers.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {
@@ -58,6 +59,24 @@ test("a SERVFAIL or a REFUSED is a failure that names its code", () => {
   })
 })
 
+// The server counts every code but NOERROR and NXDOMAIN as failed, so the
+// log does too.
+test("any code but NOERROR and NXDOMAIN is a failure that names its code", () => {
+  for (const [rcode, code] of [
+    [1, "FORMERR"],
+    [4, "NOTIMP"],
+    [9, "NOTAUTH"],
+    [23, "RCODE23"],
+  ] as const) {
+    assert.deepEqual(
+      resultOf(row({ rcode })),
+      { key: "queries.result.failed", values: { code }, color: "crimson" },
+      code,
+    )
+  }
+  assert.equal(resultOf(row({ rcode: 0 })).key, "queries.result.answered")
+})
+
 test("a blocked row is blocked before its code is read", () => {
   assert.equal(resultOf(row({ source: "blocked", rcode: 5 })).key, "queries.result.blocked")
 })
@@ -102,22 +121,37 @@ test("rcodeName gives RCODE and the number of an unknown response code", () => {
 })
 
 test("the device label is the name, with the address on hover", () => {
-  assert.deepEqual(deviceLabel(row()), { kind: "device", text: "laptop", address: "192.168.1.20" })
+  assert.deepEqual(deviceLabel(row()), { text: "laptop", address: "192.168.1.20" })
 })
 
 test("a device with no name of its own shows its address", () => {
-  const expected = { kind: "device", text: "192.168.1.20", address: null }
+  const expected = { text: "192.168.1.20", address: null }
   assert.deepEqual(deviceLabel(row({ client_name: "default" })), expected)
   assert.deepEqual(deviceLabel(row({ client_name: undefined })), expected)
   assert.deepEqual(deviceLabel(row({ client_name: null })), expected)
 })
 
 test("a name without an address shows the name only", () => {
-  assert.deepEqual(deviceLabel(row({ client: undefined })), { kind: "device", text: "laptop", address: null })
+  assert.deepEqual(deviceLabel(row({ client: undefined })), { text: "laptop", address: null })
 })
 
-test("a device that a privacy setting cleared is hidden", () => {
+test("a device that a privacy setting cleared has no label", () => {
   const cleared = row({ client: undefined, client_name: undefined, via: undefined })
-  assert.deepEqual(deviceLabel(cleared), { kind: "hidden", key: HIDDEN_KEY, values: {} })
+  assert.equal(deviceLabel(cleared), null)
   assert.equal(HIDDEN_KEY, "queries.hidden")
+})
+
+test("the time of a row in the last hour is the time of day", () => {
+  withZone("UTC", () => {
+    assert.equal(timeOf(Date.UTC(2026, 9, 18, 21, 40, 12), "1h"), "21:40:12")
+  })
+})
+
+// A longer range holds rows of more than one day, so each row has its date.
+test("the time of a row in a longer range has the month and the day", () => {
+  withZone("UTC", () => {
+    for (const range of ["24h", "7d", "all"] as const) {
+      assert.equal(timeOf(Date.UTC(2026, 9, 18, 21, 40, 12), range), "10-18 21:40:12", range)
+    }
+  })
 })

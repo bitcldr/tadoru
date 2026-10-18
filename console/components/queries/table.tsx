@@ -9,9 +9,9 @@ import { PathPanel } from "@/components/queries/path-panel"
 import { useDomHeight } from "@/hooks/use-dom-size"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
-import { formatClock, formatDateTime, formatDuration } from "@/lib/format"
+import { formatDateTime, formatDuration } from "@/lib/format"
 import type { LogRange } from "@/lib/queries/paging"
-import { deviceLabel, HIDDEN_KEY, type ResultColor, resultOf, typeName } from "@/lib/queries/rows"
+import { deviceLabel, HIDDEN_KEY, type ResultColor, resultOf, timeOf, typeName } from "@/lib/queries/rows"
 import { spacerHeights } from "@/lib/virtual"
 
 // The height of one row in pixels. The class h-10 of each row gives the same
@@ -28,14 +28,22 @@ const RESULT_CLASS: Readonly<Record<NonNullable<ResultColor>, string>> = {
 }
 
 // The width and the alignment of each column. The table has a fixed layout,
-// so the columns do not move when other rows come into view.
+// so the columns do not move when other rows come into view. The time of a
+// range longer than one hour has the date, and takes the wider column.
 const COLUMN_CLASS: Readonly<Record<string, { head: string; cell: string }>> = {
   time: { head: "w-24", cell: "tabular-nums" },
+  dayTime: { head: "w-36", cell: "tabular-nums" },
   device: { head: "w-44", cell: "" },
   name: { head: "", cell: "" },
   type: { head: "w-24", cell: "font-mono" },
   result: { head: "w-40", cell: "font-medium" },
   elapsed: { head: "w-28 text-right", cell: "text-right tabular-nums" },
+}
+
+// The look of a column. The time column of a range longer than one hour is
+// wider, because it has the date.
+function columnLook(id: string, range: LogRange): string {
+  return id === "time" && range !== "1h" ? "dayTime" : id
 }
 
 const features = tableFeatures({})
@@ -56,19 +64,19 @@ function rowId(row: Query): string {
   return id
 }
 
-function TimeCell({ row }: { row: Query }) {
-  return <span title={formatDateTime(row.at)}>{formatClock(row.at)}</span>
+function TimeCell({ row, range }: { row: Query; range: LogRange }) {
+  return <span title={formatDateTime(row.at)}>{timeOf(row.at, range)}</span>
 }
 
 function DeviceCell({ row }: { row: Query }) {
   const { t } = useTranslation()
   const device = deviceLabel(row)
-  return device.kind === "device" ? (
+  return device ? (
     <span className="font-mono" title={device.address ?? undefined}>
       {device.text}
     </span>
   ) : (
-    <span className="text-muted-foreground">{t(device.key, device.values)}</span>
+    <span className="text-muted-foreground">{t(HIDDEN_KEY)}</span>
   )
 }
 
@@ -112,7 +120,7 @@ export function QueryTable({ rows, box, range }: QueryTableProps) {
   return (
     <>
       {/* A new layout counts new row heights, so the table mounts again. */}
-      <RowTable key={phone ? "phone" : "wide"} rows={rows} box={box} phone={phone} onOpen={onOpen} />
+      <RowTable key={phone ? "phone" : "wide"} rows={rows} box={box} phone={phone} range={range} onOpen={onOpen} />
       <PathPanel row={open} range={range} opener={opener} onClose={() => setOpen(null)} />
     </>
   )
@@ -122,6 +130,7 @@ type RowTableProps = {
   rows: readonly Query[]
   box: RefObject<HTMLDivElement | null>
   phone: boolean
+  range: LogRange
   onOpen: (row: Query, element: HTMLElement) => void
 }
 
@@ -129,13 +138,17 @@ type RowTableProps = {
 // row above and one below them hold the height of the other rows. Names and
 // addresses use the mono face. On a phone, each row shows two lines: the name
 // and the result on top, and the device, the type and the time below.
-function RowTable({ rows, box, phone, onOpen }: RowTableProps) {
+function RowTable({ rows, box, phone, range, onOpen }: RowTableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(
     () =>
       helper.columns([
-        helper.display({ id: "time", header: t("queries.time"), cell: ({ row }) => <TimeCell row={row.original} /> }),
+        helper.display({
+          id: "time",
+          header: t("queries.time"),
+          cell: ({ row }) => <TimeCell row={row.original} range={range} />,
+        }),
         helper.display({
           id: "device",
           header: t("queries.device"),
@@ -158,10 +171,11 @@ function RowTable({ rows, box, phone, onOpen }: RowTableProps) {
           cell: ({ row }) => formatDuration(row.original.elapsed_us, lang),
         }),
       ]),
-    [t, lang],
+    [t, lang, range],
   )
   const table = useTable({ features, columns, data: rows, getRowId: rowId })
   const tableRows = table.getRowModel().rows
+  const headerHeight = phone ? 0 : ROW_HEIGHT
 
   // TanStack Virtual gives new values at each scroll, so the React Compiler
   // skips this component, as it should.
@@ -170,10 +184,13 @@ function RowTable({ rows, box, phone, onOpen }: RowTableProps) {
     count: tableRows.length,
     getScrollElement: () => box.current,
     estimateSize: () => (phone ? PHONE_ROW_HEIGHT : ROW_HEIGHT),
+    // The sticky header of the wide table is one row high, above the first
+    // row in the scroll box. A phone has no header.
+    scrollMargin: headerHeight,
     overscan: 12,
   })
   const items = virtualizer.getVirtualItems()
-  const { above, below } = spacerHeights(items, virtualizer.getTotalSize())
+  const { above, below } = spacerHeights(items, virtualizer.getTotalSize(), headerHeight)
   const aboveRef = useDomHeight(above)
   const belowRef = useDomHeight(below)
   const span = phone ? 1 : columns.length
@@ -202,7 +219,7 @@ function RowTable({ rows, box, phone, onOpen }: RowTableProps) {
                   <th
                     key={header.id}
                     scope="col"
-                    className={`px-3 font-medium ${COLUMN_CLASS[header.column.id]?.head}`}
+                    className={`px-3 font-medium ${COLUMN_CLASS[columnLook(header.column.id, range)]?.head}`}
                   >
                     <table.FlexRender header={header} />
                   </th>
@@ -243,7 +260,7 @@ function RowTable({ rows, box, phone, onOpen }: RowTableProps) {
                       </span>
                       <span className="shrink-0 font-mono">{typeName(query.qtype)}</span>
                       <span className="ml-auto shrink-0 tabular-nums">
-                        <TimeCell row={query} />
+                        <TimeCell row={query} range={range} />
                       </span>
                     </div>
                   </td>
@@ -259,7 +276,10 @@ function RowTable({ rows, box, phone, onOpen }: RowTableProps) {
                 onKeyDown={onKeyDown(query)}
               >
                 {row.getAllCells().map((cell) => (
-                  <td key={cell.id} className={`truncate px-3 whitespace-nowrap ${COLUMN_CLASS[cell.column.id]?.cell}`}>
+                  <td
+                    key={cell.id}
+                    className={`truncate px-3 whitespace-nowrap ${COLUMN_CLASS[columnLook(cell.column.id, range)]?.cell}`}
+                  >
                     <table.FlexRender cell={cell} />
                   </td>
                 ))}

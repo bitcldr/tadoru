@@ -26,16 +26,9 @@ const POLICIES = new Set(["applied", "bypassed", "disabled", "group-off"])
 
 const ORIGINS = new Set(["source", "baseline", "group", "regex", "canary", "private-relay"])
 
-// The sources that the server writes, other than `blocked`, and the key of
-// each decision.
-const DECISIONS: Readonly<Record<string, string>> = {
-  cache: "cache",
-  stale: "stale",
-  forwarded: "forwarded",
-  recursed: "recursed",
-  local: "local",
-  synthesized: "synthesized",
-}
+// The sources that the server writes, other than `blocked`. Each one is the
+// last part of the key of its decision.
+const DECISIONS = new Set(["cache", "stale", "forwarded", "recursed", "local", "synthesized"])
 
 // The INFO-CODEs of the IANA registry of Extended DNS Errors (RFC 8914). The
 // names are the same in every language, as the names of record types are.
@@ -141,9 +134,8 @@ function decisionStop(row: Query): PathStop {
   if (row.kind === "update") return stop("queries.path.decision.update")
   if (row.source === "blocked") return stop("queries.path.decision.blocked", {}, blockLines(row))
   const details = present(row.upstream) ? [{ key: "queries.path.upstream", values: { upstream: row.upstream } }] : []
-  const decision = DECISIONS[row.source]
-  if (decision === undefined) return stop("queries.path.decision.other", { source: row.source }, details)
-  return stop(`queries.path.decision.${decision}`, {}, details)
+  if (!DECISIONS.has(row.source)) return stop("queries.path.decision.other", { source: row.source }, details)
+  return stop(`queries.path.decision.${row.source}`, {}, details)
 }
 
 // The origin, the rule, the list, the name that matched, and the alias chain.
@@ -220,12 +212,15 @@ export function markValues({ key, values }: PathLine): PathValues {
 }
 
 // Splits a text that `t` gave from `markValues` into its parts. `values` are
-// the values before `markValues`.
+// the values before `markValues`. A mark with no value can come only from a
+// broken text, and is left out, so it never shows as "undefined".
 export function splitMarks(text: string, values: PathValues): TextPart[] {
   return text
     .split(MARK)
-    .map((part, index): TextPart =>
-      index % 2 === 1 ? { text: String(values[part]), mono: true } : { text: part, mono: false },
-    )
+    .map((part, index): TextPart => {
+      if (index % 2 === 0) return { text: part, mono: false }
+      const value = values[part]
+      return { text: value === undefined ? "" : String(value), mono: true }
+    })
     .filter((part) => part.text !== "")
 }

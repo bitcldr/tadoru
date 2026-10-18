@@ -172,7 +172,15 @@ test("isAddress takes IPv4 addresses", () => {
 })
 
 test("isAddress takes IPv6 addresses", () => {
-  for (const text of ["::1", "::", "fe80::1", "2001:db8::8a2e:370:7334", "::ffff:192.0.2.1"]) {
+  for (const text of [
+    "::1",
+    "::",
+    "fe80::1",
+    "2001:db8::8a2e:370:7334",
+    "::ffff:192.0.2.1",
+    "::192.0.2.1",
+    "1:2:3:4:5:6:1.2.3.4",
+  ]) {
     assert.equal(isAddress(text), true, text)
   }
 })
@@ -193,6 +201,10 @@ test("isAddress refuses text that is not one address", () => {
     "[::1]",
     "::1]:80/x",
     "gggg::1",
+    "1.2.3.4::",
+    "1.2.3.4::1",
+    "::1.2.3.4:1",
+    "1:2:3:4:5:6:7:1.2.3.4",
   ]
   for (const text of cases) {
     assert.equal(isAddress(text), false, text)
@@ -223,11 +235,17 @@ test("parseFilters keeps a device that is not an address, so the field can name 
   assert.equal(parseFilters(new URLSearchParams("device=")).device, null)
 })
 
-test("logSpan gives the range from its start up to now", () => {
-  assert.deepEqual(logSpan("1h", NOW), { from: NOW - 3_600_000, to: NOW })
-  assert.deepEqual(logSpan("24h", NOW), { from: NOW - 86_400_000, to: NOW })
-  assert.deepEqual(logSpan("7d", NOW), { from: NOW - 604_800_000, to: NOW })
+// The server counts whole hours, from the bucket that starts at or after
+// `from`. So `from` goes down to the start of its UTC hour, and the counts
+// hold the whole range.
+test("logSpan gives the range from the start of its first hour up to now", () => {
+  const hour = 3_600_000
+  const floor = (at: number) => Math.floor(at / hour) * hour
+  assert.deepEqual(logSpan("1h", NOW), { from: floor(NOW - hour), to: NOW })
+  assert.deepEqual(logSpan("24h", NOW), { from: floor(NOW - 86_400_000), to: NOW })
+  assert.deepEqual(logSpan("7d", NOW), { from: floor(NOW - 604_800_000), to: NOW })
   assert.deepEqual(logSpan("all", NOW), { from: 0, to: NOW })
+  assert.ok(logSpan("1h", NOW).from < NOW - hour)
 })
 
 test("logHref keeps the filters in the query string, and leaves out the defaults", () => {
