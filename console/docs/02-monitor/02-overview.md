@@ -119,7 +119,8 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
 
 ### The cards
 
-`overviewCards(hours, sources)` in `lib/overview/cards.ts` gives the five cards.
+`overviewCards(hours)` in `lib/overview/cards.ts` gives the four cards of the hours. `rulesCard(sources)`
+gives the card "Rules on lists" from its own read.
 
 - Queries: the sum of `queries`.
 - Blocked: the sum of `blocked`, and its share of the queries.
@@ -194,6 +195,7 @@ later Tadoru release".
 | `overview.range.24h`                           | 24 hours                                                                  |
 | `overview.range.7d`                            | 7 days                                                                    |
 | `overview.range.30d`                           | 30 days                                                                   |
+| `overview.range.label`                         | Time range                                                                |
 | `overview.health.normal`                       | All systems normal                                                        |
 | `overview.health.blocklists`                   | {{failing}} of {{total}} blocklists serve no rules                        |
 | `overview.health.blockingOff`                  | Blocking is off                                                           |
@@ -216,6 +218,7 @@ later Tadoru release".
 | `overview.cards.noLists`                       | No blocklists                                                             |
 | `overview.cards.slowest`                       | Slowest answers                                                           |
 | `overview.cards.worstHour`                     | Worst hour                                                                |
+| `overview.cards.noQueries`                     | No queries in this range                                                  |
 | `overview.chart.title`                         | Queries per hour, by answer                                               |
 | `overview.series.cached`                       | Cached                                                                    |
 | `overview.series.answered`                     | Answered                                                                  |
@@ -242,8 +245,8 @@ later Tadoru release".
 - [x] Write `rangeOf` and `overviewCards`, with their tests.
 - [x] Write `hourlySeries`, `topRows`, `donutParts` and the "How answered" parts, with their
       tests.
-- [ ] Write the scan test that refuses `style=` and `<style` outside `components/ui/`.
-- [ ] Write the page with the range control, the poll bar, the health line and the cards. Write
+- [x] Write the scan test that refuses `style=` and `<style` outside `components/ui/`.
+- [x] Write the page with the range control, the poll bar, the health line and the cards. Write
       `manual/overview.md`.
 - [ ] Write the chart and the waiting panel. Append the ADR for the colors of the series.
 - [ ] Write the top lists and the donut.

@@ -11,7 +11,7 @@ asked and what was blocked.
 - [ ] The query log reads page by page, filters by time and device, and draws the path of one
       answer.
 - [ ] The cache page browses entries and flushes them.
-- [ ] Polling stops while the tab is hidden, and the user can pause it.
+- [x] Polling stops while the tab is hidden, and the user can pause it.
 
 ## Features
 

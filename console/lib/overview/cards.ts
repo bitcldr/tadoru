@@ -22,17 +22,18 @@ export type RulesCard =
 // with the start of its hour. With no hours, it is null.
 export type SlowestCard = { newest: number; worst: number; worstHour: number }
 
+// The four cards that come from the hours. The card "Rules on lists" comes
+// from its own read, so it has its own loading and error state: see
+// rulesCard.
 export type OverviewCards = {
   queries: number
   blocked: ShareCard
   cached: ShareCard
-  rules: RulesCard
   slowest: SlowestCard | null
 }
 
-// `hours` is the answer of GET /api/stats/hourly, oldest first. `sources` is
-// the answer of GET /api/blocking/sources.
-export function overviewCards(hours: readonly Hour[], sources: Result<SourceReport[]>): OverviewCards {
+// `hours` is the answer of GET /api/stats/hourly, oldest first.
+export function overviewCards(hours: readonly Hour[]): OverviewCards {
   let queries = 0
   let blocked = 0
   let cached = 0
@@ -45,12 +46,12 @@ export function overviewCards(hours: readonly Hour[], sources: Result<SourceRepo
     queries,
     blocked: { count: blocked, share: shareOf(blocked, queries) },
     cached: { count: cached, share: shareOf(cached, queries) },
-    rules: rulesCard(sources),
     slowest: slowestCard(hours),
   }
 }
 
-// The sum of the rules that each source serves. A source that serves nothing
+// The card "Rules on lists", from the answer of GET /api/blocking/sources:
+// the sum of the rules that each source serves. A source that serves nothing
 // adds 0.
 export function rulesCard(sources: Result<SourceReport[]>): RulesCard {
   if (!sources.ok) {

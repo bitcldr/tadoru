@@ -621,16 +621,19 @@ small, so a change after the review is cheap.
 - Modify: `i18n/locales/en/common.json`
 - Create: `manual/overview.md`
 - Modify: `manual/README.md`
+- ➕ Create: `lib/polling/panel.ts`, `tests/lib/polling/panel.test.ts` and
+  `tests/lib/overview/words.test.ts`
+- ➕ Modify: `lib/overview/cards.ts` and `tests/lib/overview/cards.test.ts`
 
-- [ ] write a test that scans `app/`, `components/` and `hooks/` outside `components/ui/` for
+- [x] write a test that scans `app/`, `components/` and `hooks/` outside `components/ui/` for
       `style=` and `<style`, with `sourceFiles()` of `tests/helpers.ts`.
-- [ ] write the page with the range control from `?range=`, the poll bar and one poll cycle
-- [ ] write the health line with its icon, words and links, and the five cards with their
+- [x] write the page with the range control from `?range=`, the poll bar and one poll cycle
+- [x] write the health line with its icon, words and links, and the five cards with their
       loading and error states
-- [ ] add the strings
-- [ ] write `manual/overview.md`: the health line, the cards, how to pause, and what each error
+- [x] add the strings
+- [x] write `manual/overview.md`: the health line, the cards, how to pause, and what each error
       means. Add it to `manual/README.md`
-- [ ] run all five checks, which must pass before task 13
+- [x] run all five checks, which must pass before task 13
 
 ### Task 13: The chart of the overview
 

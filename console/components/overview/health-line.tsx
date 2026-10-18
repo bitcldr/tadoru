@@ -1,0 +1,58 @@
+"use client"
+
+import { RiCheckboxCircleLine, RiCloseCircleLine, RiErrorWarningLine } from "@remixicon/react"
+import Link from "next/link"
+import { useTranslation } from "react-i18next"
+
+import { Failure, Loading } from "@/components/feedback/states"
+import { type HealthLevel, healthLevel, type HealthProblem } from "@/lib/overview/health"
+import type { Panel } from "@/lib/polling/panel"
+import { cn } from "@/lib/utils"
+
+// The color and the icon of each level. The icon differs in shape too, so
+// the color is never alone, and the words name each problem.
+const LOOK: Record<HealthLevel, { icon: typeof RiCheckboxCircleLine; text: string; border: string }> = {
+  normal: { icon: RiCheckboxCircleLine, text: "text-pine", border: "border-pine/40" },
+  degraded: { icon: RiErrorWarningLine, text: "text-ochre", border: "border-ochre/50" },
+  failing: { icon: RiCloseCircleLine, text: "text-crimson", border: "border-crimson/50" },
+}
+
+type HealthLineProps = {
+  panel: Panel<HealthProblem[]>
+  onRetry: () => void
+}
+
+// One line above the cards (ADR-014). It says "All systems normal", or it
+// names each problem with a link to the page that fixes it.
+export function HealthLine({ panel, onRetry }: HealthLineProps) {
+  const { t } = useTranslation()
+  if (panel.data === null) {
+    return panel.problem ? <Failure problem={panel.problem} onRetry={onRetry} /> : <Loading rows={1} className="h-14" />
+  }
+  const problems = panel.data
+  const look = LOOK[healthLevel(problems)]
+  const Icon = look.icon
+
+  return (
+    <section className={cn("flex items-start gap-3 rounded-lg border p-4", look.border)}>
+      <Icon aria-hidden="true" className={cn("mt-0.5 size-5 shrink-0", look.text)} />
+      {problems.length === 0 ? (
+        <p className="font-medium">{t("overview.health.normal")}</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {problems.map((problem, index) => (
+            <li key={`${problem.key}-${index}`} className="break-words">
+              {problem.href ? (
+                <Link href={problem.href} className="underline underline-offset-4">
+                  {t(problem.key, problem.values)}
+                </Link>
+              ) : (
+                t(problem.key, problem.values)
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}

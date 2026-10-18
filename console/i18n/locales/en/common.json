@@ -91,7 +91,6 @@
   },
   "emptyPage": {
     "title": "This page is not ready yet",
-    "overview": "It will show the health of the server, the number of queries each hour, and the top names and devices.",
     "queries": "It will show each DNS query that the server answered, with filters for the time and the device.",
     "cache": "It will show the names in the DNS cache of the server.",
     "blocklists": "It will show each blocklist source, the number of its rules, and when it was last refreshed.",
@@ -114,5 +113,42 @@
     "paused": "Paused",
     "now": "Read now",
     "failed": "The last read failed: {{message}}"
+  },
+  "overview": {
+    "range": {
+      "label": "Time range",
+      "24h": "24 hours",
+      "7d": "7 days",
+      "30d": "30 days"
+    },
+    "health": {
+      "normal": "All systems normal",
+      "blocklists": "{{failing}} of {{total}} blocklists serve no rules",
+      "blockingOff": "Blocking is off",
+      "blockingTill": "Blocking is off until {{time}}",
+      "dnssec": "DNSSEC validation fails",
+      "clock": "The clock of the server is wrong",
+      "discovery": "Encrypted DNS is not advertised",
+      "refused": "A change was refused",
+      "certificate": {
+        "expired": "The certificate {{file}} has expired",
+        "expires_soon": "The certificate {{file}} expires in {{count}} days",
+        "reload_failed": "The certificate {{file}} could not be read again",
+        "renewal_failing": "The certificate {{file}} could not be renewed",
+        "waiting_for_acme": "The certificate {{file}} waits for its first ACME order",
+        "other": "The certificate {{file}} is in the state {{state}}"
+      },
+      "zone": "The zone {{zone}} takes no update: {{reason}}"
+    },
+    "cards": {
+      "queries": "Queries",
+      "blocked": "Blocked",
+      "cached": "Answered from cache",
+      "rules": "Rules on lists",
+      "noLists": "No blocklists",
+      "slowest": "Slowest answers",
+      "worstHour": "Worst hour",
+      "noQueries": "No queries in this range"
+    }
   }
 }
