@@ -53,7 +53,11 @@ export function valueOf(field: Field, input: Input): Parsed {
     case "whole": {
       const trimmed = text.trim()
       if (!WHOLE.test(trimmed)) return { ok: false, problem: { key: "settings.wholeNumber", values: {} } }
-      return { ok: true, value: Number(trimmed) }
+      // A number past 2^53 - 1 loses its last digits in JSON, so the server
+      // would get another number than the one typed.
+      const value = Number(trimmed)
+      if (!Number.isSafeInteger(value)) return { ok: false, problem: { key: "settings.wholeTooLarge", values: {} } }
+      return { ok: true, value }
     }
     case "list":
       return { ok: true, value: linesOf(text) }

@@ -13,8 +13,9 @@ type Unsaved = {
   // go only after "Leave".
   leave: (go: () => void) => void
   // The onNavigate of a Link to href. With changes, it stops the move and
-  // asks first.
-  guardLink: (href: string) => (event: { preventDefault: () => void }) => void
+  // asks first. onGo runs only when the move goes ahead, at once or after
+  // "Leave", such as the close of the sidebar on a phone.
+  guardLink: (href: string, onGo?: () => void) => (event: { preventDefault: () => void }) => void
 }
 
 const UnsavedContext = createContext<Unsaved | null>(null)
@@ -45,10 +46,18 @@ export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNo
   }, [])
 
   const guardLink = useCallback(
-    (href: string) => (event: { preventDefault: () => void }) => {
-      if (countRef.current === 0) return
+    (href: string, onGo?: () => void) => (event: { preventDefault: () => void }) => {
+      if (countRef.current === 0) {
+        onGo?.()
+        return
+      }
       event.preventDefault()
-      setPending({ go: () => router.push(href) })
+      setPending({
+        go: () => {
+          onGo?.()
+          router.push(href)
+        },
+      })
     },
     [router],
   )

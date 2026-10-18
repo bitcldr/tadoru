@@ -123,13 +123,25 @@ test("restartPhrase counts the restart settings, and gives nothing without one",
 })
 
 test("fieldOfProblem finds the field of a setting name of the server", () => {
-  assert.equal(fieldOfProblem("max_retries")?.key, "max_retries")
-  assert.equal(fieldOfProblem("forwarders[2]")?.key, "forwarders")
-  assert.equal(fieldOfProblem("zones.retry")?.key, "zones.retry")
-  assert.equal(fieldOfProblem("forward[0].to"), null)
-  assert.equal(fieldOfProblem("forward"), null)
-  assert.equal(fieldOfProblem("no_such_setting"), null)
-  assert.equal(fieldOfProblem(undefined), null)
+  assert.equal(fieldOfProblem("server", { setting: "max_retries" })?.key, "max_retries")
+  assert.equal(fieldOfProblem("server", { setting: "forwarders[2]" })?.key, "forwarders")
+  assert.equal(fieldOfProblem("server", { setting: "zones.retry" })?.key, "zones.retry")
+  assert.equal(fieldOfProblem("server", { setting: "forward[0].to" }), null)
+  assert.equal(fieldOfProblem("server", { setting: "forward" }), null)
+  assert.equal(fieldOfProblem("server", { setting: "no_such_setting" }), null)
+  assert.equal(fieldOfProblem("server", {}), null)
+})
+
+test("fieldOfProblem finds only a field of the file of the form", () => {
+  // A check across both files refuses a PATCH of node.toml with a setting of
+  // server.toml. The node form has no such field, so the line above the form
+  // shows the refusal.
+  const crossFile = { setting: "forwarders[0]", file: "server.toml" }
+  assert.equal(fieldOfProblem("node", crossFile), null)
+  assert.equal(fieldOfProblem("node", { setting: "forwarders[0]" }), null)
+  assert.equal(fieldOfProblem("server", crossFile)?.key, "forwarders")
+  assert.equal(fieldOfProblem("server", { setting: "forwarders", file: "/etc/tadoru/server.toml" })?.key, "forwarders")
+  assert.equal(fieldOfProblem("server", { setting: "forwarders", file: "/etc/tadoru/node.toml" }), null)
 })
 
 test("revisionOf reads the number of an ETag", () => {

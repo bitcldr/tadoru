@@ -3,17 +3,17 @@
 import { useTranslation } from "react-i18next"
 
 import { ConflictChoice, conflictId } from "@/components/settings/conflict"
+import { Unit, ValueView } from "@/components/settings/value"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { Translate } from "@/lib/feedback/problem-message"
-import { formatBytes } from "@/lib/format"
 import type { Conflict, Choice } from "@/lib/settings/conflicts"
 import type { Phrase } from "@/lib/phrase"
 import { type Field as SettingField, limitsPhrase } from "@/lib/settings/fields"
-import { type Input, valueOf } from "@/lib/settings/values"
+import type { Input } from "@/lib/settings/values"
 import { cn } from "@/lib/utils"
 
 type SettingProps = {
@@ -85,7 +85,10 @@ export function Setting(props: SettingProps) {
             onInput={onInput}
           />
         ) : (
-          <SettingText field={field} value={value} />
+          // The value of a field for a viewer and of a read-only field.
+          <p className="text-sm">
+            <ValueView value={value} field={field} />
+          </p>
         )}
       </div>
       <div className={TEXT}>
@@ -138,7 +141,9 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
     case "switch":
       return <Switch {...common} checked={input === true} onCheckedChange={(checked) => onInput(field.key, checked)} />
     case "choice": {
-      // A word that a newer server added stays as one more choice.
+      // A word that a newer server added stays as one more choice. A field
+      // with no value starts on "Not set", so the first word is a real pick
+      // and not a value that seems set.
       const words = [...(field.choices ?? [])]
       for (const word of [text, String(value ?? "")]) if (word !== "" && !words.includes(word)) words.push(word)
       return (
@@ -148,6 +153,7 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
           value={text}
           onChange={(event) => onInput(field.key, event.target.value)}
         >
+          {text === "" ? <NativeSelectOption value="">{t("settings.notSet")}</NativeSelectOption> : null}
           {words.map((word) => (
             <NativeSelectOption key={word} value={word}>
               {word}
@@ -195,51 +201,6 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
         />
       )
   }
-}
-
-// The value of a field as text, for a viewer and for a read-only field.
-function SettingText({ field, value }: { field: SettingField; value: unknown }) {
-  const { t } = useTranslation()
-  if (field.kind === "switch") return <p className="text-sm">{t(value === true ? "settings.on" : "settings.off")}</p>
-  if (value === null || value === undefined || (Array.isArray(value) && value.length === 0)) {
-    return <p className="text-muted-foreground text-sm">{t("settings.notSet")}</p>
-  }
-  if (Array.isArray(value)) {
-    return (
-      <ul className="flex flex-col font-mono text-sm break-all">
-        {value.map((entry, index) => (
-          <li key={index}>{String(entry)}</li>
-        ))}
-      </ul>
-    )
-  }
-  if (field.kind === "whole") {
-    return (
-      <p className="flex flex-wrap gap-x-3 text-sm tabular-nums">
-        <span>{String(value)}</span>
-        <Unit field={field} input={String(value)} />
-      </p>
-    )
-  }
-  return <p className={cn("text-sm break-all", field.kind === "text" && "font-mono")}>{String(value)}</p>
-}
-
-// The unit after a whole number, and the size in words for a size in bytes,
-// such as "64 MiB".
-function Unit({ field, input }: { field: SettingField; input: Input }) {
-  const { t, i18n } = useTranslation()
-  if (field.unit === undefined) return null
-  const parsed = valueOf(field, input)
-  const bytes =
-    field.unit === "bytes" && parsed.ok && typeof parsed.value === "number"
-      ? formatBytes(parsed.value, i18n.language)
-      : null
-  return (
-    <span className="text-muted-foreground flex gap-x-3 text-sm">
-      <span>{t(`settings.unit.${field.unit}`)}</span>
-      {bytes ? <span>{bytes}</span> : null}
-    </span>
-  )
 }
 
 // An array of tables in a small read-only table, one column for each key

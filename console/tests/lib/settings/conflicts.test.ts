@@ -52,6 +52,21 @@ test("the pick of the value of the revision removes the edit, and a pick back pu
   assert.equal(back.draft.edits.max_retries, "4")
 })
 
+test("the pick of the revision for the last edit drops the pending save", () => {
+  const start: Draft = {
+    ...newDraft({ ...BASE, max_retries: 6 }, '"43"'),
+    edits: { max_retries: "4" },
+    pending: { key: "k1", body: { max_retries: 4 } },
+  }
+  const conflicts: Conflict[] = [{ key: "max_retries", mine: "4", revision: 43, pick: null }]
+  const next = pickValue(start, conflicts, "max_retries", "theirs")
+  assert.deepEqual(next.draft.edits, {})
+  assert.equal(next.draft.pending, null)
+  // With another edit left, the pending save stays.
+  const two = { ...start, edits: { max_retries: "4", cache_bytes: "2048" } }
+  assert.deepEqual(pickValue(two, conflicts, "max_retries", "theirs").draft.pending, start.pending)
+})
+
 test("a pick of a setting that is not in conflict changes nothing", () => {
   const { draft, conflicts } = merged()
   const next = pickValue(draft, conflicts, "cache_bytes", "theirs")

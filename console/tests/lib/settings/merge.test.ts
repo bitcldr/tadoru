@@ -16,7 +16,6 @@ const BASE = {
 test("a setting that the user did not change shows the value of theirs", () => {
   const theirs = { ...BASE, max_retries: 5, forwarders: ["8.8.8.8"] }
   const merged = mergeAfterConflict(BASE, theirs, {})
-  assert.equal(merged.base, theirs)
   assert.deepEqual(merged.edits, {})
   assert.deepEqual(merged.conflicts, [])
 })
@@ -59,10 +58,9 @@ test("two conflicts and one kept edit give the right counts, and the new base is
   const theirs = { ...BASE, max_retries: 6, cache_bytes: 4096, forwarders: ["8.8.4.4"] }
   const edits = { max_retries: "4", cache_bytes: "2048", "zones.retry": "600" }
   const merged = mergeAfterConflict(BASE, theirs, edits)
-  assert.equal(merged.base, theirs)
   assert.deepEqual(merged.edits, edits)
   assert.deepEqual(merged.conflicts, ["max_retries", "cache_bytes"])
-  const draft = { ...newDraft(merged.base, '"43"'), edits: merged.edits }
+  const draft = { ...newDraft(theirs, '"43"'), edits: merged.edits }
   assert.equal(changesOf(draft).changes.length, 3)
   assert.deepEqual(mergePhrase(43, merged.conflicts.length), {
     message: { key: "settings.merged", values: { revision: 43 } },
@@ -81,7 +79,6 @@ test("a new read of the same revision keeps every edit with no conflict", () => 
   const again = structuredClone(BASE)
   const edits = { max_retries: "4", forwarders: "8.8.8.8", root_hints: "/etc/hints" }
   const merged = mergeAfterConflict(BASE, again, edits)
-  assert.equal(merged.base, again)
   assert.deepEqual(merged.edits, edits)
   assert.deepEqual(merged.conflicts, [])
 })

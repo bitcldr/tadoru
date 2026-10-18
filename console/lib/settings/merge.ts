@@ -8,9 +8,8 @@ import { editDraft, newDraft } from "./draft.ts"
 import { FIELDS } from "./fields.ts"
 import { type Input, sameValue } from "./values.ts"
 
+// The new read, theirs, is the new base of the draft.
 export type Merged = {
-  // The new read, which is the new base of the draft.
-  base: Readonly<Record<string, unknown>>
   // The edits that stay on top of the new base.
   edits: Readonly<Record<string, Input>>
   // The settings that both sides changed to different values, in the order
@@ -39,7 +38,7 @@ export function mergeAfterConflict(
   const conflicts = FIELDS.filter(
     (field) => Object.hasOwn(draft.edits, field.key) && !sameValue(base[field.key] ?? null, theirs[field.key] ?? null),
   ).map((field) => field.key)
-  return { base: theirs, edits: draft.edits, conflicts }
+  return { edits: draft.edits, conflicts }
 }
 
 // The words of the toast after a merge on top of the given revision.

@@ -148,22 +148,16 @@ test("a page abort during the wait gives aborted with no resend", async () => {
   assert.equal(tries.length, 1)
 })
 
-test("a 422 gives refused with its field", async () => {
+test("a 422 gives refused, not a replay", async () => {
   const refusal = problem(422, "invalid-configuration", { setting: "forwarders[2]", detail: "not an address" })
   const { change, tries } = changes(refusal)
   const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
   assert.equal(outcome.kind, "refused")
   if (outcome.kind !== "refused") return
-  assert.equal(outcome.field?.key, "forwarders")
+  assert.equal(outcome.replay, false)
+  assert.equal(outcome.problem.setting, "forwarders[2]")
   assert.equal(outcome.problem.detail, "not an address")
   assert.equal(tries.length, 1)
-})
-
-test("a 422 with a setting that has no field gives refused with no field", async () => {
-  const { change } = changes(problem(422, "invalid-configuration", { setting: "forward[0].to" }))
-  const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
-  assert.equal(outcome.kind, "refused")
-  assert.equal(outcome.kind === "refused" && outcome.field, null)
 })
 
 test("a 409 stale-revision gives conflict", async () => {
@@ -195,7 +189,7 @@ test("another 409 type and a 400 give failed", async () => {
   }
 })
 
-test("a 409 already-refused replay gives refused with no field and the detail of the server", async () => {
+test("a 409 already-refused replay gives a refused replay with the detail of the server", async () => {
   const replay = problem(409, "already-refused", {
     detail: "max_retries: must be at most 10",
     setting: "max_retries",
@@ -204,7 +198,7 @@ test("a 409 already-refused replay gives refused with no field and the detail of
   const outcome = await saveSettings(change, BODY, ETAG, KEY, options().options)
   assert.equal(outcome.kind, "refused")
   if (outcome.kind !== "refused") return
-  assert.equal(outcome.field, null)
+  assert.equal(outcome.replay, true)
   assert.equal(outcome.problem.detail, "max_retries: must be at most 10")
   assert.equal(tries.length, 2)
 })
@@ -217,6 +211,45 @@ test("a 409 unfinished replay gives unknown with no more resends", async () => {
   assert.equal(outcome.kind === "unknown" && outcome.problem.type, "/problems/unfinished")
   assert.equal(tries.length, 2)
   assert.deepEqual(waits, [2_000])
+})
+
+test("a page that closed before the first try gives aborted and sends nothing", async () => {
+  const page = new AbortController()
+  page.abort()
+  const { change, tries } = changes(ok({ revision: 42, command: "c1" }))
+  const outcome = await saveSettings(change, BODY, ETAG, KEY, options({ signal: page.signal }).options)
+  assert.deepEqual(outcome, { kind: "aborted" })
+  assert.equal(tries.length, 0)
+})
+
+// Lets the promises that wait run, while the timers stay mocked.
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+test("the default wait sends again after 2 seconds", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const { change, tries } = changes(NETWORK, ok({ revision: 42, command: "c1" }))
+  const saving = saveSettings(change, BODY, ETAG, KEY)
+  await settle()
+  assert.equal(tries.length, 1)
+  context.mock.timers.tick(1_999)
+  await settle()
+  assert.equal(tries.length, 1)
+  context.mock.timers.tick(1)
+  assert.equal((await saving).kind, "saved")
+  assert.equal(tries.length, 2)
+})
+
+test("a page abort ends the default wait at once, with no resend", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const page = new AbortController()
+  const { change, tries } = changes(NETWORK, ok({ revision: 42, command: "c1" }))
+  const saving = saveSettings(change, BODY, ETAG, KEY, { signal: page.signal })
+  await settle()
+  page.abort()
+  assert.deepEqual(await saving, { kind: "aborted" })
+  assert.equal(tries.length, 1)
 })
 
 test("a 200 replay with an empty still_stored gives saved with no entries", async () => {

@@ -3,6 +3,7 @@
 import { toast } from "sonner"
 
 import type { Problem } from "../api/problem.ts"
+import type { Phrase } from "../phrase.ts"
 import { problemMessage, type Translate } from "./problem-message.ts"
 
 // A button in a toast, such as "Show in History". The page gives onClick,
@@ -15,7 +16,7 @@ export type ToastAction = {
 // The change worked. The message uses the verb of the button, such as
 // "Changes saved". The action is optional.
 export function saved(message: string, action?: ToastAction): void {
-  if (action) toast.success(message, { action: { label: action.label, onClick: action.onClick } })
+  if (action) toast.success(message, { action })
   else toast.success(message)
 }
 
@@ -36,4 +37,29 @@ export function stopped(message: string, problem: Problem, t: Translate): void {
 // the words of the server.
 export function info(message: string, description?: string): void {
   toast.info(message, description ? { description } : undefined)
+}
+
+// One toast that a rule of lib/ asks for, as keys and not words, so a test
+// can hold it. A saved toast keeps its revision, so the page can give it an
+// action, such as "Show in History".
+export type Notice =
+  | { kind: "saved"; phrase: Phrase; revision: number }
+  | { kind: "info"; phrase: Phrase }
+  | { kind: "failed"; problem: Problem }
+
+// Shows each notice, in order. action gives the button of a saved toast.
+export function notify(notices: readonly Notice[], t: Translate, action?: (revision: number) => ToastAction): void {
+  for (const notice of notices) {
+    switch (notice.kind) {
+      case "saved":
+        saved(t(notice.phrase.key, notice.phrase.values), action?.(notice.revision))
+        break
+      case "info":
+        info(t(notice.phrase.key, notice.phrase.values))
+        break
+      case "failed":
+        failed(notice.problem, t)
+        break
+    }
+  }
 }

@@ -17,6 +17,10 @@ The pages are in three groups:
 
 The sidebar marks the page that is open. Only an administrator sees Accounts.
 
+A settings form can hold changes that you did not save. Then the links of the sidebar and
+"Your account" in the user menu ask "Leave this page?" first. Click "Leave" to go and lose the
+changes. On a phone, the sidebar stays open after "Cancel". [The Settings](settings.md) tells more.
+
 ## Fold the sidebar
 
 On a wide screen, you can fold the sidebar to a row of icons:
@@ -85,7 +89,8 @@ The user menu is at the bottom of the sidebar. Its button shows your user name a
 - "Your account" opens the page of your own account.
 - "Theme" sets the colors: "Light", "Dark" or "System". "System" follows the setting of your
   computer. On a phone, the three choices are in the menu itself, under "Theme".
-- "Log out" ends your session. [Logging In and Out](logging-in.md) tells more.
+- "Log out" ends your session. With changes in a settings form, it asks "Leave this page?"
+  first. [Logging In and Out](logging-in.md) tells more.
 
 ## Pages that are not ready
 

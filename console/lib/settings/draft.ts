@@ -3,14 +3,16 @@
 // the body of the PATCH, the review list and the field of a problem. The
 // design is in docs/04-server/01-forms.md, under "The draft".
 
+import type { Problem } from "../api/problem.ts"
 import type { SettingsBody, SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
-import { FIELDS, type Field } from "./fields.ts"
+import { FIELDS, type Field, type SettingsFile } from "./fields.ts"
 import { type Input, inputOf, sameValue, valueOf } from "./values.ts"
 
 // The save whose outcome is not known yet. A save of the same body sends the
-// same key again, so the change never applies twice (ADR-016).
-export type Pending = { key: string; body: SettingsBody }
+// same key again, so the change never applies twice (ADR-016). The body of a
+// rollback is the revision that it rolls back to.
+export type Pending<Body = SettingsBody> = { key: string; body: Body }
 
 export type Draft = {
   // The flat copy of the answer that the form shows, from flatten.
@@ -85,11 +87,18 @@ export function restartPhrase(changes: readonly Change[]): Phrase | null {
 }
 
 // The field of the setting name in a problem of the server, such as
-// max_retries, forwarders[2] or zones.retry. An index at the end goes. A name
-// that no editable field holds, such as forward[0].to, gives null.
-export function fieldOfProblem(setting: string | undefined): Field | null {
+// max_retries, forwarders[2] or zones.retry. An index at the end goes. Only a
+// field of the file of the form counts: a check across both files can refuse
+// a save of node.toml with a setting of server.toml, and that refusal shows
+// above the form. A problem that names another file gives null too. A name
+// that no editable field of the file holds, such as forward[0].to, gives
+// null.
+export function fieldOfProblem(file: SettingsFile, problem: Pick<Problem, "setting" | "file">): Field | null {
+  const { setting } = problem
   if (setting === undefined) return null
-  return EDITABLE.get(setting.replace(/\[\d+\]$/, "")) ?? null
+  if (problem.file !== undefined && problem.file.split("/").pop() !== `${file}.toml`) return null
+  const field = EDITABLE.get(setting.replace(/\[\d+\]$/, ""))
+  return field !== undefined && field.file === file ? field : null
 }
 
 // The revision of an ETag: "41" gives 41. A tag that is not a number gives

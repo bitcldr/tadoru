@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { readRevisions, rollBack } from "../../../lib/api/revisions.ts"
+import { readRevisions, type Revision, rollBack } from "../../../lib/api/revisions.ts"
 import * as session from "../../../lib/session/store.ts"
 import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -25,7 +25,8 @@ function headersOf(call: Call | undefined): Headers {
   return new Headers(call.init.headers)
 }
 
-const ROWS = [
+// The server gives each time in seconds since the Unix epoch.
+const ROWS: Revision[] = [
   {
     revision: 41,
     command: "c-41",
@@ -33,7 +34,7 @@ const ROWS = [
     origin: "api",
     actor: "1",
     state: "activated",
-    at: "2026-10-18T10:00:00Z",
+    at: 1_792_317_600,
   },
   {
     revision: 40,
@@ -42,7 +43,7 @@ const ROWS = [
     origin: "filesystem",
     state: "failed",
     problem: "max_retries must be at most 10",
-    at: "2026-10-18T09:00:00Z",
+    at: 1_792_314_000,
   },
 ]
 

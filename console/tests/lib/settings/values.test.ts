@@ -104,6 +104,14 @@ test("a whole field refuses text that is not a whole number", () => {
   assert.deepEqual(valueOf(retries, "-"), problem)
 })
 
+test("a whole field refuses a number too large to send exactly", () => {
+  const retries = field("max_retries")
+  const problem = { ok: false, problem: { key: "settings.wholeTooLarge", values: {} } }
+  assert.deepEqual(valueOf(retries, "9007199254740991"), { ok: true, value: Number.MAX_SAFE_INTEGER })
+  assert.deepEqual(valueOf(retries, "9007199254740993"), problem)
+  assert.deepEqual(valueOf(retries, "-9007199254740993"), problem)
+})
+
 test("a list drops blank lines and trims each entry", () => {
   const forwarders = field("forwarders")
   assert.deepEqual(valueOf(forwarders, "\n 1.1.1.1 \n\n   \n9.9.9.9\r\n"), {

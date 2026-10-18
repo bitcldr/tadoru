@@ -2,15 +2,15 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Revision } from "../../../lib/api/revisions.ts"
+import { keyFor } from "../../../lib/settings/key.ts"
 import {
+  afterRollBack,
   canRollBack,
   headerPhrase,
   ifMatchOf,
   markedRevision,
   notInListPhrase,
   revisionRows,
-  rollBackKey,
-  rollBackPendingAfter,
   rollBackQuestion,
   rolledBackPhrase,
   runningRevision,
@@ -229,23 +229,45 @@ const ONES = (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(1)
 const NEW_KEY = "01".repeat(16)
 const PROBLEM = { type: "/problems/network", title: "No answer", status: 0 }
 
-test("rollBackKey keeps the key of the same revision after no answer", () => {
-  assert.equal(rollBackKey({ revision: 38, key: "k-38" }, 38, ONES), "k-38")
+test("a second rollback of the same revision sends the key of the first after no answer", () => {
+  const sent = { key: keyFor(null, 38, ONES), body: 38 }
+  assert.equal(sent.key, NEW_KEY)
+  const after = afterRollBack(sent, { kind: "unknown", problem: PROBLEM })
+  assert.equal(after.pending, sent)
+  assert.equal(
+    keyFor(after.pending, 38, () => new Uint8Array(16)),
+    NEW_KEY,
+  )
+  assert.equal(
+    keyFor(after.pending, 39, () => new Uint8Array(16)),
+    "00".repeat(16),
+  )
+  assert.equal(afterRollBack(sent, { kind: "failed", problem: PROBLEM }).pending, sent)
 })
 
-test("rollBackKey gives a new key for another revision or with nothing pending", () => {
-  assert.equal(rollBackKey({ revision: 38, key: "k-38" }, 39, ONES), NEW_KEY)
-  assert.equal(rollBackKey(null, 38, ONES), NEW_KEY)
+test("a rollback whose outcome is known takes a new key the next time", () => {
+  const sent = { key: "k-38", body: 38 }
+  assert.equal(afterRollBack(sent, { kind: "saved", revision: 44, stillStored: [] }).pending, null)
+  assert.equal(afterRollBack(sent, { kind: "refused", problem: PROBLEM, replay: false }).pending, null)
+  assert.equal(afterRollBack(sent, { kind: "conflict", problem: PROBLEM }).pending, null)
 })
 
-test("rollBackPendingAfter keeps the key only while the outcome is not known", () => {
-  const sent = { revision: 38, key: "k-38" }
-  assert.equal(rollBackPendingAfter({ kind: "saved", revision: 44, stillStored: [] }, sent), null)
-  assert.equal(rollBackPendingAfter({ kind: "refused", problem: PROBLEM, field: null }, sent), null)
-  assert.equal(rollBackPendingAfter({ kind: "conflict", problem: PROBLEM }, sent), null)
-  assert.deepEqual(rollBackPendingAfter({ kind: "unknown", problem: PROBLEM }, sent), sent)
-  assert.deepEqual(rollBackPendingAfter({ kind: "failed", problem: PROBLEM }, sent), sent)
-  assert.deepEqual(rollBackPendingAfter({ kind: "aborted" }, sent), sent)
+test("afterRollBack gives the toasts of each outcome", () => {
+  const sent = { key: "k-38", body: 38 }
+  const stored = { column: "client", rows: 3, clear_with: "DELETE /api/queries" }
+  assert.deepEqual(afterRollBack(sent, { kind: "saved", revision: 44, stillStored: [stored] }).notices, [
+    { kind: "saved", phrase: rolledBackPhrase(38, 44), revision: 44 },
+    { kind: "info", phrase: { key: "settings.stillStored.client", values: { count: 3 } } },
+  ])
+  assert.deepEqual(afterRollBack(sent, { kind: "conflict", problem: PROBLEM }).notices, [
+    { kind: "info", phrase: stalePhrase() },
+  ])
+  for (const kind of ["unknown", "failed"] as const) {
+    assert.deepEqual(afterRollBack(sent, { kind, problem: PROBLEM }).notices, [{ kind: "failed", problem: PROBLEM }])
+  }
+  assert.deepEqual(afterRollBack(sent, { kind: "refused", problem: PROBLEM, replay: false }).notices, [
+    { kind: "failed", problem: PROBLEM },
+  ])
 })
 
 test("ifMatchOf gives the running revision as an entity tag", () => {

@@ -1,0 +1,61 @@
+"use client"
+
+import { useTranslation } from "react-i18next"
+
+import { formatBytes } from "@/lib/format"
+import type { Field } from "@/lib/settings/fields"
+import { reviewShape } from "@/lib/settings/form"
+import { type Input, valueOf } from "@/lib/settings/values"
+
+// One value of a setting as text, by the shape of reviewShape: "On" or
+// "Off", "Not set" for no value, an empty list and an empty text, each entry
+// of a list on its own line, or the text in the mono face. The view of a
+// viewer, the review list and a field in conflict all use it, so the same
+// value reads the same everywhere. With a field, a whole number shows its
+// unit. Each part is a span, so it fits inside a label too.
+export function ValueView({ value, field }: { value: unknown; field?: Field }) {
+  const { t } = useTranslation()
+  const shape = reviewShape(value)
+  switch (shape.kind) {
+    case "switch":
+      return <span>{t(shape.on ? "settings.on" : "settings.off")}</span>
+    case "notSet":
+      return <span className="text-muted-foreground">{t("settings.notSet")}</span>
+    case "list":
+      return (
+        <span className="flex flex-col font-mono break-all">
+          {shape.entries.map((entry, index) => (
+            <span key={index}>{entry}</span>
+          ))}
+        </span>
+      )
+    case "text":
+      if (field?.kind === "whole") {
+        return (
+          <span className="flex flex-wrap gap-x-3 tabular-nums">
+            <span>{shape.text}</span>
+            <Unit field={field} input={shape.text} />
+          </span>
+        )
+      }
+      return <span className="font-mono break-all">{shape.text}</span>
+  }
+}
+
+// The unit after a whole number, and the size in words for a size in bytes,
+// such as "64 MiB".
+export function Unit({ field, input }: { field: Field; input: Input }) {
+  const { t, i18n } = useTranslation()
+  if (field.unit === undefined) return null
+  const parsed = valueOf(field, input)
+  const bytes =
+    field.unit === "bytes" && parsed.ok && typeof parsed.value === "number"
+      ? formatBytes(parsed.value, i18n.language)
+      : null
+  return (
+    <span className="text-muted-foreground flex gap-x-3 text-sm">
+      <span>{t(`settings.unit.${field.unit}`)}</span>
+      {bytes ? <span>{bytes}</span> : null}
+    </span>
+  )
+}

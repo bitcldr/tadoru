@@ -232,11 +232,22 @@ test("only a whole field has a unit, and its description names that unit", () =>
   }
 })
 
+// The tests below read the descriptions of the server. Each counts the
+// fields that it checked, so a new wording that no pattern finds fails the
+// test, and does not pass with nothing checked.
+const MIN_UNIT = 22
+const MIN_RANGE = 29
+const MIN_DEFAULT = 27
+
 test("each whole field whose description says `in <unit>` has that unit", () => {
+  let checked = 0
   for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
     const said = /\bin (bytes|seconds|milliseconds|minutes|days|percent)\b/.exec(propertyOf(field).description ?? "")
-    if (said !== null) assert.equal(field.unit, said[1], field.key)
+    if (said === null) continue
+    assert.equal(field.unit, said[1], field.key)
+    checked += 1
   }
+  assert.ok(checked >= MIN_UNIT, `only ${checked} descriptions name a unit`)
 })
 
 // A value as a whole word of the text, so 1 is not found inside 10 and
@@ -274,18 +285,25 @@ test("only a whole field has least or most, and a fallback has the type of its k
 })
 
 test("each whole field whose description says `<least> to <most>` has that range", () => {
+  let checked = 0
   for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
     const said = /\b(\d+) to (\d+)\b/.exec(propertyOf(field).description ?? "")
     if (said === null) continue
     assert.deepEqual([field.least, field.most], [Number(said[1]), Number(said[2])], field.key)
+    checked += 1
   }
+  assert.ok(checked >= MIN_RANGE, `only ${checked} descriptions give a range`)
 })
 
 test("each whole field whose description says `<value> by default` has that fallback", () => {
+  let checked = 0
   for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
     const said = /\b(\d+)(?:, [^,]+,)? by default/.exec(propertyOf(field).description ?? "")
-    if (said !== null) assert.equal(field.fallback, Number(said[1]), field.key)
+    if (said === null) continue
+    assert.equal(field.fallback, Number(said[1]), field.key)
+    checked += 1
   }
+  assert.ok(checked >= MIN_DEFAULT, `only ${checked} descriptions give a default`)
 })
 
 test("each choice field has a fallback", () => {

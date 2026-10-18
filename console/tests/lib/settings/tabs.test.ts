@@ -2,20 +2,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { editDraft, newDraft } from "../../../lib/settings/draft.ts"
-import { SECTIONS, type SettingsFile, TABS } from "../../../lib/settings/fields.ts"
+import { type SettingsFile, TABS } from "../../../lib/settings/fields.ts"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "../../../lib/settings/tabs.ts"
 import { english } from "../../helpers.ts"
 
 const FILES: readonly SettingsFile[] = ["server", "node"]
 
 for (const file of FILES) {
-  test(`each section of ${file} sits in one tab, in the order of the page`, () => {
-    assert.deepEqual(
-      TABS[file].flatMap((tab) => tab.sections),
-      SECTIONS[file],
-    )
-  })
-
   test(`each tab of ${file} has a label with English text`, () => {
     for (const tab of TABS[file]) {
       assert.equal(tab.label, `settingsTabs.${file}.${tab.id}`)

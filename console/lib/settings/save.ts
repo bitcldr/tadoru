@@ -6,16 +6,16 @@
 import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
 import type { Applied, Guard, SettingsBody } from "../api/settings.ts"
-import { fieldOfProblem } from "./draft.ts"
-import type { Field } from "./fields.ts"
 
 export type StillStored = NonNullable<Applied["still_stored"]>[number]
 
 // The one outcome of a save. A 200 replay is saved too, with an empty
-// stillStored, because the server keeps no list for a replay.
+// stillStored, because the server keeps no list for a replay. A refused
+// replay (already-refused) holds the first refusal in its detail, so the form
+// shows it above the fields, and never under the field of its setting.
 export type SaveOutcome =
   | { kind: "saved"; revision: number; stillStored: StillStored[] }
-  | { kind: "refused"; problem: Problem; field: Field | null }
+  | { kind: "refused"; problem: Problem; replay: boolean }
   | { kind: "conflict"; problem: Problem }
   | { kind: "unknown"; problem: Problem }
   | { kind: "failed"; problem: Problem }
@@ -56,10 +56,9 @@ export async function saveSettings(
 ): Promise<SaveOutcome> {
   const { signal: page, wait = delay, deadline = (ms) => AbortSignal.timeout(ms) } = options
   for (let attempt = 0; ; attempt += 1) {
-    if (attempt > 0) {
-      await wait(RESEND_WAIT_MS, page)
-      if (page?.aborted) return { kind: "aborted" }
-    }
+    if (attempt > 0) await wait(RESEND_WAIT_MS, page)
+    // A page that closed sends nothing more, also before the first try.
+    if (page?.aborted) return { kind: "aborted" }
     const limit = deadline(TRY_DEADLINE_MS)
     const signal = page === undefined ? limit : AbortSignal.any([page, limit])
     const result = await change(body, { ifMatch: etag, idempotencyKey: key, signal })
@@ -80,12 +79,12 @@ export async function saveSettings(
 function settled(problem: Problem): SaveOutcome | null {
   if (problem.type === NETWORK_PROBLEM_TYPE) return null
   if (problem.status === 503 && problem.type === STILL_WRITING) return null
-  if (problem.status === 422) return { kind: "refused", problem, field: fieldOfProblem(problem.setting) }
+  if (problem.status === 422) return { kind: "refused", problem, replay: false }
   if (problem.status === 409) {
     if (problem.type === STALE_REVISION) return { kind: "conflict", problem }
     // The replay of a first try that the server refused, as a 422 or as a
     // stale revision. Its detail holds the first refusal.
-    if (problem.type === ALREADY_REFUSED) return { kind: "refused", problem, field: null }
+    if (problem.type === ALREADY_REFUSED) return { kind: "refused", problem, replay: true }
     // Only the recovery of the server settles it, so no resend helps.
     if (problem.type === UNFINISHED) return { kind: "unknown", problem }
   }
