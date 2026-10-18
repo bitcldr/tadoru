@@ -44,22 +44,25 @@ export const navigation: readonly NavigationGroup[] = [
   },
 ]
 
+// An item without roles is for every role.
+function allowed(item: NavigationItem, role: Role): boolean {
+  return !item.roles || item.roles.includes(role)
+}
+
 // Gives the groups and items that the role can see. A group with no item
-// left is removed.
-export function visibleNavigation(role: Role): NavigationGroup[] {
-  return navigation
-    .map((group) => ({
-      label: group.label,
-      items: group.items.filter((item) => !item.roles || item.roles.includes(role)),
-    }))
+// left is removed. Tests give their own groups.
+export function visibleNavigation(role: Role, groups: readonly NavigationGroup[] = navigation): NavigationGroup[] {
+  return groups
+    .map((group) => ({ label: group.label, items: group.items.filter((item) => allowed(item, role)) }))
     .filter((group) => group.items.length > 0)
 }
 
-// Tells whether the role can open the page at the path. A path that is not
-// in navigation, such as Your account, is open to every role.
+// Tells whether the role can open the page at the path, with or without its
+// last slash. A path that is not in navigation, such as Your account, is
+// open to every role.
 export function canOpen(role: Role, path: string): boolean {
-  const item = navigation.flatMap((group) => group.items).find((entry) => entry.path === path)
-  return !item?.roles || item.roles.includes(role)
+  const item = navigation.flatMap((group) => group.items).find((entry) => isCurrentPage(entry.path, path))
+  return !item || allowed(item, role)
 }
 
 // Tells whether the item is the page at the path. The browser can give the
