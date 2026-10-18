@@ -446,7 +446,7 @@ These are the words of the frame of the form. The words of each page, section an
       `revisionOf`, with their tests (task 8).
 - [x] Write `mergeAfterConflict` and the words of its toast, with their tests (task 9).
 - [x] Write `saveSettings`, `newKey` and `keyFor`, with their tests. Write ADR-023 (task 10).
-- [ ] Add the `native-select`, `switch`, `textarea` and `dialog` primitives. Give `saved` its
+- [x] Add the `native-select`, `switch`, `textarea` and `dialog` primitives. Give `saved` its
       action. Write the leave guard, also for "Log out" and `beforeunload` (task 11).
 - [ ] Write `useSettingsForm`, the form, each kind of field, the view of a `viewer` and the save
       bar, with the words of the frame (task 12).

@@ -933,18 +933,18 @@ This design is a draft in `05-accounts.md` too.
 - Modify: `app/(dashboard)/layout.tsx`
 - Modify: `docs/00-project/01-architecture.md`
 
-- [ ] add `native-select`, `switch`, `textarea` and `dialog` with `pnpm dlx shadcn@latest add`.
+- [x] add `native-select`, `switch`, `textarea` and `dialog` with `pnpm dlx shadcn@latest add`.
       Run `pnpm build`, and make sure that the inline style scan passes.
-- [ ] write tests: `saved` with an action passes its label and its callback to Sonner, and
+- [x] write tests: `saved` with an action passes its label and its callback to Sonner, and
       `saved` with no action stays as it is.
-- [ ] give `saved` its optional action.
-- [ ] write `UnsavedProvider` and `useUnsaved`. Put the provider in the dashboard layout. Give
+- [x] give `saved` its optional action.
+- [x] write `UnsavedProvider` and `useUnsaved`. Put the provider in the dashboard layout. Give
       each `Link` of the sidebar and the user menu an `onNavigate` that asks with `Ask`.
-- [ ] make "Log out" of the user menu ask first with the same leave guard while a form has
+- [x] make "Log out" of the user menu ask first with the same leave guard while a form has
       changes. The logout runs only after "Leave".
-- [ ] add the `beforeunload` handler while a form has changes. Add the leave guard to "State" in
+- [x] add the `beforeunload` handler while a form has changes. Add the leave guard to "State" in
       `01-architecture.md`.
-- [ ] run all five checks, which must pass before task 12.
+- [x] run all five checks, which must pass before task 12.
 
 ### Task 12: The form: the hook, the field kinds and the viewer view
 

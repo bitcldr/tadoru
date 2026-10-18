@@ -30,6 +30,7 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { useLeaveGuard } from "@/contexts/unsaved"
 import { isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Identity } from "@/lib/session/store"
 
@@ -55,10 +56,12 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 // the role can see, and the user menu at the bottom. On a wide screen it
 // folds to a row of icons, and each icon shows its page name on hover. On a
 // narrow screen it opens as a sheet, and a click on a page closes the sheet.
+// Each link asks first while the page holds changes that are not saved.
 export function ShellSidebar({ identity }: { identity: Identity }) {
   const { t } = useTranslation()
   const pathname = usePathname()
   const { isMobile, setOpenMobile } = useSidebar()
+  const { guardLink } = useLeaveGuard()
 
   function closeOnMobile() {
     if (isMobile) setOpenMobile(false)
@@ -69,7 +72,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<Link href="/" onClick={closeOnMobile} />}>
+            <SidebarMenuButton size="lg" render={<Link href="/" onClick={closeOnMobile} onNavigate={guardLink("/")} />}>
               <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
                 <LogoMark className="size-6!" />
               </span>
@@ -96,7 +99,12 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
                         isActive={current}
                         tooltip={t(item.label)}
                         render={
-                          <Link href={item.path} aria-current={current ? "page" : undefined} onClick={closeOnMobile} />
+                          <Link
+                            href={item.path}
+                            aria-current={current ? "page" : undefined}
+                            onClick={closeOnMobile}
+                            onNavigate={guardLink(item.path)}
+                          />
                         }
                       >
                         <Icon aria-hidden="true" />

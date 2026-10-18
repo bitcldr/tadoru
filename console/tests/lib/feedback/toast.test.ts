@@ -22,10 +22,22 @@ afterEach(() => {
   mock.restoreAll()
 })
 
-test("saved shows the message as a success", () => {
+test("saved with no action shows the message alone as a success", () => {
   const success = mock.method(toast, "success", () => 1)
   saved("Changes saved")
   assert.deepEqual(success.mock.calls[0]?.arguments, ["Changes saved"])
+})
+
+// The action is a button in the toast, such as "Show in History". The page
+// gives the callback, because lib/ cannot use the router.
+test("saved with an action passes its label and its callback to Sonner", () => {
+  const success = mock.method(toast, "success", () => 1)
+  const onClick = () => undefined
+  saved("Changes saved as revision 42", { label: "Show in History", onClick })
+  assert.deepEqual(success.mock.calls[0]?.arguments, [
+    "Changes saved as revision 42",
+    { action: { label: "Show in History", onClick } },
+  ])
 })
 
 test("failed shows the title of the problem with its detail under it", () => {

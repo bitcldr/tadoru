@@ -9,12 +9,14 @@ import { TopBar } from "@/components/shell/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { BlockingProvider } from "@/contexts/blocking"
 import { useSessionState } from "@/contexts/session"
+import { UnsavedProvider } from "@/contexts/unsaved"
 import { loginAddress } from "@/lib/session/login-address"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
 // The frame of every page: the sidebar, the top bar and the contract line.
 // BlockingProvider holds the state of the blocking switch, so the top bar
-// and the page share one copy of it.
+// and the page share one copy of it. UnsavedProvider is the leave guard of
+// the links of the shell and of "Log out".
 // A visitor without a session goes to the login page, with this page and its
 // query string in next. The session lives in memory, so a reload goes there
 // too. This layout is the one place that opens the login page when a session
@@ -37,15 +39,17 @@ export default function DashboardLayout({ children }: Readonly<{ children: React
   if (state.kind === "none") return null
 
   return (
-    <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
-      <ShellSidebar identity={state.session.identity} />
-      <SidebarInset>
-        <ContractLine />
-        <BlockingProvider>
-          <TopBar />
-          <div className="flex-1">{children}</div>
-        </BlockingProvider>
-      </SidebarInset>
-    </SidebarProvider>
+    <UnsavedProvider>
+      <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
+        <ShellSidebar identity={state.session.identity} />
+        <SidebarInset>
+          <ContractLine />
+          <BlockingProvider>
+            <TopBar />
+            <div className="flex-1">{children}</div>
+          </BlockingProvider>
+        </SidebarInset>
+      </SidebarProvider>
+    </UnsavedProvider>
   )
 }

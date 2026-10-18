@@ -196,6 +196,12 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   the dashboard layout, around the top bar and the page, so they share one copy. `useBlocking()`
   gives the state, the problem of the last read, `readNow` and `change`. A change takes the answer
   of the `PUT` as the new state, with no second read.
+- `UnsavedProvider` in `contexts/unsaved.tsx` is the leave guard. It sits in the dashboard layout
+  and holds the count of changes that a form has not saved. A form tells it the count with
+  `useUnsaved`. With changes, each link of the sidebar and the user menu stops the move in
+  `onNavigate` and asks "Leave this page?" with `Ask`. "Log out" asks the same, and the logout
+  runs only after "Leave". A `beforeunload` handler asks before a reload or a close. The Back
+  button of the browser does not ask, because the App Router gives no hook for it.
 - Setup starts no session. The server sends no cookie and no forgery token after setup, so the
   setup page opens the login page.
 - `localStorage` holds one preference: the theme, which `next-themes` writes. The pause of polling

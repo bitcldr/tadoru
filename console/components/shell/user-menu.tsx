@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
+import { useLeaveGuard } from "@/contexts/unsaved"
 import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
@@ -40,10 +41,12 @@ export function UserMenu({ identity }: { identity: Identity }) {
   const { t } = useTranslation()
   const { isMobile, setOpenMobile } = useSidebar()
   const { theme, setTheme } = useTheme()
+  const { leave, guardLink } = useLeaveGuard()
 
   // On success, the store is empty, and the dashboard layout opens the login
   // page. A refusal keeps the session and shows the problem. A logout that a
-  // newer login stopped shows nothing.
+  // newer login stopped shows nothing. While the page holds changes that are
+  // not saved, it asks first, and the logout runs only after "Leave".
   async function onLogOut() {
     const answer = await logOut()
     if (!answer.ok && answer.problem.type !== SUPERSEDED_PROBLEM_TYPE) failed(answer.problem, t)
@@ -76,7 +79,10 @@ export function UserMenu({ identity }: { identity: Identity }) {
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
             {/* On a phone, the sidebar is a sheet over the page. It closes, so
                 the account page shows. */}
-            <DropdownMenuItem render={<Link href={ACCOUNT_PATH} />} onClick={() => isMobile && setOpenMobile(false)}>
+            <DropdownMenuItem
+              render={<Link href={ACCOUNT_PATH} onNavigate={guardLink(ACCOUNT_PATH)} />}
+              onClick={() => isMobile && setOpenMobile(false)}
+            >
               <RiUserLine aria-hidden="true" />
               {t("page.account")}
             </DropdownMenuItem>
@@ -100,7 +106,7 @@ export function UserMenu({ identity }: { identity: Identity }) {
               </DropdownMenuSub>
             )}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={onLogOut}>
+            <DropdownMenuItem onClick={() => leave(() => void onLogOut())}>
               <RiLogoutBoxRLine aria-hidden="true" />
               {t("userMenu.logOut")}
             </DropdownMenuItem>
