@@ -3399,8 +3399,8 @@ impl ConfigManager {
         let wanted: std::collections::HashSet<[u8; 16]> = unfinished
             .iter()
             .filter(|command| command.revision.is_none() && command.state == CommandState::Received)
-            .map(|command| updates::command_digest(&command.id))
-            .collect();
+            .map(|command| updates::row_digest(&self.control, command))
+            .collect::<Result<_, _>>()?;
         // Built when the first command without a revision comes up. `unfinished` gives every
         // command with a revision first, so a staged one is settled before the marks of the
         // running generation are read. Review found the scan reading the marks before that.
@@ -3482,7 +3482,7 @@ impl ConfigManager {
                 // which the design in `09-authoritative-zones/05-dynamic-updates.md` sets out.
                 CommandState::Received if command.revision.is_none() => {
                     let scan = scan.get_or_insert_with(|| self.scan_journals(&wanted));
-                    let digest = updates::command_digest(&command.id);
+                    let digest = updates::row_digest(&self.control, &command)?;
                     // Where the ledger cannot give the zones of the command, it waits, as a
                     // decision waits on any other failure of the ledger here.
                     let zones = match self.control.zones_of(&command.id) {
@@ -3556,12 +3556,8 @@ impl ConfigManager {
                     } else {
                         let reason = "the last run stopped before this finished, and no journal \
                                       holds its transaction";
-                        self.control.set_state(
-                            &command.id,
-                            CommandState::Failed,
-                            Some(reason),
-                            now,
-                        )?;
+                        // It wrote nothing, so the add of a challenge lets itself go (ADR-082).
+                        self.control.fail_unwritten(&command.id, reason, now)?;
                         tracing::warn!(
                             command = %command.id,
                             reason,
