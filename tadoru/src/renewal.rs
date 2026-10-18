@@ -423,6 +423,32 @@ mod tests {
         assert_eq!(values(&live), 0);
     }
 
+    /// A record that falls in a frozen zone is placed, and its add is refused for now with words
+    /// that name the freeze, which the order then fails with. Nothing goes in.
+    #[tokio::test]
+    async fn the_add_of_a_frozen_zone_names_the_freeze() {
+        let (_dir, manager, live) = served();
+        let zone = zone::ZoneId::new("example-test").unwrap();
+        let freeze = CommandId::new("freeze").unwrap();
+        manager
+            .freeze(&zone, freeze, ChangeOrigin::Filesystem, 300)
+            .unwrap();
+        let placed = place(Arc::clone(&live))("example.test", VALUE).unwrap();
+        let submit = dns01(manager, Arc::clone(&live));
+        let request = Dns01Request {
+            id: config::command::acme::acme_id(),
+            change: adding("example.test", &placed.zone, &placed.owner),
+        };
+        let AcmeOutcome::RefusedRetry(reason) = submit(request).await else {
+            panic!("a frozen zone refuses the add for now");
+        };
+        assert!(
+            reason.contains("frozen since the freeze at serial"),
+            "{reason}"
+        );
+        assert_eq!(values(&live), 0);
+    }
+
     /// A retry of an add whose outcome was lost gets the answer of its row, whatever its name
     /// places now: the add applied while the ledger took its place alone, the name left
     /// `acme_names`, and the retry with the same id is unsettled rather than refused.

@@ -598,10 +598,20 @@ mod tests {
 
     /// Add the record of `example.test` with `value`, and give the id of the add.
     fn added(manager: &ConfigManager, live: &crate::live::Live, value: &str) -> CommandId {
+        added_at(manager, live, value, 200)
+    }
+
+    /// [`added`] at the time `now`.
+    fn added_at(
+        manager: &ConfigManager,
+        live: &crate::live::Live,
+        value: &str,
+        now: i64,
+    ) -> CommandId {
         let record = AcmeRecord::add(&live.load(), "example.test", value).unwrap();
         let add = acme_id();
         assert_eq!(
-            manager.submit_acme_record(record, add.clone(), 200),
+            manager.submit_acme_record(record, add.clone(), now),
             AcmeOutcome::Applied
         );
         add
@@ -1264,5 +1274,39 @@ mod tests {
         };
         assert!(reason.contains("turned off"), "{reason}");
         assert_eq!(found(&challenges, &target), Some(0));
+    }
+
+    /// The add and the removal of the record each move the serial of the zone by its scheme
+    /// (`08-zone-defaults.md`), read under the lock with the time of the command.
+    #[test]
+    fn the_add_and_the_removal_move_the_serial_by_the_scheme() {
+        for (scheme, added, removed) in [
+            ("increment", 2, 3),
+            ("unixtime", 200, 210),
+            ("date", 1_970_010_100, 1_970_010_101),
+        ] {
+            let (_dir, manager, live) = serving();
+            let zone_toml =
+                format!("name = \"example.test\"\nkind = \"primary\"\nserial = \"{scheme}\"\n");
+            let replace = Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                content: zone_toml,
+            };
+            change(&manager, "scheme", replace);
+            let serial = || {
+                let snapshot = live.load();
+                let zone = snapshot
+                    .zones
+                    .iter()
+                    .find(|zone| zone.id() == &example_test());
+                zone.unwrap().soa().serial
+            };
+            assert_eq!(serial(), 1, "{scheme}");
+            let add = added_at(&manager, &live, VALUE, 200);
+            assert_eq!(serial(), added, "{scheme}: the add");
+            let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 210);
+            assert_eq!(outcome, AcmeOutcome::Applied);
+            assert_eq!(serial(), removed, "{scheme}: the removal");
+        }
     }
 }
