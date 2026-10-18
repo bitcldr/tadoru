@@ -94,7 +94,8 @@
   cannot run them.
 - `out/csp-hashes.json`: `{ "script-src": ["'sha256-...'", ...], "style-src": [...] }`. The
   first list is the set of every inline script of every page, sorted. The second holds the hash of
-  the CSS text of Sonner (ADR-017).
+  the CSS text of Sonner and the hash of the empty string (ADR-017). Sonner adds its `<style>`
+  element empty first, so the browser checks the empty element once.
 - `next.config.ts` sets `generateBuildId` to the git commit, because the default build ID is
   random and changes the files of each build.
 - The zip is written with `node:zlib` (`deflateRawSync` and `crc32`), so it needs no new
@@ -322,7 +323,7 @@
 - [x] make Log out call `logOut` and open the login page (it already did since task 9)
 - [x] test by hand against a running server: setup, login, a reload, logout, and a 401 (the
       routes and the functions of `lib/api/session.ts` ran against a fresh server through a
-      proxy to the socket; the pages in a browser, and the reload, were skipped - not automatable)
+      proxy to the socket. The pages in a browser, and the reload, were skipped - not automatable)
 - [x] run all checks, which must pass before task 12
 
 ### Task 12: The hashes of the inline scripts
@@ -347,7 +348,7 @@
 - [x] ➕ make `scripts/serve-csp.ts` send the `style-src` hashes too, beside the `script-src`
       hashes
 - [x] serve `out/` with the policy and the hashes, and make sure that the browser console shows no
-      violation (served with `scripts/serve-csp.ts`; the header holds both lists. A static check
+      violation (served with `scripts/serve-csp.ts`. The header holds both lists. A static check
       found the hash of each of the 60 inline scripts of the 15 pages, and no `<style>` element or
       `style` attribute. The check in a browser is left for later - no browser here)
 - [x] run tests, which must pass before task 13

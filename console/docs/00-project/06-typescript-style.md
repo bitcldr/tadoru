@@ -68,7 +68,8 @@ do not.
 - `send` is the `fetch` to use, and it defaults to `globalThis.fetch`. A test gives its own `send`
   and never patches the global.
 - A problem that the console makes itself has a type that starts with `console/`, exported as a
-  constant: `NETWORK_PROBLEM_TYPE`, `UNKNOWN_ROLE_PROBLEM_TYPE`.
+  constant: `NETWORK_PROBLEM_TYPE`, `BAD_BODY_PROBLEM_TYPE`, `UNKNOWN_ROLE_PROBLEM_TYPE`. Its
+  status is 0, so no caller takes it for a success.
 - `Problem` is written by hand in `lib/api/problem.ts`, as the exception to the rule of generated
   types. A body that is not a problem document becomes a problem of type `about:blank`. So the type
   cannot need the fields of the generated one.
@@ -96,10 +97,22 @@ do not.
   roles.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table
   of `05-page-map.md`, so a change to the page map fails the test until the code follows.
-- A test can scan the source for a hard rule. Two tests do now: no `fetch(` outside `lib/api/`, and
-  no `localStorage`, `sessionStorage` or `indexedDB` in `lib/`.
+- A test can scan the source for a hard rule. Two tests do now. The first finds `fetch(`,
+  `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
+  finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. A scan finds a
+  name, so it cannot find `fetch` that a variable holds under another name. A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:
   `buildId(readCommit)` in `scripts/build-id.ts`.
+
+## Code that Node runs
+
+`node --test` loads `lib/` and `scripts/` with the type stripping of Node, with no build step.
+Two rules follow:
+
+- Code in `lib/` and `scripts/` imports other code with a relative path that ends in `.ts`, such
+  as `../session/store.ts`. Node does not know the `@/` alias. Tests import the same way.
+- Code in `lib/` and `scripts/` uses no `enum` and no parameter property. Type stripping removes
+  types only, and these two make code.
 
 ## Dependencies
 
