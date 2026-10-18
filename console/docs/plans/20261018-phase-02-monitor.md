@@ -443,12 +443,12 @@ small, so a change after the review is cheap.
 - Create: `lib/polling/scheduler.ts`
 - Create: `tests/lib/polling/scheduler.test.ts`
 
-- [ ] write tests: a first call reads, and a read 15 seconds old reads again
-- [ ] write tests: a read 5 seconds old waits 10 seconds, and a read in flight stays idle
-- [ ] write tests: a hidden tab and a paused poll stay idle. A tab that turns visible after 20
+- [x] write tests: a first call reads, and a read 15 seconds old reads again
+- [x] write tests: a read 5 seconds old waits 10 seconds, and a read in flight stays idle
+- [x] write tests: a hidden tab and a paused poll stay idle. A tab that turns visible after 20
       seconds reads at once
-- [ ] write `PollState` and `decide` as pure functions with the time as a parameter
-- [ ] run all five checks, which must pass before task 3
+- [x] write `PollState` and `decide` as pure functions with the time as a parameter
+- [x] run all five checks, which must pass before task 3
 
 ### Task 3: The polling hook and the poll bar
 

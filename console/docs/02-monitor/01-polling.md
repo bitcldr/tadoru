@@ -67,12 +67,12 @@ The time comes from `formatClock` in `lib/format.ts` (see `02-overview.md`).
 
 ## Tasks
 
-- [ ] Write the tests of the scheduler: a first call reads, and a read 15 seconds old reads
+- [x] Write the tests of the scheduler: a first call reads, and a read 15 seconds old reads
       again.
-- [ ] Write the tests: a read 5 seconds old waits 10 seconds, and a read in flight stays idle.
-- [ ] Write the tests: a hidden tab and a paused poll stay idle. A tab that turns visible after
+- [x] Write the tests: a read 5 seconds old waits 10 seconds, and a read in flight stays idle.
+- [x] Write the tests: a hidden tab and a paused poll stay idle. A tab that turns visible after
       20 seconds reads at once.
-- [ ] Write `PollState` and `decide`.
+- [x] Write `PollState` and `decide`.
 - [ ] Write `usePolling`. On unmount, it stops the read.
 - [ ] Write the poll bar, and add its strings.
 
