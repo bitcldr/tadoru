@@ -72,6 +72,19 @@ export function healthProblems(health: Health, now: number, current?: Switch): H
   return problems
 }
 
+// A health answer with the time of its read, in epoch milliseconds. The
+// overview keeps it, and builds the problems at each render.
+export type HealthRead = { health: Health; at: number }
+
+// The problems of the health line at a render. `clock` is the time of the
+// browser at the render. The later of the clock and the read is the time of
+// the problems, because the clock does not tick while no timed off runs.
+// `current` is the Switch of the provider, or null before its first read.
+// So a change of the switch in the top bar shows at once (ADR-020).
+export function lineProblems(read: HealthRead, clock: number, current: Switch | null): HealthProblem[] {
+  return healthProblems(read.health, Math.max(clock, read.at), current ?? undefined)
+}
+
 // The worst level of the problems. The health line takes its color.
 export function healthLevel(problems: readonly HealthProblem[]): HealthLevel {
   if (problems.some((problem) => problem.level === "failing")) return "failing"

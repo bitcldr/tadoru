@@ -50,6 +50,12 @@ of the line then change:
 | "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                              |
 | "A change was refused"                                     | The server refused the last change of its settings                                   |
 
+The problems of blocking follow the blocking switch in the top bar at once. For example, click
+"Turn off for 5 minutes" in the top bar. The line then says "Blocking is off until 21:40" at once,
+with no wait for the next read. Click "Turn on", and the problem goes away at once. When a timed
+off ends, the problem goes away at its end time. These problems have no link, because the switch
+is in the top bar of the same page.
+
 If blocking ends on another day, the time has the date too, for example "Blocking is off until
 2026-10-19 17:00".
 

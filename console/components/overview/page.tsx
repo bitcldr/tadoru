@@ -21,7 +21,7 @@ import { readHealth } from "@/lib/api/health"
 import { type Hour, readHourly, readTop } from "@/lib/api/stats"
 import { rulesCard } from "@/lib/overview/cards"
 import { answeredParts, type DonutPart } from "@/lib/overview/donuts"
-import { healthProblems, type HealthProblem } from "@/lib/overview/health"
+import type { HealthRead } from "@/lib/overview/health"
 import { OVERVIEW_RANGES, type OverviewRange, parseRange, rangeOf } from "@/lib/overview/range"
 import { hourlySeries, type SeriesKey, type SeriesPoint } from "@/lib/overview/series"
 import { type TopRow, topRows } from "@/lib/overview/top"
@@ -69,7 +69,7 @@ function RangedOverview() {
 // One poll cycle reads every route of the panels in parallel. Each route
 // fills its own panel, so a failed route fails only its panel.
 function OverviewPanels({ range }: { range: OverviewRange }) {
-  const [health, setHealth] = useState<Panel<HealthProblem[]>>(EMPTY_PANEL)
+  const [health, setHealth] = useState<Panel<HealthRead>>(EMPTY_PANEL)
   const [hours, setHours] = useState<Panel<Hour[]>>(EMPTY_PANEL)
   const [series, setSeries] = useState<Panel<SeriesPoint[]>>(EMPTY_PANEL)
   const [rules, setRules] = useState<Panel<number | "none">>(EMPTY_PANEL)
@@ -91,10 +91,12 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
       // A stopped read gives a problem of its own. The page has closed or
       // moved to another range, so the answer is dropped.
       if (signal.aborted) return
+      // The panel keeps the answer, not the problems. The health line builds
+      // them at each render, with the switch of the top bar (ADR-020).
       setHealth((panel) =>
         nextPanel(
           panel,
-          mapOutcome(healthResult, (health) => healthProblems(health, now)),
+          mapOutcome(healthResult, (health) => ({ health, at: now })),
         ),
       )
       setHours((panel) => nextPanel(panel, hoursResult))
