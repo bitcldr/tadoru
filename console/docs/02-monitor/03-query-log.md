@@ -120,6 +120,9 @@ table that matches wins:
 
 - A failed row names its code, such as "Failed: SERVFAIL". Its `values` hold the code.
 - An NXDOMAIN from upstream is an answer, not a failure.
+- A source that the console does not know gives "Answered" with no color.
+- The device label is the name of the device, with its address on hover. A device that
+  `clients.toml` does not name (`default`) shows its address.
 - `typeName(qtype)` and `rcodeName(rcode)` give the names. An unknown number gives `TYPE65280`
   or `RCODE23`.
 - The page map lists five result words. "Stale" and "Update" are two more. The server marks a
@@ -187,7 +190,7 @@ full screen. Under the path, "Show queries of this device" sets the device filte
 
 - [x] Write `readQueries` and `readDevices`, with their tests.
 - [x] Write the probes of the waiting filters, with their tests.
-- [ ] Write `resultOf`, `typeName`, `rcodeName` and the device label, with their tests.
+- [x] Write `resultOf`, `typeName`, `rcodeName` and the device label, with their tests.
 - [ ] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging
       rule with its overlap of one millisecond.
 - [ ] Write `pathOf`, with its tests.

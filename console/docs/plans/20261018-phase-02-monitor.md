@@ -697,13 +697,13 @@ small, so a change after the review is cheap.
 - Create: `lib/queries/rows.ts`
 - Create: `tests/lib/queries/rows.test.ts`
 
-- [ ] write tests: each row of the result table gives its key and color, and a failed row gives
+- [x] write tests: each row of the result table gives its key and color, and a failed row gives
       its code in `values`
-- [ ] write tests: known and unknown record types and response codes, and a row that a privacy
+- [x] write tests: known and unknown record types and response codes, and a row that a privacy
       setting cleared
-- [ ] write `resultOf`, `typeName`, `rcodeName` and the device label. Each one that gives text
+- [x] write `resultOf`, `typeName`, `rcodeName` and the device label. Each one that gives text
       gives `{ key, values }`
-- [ ] run all five checks, which must pass before task 16
+- [x] run all five checks, which must pass before task 16
 
 ### Task 16: The paging rule and the merge of new rows
 
