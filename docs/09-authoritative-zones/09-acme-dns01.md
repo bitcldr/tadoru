@@ -219,6 +219,12 @@ it. A removal whose add is held but not yet activated does not settle, so its li
 `make_dir` syncs the parent of each directory on the way to `challenges.toml`, at each call. The file
 is written atomically, with a strict sync of its directory.
 
+As built, `Run::sweep_dns01` reads every line of `challenges.toml` and removes its record by the
+rules of step 5. The task sweeps at its first turn after a start, and every 10 minutes while lines
+stay (`SWEEP_EVERY`). A sweep waits behind the clock gate, runs before the order of its turn, and
+has a deadline of 60 seconds. It never takes the line of an add try that still runs. A kept line
+warns at its first refusal and logs at debug after that.
+
 A backup holds `challenges.toml` with the rest of `pki/`, and the ledger, and no journal. At its
 end, `tadoru restore` gives each row of an add that no line names a line, so the task removes its
 record. It drops a line whose add the restored ledger does not hold, and lists that record as a
@@ -347,7 +353,7 @@ does is a broken delegation, and the authority's failure says so.
       that file in `docs/00-project/05-storage-layout.md`. The add and the removal of the record
       each move the serial by the scheme of the zone (`08-zone-defaults.md`). An order whose record
       falls in a frozen zone fails and names the freeze (`06-freeze-thaw.md`).
-- [ ] The removal at the start of every record that an unfinished order still names.
+- [x] The removal at the start of every record that an unfinished order still names.
 - [ ] The wait for the name servers, with its interval, its limit, and the warning that names NAT
       loopback.
 - [x] `manual/configuration.md`: the third value of `acme_challenge`, the wildcard names, and the
