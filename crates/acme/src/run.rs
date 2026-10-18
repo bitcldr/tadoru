@@ -26,6 +26,16 @@ pub const ORDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// for an add, and a new id for each try of a removal (ADR-082).
 pub const DNS01_TRIES: usize = 3;
 
+/// How often the wait for the name servers asks again (step 3).
+pub const DNS01_WAIT_EVERY: Duration = Duration::from_secs(10);
+
+/// How long the wait for the name servers can take, inside [`ORDER_TIMEOUT`]. Past it, the order
+/// fails, and its records go.
+pub const DNS01_WAIT_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// How many probes of one round of the wait run at once.
+const DNS01_PROBES_AT_ONCE: usize = 16;
+
 /// The pause between two tries of a command of a DNS-01 record.
 const DNS01_PAUSE: Duration = Duration::from_secs(1);
 
@@ -445,10 +455,11 @@ impl Run<'_> {
                     }
                     then
                 }
-                // Steps 1 and 2: every record goes in before the first check. Step 3, the wait for
-                // the name servers, comes with its own task.
+                // Steps 1 and 2: every record goes in before the first check. Step 3: every name
+                // server holds it.
                 Step::Publish { challenges, then } => {
-                    self.publish_dns01(&challenges, submitted).await?;
+                    let published = self.publish_dns01(&challenges, submitted).await?;
+                    self.wait_dns01(&published).await?;
                     then
                 }
                 Step::Issued(issued) => return Ok(issued),
@@ -472,13 +483,15 @@ impl Run<'_> {
         &self,
         challenges: &[crate::order::Challenge],
         submitted: &std::sync::Mutex<Pending>,
-    ) -> Result<(), RunError> {
+    ) -> Result<Vec<(Dns01Placement, String)>, RunError> {
+        let mut published = Vec::new();
         for challenge in challenges {
             let name = &challenge.name;
             let value = crate::order::dns01_record(name, &challenge.key_authorization).value;
             let placed = (self.sinks.place_dns01)(name, &value).map_err(|why| {
                 RunError::Challenge(format!("the record of {name} has no place: {why}"))
             })?;
+            published.push((placed.clone(), value.clone()));
             let add = config::command::acme::acme_id();
             self.store.push_challenge(ChallengeLine {
                 name: Some(name.clone()),
@@ -553,7 +566,146 @@ impl Run<'_> {
                 )));
             }
         }
+        Ok(published)
+    }
+
+    /// Step 3: wait until every address of every name server holds what the authority reads, with
+    /// AA set. With an alias, the zone of the alias answers the CNAME first, and then the zone of
+    /// the record answers the TXT. Each address is asked again every [`DNS01_WAIT_EVERY`] until it
+    /// passes, for at most [`DNS01_WAIT_LIMIT`] in all, which bounds each lookup of the name
+    /// servers and each probe too. Past it, the order fails with the servers that never passed,
+    /// and step 5 removes the records.
+    pub(crate) async fn wait_dns01(
+        &self,
+        records: &[(Dns01Placement, String)],
+    ) -> Result<(), RunError> {
+        let deadline = tokio::time::Instant::now() + DNS01_WAIT_LIMIT;
+        let mut aliases: Vec<(String, Expect)> = Vec::new();
+        let mut values: Vec<(String, Expect)> = Vec::new();
+        for (placed, value) in records {
+            if let Some(alias) = &placed.alias {
+                let expect = Expect::Cname {
+                    owner: alias.owner.clone(),
+                    target: alias.target.clone(),
+                };
+                if !aliases.contains(&(alias.zone.clone(), expect.clone())) {
+                    aliases.push((alias.zone.clone(), expect));
+                }
+            }
+            let expect = Expect::Txt {
+                owner: placed.owner.clone(),
+                value: value.clone(),
+            };
+            values.push((placed.zone.clone(), expect));
+        }
+        for stage in [aliases, values] {
+            self.wait_stage(&stage, deadline).await?;
+        }
         Ok(())
+    }
+
+    /// One stage of the wait: every address of the name servers of each zone of `checks` passes
+    /// what that zone expects, before `deadline`.
+    async fn wait_stage(
+        &self,
+        checks: &[(String, Expect)],
+        deadline: tokio::time::Instant,
+    ) -> Result<(), RunError> {
+        let mut waiting = Vec::new();
+        let mut servers_of = std::collections::HashMap::new();
+        for (zone, expect) in checks {
+            if !servers_of.contains_key(zone) {
+                let looked_up =
+                    tokio::time::timeout_at(deadline, (self.sinks.name_servers_dns01)(zone))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(format!(
+                                "no answer within the {} minutes of the wait",
+                                DNS01_WAIT_LIMIT.as_secs() / 60
+                            ))
+                        });
+                let servers = looked_up.map_err(|why| {
+                    RunError::Challenge(format!(
+                        "the name servers of zone {zone} are not known: {why}"
+                    ))
+                })?;
+                servers_of.insert(zone.clone(), servers);
+            }
+            for server in &servers_of[zone] {
+                for address in &server.addresses {
+                    waiting.push((zone.clone(), server.name.clone(), *address, expect.clone()));
+                }
+            }
+        }
+        loop {
+            let failing: Vec<_> = self
+                .probe_round(waiting, deadline)
+                .await
+                .into_iter()
+                .filter(|(.., probed)| *probed != Probed::Passed)
+                .collect();
+            if failing.is_empty() {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() + DNS01_WAIT_EVERY > deadline {
+                return Err(wait_failed(&failing));
+            }
+            tokio::time::sleep(DNS01_WAIT_EVERY).await;
+            waiting = failing
+                .into_iter()
+                .map(|(zone, server, address, expect, _)| (zone, server, address, expect))
+                .collect();
+        }
+    }
+
+    /// One round of the wait: probe each of `waiting`, [`DNS01_PROBES_AT_ONCE`] at a time, each
+    /// until `deadline` at most, and give each with how it answered, in the order of `waiting`. A
+    /// probe that is still out at `deadline` gave no answer, and so did one that stopped.
+    async fn probe_round(
+        &self,
+        waiting: Vec<(String, String, std::net::IpAddr, Expect)>,
+        deadline: tokio::time::Instant,
+    ) -> Vec<(String, String, std::net::IpAddr, Expect, Probed)> {
+        let mut answered: Vec<Option<Probed>> = vec![None; waiting.len()];
+        let mut running = tokio::task::JoinSet::new();
+        let mut index_of = std::collections::HashMap::new();
+        let mut next = waiting.iter().enumerate();
+        loop {
+            while running.len() < DNS01_PROBES_AT_ONCE {
+                let Some((index, (_, _, address, expect))) = next.next() else {
+                    break;
+                };
+                let probe = (self.sinks.probe_dns01)(*address, expect.clone());
+                let handle = running.spawn(async move {
+                    tokio::time::timeout_at(deadline, probe)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Probed::NoAnswer(String::from("no answer before the limit of the wait"))
+                        })
+                });
+                index_of.insert(handle.id(), index);
+            }
+            let (id, probed) = match running.join_next_with_id().await {
+                Some(Ok((id, probed))) => (id, probed),
+                Some(Err(error)) => (
+                    error.id(),
+                    Probed::NoAnswer(format!("the probe stopped: {error}")),
+                ),
+                None => break,
+            };
+            if let Some(index) = index_of.remove(&id) {
+                answered[index] = Some(probed);
+            }
+        }
+        waiting
+            .into_iter()
+            .zip(answered)
+            .map(|((zone, server, address, expect), probed)| {
+                let probed =
+                    probed.unwrap_or_else(|| Probed::NoAnswer(String::from("no probe ran")));
+                (zone, server, address, expect, probed)
+            })
+            .collect()
     }
 
     /// Step 5 for each add of `adds`: remove its record ([`Run::remove_lines`]). Nothing here
@@ -739,6 +891,45 @@ impl Default for Limits {
             removal: DNS01_REMOVAL_LIMIT,
         }
     }
+}
+
+/// The problem of a wait whose limit passed, with each address that never passed, and the warning
+/// that names them. An address that gave no answer can be this server's own address behind a
+/// router without NAT loopback, so the words say so, and name `acme_dns01_skip`.
+fn wait_failed(failing: &[(String, String, std::net::IpAddr, Expect, Probed)]) -> RunError {
+    let mut silent = false;
+    let named: Vec<String> = failing
+        .iter()
+        .map(|(zone, server, address, expect, probed)| {
+            let record = match expect {
+                Expect::Txt { owner, .. } => format!("the TXT record at {owner}"),
+                Expect::Cname { owner, .. } => format!("the CNAME at {owner}"),
+            };
+            let why = match probed {
+                Probed::NoAnswer(why) => {
+                    silent = true;
+                    format!("no answer: {why}")
+                }
+                Probed::Wrong(why) => why.clone(),
+                Probed::Passed => String::from("passed"),
+            };
+            format!("{server} at {address} of zone {zone}, for {record}: {why}")
+        })
+        .collect();
+    let mut problem = format!(
+        "the name servers did not all hold the record within {} minutes: {}",
+        DNS01_WAIT_LIMIT.as_secs() / 60,
+        named.join("; ")
+    );
+    if silent {
+        problem.push_str(
+            ". An address that gives no answer can be this server's own address behind a router \
+             without NAT loopback, which drops a query from inside to its public address. List \
+             such an address in acme_dns01_skip to leave it out of the wait",
+        );
+    }
+    tracing::warn!(%problem, "the wait for the name servers of a DNS-01 record failed");
+    RunError::Challenge(problem)
 }
 
 /// The DNS-01 adds of one order that went to the applier, and the tries of them that run as tasks
@@ -943,9 +1134,16 @@ mod tests {
         let store = Store::new(dir.path());
         let (fixture, fake) = dns01_fixture(dir.path());
         let at_check = Arc::new(Mutex::new(Vec::new()));
-        let (seen, standing) = (Arc::clone(&at_check), Arc::clone(&fake));
+        let probed = Arc::new(Mutex::new(0));
+        let (seen, standing, counted) = (
+            Arc::clone(&at_check),
+            Arc::clone(&fake),
+            Arc::clone(&probed),
+        );
         let outcome = dns01_order(&authority, &fixture, &store, move || {
-            *seen.lock().unwrap() = standing.lock().unwrap().records.clone();
+            let fake = standing.lock().unwrap();
+            *seen.lock().unwrap() = fake.records.clone();
+            *counted.lock().unwrap() = fake.probes.len();
         })
         .await
         .unwrap();
@@ -958,6 +1156,11 @@ mod tests {
                 .all(|(owner, _)| owner == "_acme-challenge.example.net.")
         );
         assert_ne!(standing[0].1, standing[1].1, "a value each");
+        assert_eq!(
+            *probed.lock().unwrap(),
+            2,
+            "the wait asked for both before the check"
+        );
         assert_eq!(
             kinds(&fake),
             [
@@ -1501,6 +1704,195 @@ mod tests {
             )),
             "a removal went without its line"
         );
+    }
+
+    /// A run over the fake applier and its fake name servers, for the tests of the wait.
+    fn waiting_run<'a>(
+        client: &'a Client,
+        store: &'a Store,
+        fixture: &'a crate::testing::Fixture,
+    ) -> Run<'a> {
+        Run {
+            client,
+            store,
+            sinks: &fixture.sinks,
+        }
+    }
+
+    /// The records of a name and its wildcard at one owner, as the publish leaves them.
+    fn published(alias: Option<Dns01Alias>) -> Vec<(Dns01Placement, String)> {
+        let owner = alias.as_ref().map_or_else(
+            || String::from("_acme-challenge.example.net."),
+            |alias| alias.target.clone(),
+        );
+        ["value-1", "value-2"]
+            .iter()
+            .map(|value| {
+                let placed = Dns01Placement {
+                    zone: String::from("example-net"),
+                    owner: owner.clone(),
+                    alias: alias.clone(),
+                };
+                (placed, (*value).to_owned())
+            })
+            .collect()
+    }
+
+    /// The alias of the tests: a CNAME at `_acme-challenge.example.net` in `alias-zone`, whose
+    /// target holds the record.
+    fn alias() -> Dns01Alias {
+        Dns01Alias {
+            zone: String::from("alias-zone"),
+            owner: String::from("_acme-challenge.example.net."),
+            target: String::from("_acme-challenge.challenges.example.org."),
+        }
+    }
+
+    /// The wait of a zone whose only name server answers passes on the first query of each record,
+    /// with no pause, and the order then asks for the first check.
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_passes_on_the_first_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let started = tokio::time::Instant::now();
+        waiting_run(&client, &store, &fixture)
+            .wait_dns01(&published(None))
+            .await
+            .unwrap();
+        assert_eq!(started.elapsed(), Duration::ZERO, "no pause");
+        let probes = fake.lock().unwrap().probes.clone();
+        let values: Vec<&Expect> = probes.iter().map(|(_, expect)| expect).collect();
+        assert_eq!(
+            values,
+            [
+                &Expect::Txt {
+                    owner: String::from("_acme-challenge.example.net."),
+                    value: String::from("value-1")
+                },
+                &Expect::Txt {
+                    owner: String::from("_acme-challenge.example.net."),
+                    value: String::from("value-2")
+                }
+            ]
+        );
+    }
+
+    /// With an alias, the name servers of the zone of the alias answer the CNAME first, and only
+    /// then do the servers of the zone of the record answer the TXT. A lagging server of the zone
+    /// of the alias fails the wait after its limit, though every server of the zone of the record
+    /// would answer, and the problem names it.
+    #[tokio::test(start_paused = true)]
+    async fn the_alias_is_asked_first_and_a_lagging_server_of_it_fails_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let first = std::net::IpAddr::from([192, 0, 2, 1]);
+        let lagging = std::net::IpAddr::from([192, 0, 2, 2]);
+        fake.lock().unwrap().servers.insert(
+            String::from("alias-zone"),
+            vec![NameServer {
+                name: String::from("ns.alias.test."),
+                addresses: vec![first, lagging],
+            }],
+        );
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let run = waiting_run(&client, &store, &fixture);
+        run.wait_dns01(&published(Some(alias()))).await.unwrap();
+        let kinds: Vec<(std::net::IpAddr, bool)> = fake
+            .lock()
+            .unwrap()
+            .probes
+            .iter()
+            .map(|(address, expect)| (*address, matches!(expect, Expect::Cname { .. })))
+            .collect();
+        let default = std::net::IpAddr::from([192, 0, 2, 53]);
+        assert_eq!(
+            kinds,
+            [
+                (first, true),
+                (lagging, true),
+                (default, false),
+                (default, false)
+            ]
+        );
+
+        fake.lock().unwrap().probes.clear();
+        let old = Probed::Wrong(String::from("the CNAME points at the old target"));
+        fake.lock()
+            .unwrap()
+            .answers
+            .insert(lagging, std::iter::repeat_n(old, 100).collect());
+        let started = tokio::time::Instant::now();
+        let error = run
+            .wait_dns01(&published(Some(alias())))
+            .await
+            .expect_err("a lagging server of the alias fails the wait");
+        assert!(started.elapsed() <= DNS01_WAIT_LIMIT);
+        assert!(started.elapsed() + DNS01_WAIT_EVERY > DNS01_WAIT_LIMIT);
+        let RunError::Challenge(why) = error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            why.contains("ns.alias.test. at 192.0.2.2 of zone alias-zone"),
+            "{why}"
+        );
+        assert!(
+            why.contains("the CNAME at _acme-challenge.example.net."),
+            "{why}"
+        );
+        assert!(!why.contains("NAT loopback"), "an answer came: {why}");
+        let probes = fake.lock().unwrap().probes.clone();
+        assert!(
+            probes
+                .iter()
+                .all(|(_, expect)| matches!(expect, Expect::Cname { .. })),
+            "the TXT was asked before the alias passed"
+        );
+        assert!(
+            probes
+                .iter()
+                .filter(|(address, _)| *address == first)
+                .count()
+                == 1,
+            "a passed address is asked again"
+        );
+    }
+
+    /// An address that never answers fails the wait after its limit, about 30 probes later, and the
+    /// problem names it, says that it can be NAT loopback, and names acme_dns01_skip.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_answers_fails_the_wait_and_names_nat_loopback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let silent = std::net::IpAddr::from([192, 0, 2, 53]);
+        let none = Probed::NoAnswer(String::from("no answer in 2 seconds"));
+        fake.lock()
+            .unwrap()
+            .answers
+            .insert(silent, std::iter::repeat_n(none, 1000).collect());
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let error = waiting_run(&client, &store, &fixture)
+            .wait_dns01(&published(None))
+            .await
+            .expect_err("a silent server fails the wait");
+        let RunError::Challenge(why) = error else {
+            panic!("{error:?}");
+        };
+        for words in [
+            "ns.example.net. at 192.0.2.53",
+            "can be",
+            "NAT loopback",
+            "acme_dns01_skip",
+        ] {
+            assert!(why.contains(words), "{words:?} is not in {why}");
+        }
+        let probes = fake.lock().unwrap().probes.len();
+        let rounds = (DNS01_WAIT_LIMIT.as_secs() / DNS01_WAIT_EVERY.as_secs()) as usize;
+        // A round at the start and one at the end of each interval of the limit.
+        assert_eq!(probes, 2 * (rounds + 1), "two records each round");
     }
 
     /// An order held at its finalize step while the source changes, then let finish, is stale: it
