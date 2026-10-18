@@ -9,6 +9,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { createServer, type IncomingMessage, request, type RequestListener, type ServerResponse } from "node:http"
 import { extname, join, normalize, resolve, sep } from "node:path"
+import { pipeline } from "node:stream"
 
 import { type CspHashes, HASHES_FILE } from "./csp-hashes.ts"
 
@@ -83,21 +84,35 @@ export function apiBase(env: Record<string, string | undefined> = process.env): 
   return url
 }
 
+// The path to send to the API: the path of TADORU_API_URL, then the path and
+// the query of the request. A target in absolute form names a host, and only
+// its path and query go on, so the request goes upstream in origin form.
+export function upstreamPath(api: URL, target: string): string {
+  const url = new URL(target, "http://localhost")
+  const prefix = api.pathname.endsWith("/") ? api.pathname.slice(0, -1) : api.pathname
+  return `${prefix}${url.pathname}${url.search}`
+}
+
 // Sends the request to the API with request of node:http, and pipes both
 // bodies. The headers of the answer go back as they are, set-cookie too. A
-// server that does not answer gives 502.
+// server that does not answer gives 502. A browser that goes away stops the
+// request to the API too.
 function forward(incoming: IncomingMessage, outgoing: ServerResponse, api: URL, target: string): void {
   const upstream = request(
     {
       hostname: api.hostname,
       port: api.port,
-      path: target,
+      path: upstreamPath(api, target),
       method: incoming.method,
       headers: { ...incoming.headers, host: api.host },
     },
     (answer) => {
       outgoing.writeHead(answer.statusCode ?? 502, answer.headers)
-      answer.pipe(outgoing)
+      // An API that fails in the middle of its body cuts the answer to the
+      // browser too, so the browser does not wait for the rest.
+      pipeline(answer, outgoing, (error) => {
+        if (error) outgoing.destroy()
+      })
     },
   )
   upstream.on("error", (error) => {
@@ -109,6 +124,7 @@ function forward(incoming: IncomingMessage, outgoing: ServerResponse, api: URL, 
     outgoing.setHeader("Content-Type", TYPES[".txt"] ?? "text/plain")
     outgoing.end(`Bad gateway: ${error.message}`)
   })
+  outgoing.on("close", () => upstream.destroy())
   incoming.pipe(upstream)
 }
 
