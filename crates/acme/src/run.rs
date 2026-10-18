@@ -1779,6 +1779,84 @@ mod tests {
         );
     }
 
+    /// Slow probes run side by side, and a probe that never ends is cut at the limit of the wait:
+    /// the wait fails within its limit, with the words of NAT loopback, rather than at the timeout
+    /// of the order. Forty addresses at 20 seconds each would take a round of 800 seconds alone.
+    #[tokio::test(start_paused = true)]
+    async fn slow_probes_end_the_wait_at_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        let addresses: Vec<std::net::IpAddr> = (1..=40)
+            .map(|last| std::net::IpAddr::from([192, 0, 2, last]))
+            .collect();
+        {
+            let mut fake = fake.lock().unwrap();
+            let server = NameServer {
+                name: String::from("ns.example.net."),
+                addresses: addresses.clone(),
+            };
+            fake.servers
+                .insert(String::from("example-net"), vec![server]);
+            for address in &addresses[1..] {
+                fake.probe_delays.insert(*address, Duration::from_secs(20));
+            }
+            fake.probe_delays
+                .insert(addresses[0], Duration::from_secs(86_400));
+        }
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let started = tokio::time::Instant::now();
+        let error = run
+            .wait_dns01(&published(None))
+            .await
+            .expect_err("a probe that never ends fails the wait");
+        assert!(
+            started.elapsed() <= DNS01_WAIT_LIMIT,
+            "{:?}",
+            started.elapsed()
+        );
+        let RunError::Challenge(why) = error else {
+            panic!("{error:?}");
+        };
+        assert!(why.contains("192.0.2.1 of zone example-net"), "{why}");
+        assert!(!why.contains("192.0.2.2 "), "{why}");
+        assert!(why.contains("NAT loopback"), "{why}");
+    }
+
+    /// A lookup of the name servers that never ends fails the wait at its limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_lookup_of_the_name_servers_that_never_ends_fails_the_wait_at_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (fixture, fake) = dns01_fixture(dir.path());
+        fake.lock().unwrap().servers_delay = Some(Duration::from_secs(86_400));
+        let client = Client::new(tokio_rustls::rustls::RootCertStore::empty(), "test");
+        let run = Run {
+            client: &client,
+            store: &store,
+            sinks: &fixture.sinks,
+        };
+        let started = tokio::time::Instant::now();
+        let error = run
+            .wait_dns01(&published(None))
+            .await
+            .expect_err("a lookup that never ends fails the wait");
+        assert!(
+            started.elapsed() <= DNS01_WAIT_LIMIT,
+            "{:?}",
+            started.elapsed()
+        );
+        let RunError::Challenge(why) = error else {
+            panic!("{error:?}");
+        };
+        assert!(why.contains("are not known"), "{why}");
+    }
+
     /// With an alias, the name servers of the zone of the alias answer the CNAME first, and only
     /// then do the servers of the zone of the record answer the TXT. A lagging server of the zone
     /// of the alias fails the wait after its limit, though every server of the zone of the record
