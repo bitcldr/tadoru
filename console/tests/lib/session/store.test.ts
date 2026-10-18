@@ -1,7 +1,19 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { relative } from "node:path"
 import { afterEach, test } from "node:test"
 
-import { clear, get, isLoggingOut, set, setLoggingOut, subscribe, type Session } from "../../../lib/session/store.ts"
+import {
+  beginLogout,
+  cancelLogout,
+  clear,
+  get,
+  type Session,
+  set,
+  state,
+  subscribe,
+} from "../../../lib/session/store.ts"
+import { ROOT, sourceFiles } from "../../helpers.ts"
 
 const SESSION: Session = {
   identity: { id: "u-1", user: "alice", role: "admin" },
@@ -21,11 +33,12 @@ function listen(listener: () => void): () => void {
 afterEach(() => {
   for (const leave of leaves.splice(0)) leave()
   clear()
-  setLoggingOut(false)
 })
 
-test("the store is empty before a sign-in", () => {
+// This test runs first, so the store has not changed yet.
+test("the store is empty before a sign-in, with the reason start", () => {
   assert.equal(get(), null)
+  assert.deepEqual(state(), { kind: "none", reason: "start" })
 })
 
 test("the store keeps the identity and the token after a sign-in", () => {
@@ -90,11 +103,66 @@ test("a subscriber that leaves during a change does not stop the others", () => 
   assert.equal(second, 2)
 })
 
-test("the logout mark stays after clear, and a new session removes it", () => {
+test("clear without a logout ends the session with the reason expired", () => {
   set(SESSION)
-  setLoggingOut(true)
   clear()
-  assert.equal(isLoggingOut(), true)
+  assert.deepEqual(state(), { kind: "none", reason: "expired" })
+})
+
+test("clear after beginLogout ends the session with the reason logout", () => {
   set(SESSION)
-  assert.equal(isLoggingOut(), false)
+  beginLogout()
+  assert.deepEqual(state(), { kind: "leaving", session: SESSION })
+  assert.equal(get(), SESSION, "the session stays until the server answers")
+  clear()
+  assert.deepEqual(state(), { kind: "none", reason: "logout" })
+})
+
+test("cancelLogout keeps the session, and a later clear is an expiry", () => {
+  set(SESSION)
+  beginLogout()
+  cancelLogout()
+  assert.deepEqual(state(), { kind: "active", session: SESSION })
+  clear()
+  assert.deepEqual(state(), { kind: "none", reason: "expired" })
+})
+
+test("beginLogout without a session, and a second clear, change nothing", () => {
+  set(SESSION)
+  clear()
+  let calls = 0
+  listen(() => calls++)
+  beginLogout()
+  cancelLogout()
+  clear()
+  assert.equal(calls, 0)
+  assert.deepEqual(state(), { kind: "none", reason: "expired" })
+})
+
+test("a new session after a logout is active", () => {
+  set(SESSION)
+  beginLogout()
+  clear()
+  set(SESSION)
+  assert.deepEqual(state(), { kind: "active", session: SESSION })
+})
+
+// ADR-003: the session lives in memory only. The scan covers the same tree
+// as the scan for fetch, because the session also reaches contexts/ and
+// components/. The words can stand in a comment, so the check looks for code
+// that reads them as names.
+test("no code of the console uses localStorage, sessionStorage or indexedDB", () => {
+  const files = sourceFiles().filter((path) => !path.endsWith(".d.ts"))
+  assert.ok(files.length > 0, "the scan found no source files")
+  const users = files.filter((path) => {
+    const code = readFileSync(path, "utf8")
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n")
+    return /\b(localStorage|sessionStorage|indexedDB)\b/.test(code)
+  })
+  assert.deepEqual(
+    users.map((path) => relative(ROOT, path)),
+    [],
+  )
 })

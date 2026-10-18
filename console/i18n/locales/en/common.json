@@ -62,7 +62,6 @@
     "toggleSidebar": "Show or hide the sidebar"
   },
   "userMenu": {
-    "account": "Your account",
     "theme": "Theme",
     "themeLight": "Light",
     "themeDark": "Dark",

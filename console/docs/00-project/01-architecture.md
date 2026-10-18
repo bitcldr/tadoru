@@ -95,7 +95,8 @@ dashboard layout opens the login page.
    `next`. A 403 shows that the role does not allow the action.
 
 `ApiProvider` in `contexts/api.tsx` reads the OpenAPI document of the server at start, and again
-after each login or logout. The contract check and the capability helper both use that read.
+after each login or logout. It sits inside `SessionProvider` and reads the session through
+`useSession()`. The contract check and the capability helper both use that read.
 
 ## State
 

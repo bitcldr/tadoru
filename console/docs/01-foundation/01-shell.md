@@ -68,6 +68,7 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 - The contract line is at the top of every page, the login and setup pages too. It shows on a
   mismatch, and it names both contract numbers. If the console cannot read the schema, the line
   says so too. The `ApiProvider` reads the schema again after the next login.
+  `contractMessage(state, t)` in `lib/feedback/contract-message.ts` picks the words.
 - The sheet of the shadcn `sidebar` primitive has screen reader text in English: "Sidebar" and
   "Displays the mobile sidebar.". This text does not go through i18next, because nobody edits
   `components/ui/`. This is a known gap for the maintainer.

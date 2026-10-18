@@ -1,27 +1,19 @@
 "use client"
 
-import { createContext, use, useEffect, useState, useSyncExternalStore } from "react"
+import { createContext, use, useEffect, useState } from "react"
 
-import { readOpenApi, type OpenApiDocument } from "@/lib/api/openapi"
-import type { Problem } from "@/lib/api/problem"
-import * as store from "@/lib/session/store"
-
-export type ApiState =
-  { kind: "loading" } | { kind: "error"; problem: Problem } | { kind: "ready"; spec: OpenApiDocument }
+import { useSession } from "@/contexts/session"
+import { type ApiState, readOpenApi } from "@/lib/api/openapi"
 
 const ApiContext = createContext<ApiState>({ kind: "loading" })
-
-function loggedIn(): boolean {
-  return store.get() !== null
-}
 
 // Reads the OpenAPI document of the server at start, and again after each
 // login or logout. So a server that was down at start gets its contract
 // checked after the next login. The contract check and the capability helper
-// both use this one read.
+// both use this one read. It sits inside SessionProvider.
 export function ApiProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const [state, setState] = useState<ApiState>({ kind: "loading" })
-  const session = useSyncExternalStore(store.subscribe, loggedIn, () => false)
+  const loggedIn = useSession() !== null
 
   useEffect(() => {
     let current = true
@@ -32,7 +24,7 @@ export function ApiProvider({ children }: Readonly<{ children: React.ReactNode }
     return () => {
       current = false
     }
-  }, [session])
+  }, [loggedIn])
 
   return <ApiContext value={state}>{children}</ApiContext>
 }

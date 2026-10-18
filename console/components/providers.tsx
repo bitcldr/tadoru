@@ -11,9 +11,9 @@ import "@/i18n"
 export function Providers({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
-      <ApiProvider>
-        <SessionProvider>{children}</SessionProvider>
-      </ApiProvider>
+      <SessionProvider>
+        <ApiProvider>{children}</ApiProvider>
+      </SessionProvider>
       <Toaster position="bottom-right" />
     </ThemeProvider>
   )

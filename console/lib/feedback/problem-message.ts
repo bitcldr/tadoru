@@ -1,8 +1,6 @@
 // Turns a Problem into words for the screen. The i18next function comes in
 // as a parameter, so a test gives a stub and Node never loads i18next.
-import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE } from "../api/client.ts"
-import type { Problem } from "../api/problem.ts"
-import { UNKNOWN_ROLE_PROBLEM_TYPE } from "../api/session.ts"
+import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE, type Problem, UNKNOWN_ROLE_PROBLEM_TYPE } from "../api/problem.ts"
 
 export type Translate = (key: string, options?: Record<string, unknown>) => string
 

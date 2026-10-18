@@ -34,10 +34,17 @@ Two routes do not exist yet:
 
 ### The store
 
-`lib/session/store.ts` is a plain module with `get`, `set`, `clear` and `subscribe`. It holds the
-identity and the forgery token. A subscriber hears each change, and stops hearing after it
-leaves. `setLoggingOut` and `isLoggingOut` mark that the user asked to log out. A new session
-removes the mark. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB` (ADR-003).
+`lib/session/store.ts` is a plain module with `state`, `get`, `set`, `clear` and `subscribe`. It
+holds the identity and the forgery token. A subscriber hears each change, and stops hearing after
+it leaves. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB` (ADR-003).
+
+The state is a union with a tag:
+
+- `active`: a session.
+- `leaving`: a session that the user asked to end. `beginLogout` sets it, and `cancelLogout`
+  sets it back to `active`.
+- `none`: no session, with the reason. The reason is `start` before the first login, `logout`
+  when `clear` ends a `leaving` session, and `expired` when `clear` ends an `active` one.
 
 ### The route functions
 
@@ -47,9 +54,10 @@ removes the mark. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB
 - `logIn` puts the identity and the forgery token in the store.
 - `setUp` answers the identity and puts nothing in the store, because the server starts no
   session.
-- `logOut` sets the logout mark, then sends the request. When the server ends the session,
+- `logOut` calls `beginLogout`, then sends the request. When the server ends the session,
   `logOut` clears the store. A 401 means that the session ended before, so `logOut` clears the
-  store and answers a success. On another refusal, the store stays, and the mark goes away.
+  store and answers a success. On another refusal, `logOut` calls `cancelLogout`, and the session
+  stays.
 - A role that is not `admin`, `operator` or `viewer` gives a problem of the type
   `console/unknown-role`, and the store stays empty. The server set its cookie before it
   answered, so that session stays open on the server until it expires. The console has no forgery
@@ -58,15 +66,17 @@ removes the mark. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB
 
 ### The session context
 
-`contexts/session.tsx` gives the store to the components. On mount, it registers `store.clear` as
+`contexts/session.tsx` gives the store to the components. React code reads the store only
+through it: `useSession()` gives the session or null, and `useSessionState()` gives the whole
+state. On mount, it registers `store.clear` as
 the 401 handler with `setUnauthorizedHandler`. On unmount, it removes the handler. The handler
 only clears the store. On the login and setup pages, a 401 is the answer to a wrong password or a
 wrong setup token, so the store is already empty, and the page shows the problem.
 
 When the store becomes empty, the dashboard layout of `01-shell.md` opens the login page. No other
 place opens it. It uses `router.replace`, so the Back button does not return to a closed page.
-`loginAddress(pathname, loggedOut)` in `lib/session/login-address.ts` gives the address. After a
-logout, the address is `/login/` with no `next`, so the next user does not land on the page of the
+`loginAddress(pathname, reason)` in `lib/session/login-address.ts` gives the address. For the
+reason `logout`, the address is `/login/` with no `next`, so the next user does not land on the page of the
 last one. Otherwise, it is `/login/?next=<path>`.
 
 ### The next path

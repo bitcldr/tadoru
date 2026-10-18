@@ -68,8 +68,9 @@ do not.
 - `send` is the `fetch` to use, and it defaults to `globalThis.fetch`. A test gives its own `send`
   and never patches the global.
 - A problem that the console makes itself has a type that starts with `console/`, exported as a
-  constant: `NETWORK_PROBLEM_TYPE`, `BAD_BODY_PROBLEM_TYPE`, `UNKNOWN_ROLE_PROBLEM_TYPE`. Its
-  status is 0, so no caller takes it for a success.
+  constant from `lib/api/problem.ts`: `NETWORK_PROBLEM_TYPE`, `BAD_BODY_PROBLEM_TYPE`,
+  `UNKNOWN_ROLE_PROBLEM_TYPE`. `consoleProblem(type, detail)` makes it. Its status is 0, so no
+  caller takes it for a success.
 - `Problem` is written by hand in `lib/api/problem.ts`, as the exception to the rule of generated
   types. A body that is not a problem document becomes a problem of type `about:blank`. So the type
   cannot need the fields of the generated one.

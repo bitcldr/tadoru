@@ -21,7 +21,7 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
-import { ACCOUNT_PATH } from "@/lib/session/next-path"
+import { ACCOUNT_PATH } from "@/lib/navigation"
 import type { Identity } from "@/lib/session/store"
 
 const THEMES = [
@@ -62,7 +62,7 @@ export function UserMenu({ identity }: { identity: Identity }) {
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
             <DropdownMenuItem render={<Link href={ACCOUNT_PATH} />}>
               <RiUserLine aria-hidden="true" />
-              {t("userMenu.account")}
+              {t("page.account")}
             </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
