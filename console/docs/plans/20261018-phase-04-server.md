@@ -1123,14 +1123,14 @@ task 17 is ADR-026.
 - Modify: `tests/lib/settings/words.test.ts`
 - Modify: `manual/settings.md`
 
-- [ ] build the page with `useSettingsForm("node")`. The header says "node.toml of this node".
-- [ ] check the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and
+- [x] build the page with `useSettingsForm("node")`. The header says "node.toml of this node".
+- [x] check the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and
       `udp_workers`, and the read-only `api_listen`.
-- [ ] add the label and the help of each `node.toml` field, and remove `emptyPage.node`. The
+- [x] add the label and the help of each `node.toml` field, and remove `emptyPage.node`. The
       words test checks each field by key.
-- [ ] add the This node page to `manual/settings.md`, with the two settings that apply after a
+- [x] add the This node page to `manual/settings.md`, with the two settings that apply after a
       restart.
-- [ ] run all five checks, which must pass before task 17.
+- [x] run all five checks, which must pass before task 17.
 
 ### Task 17: The helpers of the History page
 

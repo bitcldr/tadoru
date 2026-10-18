@@ -7,7 +7,7 @@ An administrator manages accounts and tokens.
 
 ## Exit criteria
 
-- [ ] The DNS and This node forms save with `PATCH` and `If-Match`, and show a conflict.
+- [x] The DNS and This node forms save with `PATCH` and `If-Match`, and show a conflict.
 - [ ] The revisions page lists revisions and rolls back to one.
 - [ ] The accounts page creates, changes and removes accounts, and shows the history.
 - [ ] A user changes their own password and manages their own tokens.

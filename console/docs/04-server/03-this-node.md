@@ -98,7 +98,7 @@ that each field has both keys, and that neither is empty.
 
 ## Tasks
 
-- [ ] Build the page with `useSettingsForm("node")`. Add the label and the help of each field and
+- [x] Build the page with `useSettingsForm("node")`. Add the label and the help of each field and
       the names of the sections, and remove `emptyPage.node`. Add the page to
       `manual/settings.md` (task 16).
 - [ ] Check the page in Chrome against a scratch Tadoru, and write what the check found under

@@ -2,8 +2,8 @@
 
 The pages under "Settings" in the sidebar show the settings files of the server. A settings file
 is a TOML file on the server that tells it how to work. The DNS page shows `server.toml`, which
-every node shares. A node is one Tadoru server. The pages for `node.toml` and for the history of
-the changes come in a later release.
+every node shares. A node is one Tadoru server. The This node page shows `node.toml`, which holds
+the settings of one node. The page for the history of the changes comes in a later release.
 
 ## How a settings form works
 
@@ -271,3 +271,54 @@ The privacy settings are on the DNS page, because `server.toml` holds them. They
 
 If you turn off "Store the names" or "Store the clients", new rows do not hold that data. The old
 rows keep it until the query log removes them.
+
+## The This node page
+
+To open the This node page, click "This node" under "Settings" in the sidebar. The header says
+"This node" and "node.toml of this node". A change on this page applies only to the node that the
+console talks to. The other nodes keep their own `node.toml`.
+
+The page has four tabs. Each tab holds these sections:
+
+- "Listening": "Listeners", "Who can ask" and "Behind a proxy".
+- "Encryption": "Encrypted DNS" and "Certificates (ACME)".
+- "Logging and clock": "Logging and metrics" and "Clock".
+- "Disk and API": "Disk and API".
+
+The sections hold these settings:
+
+- "Listeners": the addresses where the server answers DNS, the count of UDP workers, the addresses
+  that queries go out from, and the ports that queries never go out from.
+- "Who can ask": which clients can use the resolver, with and without encryption, which clients
+  have no rate limit, and which senders the server trusts to name a client.
+- "Behind a proxy": the settings for a reverse proxy that holds the TLS session and sends plain
+  HTTP to the server.
+- "Encrypted DNS": the addresses of DNS over TLS, HTTPS, QUIC and HTTP/3, the certificate and its
+  key, and the name of this node.
+- "Certificates (ACME)": the server gets and renews its certificate by itself from a certificate
+  authority such as Let's Encrypt. ACME is the protocol for this. It works only after you turn on
+  "Agree to the terms".
+- "Logging and metrics": how much the server logs, how it writes each line, and where Prometheus
+  reads the metrics.
+- "Clock": how the server behaves after a start, while it does not trust the clock of the machine.
+- "Disk and API": how often the server writes its cache to disk, and the address of the API.
+
+"Ports not to send from" takes one entry on each line. Write a number for one port, such as 5353,
+or a range, such as 8000-8100.
+
+You can only read "API address" here. The server refuses every address in this setting until its
+API has TLS. So the API uses only its socket on the server.
+
+### The settings that apply after a restart
+
+Two settings on this page apply only after a restart of the server:
+
+- "UDP workers": a new count of workers.
+- "Metrics address": a new address, or an empty address that turns the metrics off. If the
+  metrics were off, a new address turns them on at once.
+
+The review list marks these two settings with "Applies after a restart". The server saves the new
+value at once, but it uses the value only after the next restart.
+
+A save on this page makes a new revision of all the settings files. So after a save here, the DNS
+page shows the new revision number too.
