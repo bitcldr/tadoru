@@ -3,8 +3,7 @@
 import { useTranslation } from "react-i18next"
 import { Pie, PieChart } from "recharts"
 
-import { Loading } from "@/components/feedback/states"
-import { problemMessage } from "@/lib/feedback/problem-message"
+import { Loading, PanelFailure } from "@/components/feedback/states"
 import { formatCount, formatShare } from "@/lib/format"
 import type { DonutPart } from "@/lib/overview/donuts"
 import type { Panel } from "@/lib/polling/panel"
@@ -20,20 +19,20 @@ type DonutProps = {
   colors: Readonly<Record<string, DonutColor>>
   // A line under the legend, such as the parts that wait for the server.
   note?: React.ReactNode
+  // Reads again after a failed first read.
+  onRetry: () => void
 }
 
 // A donut of at most 6 parts. The legend gives the words, the number and the
 // percent of each part, so a color is never alone. Recharts writes style
 // attributes, which the content security policy refuses in the HTML
 // (ADR-017). So the ring draws only in the browser, after its data arrives.
-export function Donut({ title, panel, colors, note }: DonutProps) {
+export function Donut({ title, panel, colors, note, onRetry }: DonutProps) {
   const { t } = useTranslation()
   let body: React.ReactNode
   if (panel.data === null) {
     body = panel.problem ? (
-      <p role="alert" className="text-crimson text-sm">
-        {problemMessage(panel.problem, t).title}
-      </p>
+      <PanelFailure problem={panel.problem} onRetry={onRetry} />
     ) : (
       <Loading rows={1} className="h-32" />
     )

@@ -3,8 +3,7 @@
 import { useTranslation } from "react-i18next"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
-import { Loading } from "@/components/feedback/states"
-import { problemMessage } from "@/lib/feedback/problem-message"
+import { Loading, PanelFailure } from "@/components/feedback/states"
 import { formatCount, formatDay, formatHour, formatHourOfDate } from "@/lib/format"
 import type { OverviewRange } from "@/lib/overview/range"
 import { axisTicks, hasQueries, SERIES, type SeriesKey, type SeriesPoint } from "@/lib/overview/series"
@@ -22,6 +21,8 @@ export const SWATCH: Record<SeriesKey, string> = {
 type QueriesChartProps = {
   panel: Panel<SeriesPoint[]>
   range: OverviewRange
+  // Reads again after a failed first read.
+  onRetry: () => void
 }
 
 // "Queries per hour, by answer": stacked bars with one axis, and a legend
@@ -29,14 +30,12 @@ type QueriesChartProps = {
 // which the content security policy refuses in the HTML (ADR-017). So the
 // chart draws only in the browser, after its data arrives. The prerendered
 // page holds the gray bars of the loading state.
-export function QueriesChart({ panel, range }: QueriesChartProps) {
+export function QueriesChart({ panel, range, onRetry }: QueriesChartProps) {
   const { t } = useTranslation()
   let body: React.ReactNode
   if (panel.data === null) {
     body = panel.problem ? (
-      <p role="alert" className="text-crimson text-sm">
-        {problemMessage(panel.problem, t).title}
-      </p>
+      <PanelFailure problem={panel.problem} onRetry={onRetry} />
     ) : (
       <Loading rows={1} className="h-64" />
     )

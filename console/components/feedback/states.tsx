@@ -62,3 +62,17 @@ export function Failure({ problem, onRetry }: FailureProps) {
     </div>
   )
 }
+
+// The error state of a small panel, such as one card of a page: the title
+// of the problem in one line, and a small button that tries again.
+export function PanelFailure({ problem, onRetry }: { problem: Problem; onRetry: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <div role="alert" className="flex flex-col items-start gap-2">
+      <p className="text-crimson text-sm">{problemMessage(problem, t).title}</p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        {t("feedback.tryAgain")}
+      </Button>
+    </div>
+  )
+}
