@@ -1,0 +1,95 @@
+// The rules of one value of a settings form: the flat copy of the answer, the
+// text of an input, the value of that text, and the test of two values. The
+// console checks the shape of a value only. The server checks the range,
+// because its rules decide and a copy can drift. The design is in
+// docs/04-server/01-forms.md, under "The values of a field".
+
+import type { SettingValue } from "../api/settings.ts"
+import type { Phrase } from "../phrase.ts"
+import type { Field } from "./fields.ts"
+
+// The answer of GET /api/server or /api/node, by setting name. A value can be
+// null, and a table is an array of objects.
+export type Answer = Readonly<Record<string, unknown>>
+
+// The input of a field: a boolean for a switch, and text for the others.
+export type Input = string | boolean
+
+export type Parsed = { ok: true; value: SettingValue } | { ok: false; problem: Phrase }
+
+const WHOLE = /^-?\d+$/
+const DIGITS = /^\d+$/
+
+// Turns the zones object of the answer into the ten zones.* keys, the names
+// of a PATCH body. A null zones gives no key, and the other keys stay as they
+// are.
+export function flatten(answer: Answer): Record<string, unknown> {
+  const flat: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(answer)) {
+    if (key !== "zones") {
+      flat[key] = value
+    } else if (isObject(value)) {
+      for (const [name, inner] of Object.entries(value)) flat[`zones.${name}`] = inner
+    }
+  }
+  return flat
+}
+
+// The input of a value. A list joins its entries with a line break. A null
+// gives an empty input, or an off switch. A table shows in its own read-only
+// view, so it has no input.
+export function inputOf(field: Field, value: unknown): Input {
+  if (field.kind === "switch") return value === true
+  if (value === null || value === undefined || field.kind === "table") return ""
+  if (Array.isArray(value)) return value.map(String).join("\n")
+  return String(value)
+}
+
+// The value of an input, or the problem with its shape.
+export function valueOf(field: Field, input: Input): Parsed {
+  if (field.kind === "switch") return { ok: true, value: input === true }
+  const text = String(input)
+  switch (field.kind) {
+    case "whole": {
+      const trimmed = text.trim()
+      if (!WHOLE.test(trimmed)) return { ok: false, problem: { key: "settings.wholeNumber", values: {} } }
+      return { ok: true, value: Number(trimmed) }
+    }
+    case "list":
+      return { ok: true, value: linesOf(text) }
+    case "ports":
+      return { ok: true, value: linesOf(text).map((line) => (DIGITS.test(line) ? Number(line) : line)) }
+    case "table":
+      return { ok: false, problem: { key: "settings.tableReadOnly", values: { file: `${field.file}.toml` } } }
+    default:
+      return { ok: true, value: text }
+  }
+}
+
+// Compares two values in depth. A list compares entry by entry, in order, and
+// a number is never the same as its text.
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    return a.every((entry, index) => sameValue(entry, b[index]))
+  }
+  if (isObject(a) && isObject(b)) {
+    const keys = Object.keys(a)
+    if (keys.length !== Object.keys(b).length) return false
+    return keys.every((key) => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
+  }
+  return false
+}
+
+// Each line that is not blank, trimmed.
+function linesOf(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}

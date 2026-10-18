@@ -835,14 +835,14 @@ This design is a draft in `05-accounts.md` too.
 - Create: `lib/settings/values.ts`
 - Create: `tests/lib/settings/values.test.ts`
 
-- [ ] write tests: `flatten` turns `zones` into ten dotted keys, and keeps the other keys.
-- [ ] write tests: `inputOf` and `valueOf` of each kind, both ways, with a `null` value.
-- [ ] write tests: `valueOf` refuses "12a" and "1.5" for a `whole` field, drops blank lines of a
+- [x] write tests: `flatten` turns `zones` into ten dotted keys, and keeps the other keys.
+- [x] write tests: `inputOf` and `valueOf` of each kind, both ways, with a `null` value.
+- [x] write tests: `valueOf` refuses "12a" and "1.5" for a `whole` field, drops blank lines of a
       list, and reads `8000-8100` as text and `53` as a number for `ports`.
-- [ ] write tests: `sameValue` of two equal lists, two lists in another order, and a number and
+- [x] write tests: `sameValue` of two equal lists, two lists in another order, and a number and
       its text.
-- [ ] write the functions. Each problem is a `Phrase`.
-- [ ] run all five checks, which must pass before task 8.
+- [x] write the functions. Each problem is a `Phrase`.
+- [x] run all five checks, which must pass before task 8.
 
 ### Task 8: The draft and the review list
 

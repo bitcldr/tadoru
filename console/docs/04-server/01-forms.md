@@ -439,7 +439,7 @@ These are the words of the frame of the form. The words of each page, section an
       tests. Write ADR-022 (task 5).
 - [x] Add the defaults and the limits to the table, and write `limitsPhrase`, with their tests
       (task 6).
-- [ ] Write `flatten`, `inputOf`, `valueOf` and `sameValue`, with their tests (task 7).
+- [x] Write `flatten`, `inputOf`, `valueOf` and `sameValue`, with their tests (task 7).
 - [ ] Write the draft: `changesOf`, `bodyOf`, `restartPhrase`, `fieldOfProblem` and
       `revisionOf`, with their tests (task 8).
 - [ ] Write `mergeAfterConflict` and the words of its toast, with their tests (task 9).
