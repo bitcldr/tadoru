@@ -1,0 +1,302 @@
+# Accounts and Your Account
+
+## What
+
+The Accounts page lets an `admin` make, change and remove accounts. It also shows the tokens of
+every account and the history of the account changes. Your account (`/account/`) lets each user
+change their own password, and make and revoke their own tokens.
+
+## Why
+
+Without the Accounts page, an `admin` must run the command line of the server for each new user,
+role or password. Without Your account, a user cannot change a password or make a token for a
+script.
+
+## Routes
+
+| Route                                  | Role                                     | What the console does with the answer           |
+| -------------------------------------- | ---------------------------------------- | ----------------------------------------------- |
+| `GET /api/accounts`                    | `admin`                                  | Shows the accounts table                        |
+| `POST /api/accounts`                   | `admin`                                  | Makes an account with no password               |
+| `PATCH /api/accounts/{account}`        | `admin`                                  | Changes the name, the role or the shown name    |
+| `DELETE /api/accounts/{account}`       | `admin`                                  | Removes the account, its tokens and sessions    |
+| `GET /api/accounts/history`            | `admin`                                  | Shows the history table                         |
+| `PUT /api/accounts/{account}/password` | Any role for its own, `admin` for others | Sets the password                               |
+| `GET /api/tokens`                      | Any role                                 | Shows the tokens                                |
+| `POST /api/tokens`                     | Any role                                 | Makes a token for the caller, and shows it once |
+| `DELETE /api/tokens/{token}`           | Any role for its own, `admin` for others | Revokes the token                               |
+
+- `lib/api/accounts.ts` and `lib/api/tokens.ts` hold one function for each route:
+
+  | Function                             | Route                                  |
+  | ------------------------------------ | -------------------------------------- |
+  | `readAccounts(signal?, send?)`       | `GET /api/accounts`                    |
+  | `createAccount(account, send?)`      | `POST /api/accounts`                   |
+  | `changeAccount(id, change, send?)`   | `PATCH /api/accounts/{account}`        |
+  | `removeAccount(id, send?)`           | `DELETE /api/accounts/{account}`       |
+  | `readAccountHistory(signal?, send?)` | `GET /api/accounts/history`            |
+  | `setPassword(id, password, send?)`   | `PUT /api/accounts/{account}/password` |
+  | `readTokens(signal?, send?)`         | `GET /api/tokens`                      |
+  | `createToken(label, send?)`          | `POST /api/tokens`                     |
+  | `revokeToken(id, send?)`             | `DELETE /api/tokens/{token}`           |
+
+- Each function puts an id in the path with `encodeURIComponent`. The types come from
+  `schema.d.ts`.
+- An `AccountRow` is `{ id, name, role, display?, can_log_in, created_at, updated_at }`.
+  `can_log_in` is false for an account with no password.
+- `NewAccount` is `{ name, role, display? }`. It answers 201 with the `AccountRow`. A taken name
+  answers 409 `/problems/refused`. A bad name, role or shown name answers 422
+  `/problems/invalid-account`.
+- A name holds lower case letters, digits, `-`, `_` and `.`, at most 64 characters. A shown name
+  holds at most 128 characters.
+- `ChangeAccount` is `{ name?, role?, display? }`. An empty `display` clears it. The route answers
+  409 `/problems/last-administrator` or `/problems/name-taken`, 404 and 422.
+- `DELETE` answers 204. The last administrator who can log in answers 409.
+- An `AccountChangeRow` is `{ at, actor, actor_name, action, account, name, detail? }`. `actor`
+  is an id, or `setup` or `cli`. The server gives the newest 200 rows only (E14).
+- `NewPassword` is `{ password, current? }`. A user sends `current` for their own account. An
+  `admin` sets the password of another account with no `current`.
+- The password route answers 204, and every session of that account ends. If the account is the
+  account of the caller, the session of the caller ends too.
+- A password under 12 characters answers 422 `/problems/weak-password`. A wrong `current` answers
+  401 `/problems/unauthenticated`. 429 limits the attempts. 503 means that too many passwords
+  wait for their check.
+- `setPassword` sends `ignoreUnauthorized`, as the login does. A wrong current password answers
+  401, and that 401 must not end the session.
+- A `TokenRow` is `{ id, label?, account, created_at }`. `GET /api/tokens` gives the tokens of the
+  caller, or of every account for an `admin`, newest first.
+- `POST /api/tokens` takes `{ label? }`, at most 200 characters, or no body. `createToken` sends
+  no body for a token with no label. It answers `Created`: `{ id, token }`. The server shows the
+  token this once only, and the token acts as the account.
+- An `admin` makes a token only for their own account (E11). A reload loses the session (E3).
+
+## Design
+
+> The design of the Accounts page is a draft for the review of the maintainer. The page map does
+> not change until the maintainer approves it.
+
+### The Accounts page
+
+```
++----------------------------------------------------------------------------+
+| Accounts                                    [New account] [Read again]     |
++----------------------------------------------------------------------------+
+| Name          Shown as     Role        Password    Changed                 |
+| dana (you)    Dana F.      Admin       Set         10-17 20:00   Your account |
+| bob           Bob Smith    Operator    None        10-18 21:00   [...]     |
++----------------------------------------------------------------------------+
+| Tokens                                                                     |
+| Token        Label          Account   Made                                 |
+| 7a9282af6cc6 a dashboard    bob       10-18 21:05            [Revoke]      |
++----------------------------------------------------------------------------+
+| History                                                                    |
+| When            Who      What                                              |
+| 10-18 21:05:00  bob      Made a token for bob: a dashboard                 |
++----------------------------------------------------------------------------+
+```
+
+- Only an `admin` opens the page. Another role sees "Only an administrator can see this page", as
+  today.
+- `accountRows(accounts, me)` in `lib/accounts/view.ts` gives the rows by name. The row of the
+  user says "(you)". A role that the console does not know shows the word of the server.
+- The menu of a row ("...") holds "Edit", "Set password" and "Remove". The row of the user has no
+  menu, and links to Your account. An `admin` who removes their own account or role locks
+  themselves out.
+- "New account" opens a dialog: name, shown name, role, password and the password again. The help
+  of the name gives the rules of the server. `passwordProblem` checks that the two passwords match
+  and hold at least 12 characters. Then the dialog sends `createAccount`, then `setPassword` with
+  no `current`.
+- If `setPassword` fails after `createAccount`, the toast says "bob exists, but has no password
+  yet", with the words of the server. The row then shows "None" and its "Set password".
+- "Edit" opens a dialog with the name, the shown name and the role. It sends only the changed
+  fields. An emptied shown name sends `""`, which clears it.
+- "Set password" opens a dialog with the password and the password again. It says that every
+  session of that account ends.
+- "Remove" asks with `Ask`: "Remove the account bob?" The description says "Its tokens and its
+  sessions end too." The action is "Remove account".
+- A 409 `last-administrator`, `name-taken` or `refused`, and a 422 `invalid-account`, show in the
+  dialog with the words of the server. The dialog keeps its values.
+- Tokens: `tokenRows(tokens, accounts)` names the account of each token, or shows its id.
+  "Revoke" asks with `Ask`: "Revoke the token 7a9282af6cc6?" The action is "Revoke token". The
+  page offers no new token for another account (E11).
+- History: `historyRows(changes)` gives one row for each change, newest first. "What" comes from
+  the action, and `detail` is data. Another action shows the word of the server with the name.
+
+  | `action`       | What                                |
+  | -------------- | ----------------------------------- |
+  | `create`       | "Made the account bob, as Operator" |
+  | `rename`       | "Renamed bob to robert"             |
+  | `role`         | "Changed the role of bob to Viewer" |
+  | `display`      | "Changed the shown name of bob"     |
+  | `password`     | "Set the password of bob"           |
+  | `delete`       | "Removed the account bob"           |
+  | `token`        | "Made a token for bob: a dashboard" |
+  | `revoke-token` | "Revoked a token of bob"            |
+
+- Who: `actor_name`, or "Setup" for `setup` and "Command line" for `cli`.
+- After each change, the page reads the accounts, the tokens and the history again. It does not
+  poll (ADR-009).
+- Loading: gray rows. An error: the words of the server and "Try again". An empty tokens table
+  says "No tokens yet."
+- On a phone, each table stacks its rows in two lines, and the menu stays at the end of the first
+  line.
+
+> The design of Your account is a draft for the review of the maintainer. The page map does not
+> change until the maintainer approves it.
+
+### Your account
+
+```
++----------------------------------------------------------------------------+
+| Your account                                                               |
+| dana, Administrator                                                        |
++----------------------------------------------------------------------------+
+| Password                                                                   |
+|   Current password    [            ]                                       |
+|   New password        [            ]   At least 12 characters.            |
+|   New password again  [            ]                                       |
+|   Changing it ends every session of this account. [Change password]        |
++----------------------------------------------------------------------------+
+| Your tokens                                               [New token]      |
+| Token         Label         Made                                           |
+| 7a9282af6cc6  a dashboard   10-18 21:05                     [Revoke]       |
++----------------------------------------------------------------------------+
+```
+
+- Every role opens the page. The name and the role come from the session store.
+- "Change password" checks with `passwordProblem` that the new password holds at least 12
+  characters and that the two match. Then it sends `setPassword` with `current`.
+- A 401 puts the words of the server under "Current password". A 422 puts them under "New
+  password". A 429 and a 503 show the `failed` toast.
+- A session that truly expired also answers 401 `unauthenticated` here. The console does not tell
+  the two apart by the words of `detail`, because those words can change. So the words of the
+  server show under "Current password", and the next read ends the session.
+- After a 204, the toast says "Password changed. Log in with your new password." The console ends
+  the session in the store with the reason `logout`. So the login page opens with no `next`,
+  because the server ended this session too.
+- `ownTokens(tokens, me)` keeps the tokens of the user, because an `admin` gets every token.
+- "New token" opens a dialog with an optional label. After `createToken`, the dialog shows the
+  token once, in a read-only input in the mono face: "Copy this token now. The server shows it
+  only once."
+- "Copy" shows only where `navigator.clipboard` exists, because it needs a secure context. The
+  token stays in the state of the dialog only, and goes to no storage and no log. Closing the
+  dialog drops it.
+- "Revoke" asks with `Ask`, as on the Accounts page. Then the page reads the tokens again.
+- An empty list says "No tokens yet. A token lets a script use the API as you."
+
+### Words on the screen
+
+| Key                            | Text                                                           |
+| ------------------------------ | -------------------------------------------------------------- |
+| `accounts.title`               | Accounts                                                       |
+| `accounts.adminOnly`           | Only an administrator can see this page                        |
+| `accounts.readAgain`           | Read again                                                     |
+| `accounts.new`                 | New account                                                    |
+| `accounts.name`                | Name                                                           |
+| `accounts.nameHelp`            | Lower case letters, digits, -, _ and ., at most 64 characters. |
+| `accounts.display`             | Shown as                                                       |
+| `accounts.displayHelp`         | At most 128 characters.                                        |
+| `accounts.role`                | Role                                                           |
+| `accounts.roleOther`           | {{role}}                                                       |
+| `accounts.password`            | Password                                                       |
+| `accounts.passwordSet`         | Set                                                            |
+| `accounts.passwordNone`        | None                                                           |
+| `accounts.changed`             | Changed                                                        |
+| `accounts.you`                 | {{name}} (you)                                                 |
+| `accounts.yourAccount`         | Your account                                                   |
+| `accounts.actions`             | Actions for {{name}}                                           |
+| `accounts.edit`                | Edit                                                           |
+| `accounts.setPassword`         | Set password                                                   |
+| `accounts.remove`              | Remove                                                         |
+| `accounts.newPassword`         | Password                                                       |
+| `accounts.passwordAgain`       | Password again                                                 |
+| `accounts.sessionsEnd`         | Every session of this account ends.                            |
+| `accounts.create`              | Make account                                                   |
+| `accounts.saveEdit`            | Save                                                           |
+| `accounts.created`             | Made the account {{name}}                                      |
+| `accounts.noPassword`          | {{name}} exists, but has no password yet                       |
+| `accounts.edited`              | Changed the account {{name}}                                   |
+| `accounts.passwordDone`        | Set the password of {{name}}                                   |
+| `accounts.removeTitle`         | Remove the account {{name}}?                                   |
+| `accounts.removeDescription`   | Its tokens and its sessions end too.                           |
+| `accounts.removeAction`        | Remove account                                                 |
+| `accounts.removed`             | Removed the account {{name}}                                   |
+| `accounts.tooShort`            | At least 12 characters                                         |
+| `accounts.noMatch`             | The two passwords do not match                                 |
+| `accounts.history`             | History                                                        |
+| `accounts.historyWhen`         | When                                                           |
+| `accounts.historyWho`          | Who                                                            |
+| `accounts.historyWhat`         | What                                                           |
+| `accounts.actor.setup`         | Setup                                                          |
+| `accounts.actor.cli`           | Command line                                                   |
+| `accounts.action.create`       | Made the account {{name}}, as {{role}}                         |
+| `accounts.action.rename`       | Renamed {{name}} to {{detail}}                                 |
+| `accounts.action.role`         | Changed the role of {{name}} to {{role}}                       |
+| `accounts.action.display`      | Changed the shown name of {{name}}                             |
+| `accounts.action.password`     | Set the password of {{name}}                                   |
+| `accounts.action.delete`       | Removed the account {{name}}                                   |
+| `accounts.action.token`        | Made a token for {{name}}: {{detail}}                          |
+| `accounts.action.tokenNoLabel` | Made a token for {{name}}                                      |
+| `accounts.action.revokeToken`  | Revoked a token of {{name}}                                    |
+| `accounts.action.other`        | {{action}}: {{name}}                                           |
+| `tokens.title`                 | Tokens                                                         |
+| `tokens.token`                 | Token                                                          |
+| `tokens.label`                 | Label                                                          |
+| `tokens.account`               | Account                                                        |
+| `tokens.made`                  | Made                                                           |
+| `tokens.empty`                 | No tokens yet.                                                 |
+| `tokens.revoke`                | Revoke                                                         |
+| `tokens.revokeTitle`           | Revoke the token {{id}}?                                       |
+| `tokens.revokeAction`          | Revoke token                                                   |
+| `tokens.revoked`               | Revoked the token {{id}}                                       |
+| `yourAccount.title`            | Your account                                                   |
+| `yourAccount.who`              | {{name}}, {{role}}                                             |
+| `yourAccount.password`         | Password                                                       |
+| `yourAccount.current`          | Current password                                               |
+| `yourAccount.new`              | New password                                                   |
+| `yourAccount.newHelp`          | At least 12 characters.                                        |
+| `yourAccount.again`            | New password again                                             |
+| `yourAccount.endsSessions`     | Changing it ends every session of this account.                |
+| `yourAccount.change`           | Change password                                                |
+| `yourAccount.changed`          | Password changed. Log in with your new password.               |
+| `yourAccount.tokens`           | Your tokens                                                    |
+| `yourAccount.noTokens`         | No tokens yet. A token lets a script use the API as you.       |
+| `yourAccount.newToken`         | New token                                                      |
+| `yourAccount.tokenLabel`       | Label                                                          |
+| `yourAccount.tokenLabelHelp`   | Optional. At most 200 characters.                              |
+| `yourAccount.makeToken`        | Make token                                                     |
+| `yourAccount.tokenOnce`        | Copy this token now. The server shows it only once.            |
+| `yourAccount.copy`             | Copy                                                           |
+| `yourAccount.copied`           | Copied                                                         |
+| `yourAccount.close`            | Close                                                          |
+
+## Tasks
+
+- [ ] Write the nine functions of accounts, passwords and tokens, with their tests (task 4).
+- [ ] Write `accountRows`, `historyRows`, `tokenRows`, `ownTokens` and `passwordProblem`, with
+      their tests (task 19).
+- [ ] Build the Accounts page with the accounts table, "New account", "Edit", "Set password" and
+      "Remove". Write the words test and `manual/accounts.md` (task 20).
+- [ ] Add the tokens table and the history table to the Accounts page (task 21).
+- [ ] Build Your account with the password form. Write `manual/your-account.md`, and add the
+      password to `manual/logging-in.md` (task 22).
+- [ ] Add the tokens of the user, "New token" and "Revoke" to Your account (task 23).
+- [ ] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
+      Testing (task 24).
+
+## Testing
+
+- `tests/lib/api/accounts.test.ts` and `tokens.test.ts`: each route sends its method, its path
+  with the id encoded and its body, and gives its answer. A 201 and a 204 are successes.
+  `setPassword` sends `ignoreUnauthorized`, so a 401 does not end the session. `createToken` with
+  no label sends no body, and with a label sends `{ label }`. A 403, a 404, a 409 of each type and
+  a 422 each give the problem of the server.
+- `tests/lib/accounts/view.test.ts`: `accountRows` sorts by name, marks the user, and gives the
+  word of the server for an unknown role. `historyRows` gives the words of each action, "Setup"
+  and "Command line", and the word of the server for an unknown action. `tokenRows` names the
+  account or keeps the id. `ownTokens` keeps only the tokens of the user. `passwordProblem` of a
+  short password, two passwords that differ, and a good pair. Each time inside `withZone`.
+- `tests/lib/accounts/words.test.ts`: holds `common.json` to the table above.
+- By hand: each account action and each of its errors, a password change that opens the login
+  page with no `next`, a new token with "Copy", and a revoke. Both pages at 360 px and wide, in
+  both themes, and with the keyboard only.

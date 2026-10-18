@@ -723,22 +723,22 @@ This design is a draft in `05-accounts.md` too.
 - Modify: `docs/04-server/00-phase.md`
 - Modify: `docs/README.md`
 
-- [ ] write each file from the template of `04-doc-style.md`, with the routes, roles, states and
+- [x] write each file from the template of `04-doc-style.md`, with the routes, roles, states and
       a table of the words on the screen from this plan. The label and the help of each field
       stay out of the tables. The words test holds them by key.
-- [ ] in `01-forms.md`, follow "The settings forms" of the page map. Name each choice that goes
+- [x] in `01-forms.md`, follow "The settings forms" of the page map. Name each choice that goes
       past it: the sections as topics, the view of a `viewer`, the resend rule, the key on the
       draft and the merge table.
-- [ ] put a line at the top of `04-history.md`, and above the Accounts and Your account parts of
+- [x] put a line at the top of `04-history.md`, and above the Accounts and Your account parts of
       `05-accounts.md`: the design is a draft for the review of the maintainer.
-- [ ] in `02-dns.md`, name C3, C4, C5 and C6. Say that the privacy settings are on this page
+- [x] in `02-dns.md`, name C3, C4, C5 and C6. Say that the privacy settings are on this page
       because `server.toml` holds them. Name the conflict with the page map, which puts privacy
       under This node, for the maintainer to decide. In `04-history.md`, name C8.
-- [ ] correct the features of `00-phase.md`. Feature 3 becomes "`node.toml`: listeners, TLS,
+- [x] correct the features of `00-phase.md`. Feature 3 becomes "`node.toml`: listeners, TLS,
       logging". Feature 2 adds "the privacy of the query log", with a pointer to `02-dns.md`.
-- [ ] set phase 04 to `docs written` in `docs/README.md`. Run the plain-English lint on each file
+- [x] set phase 04 to `docs written` in `docs/README.md`. Run the plain-English lint on each file
       and fix every hit.
-- [ ] run all five checks, which must pass before task 2.
+- [x] run all five checks, which must pass before task 2.
 
 ### Task 2: The routes of the settings files
 

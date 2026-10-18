@@ -1,0 +1,484 @@
+# The Settings Forms
+
+## What
+
+A settings form shows one settings file of the server and changes it. The DNS page shows
+`server.toml`, and the This node page shows `node.toml`. Both pages are the same form with
+another file. Each save goes through a review list and one `PATCH` with `If-Match` and an
+`Idempotency-Key`. A save that meets another change keeps the edits of the user on top of the
+newer revision. The form asks only where both changes touched the same setting.
+
+## Why
+
+Without the form, an `operator` or an `admin` must edit the TOML files on the server, with no
+check before the server reads them. One wrong DNS setting can stop name lookups for the whole
+network. So every save shows its changes first (ADR-016), and a save can never apply twice.
+
+## Routes
+
+| Route                | Role                  | What the form does with the answer                  |
+| -------------------- | --------------------- | --------------------------------------------------- |
+| `GET /api/server`    | Any role              | Shows `server.toml`, with the revision from `ETag`  |
+| `PATCH /api/server`  | `operator` or `admin` | Saves the changed settings of `server.toml`         |
+| `GET /api/node`      | Any role              | Shows `node.toml`, with the revision from `ETag`    |
+| `PATCH /api/node`    | `operator` or `admin` | Saves the changed settings of `node.toml`           |
+| `GET /api/revisions` | Any role              | Gives who made the running revision, for the header |
+
+- `lib/api/settings.ts` holds four functions, one for each route of a file:
+
+  | Function                                   | Route               |
+  | ------------------------------------------ | ------------------- |
+  | `readServerSettings(signal?, send?)`       | `GET /api/server`   |
+  | `changeServerSettings(body, guard, send?)` | `PATCH /api/server` |
+  | `readNodeSettings(signal?, send?)`         | `GET /api/node`     |
+  | `changeNodeSettings(body, guard, send?)`   | `PATCH /api/node`   |
+
+- `guard` is `{ ifMatch: string; idempotencyKey: string; signal?: AbortSignal }`. A change of a
+  settings file always sends all three.
+- A read gives `{ settings, etag }` as its data. `useRead` takes an `Outcome<T>`, which has no
+  `etag`. So the tag travels inside the data.
+- Every setting is in the answer, with its default filled in. `root_hints` is the one exception.
+  It is `null` while the file leaves it out.
+- The body of a `PATCH` is a JSON object of settings. A setting of `[zones]` goes by its dotted
+  name, such as `zones.default_ttl`. An object, a `null` and an empty body each answer 400. The
+  server refuses an unknown key.
+- The type of the body is `Record<string, SettingValue>`. `SettingValue` is a boolean, a number,
+  a string, or an array of numbers and strings. So the type itself keeps a `null` and an object
+  out of the body.
+- One `PATCH` is one revision. A success answers 200 with `Applied`: `{ revision, command,
+still_stored? }`. `still_stored` lists `{ column, rows?, clear_with }` for each privacy setting
+  that the change turned off. `column` is `name` or `client`.
+- One revision counter covers every settings file. So a change of `node.toml` makes the
+  `If-Match` of the DNS form stale too.
+- The answers of a `PATCH` that the form handles:
+
+  | Answer                                | Meaning                                                         |
+  | ------------------------------------- | --------------------------------------------------------------- |
+  | 200                                   | Saved. A replay of a known key gives the first success again    |
+  | 409 `/problems/stale-revision`        | Another change came first. `current_revision` holds the new one |
+  | 409 `/problems/already-refused`       | The replay of a first try that the server refused, in `detail`  |
+  | 409 `/problems/unfinished`            | The outcome of this key is not settled yet                      |
+  | 409 `/problems/not-a-revision`        | The tag in `If-Match` is not a revision                         |
+  | 422 `/problems/invalid-configuration` | A refused value, with `file`, `setting` and sometimes `line`    |
+  | 503 `/problems/still-writing`         | No outcome after 20 seconds. The work goes on                   |
+  | 503 `/problems/stopping`              | The server stops, and changed nothing                           |
+  | 503 `/problems/too-many-changes`      | 8 changes wait, and the server changed nothing                  |
+  | 400, 401, 403, 415, 429, 500          | The problem of the server, with its words                       |
+
+- The server hashes the key with the body, and leaves the revision out. So the same key with the
+  same body is the same command. A 200 replay has an empty `still_stored`.
+- `setting` of a 422 is the name in the file, such as `max_retries`, `forwarders[2]` or
+  `zones.retry`.
+- Three changes apply only after a restart: a move of `metrics_listen`, turning it off, and
+  `udp_workers`. Turning `metrics_listen` on applies at once. The schema does not say which
+  settings wait for a restart (C7), so the console keeps the list.
+
+## Design
+
+The page map approves the design in "The settings forms" (`05-page-map.md`). This file follows
+it. The choices below go past the page map, and the maintainer reviews them:
+
+- The sections are topics, not the tables of the file. Both files are mostly plain keys. So a
+  section for each table gives one section of 42 fields. `[zones]` keeps a section of its own.
+- A `viewer` sees each value as text, with no input and no save bar.
+- A save with no answer is sent again by a fixed rule: two resends, 2 seconds apart.
+- The key belongs to the draft, not to one click. It stays until the outcome is known or the body
+  changes.
+- The merge after a conflict follows a table of four rows. "Read again" with edits runs it too.
+- The header says "Running revision", with who made it and the summary of the server.
+
+```
++----------------------------------------------------------------------------+
+| DNS                                  server.toml, shared by every node     |
+| Running revision 41, by dana: set max_retries to 4 in...      [Read again] |
++-------------------------------------------------+--------------------------+
+| Resolution                                      | Resolution               |
+|   Resolution mode           [Forward v]         | Forwarding by name       |
+|   Help text.                                    | Cache                    |
+|   Default: forward.                             | DNSSEC                   |
+| | Retries after a failure   [ 4 ]               | ...                      |
+| | From 0 to 10. Default: 2.                     |                          |
+| Cache                                           |                          |
+|   ...                                           |                          |
++-------------------------------------------------+--------------------------+
+| 2 changes                              [Discard]  [Review and save]        |
++----------------------------------------------------------------------------+
+```
+
+### The field table
+
+The schema gives no default, no maximum and no closed choices (C4). So `lib/settings/fields.ts`
+describes each setting of `server.toml` and `node.toml` in a table (ADR-022, written in task 5).
+An entry is data:
+
+| Part       | Holds                                                                     |
+| ---------- | ------------------------------------------------------------------------- |
+| `key`      | The name in the body of a `PATCH`, such as `cache_bytes` or `zones.retry` |
+| `file`     | `server` or `node`                                                        |
+| `section`  | The id of its section on the page                                         |
+| `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`           |
+| `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`        |
+| `least`    | The smallest value, only where the description of the server states it    |
+| `most`     | The largest value, only where the description of the server states it     |
+| `fallback` | The default, as the description of the server gives it                    |
+| `choices`  | The closed words of a `choice`, such as `forward` and `recurse`           |
+| `restart`  | True for `metrics_listen` and `udp_workers` (ADR-016)                     |
+| `readOnly` | True for `forward`, `negative_trust_anchor` and `api_listen`              |
+
+- `whole` is a whole number. `list` is a list of text, one entry on each line. `ports` is
+  `exclude_ports`: a number for one port, or text such as `8000-8100` for a range. `table` is an
+  array of tables that the form shows read-only.
+- The label and the help of a field are keys of `common.json`, such as
+  `settingsFields.server.cache_bytes.label` and `settingsFields.server.cache_bytes.help`. The
+  console writes the help in plain words. It is not the description of the schema.
+- `limitsPhrase(field)` gives the line under the help: "From 1 to 300 seconds. Default: 60." The
+  numbers come from the table, so the words in `common.json` never repeat them. A field with a
+  default and no stated limit gives "Default: 60." alone.
+- The table copies `fallback`, `least` and `most` by hand from the prose of the server. A test
+  finds each of these values as text in the description of its property in the fixture. A value
+  that the description does not state stays out of the table, and the server still checks it.
+- A test reads `ServerPatch` and `Node` from the fixture. Each name of the schema is in the
+  table, and each key of the table is in the schema. The kind matches the type of the schema:
+
+  | Kind             | Type of the schema      |
+  | ---------------- | ----------------------- |
+  | `switch`         | A boolean               |
+  | `whole`          | An integer              |
+  | `text`, `choice` | A string                |
+  | `list`           | An array of strings     |
+  | `ports`          | An array of `PortEntry` |
+  | `table`          | An array of objects     |
+
+- The choices of today, from the descriptions of the server:
+
+  | Setting              | Choices                                   |
+  | -------------------- | ----------------------------------------- |
+  | `resolution`         | `forward`, `recurse`                      |
+  | `ipv6`               | `enabled`, `disabled`, `preferred`        |
+  | `qname_minimization` | `relaxed`, `strict`, `off`                |
+  | `ecs_accept`         | `off`, `trusted`                          |
+  | `dnssec_sha1`        | `insecure`, `validate`                    |
+  | `zones.serial`       | `increment`, `unixtime`, `date`           |
+  | `acme_challenge`     | `http-01`, `tls-alpn-01`, `dns-01`        |
+  | `log_level`          | `error`, `warn`, `info`, `debug`, `trace` |
+  | `log_format`         | `text`, `json`                            |
+
+- `ecs_send` and `acme_directory` take open text, so they are `text` fields. Their help names the
+  usual words, such as `off` or `24/56`.
+- If the value of a `choice` is not in its list, the field keeps that value as one more choice,
+  with the word of the server. A newer server can add a word.
+
+### The values of a field
+
+`lib/settings/values.ts` holds the rules of one value:
+
+- `flatten(answer)` turns the `zones` object of the answer into the ten `zones.*` keys. It keeps
+  the other keys as they are.
+- `inputOf(field, value)` gives the text of the input, or a boolean for a `switch`. A list joins
+  its entries with a line break. A `null` gives an empty input, and the field says "Not set".
+- `valueOf(field, input)` gives `{ ok: true, value }` or `{ ok: false, problem: Phrase }`:
+  - `whole`: digits only, with an optional minus sign. Else "Enter a whole number".
+  - `list`: one entry for each line that is not blank, trimmed.
+  - `ports`: a line of digits becomes a number, and any other line stays text.
+  - `text` and `choice`: the text as it is. `switch`: the boolean.
+- The console checks the shape only. The server checks the range, because its rules decide and a
+  copy can drift. There is no dry run (C5), so a range error shows after "Save changes".
+- `sameValue(a, b)` compares two values in depth. A list compares entry by entry, in order.
+
+### The draft
+
+`lib/settings/draft.ts`. A draft is `{ base, etag, edits, pending }`:
+
+- `base` is the flat copy of the answer that the form shows. `etag` is the `ETag` of that read.
+- `pending` is `{ key, body }` of the last save with no known outcome, or `null`.
+- `edits` maps a key to the input of the user. If an input gives the value of `base` again, it
+  is no change, and its key leaves `edits`.
+- An empty input on a field whose `base` is `null` is no change. The console never sends `null`,
+  and no control puts a setting back to its default (C6).
+- `changesOf(draft)` gives one entry for each changed key, in the order of the table:
+  `{ key, old, new, restart }`. An input that does not parse gives a field error and no change.
+- `bodyOf(changes)` gives the body of the `PATCH`: only the changed keys, with their values. The
+  form never sends back the whole answer.
+- `restartPhrase(changes)` gives "1 setting applies only after a restart of the server." With no
+  restart setting among the changes, it gives nothing.
+- `fieldOfProblem(setting)` removes an index such as `[2]` from the end and finds the field.
+  `forwarders[2]` gives `forwarders`. A setting that no editable field holds, such as
+  `forward[0].to`, gives `null`.
+- `revisionOf(etag)` reads `"41"` as 41. A tag that is not a number gives `null`.
+
+### The form
+
+- `hooks/use-settings-form.ts` wires the rules for one file. `components/settings/` draws the
+  form: the header, the sections, the fields, the save bar, the review list and a field in
+  conflict.
+- The header names the file and says whether every node shares it. Its second line gives the
+  running revision: "Running revision 41, by dana: set max_retries to 4 in server.toml".
+- The who and the summary come from the row of that revision in `GET /api/revisions`. Without the
+  row, the line gives the revision alone. The extra read costs one request on open.
+- The `ETag` of `/api/server` can be a revision that changed only `node.toml`. So the line says
+  "running revision", not "saved". The summary of the server names the file of that revision.
+- The who follows `origin`: "by dana" for `api`, "edited in the file on the server" for
+  `filesystem`, "from the cluster" for `cluster`, and the word of the server otherwise.
+- The form is one column. Each section has a heading and an id. From the `lg` width, the list of
+  section links stays at the side. On a narrow screen, the list is not shown.
+- Each field shows its label, its input, its help, the line of its limits and its error, in that
+  order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
+  and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
+- A `choice` is a native select. A `switch` is a switch. A `list` and `ports` are a text area
+  with one entry on each line.
+- A changed field has a mark at its left edge in the color `primary`, and "Changed" for screen
+  readers. A state color is not used, because a change is not a fault.
+- A `table` field shows its entries in a small read-only table. A line under it says "Edit these
+  in server.toml on the server. The console cannot change them yet." `PATCH` refuses an array of
+  tables (C3, ADR-008).
+- If the answer holds a setting that the table does not know, it shows in a last section, "Other
+  settings". The section is read-only, with the name and the value as JSON text in the mono face.
+- The save bar sticks to the bottom while the draft has changes. It says "2 changes", and offers
+  "Discard" and "Review and save". "Discard" asks first with `Ask`: "Discard 2 changes?"
+- "Read again" keeps the edits of the draft. It reads the file and runs `mergeAfterConflict`, as
+  after a conflict. If the revision changed, the toast of the merge shows. With no edits, "Read
+  again" only replaces `base`.
+- A `viewer` sees each value as text with its label, its help and its limits. The form shows no
+  input, no save bar and no "Review and save". Inputs that refuse to type are a disabled
+  stand-in, which ADR-007 refuses.
+- The loading state is gray rows in the shape of the sections. A failed first read shows
+  `Failure` with "Try again".
+- No form polls (ADR-009). Each reads on open, on "Read again", and after each save.
+
+### The leave guard
+
+- `contexts/unsaved.tsx` holds whether the page has changes. `UnsavedProvider` sits in the
+  dashboard layout, and `useUnsaved` tells it the count of changes.
+- The links of the sidebar, the logo and the user menu use `onNavigate` of `next/link`. With
+  changes, they stop the move and ask with `Ask`: "Leave this page?" The description says "Your 2
+  changes are not saved."
+- "Log out" in the user menu is a button, not a `Link`. With changes, it asks first with the same
+  words. The logout runs only after "Leave".
+- A `beforeunload` handler asks before a reload or a close. The Back button of the browser does
+  not ask, because the App Router gives no hook for it.
+
+### Review and save
+
+- "Review and save" opens a dialog with one row for each change: the label of the setting, the
+  old value and the new value. A list shows its entries, one on each line, in the mono face.
+- A setting that applies only after a restart has "Applies after a restart" in its row. The line
+  of `restartPhrase` is above the list.
+- "Save changes" takes the key of `keyFor` and runs `saveSettings`. While it runs, the dialog says
+  "Saving", and its buttons wait.
+- The key is 16 random bytes in hexadecimal, from `crypto.getRandomValues`. `crypto.randomUUID`
+  needs a secure context, and the console can run on plain HTTP until A1.
+- After a save, the toast says "Changes saved as revision 42", with the action "Show in History".
+  The action opens `/settings/history/?revision=42`. The form then reads the file again, and the
+  draft starts empty. So the server stays the source of truth.
+- `saved(message, action?)` in `lib/feedback/toast.ts` takes an optional `{ label, onClick }`.
+  The page gives `onClick`, because `lib/` cannot use the router.
+- For each entry of `still_stored`, an `info` toast says "The query log still holds the names of
+  4,120 rows". With no count, it says "the names of some rows". No action clears them, because a
+  clear of the query log needs a design of its own.
+- A replayed success has an empty `still_stored`. So a save that succeeds only on a resend shows
+  no `info` toast.
+
+### When the server refuses
+
+`saveSettings(change, body, etag, key, options)` in `lib/settings/save.ts` gives one outcome
+(ADR-023, written in task 10):
+
+| Outcome    | When                                                                         |
+| ---------- | ---------------------------------------------------------------------------- |
+| `saved`    | A 200, also a 200 replay. It holds `{ revision, stillStored }`               |
+| `refused`  | A 422, with the field of `fieldOfProblem`. A 409 `already-refused`, no field |
+| `conflict` | A 409 `/problems/stale-revision`                                             |
+| `unknown`  | No outcome after the last resend, or a 409 `/problems/unfinished`            |
+| `failed`   | Any other problem, such as a 409 `not-a-revision` or a 503 `stopping`        |
+| `aborted`  | The page closed during a try                                                 |
+
+The resend rule:
+
+- Each try has a deadline of 25 seconds: the 20 seconds of the server and a margin.
+- Each try sends `AbortSignal.any([page, deadline])`. `request` turns any abort into the network
+  problem. So after a network problem, the sequence reads the signal of the page first. If the
+  page aborted, the outcome is `aborted`, with no resend.
+- A 503 `still-writing`, a network problem or the deadline makes the outcome unknown. The
+  sequence then waits 2 seconds and sends the same body with the same key.
+- It sends at most two resends. Then it gives `unknown`.
+- A 503 `stopping` or `too-many-changes` is `failed`, with no resend. The server took no change,
+  and the user saves again.
+- A 409 `unfinished` gives `unknown` at once, because only the recovery of the server settles it.
+- The change, the wait, the deadline and the signal of the page are parameters. So a test reaches
+  each branch with no timer and no network.
+
+The rule of the key:
+
+- `keyFor(draft, body, random)` in `lib/settings/key.ts` reuses `pending.key` while
+  `pending.body` is the same as `body`. Else it makes a new key with `newKey`.
+- Before the first try, the form sets `pending` to `{ key, body }`.
+- After `saved`, `refused` or `conflict`, the outcome is known, and `pending` goes back to
+  `null`. The next save makes a new key.
+- After `unknown`, `failed` or `aborted`, `pending` stays. The next "Save changes" of the same
+  body sends the same key, and the server answers with the first outcome. The change cannot apply
+  twice (ADR-016).
+- An edit that changes the body gives a new key at the next save. "Discard" empties `edits`, and
+  `pending` goes with them.
+
+What the form shows:
+
+- `refused`: the `detail` of the server goes under its field, and the form keeps every value. The
+  page scrolls to the first field with an error. A problem with no field, such as
+  `already-refused`, shows above the first section, with the words of the server.
+- `unknown`: the `failed` toast with the words of the server, and a line above the form: "The
+  server did not say whether it saved your changes. Save them again to ask. The same changes
+  cannot apply twice." The form keeps the edits and the key.
+- `conflict`: the form reads the file again and runs the merge.
+- `failed`: the `failed` toast with the words of the server. The form keeps the edits.
+
+### The merge after a conflict
+
+`mergeAfterConflict(base, theirs, edits)` in `lib/settings/merge.ts` gives
+`{ base, edits, conflicts }`. `base` is the copy that the form first read, and `theirs` is the
+new read:
+
+| The user changed it | The other revision changed it | Result                                  |
+| ------------------- | ----------------------------- | --------------------------------------- |
+| No                  | No or yes                     | The form shows the value of `theirs`    |
+| Yes                 | No                            | The edit stays                          |
+| Yes                 | Yes, to the value of the edit | The edit goes, because it is no change  |
+| Yes                 | Yes, to another value         | A conflict: the field shows both values |
+
+- The new `base` is `theirs`, and the new `etag` is the tag of the new read.
+- A field in conflict shows "Your value" and "Value of revision 43" as two choices, with each
+  value. The user picks one. The pick of "Value of revision 43" removes the edit.
+- "Review and save" waits until each conflict has a pick. The save bar then says "Pick a value for
+  1 setting first".
+- A toast says "Another change came first. Your changes are kept on top of revision 43." With one
+  conflict or more, it adds "Pick a value for 1 setting."
+- Only `stale-revision` runs the merge. A 409 `already-refused` is `refused`, and a 409
+  `unfinished` is `unknown`. Another 409 type is `failed`.
+
+### Words on the screen
+
+These are the words of the frame of the form. The words of each page, section and field are in
+`02-dns.md` and `03-this-node.md`.
+
+| Key                                 | Text                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `settings.readAgain`                | Read again                                                                                                         |
+| `settings.header.revision`          | Running revision {{revision}}                                                                                      |
+| `settings.header.byActor`           | Running revision {{revision}}, by {{actor}}: {{summary}}                                                           |
+| `settings.header.byFile`            | Running revision {{revision}}, edited in the file on the server: {{summary}}                                       |
+| `settings.header.byCluster`         | Running revision {{revision}}, from the cluster: {{summary}}                                                       |
+| `settings.header.byOther`           | Running revision {{revision}}, {{origin}}: {{summary}}                                                             |
+| `settings.sectionLinks`             | On this page                                                                                                       |
+| `settings.notSet`                   | Not set                                                                                                            |
+| `settings.changed`                  | Changed                                                                                                            |
+| `settings.otherSettings`            | Other settings                                                                                                     |
+| `settings.otherHelp`                | The console does not know these settings yet. Edit them in the file on the server.                                 |
+| `settings.tableReadOnly`            | Edit these in {{file}} on the server. The console cannot change them yet.                                          |
+| `settings.wholeNumber`              | Enter a whole number                                                                                               |
+| `settings.limits.range`             | From {{least}} to {{most}}.                                                                                        |
+| `settings.limits.rangeUnit`         | From {{least}} to {{most}} {{unit}}.                                                                               |
+| `settings.limits.least`             | At least {{least}}.                                                                                                |
+| `settings.limits.leastUnit`         | At least {{least}} {{unit}}.                                                                                       |
+| `settings.limits.most`              | At most {{most}}.                                                                                                  |
+| `settings.limits.mostUnit`          | At most {{most}} {{unit}}.                                                                                         |
+| `settings.limits.fallback`          | Default: {{value}}.                                                                                                |
+| `settings.unit.bytes`               | bytes                                                                                                              |
+| `settings.unit.seconds`             | seconds                                                                                                            |
+| `settings.unit.milliseconds`        | milliseconds                                                                                                       |
+| `settings.unit.minutes`             | minutes                                                                                                            |
+| `settings.unit.days`                | days                                                                                                               |
+| `settings.unit.percent`             | percent                                                                                                            |
+| `settings.changes_one`              | {{count, number}} change                                                                                           |
+| `settings.changes_other`            | {{count, number}} changes                                                                                          |
+| `settings.discard`                  | Discard                                                                                                            |
+| `settings.discardAsk_one`           | Discard {{count, number}} change?                                                                                  |
+| `settings.discardAsk_other`         | Discard {{count, number}} changes?                                                                                 |
+| `settings.discardDescription`       | The form goes back to the values of the server.                                                                    |
+| `settings.review`                   | Review and save                                                                                                    |
+| `settings.reviewTitle`              | Review your changes                                                                                                |
+| `settings.reviewSetting`            | Setting                                                                                                            |
+| `settings.reviewOld`                | Old value                                                                                                          |
+| `settings.reviewNew`                | New value                                                                                                          |
+| `settings.restartRow`               | Applies after a restart                                                                                            |
+| `settings.restartLine_one`          | {{count, number}} setting applies only after a restart of the server.                                              |
+| `settings.restartLine_other`        | {{count, number}} settings apply only after a restart of the server.                                               |
+| `settings.save`                     | Save changes                                                                                                       |
+| `settings.saving`                   | Saving                                                                                                             |
+| `settings.savedAs`                  | Changes saved as revision {{revision}}                                                                             |
+| `settings.showInHistory`            | Show in History                                                                                                    |
+| `settings.stillStored.name_one`     | The query log still holds the names of {{count, number}} row                                                       |
+| `settings.stillStored.name_other`   | The query log still holds the names of {{count, number}} rows                                                      |
+| `settings.stillStored.nameSome`     | The query log still holds the names of some rows                                                                   |
+| `settings.stillStored.client_one`   | The query log still holds the addresses of {{count, number}} row                                                   |
+| `settings.stillStored.client_other` | The query log still holds the addresses of {{count, number}} rows                                                  |
+| `settings.stillStored.clientSome`   | The query log still holds the addresses of some rows                                                               |
+| `settings.stillStored.other`        | The query log still holds {{column}} in some rows                                                                  |
+| `settings.unknown`                  | The server did not say whether it saved your changes. Save them again to ask. The same changes cannot apply twice. |
+| `settings.merged`                   | Another change came first. Your changes are kept on top of revision {{revision}}.                                  |
+| `settings.pickCount_one`            | Pick a value for {{count, number}} setting.                                                                        |
+| `settings.pickCount_other`          | Pick a value for {{count, number}} settings.                                                                       |
+| `settings.pickFirst_one`            | Pick a value for {{count, number}} setting first                                                                   |
+| `settings.pickFirst_other`          | Pick a value for {{count, number}} settings first                                                                  |
+| `settings.yourValue`                | Your value                                                                                                         |
+| `settings.theirValue`               | Value of revision {{revision}}                                                                                     |
+| `unsaved.title`                     | Leave this page?                                                                                                   |
+| `unsaved.description_one`           | Your {{count, number}} change is not saved.                                                                        |
+| `unsaved.description_other`         | Your {{count, number}} changes are not saved.                                                                      |
+| `unsaved.leave`                     | Leave                                                                                                              |
+
+## Tasks
+
+- [ ] Write the four routes of the settings files, `SettingValue` and the type of `guard`, with
+      their tests (task 2).
+- [ ] Write the field table with its names, kinds, sections, units, choices and flags, with its
+      tests. Write ADR-022 (task 5).
+- [ ] Add the defaults and the limits to the table, and write `limitsPhrase`, with their tests
+      (task 6).
+- [ ] Write `flatten`, `inputOf`, `valueOf` and `sameValue`, with their tests (task 7).
+- [ ] Write the draft: `changesOf`, `bodyOf`, `restartPhrase`, `fieldOfProblem` and
+      `revisionOf`, with their tests (task 8).
+- [ ] Write `mergeAfterConflict` and the words of its toast, with their tests (task 9).
+- [ ] Write `saveSettings`, `newKey` and `keyFor`, with their tests. Write ADR-023 (task 10).
+- [ ] Add the `native-select`, `switch`, `textarea` and `dialog` primitives. Give `saved` its
+      action. Write the leave guard, also for "Log out" and `beforeunload` (task 11).
+- [ ] Write `useSettingsForm`, the form, each kind of field, the view of a `viewer` and the save
+      bar, with the words of the frame (task 12).
+- [ ] Write the review dialog and the save, with the outcomes, the key on the draft and the
+      toasts. Write the words test of the frame (task 14).
+- [ ] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
+- [ ] Give the header the who and the summary of the running revision (task 18).
+- [ ] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
+      Testing (task 24).
+
+## Testing
+
+- `tests/lib/api/settings.test.ts`: each read sends `GET` with `Accept: application/json` and
+  gives `{ settings, etag }`. Each change sends `PATCH` with the forgery token, `If-Match`,
+  `Idempotency-Key` and the JSON body, and gives `Applied`. A 409 keeps `current_revision`, a 422
+  keeps `setting` and `file`, and a 503 keeps its type. A 400, a 403 and a network failure each
+  give their problem.
+- `tests/lib/settings/fields.test.ts`: each property of `ServerPatch` and `Node` has an entry,
+  and each entry names a property. Each kind matches the type of the schema. Each section holds
+  its keys. `restart`, `readOnly` and `choices` match the tables above. Each `fallback`, `least`
+  and `most` appears as text in the description of its property. `limitsPhrase` gives a range
+  with its unit and default, a lower limit alone, a default alone, and nothing.
+- `tests/lib/settings/values.test.ts`: `flatten` of `zones`. `inputOf` and `valueOf` of each
+  kind, both ways, with a `null`. `valueOf` refuses "12a" and "1.5" for a `whole` field, drops
+  blank lines, and reads `8000-8100` as text and `53` as a number for `ports`. `sameValue` of
+  equal lists, lists in another order, and a number and its text.
+- `tests/lib/settings/draft.test.ts`: an edit back to the old value and an empty input on a
+  `null` are no change. `changesOf` keeps the order of the table, marks the restart settings and
+  gives a field error. `bodyOf` holds only the changed keys, never a `null`, and `zones.retry` by
+  its dotted name. `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and
+  `forward[0].to`. `revisionOf` of `"41"` and of a bad tag.
+- `tests/lib/settings/merge.test.ts`: each row of the merge table, with a whole number and with a
+  list. Two conflicts and one kept edit give the right counts. "Read again" with edits, of the
+  same revision and of a newer one.
+- `tests/lib/settings/save.test.ts` and `key.test.ts`: each outcome, the resends with the same
+  key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
+  `pending`, with the same body and with another body. The key across two saves.
+- `tests/lib/feedback/toast.test.ts`: `saved` with an action and with none.
+- `tests/lib/settings/words.test.ts`: holds `common.json` to the table above.
+  `tests/lib/plurals.test.ts` checks each text with a count for its `_one` form.
+- By hand: two tabs. A change of another setting keeps the edits, and a change of the same
+  setting shows both values. "Read again" with edits. The leave guard on a link, on "Log out"
+  and on a reload. The form at 360 px and wide, in both themes, and with the keyboard only.

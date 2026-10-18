@@ -1,0 +1,94 @@
+# The This Node Page
+
+## What
+
+The This node page is the settings form of `node.toml` of the node that the console talks to. It
+holds the listeners, the addresses that can ask, encrypted DNS, the proxy, the certificates, the
+logs, the metrics and the clock. An `operator` or an `admin` changes it. A `viewer` reads it. The
+form itself, its save and its merge are in `01-forms.md`.
+
+## Why
+
+`node.toml` decides where this node listens and how it logs. Without this page, a change of a
+listener or of the log level needs a shell on the server. The user then edits the TOML text.
+
+## Routes
+
+| Route                | Role                  | What the page does with the answer                  |
+| -------------------- | --------------------- | --------------------------------------------------- |
+| `GET /api/node`      | Any role              | Shows each setting, with the revision from `ETag`   |
+| `PATCH /api/node`    | `operator` or `admin` | Saves the changed settings                          |
+| `GET /api/revisions` | Any role              | Gives who made the running revision, for the header |
+
+- `readNodeSettings` and `changeNodeSettings` in `lib/api/settings.ts` call them.
+- `node.toml` has no table. `exclude_ports` holds numbers and text: a number for one port, and
+  text such as `8000-8100` for a range.
+- One revision counter covers every settings file. A save on this page makes the `If-Match` of
+  the DNS form stale too, and the other way round.
+- Three changes apply only after a restart of the server: a move of `metrics_listen`, turning it
+  off, and `udp_workers`. Turning `metrics_listen` on applies at once. The review list marks both
+  settings, because the schema does not say which settings wait (C7).
+- `api_listen` is read-only. The server refuses every address there until its API has TLS.
+
+## Design
+
+The page is the form of `01-forms.md` with the file `node`. The header says "This node" and
+"node.toml of this node".
+
+### The sections
+
+| Section             | Settings                                                                                                                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Listeners           | `listen`, `udp_workers`, `outbound_addresses`, `exclude_ports`                                                                                                                                                         |
+| Who can ask         | `allow_recursion`, `encrypted_allow_recursion`, `rate_bypass`, `proxy_protocol_from`, `ecs_trust`                                                                                                                      |
+| Encrypted DNS       | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
+| Behind a proxy      | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                          |
+| Certificates (ACME) | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                           |
+| Logging and metrics | `log_level`, `log_format`, `metrics_listen`                                                                                                                                                                            |
+| Clock               | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                  |
+| Disk and API        | `cache_snapshot_minutes`, `api_listen` (read-only)                                                                                                                                                                     |
+
+- ACME (Automatic Certificate Management Environment, [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555))
+  is the protocol that gets a TLS certificate with no manual step.
+- `exclude_ports` is a text area with one entry on each line. A line of digits is a number, and
+  any other line stays text.
+- `metrics_listen` and `udp_workers` have "Applies after a restart" in the review list.
+- The privacy settings are not on this page, because `server.toml` holds them. `02-dns.md` names
+  the conflict with the page map.
+
+### Words on the screen
+
+The label and the help of each field are not in this table. Each field has
+`settingsFields.node.<key>.label` and `settingsFields.node.<key>.help`. The words test makes sure
+that each field has both keys, and that neither is empty.
+
+| Key                                | Text                   |
+| ---------------------------------- | ---------------------- |
+| `settings.node.title`              | This node              |
+| `settings.node.file`               | node.toml of this node |
+| `settingsSections.node.listeners`  | Listeners              |
+| `settingsSections.node.whoCanAsk`  | Who can ask            |
+| `settingsSections.node.encrypted`  | Encrypted DNS          |
+| `settingsSections.node.proxy`      | Behind a proxy         |
+| `settingsSections.node.acme`       | Certificates (ACME)    |
+| `settingsSections.node.logging`    | Logging and metrics    |
+| `settingsSections.node.clock`      | Clock                  |
+| `settingsSections.node.diskAndApi` | Disk and API           |
+
+## Tasks
+
+- [ ] Build the page with `useSettingsForm("node")`. Add the label and the help of each field and
+      the names of the sections, and remove `emptyPage.node`. Add the page to
+      `manual/settings.md` (task 16).
+- [ ] Check the page in Chrome against a scratch Tadoru, and write what the check found under
+      Testing (task 24).
+
+## Testing
+
+- `tests/lib/settings/fields.test.ts`: each section of the table above holds its keys.
+  `restart` is true only for `metrics_listen` and `udp_workers`. `readOnly` holds `api_listen`.
+- `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
+  that each `node.toml` field has a label and a help that are not empty.
+- By hand: the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and
+  `udp_workers` in the review list, and the read-only `api_listen`. The page at 360 px and wide,
+  in both themes, and with the keyboard only.

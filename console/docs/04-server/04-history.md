@@ -1,0 +1,164 @@
+# The History Page
+
+> This design is a draft for the review of the maintainer. The page map does not change until the
+> maintainer approves it.
+
+## What
+
+The History page lists every revision of the settings files, newest first. Each row says when,
+who, what changed in the words of the server, and whether the server applied it. An `operator`
+or an `admin` rolls the settings back to an older revision. A `viewer` reads the list.
+
+## Why
+
+A wrong save can stop name lookups for the whole network. Without this page, the user cannot see
+who changed what, and cannot go back to a revision that worked.
+
+## Routes
+
+| Route                                     | Role                  | What the page does with the answer |
+| ----------------------------------------- | --------------------- | ---------------------------------- |
+| `GET /api/revisions`                      | Any role              | Shows the rows                     |
+| `POST /api/revisions/{revision}/rollback` | `operator` or `admin` | Rolls back, then reads the list    |
+
+- `lib/api/revisions.ts` holds `readRevisions(signal?, send?)` and
+  `rollBack(revision, guard, send?)`. `guard` is the one of `01-forms.md`:
+  `{ ifMatch, idempotencyKey, signal? }`. The revision goes in the path with
+  `encodeURIComponent`.
+- `GET /api/revisions` gives the newest first, at most 200, with no `ETag`. A `Revision` is
+  `{ revision, command, summary, origin, actor?, state, problem?, at }`.
+- `origin` is `api`, `filesystem` or `cluster`. `state` is `activated`, `failed`, `staged` or
+  `received`. `summary` is the words of the server, such as "set max_retries to 4 in
+  server.toml".
+- A rollback sends `POST` with `If-Match`, `Idempotency-Key`, the forgery token and no body. It
+  writes a new revision with the content of every settings file of the older one. It answers
+  `Applied`.
+- The server keeps the 10 generations before the one that runs. An older revision, a refused one
+  and the running one answer 422. The 409 and 503 answers are the ones of a `PATCH`
+  (`01-forms.md`).
+
+C8: the server gives no paging of the revisions, no file text and no difference. No route lists
+the revisions that a rollback can reach. So the page guesses the 10 generations from the list,
+and a 422 of the server stays the fallback. Task 26 asks the server for that list in
+`docs/99-reference/server-requests.md`.
+
+## Design
+
+```
++----------------------------------------------------------------------------+
+| History                                                        [Read again] |
+| Every change of the settings files, newest first. The newest 200.          |
++----------------------------------------------------------------------------+
+| Revision  When            Who              What                    State   |
+| 43        10-18 21:40:12  dana             roll back to rev...     Running |
+| 42        10-18 21:31:05  dana             set max_retries t...    Applied |
+|                                                    [Roll back to this]     |
+| 41        10-18 21:02:44  On the server    replace server.toml    Refused  |
+|           The configuration would not be valid: ...                        |
++----------------------------------------------------------------------------+
+```
+
+The design stays small, so a change after the review is cheap.
+
+### The table
+
+- `revisionRows(revisions)` in `lib/revisions/view.ts` gives the rows in the order of the server.
+  Each row has the revision, the time, the words of who, the summary of the server, and the
+  state. Each text is a `Phrase`.
+- Who: the `actor` for `api`, "On the server" for `filesystem`, "From the cluster" for `cluster`,
+  and the word of the server otherwise. An actor such as `uid:998` stays as it is.
+- The state: `activated` is "Applied" in `pine`, and `failed` is "Refused" in `crimson`. `staged`
+  and `received` are "Interrupted" in `ochre`. Another state shows the word of the server in
+  `ochre`.
+- `runningRevision(revisions)` gives the newest `activated` row, or `null`. Its state says
+  "Running" (ADR-024, written in task 17).
+- A `failed` row shows its `problem` under it, in the words of the server.
+- The table uses TanStack Table. On a phone, each row stacks in two lines: the revision, the state
+  and the time, then who and the summary.
+
+### The rollback
+
+- `canRollBack(row, revisions, role)` is true for an `operator` or an `admin`, on one of the 10
+  newest `activated` rows below the running revision. Another row offers no "Roll back to this".
+- "Roll back to this" asks with `Ask`: "Roll back to revision 38?" The description says "Every
+  settings file goes back to its content at revision 38, as a new revision. The changes after it
+  are undone. Accounts do not change." The action is "Roll back".
+- The rollback sends `rollBack` with `If-Match` of the running revision and a key. So the user
+  rolls back from the list that they see. If a newer change came first, the server answers 409.
+- The rollback uses the resend rule and the outcomes of `saveSettings` in `01-forms.md`. The toast
+  says "Rolled back to revision 38 as revision 44". Then the page reads the list again.
+- The key follows the rule of the form. After an `unknown` outcome, the page keeps the key for
+  that revision. A second "Roll back" of the same revision then sends the same key.
+- A 409 `/problems/stale-revision` reads the list again, with the toast "Another change came
+  first. Look at the list again before you roll back."
+- A 422 shows the words of the server. An example is a revision that the server no longer keeps.
+
+### The link from a save
+
+- After a save, the toast of a form links to `/settings/history/?revision=42`.
+- `?revision=42` marks that row and scrolls to it. If the row is not in the answer, a line says
+  "Revision 42 is not in the newest 200".
+- The page reads the query string with `useSearchParams` inside a `Suspense` boundary, as the
+  static export needs.
+
+### The states of the page
+
+- The page reads on open, on "Read again", and after a rollback. It does not poll (ADR-009).
+- Loading: gray rows. An error: the words of the server and "Try again". An empty list: "No
+  revisions yet."
+
+### Words on the screen
+
+| Key                               | Text                                                                                                                                               |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revisions.title`                 | History                                                                                                                                            |
+| `revisions.intro`                 | Every change of the settings files, newest first. The newest 200.                                                                                  |
+| `revisions.readAgain`             | Read again                                                                                                                                         |
+| `revisions.empty`                 | No revisions yet.                                                                                                                                  |
+| `revisions.revision`              | Revision                                                                                                                                           |
+| `revisions.when`                  | When                                                                                                                                               |
+| `revisions.who`                   | Who                                                                                                                                                |
+| `revisions.what`                  | What                                                                                                                                               |
+| `revisions.state`                 | State                                                                                                                                              |
+| `revisions.origin.filesystem`     | On the server                                                                                                                                      |
+| `revisions.origin.cluster`        | From the cluster                                                                                                                                   |
+| `revisions.origin.other`          | {{origin}}                                                                                                                                         |
+| `revisions.stateWord.running`     | Running                                                                                                                                            |
+| `revisions.stateWord.applied`     | Applied                                                                                                                                            |
+| `revisions.stateWord.refused`     | Refused                                                                                                                                            |
+| `revisions.stateWord.interrupted` | Interrupted                                                                                                                                        |
+| `revisions.stateWord.other`       | {{state}}                                                                                                                                          |
+| `revisions.rollBackTo`            | Roll back to this                                                                                                                                  |
+| `revisions.askTitle`              | Roll back to revision {{revision}}?                                                                                                                |
+| `revisions.askDescription`        | Every settings file goes back to its content at revision {{revision}}, as a new revision. The changes after it are undone. Accounts do not change. |
+| `revisions.askAction`             | Roll back                                                                                                                                          |
+| `revisions.rolledBack`            | Rolled back to revision {{revision}} as revision {{created}}                                                                                       |
+| `revisions.stale`                 | Another change came first. Look at the list again before you roll back.                                                                            |
+| `revisions.notInList`             | Revision {{revision}} is not in the newest 200                                                                                                     |
+
+## Tasks
+
+- [ ] Write `readRevisions` and `rollBack`, with their tests (task 3).
+- [ ] Write `revisionRows`, `runningRevision`, `canRollBack`, the words of the rollback and the
+      header line of a form, with their tests. Write ADR-024 (task 17).
+- [ ] Build the page with "Read again", the table, the phone layout, the rollback, the row of
+      `?revision=`, and the loading, empty and error states. Write the words test and
+      `manual/history.md` (task 18).
+- [ ] Check the page in Chrome against a scratch Tadoru, and write what the check found under
+      Testing (task 24).
+
+## Testing
+
+- `tests/lib/api/revisions.test.ts`: `readRevisions` sends `GET /api/revisions` and gives the
+  rows. `rollBack` sends `POST` to the path with the revision, with `If-Match`,
+  `Idempotency-Key`, the forgery token and no body. A 409, a 422 and a 503 each give the problem
+  of the server.
+- `tests/lib/revisions/view.test.ts`: who and the state of each origin and each state, with the
+  word of the server for an unknown one. `runningRevision` picks the newest `activated` row over a
+  newer `failed` row, and gives `null` with no `activated` row. `canRollBack` of each role, the
+  running row and a `failed` row. The 10th `activated` row below the running one gives true, and
+  the 11th gives false. Each time inside `withZone("America/New_York", ...)`.
+- `tests/lib/revisions/words.test.ts`: holds `common.json` to the table above.
+- By hand: a rollback, a stale rollback from a second tab, a row of `?revision=` in the list and
+  out of it, and a `viewer` with no "Roll back to this". The page at 360 px and wide, in both
+  themes, and with the keyboard only.
