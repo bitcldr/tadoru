@@ -8,14 +8,18 @@ import type { Health } from "../api/health.ts"
 
 export type HealthLevel = "failing" | "degraded" | "normal"
 
+// `detail` holds words of the server, such as why a certificate failed. The
+// line shows them as they come, under the words of the console.
 export type HealthProblem = {
   key: string
   level: Exclude<HealthLevel, "normal">
   values: Record<string, string | number>
+  detail?: string
   href?: string
 }
 
 type Certificate = NonNullable<Health["certificates"]>[number]
+type BlockingState = NonNullable<Health["blocking_disabled"]>
 
 const DAY_MS = 86_400_000
 
@@ -38,17 +42,9 @@ export function healthProblems(health: Health, now: number): HealthProblem[] {
     })
   }
   // The page that turns blocking on again comes in phase 03, so no link yet.
-  if (disabled && disabled.state === "off") {
-    const seconds = disabled.remaining_seconds
-    problems.push(
-      typeof seconds === "number"
-        ? {
-            key: "overview.health.blockingTill",
-            level: "degraded",
-            values: { time: format(now + seconds * 1000, "HH:mm") },
-          }
-        : { key: "overview.health.blockingOff", level: "degraded", values: {} },
-    )
+  if (disabled) {
+    const problem = blockingProblem(disabled, now)
+    if (problem) problems.push(problem)
   }
   for (const certificate of health.certificates ?? []) {
     if (!certificate.ok) problems.push(certificateProblem(certificate, now))
@@ -80,6 +76,22 @@ export function healthLevel(problems: readonly HealthProblem[]): HealthLevel {
   return problems.length > 0 ? "degraded" : "normal"
 }
 
+// `on` is no problem. `off` gives its end time, if it has one. The time has
+// the date too when the disable ends on another day. A state that the console
+// does not know is degraded and named, because blocking may not work.
+function blockingProblem(disabled: BlockingState, now: number): HealthProblem | null {
+  if (disabled.state === "on") return null
+  if (disabled.state !== "off") {
+    return { key: "overview.health.blockingState", level: "degraded", values: { state: disabled.state } }
+  }
+  const seconds = disabled.remaining_seconds
+  if (typeof seconds !== "number") return { key: "overview.health.blockingOff", level: "degraded", values: {} }
+  const end = now + seconds * 1000
+  const time =
+    format(end, "yyyy-MM-dd") === format(now, "yyyy-MM-dd") ? format(end, "HH:mm") : format(end, "yyyy-MM-dd HH:mm")
+  return { key: "overview.health.blockingTill", level: "degraded", values: { time } }
+}
+
 // The key names the state. `count` is the whole days left, and is absent
 // while no certificate serves.
 function certificateProblem(certificate: Certificate, now: number): HealthProblem {
@@ -93,6 +105,7 @@ function certificateProblem(certificate: Certificate, now: number): HealthProble
     key: `overview.health.certificate.${known ? certificate.state : "other"}`,
     level: certificate.state === "expired" ? "failing" : "degraded",
     values,
+    ...(certificate.problem ? { detail: certificate.problem } : {}),
     href: "/settings/node/",
   }
 }

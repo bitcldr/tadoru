@@ -34,38 +34,31 @@ const SOURCES: Result<SourceReport[]> = {
   etag: undefined,
 }
 
-test("the cards sum the hours and give the shares of the queries", () => {
+test("the cards sum the queries, the blocked and the cached of the hours", () => {
   const hours = [
     hour(0, { queries: 1000, blocked: 100, cached: 400, failed: 5, p95_us: 12_000 }),
     hour(3, { queries: 3000, blocked: 500, cached: 1600, failed: 10, p95_us: 9_000 }),
   ]
   const cards = overviewCards(hours)
   assert.equal(cards.queries, 4000)
-  assert.deepEqual(cards.blocked, { count: 600, share: 0.15 })
-  assert.deepEqual(cards.cached, { count: 2000, share: 0.5 })
+  assert.equal(cards.blocked, 600)
+  assert.equal(cards.cached, 2000)
 })
 
 test("the rules card sums the rules of each source", () => {
-  assert.deepEqual(rulesCard(SOURCES), { kind: "ready", rules: 150_500 })
+  assert.deepEqual(rulesCard(SOURCES), { ok: true, data: 150_500 })
 })
 
 test("the cards of the hours hold no rules, which have their own read", () => {
   assert.ok(!("rules" in overviewCards([])))
 })
 
-test("no hours give zero counts, zero shares and no slowest answers", () => {
+test("no hours give zero counts and no slowest answers", () => {
   const cards = overviewCards([])
   assert.equal(cards.queries, 0)
-  assert.deepEqual(cards.blocked, { count: 0, share: 0 })
-  assert.deepEqual(cards.cached, { count: 0, share: 0 })
+  assert.equal(cards.blocked, 0)
+  assert.equal(cards.cached, 0)
   assert.equal(cards.slowest, null)
-})
-
-test("hours with zero queries give zero shares", () => {
-  const cards = overviewCards([hour(0, {}), hour(1, {})])
-  assert.equal(cards.queries, 0)
-  assert.deepEqual(cards.blocked, { count: 0, share: 0 })
-  assert.deepEqual(cards.cached, { count: 0, share: 0 })
 })
 
 test("slowest answers give the p95 of the newest hour and the worst hour", () => {
@@ -88,7 +81,7 @@ test("the first of two equal worst hours is the worst hour", () => {
 
 test("a source that serves nothing adds no rules", () => {
   const sources: Result<SourceReport[]> = { ok: true, data: [source("broken", null)], etag: undefined }
-  assert.deepEqual(rulesCard(sources), { kind: "ready", rules: 0 })
+  assert.deepEqual(rulesCard(sources), { ok: true, data: 0 })
 })
 
 test("a 503 of the blocklists gives No blocklists", () => {
@@ -96,10 +89,17 @@ test("a 503 of the blocklists gives No blocklists", () => {
     ok: false,
     problem: { type: "/problems/no-blocklists", title: "No lists", status: 503 },
   }
-  assert.deepEqual(rulesCard(sources), { kind: "none", key: "overview.cards.noLists" })
+  assert.deepEqual(rulesCard(sources), { ok: true, data: "none" })
+})
+
+// The server says only that a 503 means that nothing keeps the lists. It
+// names no problem type for it, so any 503 gives "No blocklists".
+test("a 503 of another type also gives No blocklists", () => {
+  const problem = { type: "about:blank", title: "Service Unavailable", status: 503 }
+  assert.deepEqual(rulesCard({ ok: false, problem }), { ok: true, data: "none" })
 })
 
 test("another failure of the blocklists gives its problem", () => {
   const problem = { type: "console/network", title: "No answer", status: 0 }
-  assert.deepEqual(rulesCard({ ok: false, problem }), { kind: "failed", problem })
+  assert.deepEqual(rulesCard({ ok: false, problem }), { ok: false, problem })
 })

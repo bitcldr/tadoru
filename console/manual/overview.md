@@ -5,7 +5,8 @@ how many queries it answered. To open it, click "Overview" in the sidebar.
 
 From top to bottom, the page shows the time range, the poll bar, the health line and five cards.
 Under the cards are the chart "Queries per hour, by answer" and the panel "Active devices per
-hour". Under them are three top lists, and at the bottom three round charts.
+hour". Under them are three top lists. At the bottom are the ring "How answered" and two panels
+that arrive later.
 
 ## Choose the time range
 
@@ -31,21 +32,29 @@ of the line then change:
 - An orange warning sign means that the server works, but a part needs your attention, for example
   "Blocking is off until 21:40".
 
-| Problem                                                    | What it means                                         |
-| ---------------------------------------------------------- | ----------------------------------------------------- |
-| "2 of 3 blocklists serve no rules"                         | Some blocklists have no rules, so they block nothing  |
-| "Blocking is off until 21:40"                              | Someone turned blocking off for a time                |
-| "Blocking is off"                                          | Someone turned blocking off, with no end time         |
-| "The certificate cert.pem expires in 6 days"               | Renew the TLS certificate soon                        |
-| "The certificate cert.pem has expired"                     | Encrypted DNS clients refuse the server now           |
-| "The certificate cert.pem could not be read again"         | The server kept the old certificate after a change    |
-| "The certificate cert.pem could not be renewed"            | The automatic renewal failed                          |
-| "The certificate cert.pem waits for its first ACME order"  | The server waits for its first certificate            |
-| "DNSSEC validation fails"                                  | The server cannot check the signatures of DNS answers |
-| "The clock of the server is wrong"                         | Signatures and certificates cannot be checked         |
-| "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server   |
-| "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone               |
-| "A change was refused"                                     | The server refused the last change of its settings    |
+| Problem                                                    | What it means                                                                        |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| "2 of 3 blocklists serve no rules"                         | Some blocklists have no rules, so they block nothing                                 |
+| "Blocking is off until 21:40"                              | Someone turned blocking off for a time                                               |
+| "Blocking is off"                                          | Someone turned blocking off, with no end time                                        |
+| "Blocking is in the state paused"                          | A newer server reports a state that the console does not know. Blocking may not work |
+| "The certificate cert.pem expires in 6 days"               | Renew the TLS certificate soon                                                       |
+| "The certificate cert.pem has expired"                     | Encrypted DNS clients refuse the server now                                          |
+| "The certificate cert.pem could not be read again"         | The server kept the old certificate after a change                                   |
+| "The certificate cert.pem could not be renewed"            | The automatic renewal failed                                                         |
+| "The certificate cert.pem waits for its first ACME order"  | The server waits for its first certificate                                           |
+| "The certificate cert.pem is in the state revoked"         | A newer server reports a state that the console does not know                        |
+| "DNSSEC validation fails"                                  | The server cannot check the signatures of DNS answers                                |
+| "The clock of the server is wrong"                         | Signatures and certificates cannot be checked                                        |
+| "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server                                  |
+| "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                              |
+| "A change was refused"                                     | The server refused the last change of its settings                                   |
+
+If blocking ends on another day, the time has the date too, for example "Blocking is off until
+2026-10-19 17:00".
+
+When the server says why a certificate failed, its words show in gray under the problem. For
+example, the words can name the step of the renewal that the authority refused.
 
 A problem with a link opens the page where you fix it. Click the words of the problem.
 
@@ -59,8 +68,9 @@ The five cards count the queries of the time range:
 - "Rules on lists" is the number of rules of all blocklists. A rule that is in two lists counts
   two times. If the server keeps no blocklists, the card says "No blocklists".
 - "Slowest answers" is the time in which 95 of 100 queries got their answer, in the newest hour.
-  Under it, "Worst hour" gives the slowest such time of the range. If the range has no queries,
-  the card says "No queries in this range".
+  Under it, "Worst hour" gives the slowest such time of the range, and the hour when it started.
+  In the ranges "7 days" and "30 days", the hour has its date. If the range has no queries, the
+  card says "No queries in this range".
 
 ## The chart of queries
 
@@ -69,7 +79,8 @@ stacks four parts. This list gives them from the bottom up.
 
 - "Cached": the server answered from its cache. Dark gray in the light theme, light gray in the
   dark theme.
-- "Answered": the server got the answer from another server, or from its own zones. A paler gray.
+- "Answered": the server got the answer from another server, or from its own zones. A gray closer
+  to the color of the page.
 - "Blocked": a blocklist blocked the query. Pale red.
 - "Failed": the server answered with an error, such as SERVFAIL. Full red.
 
@@ -79,7 +90,8 @@ in the range "24 hours", and each day in the ranges "7 days" and "30 days". The 
 time zone of your browser.
 
 To see the numbers of one hour, put the pointer on its bar. A box then gives the date and the hour,
-the number of queries, and the number of each part.
+the number of queries, and the number of each part. A cached answer with an error counts in two
+parts. So the parts can add up to more than the number of queries.
 
 An hour with no query has no bar. If the whole range has no query, the chart says "No queries in
 this range".
@@ -96,7 +108,8 @@ under the other.
 
 - "Top names" lists the 10 names that devices asked for most.
 - "Top devices" lists the 10 devices that sent the most queries. Click the address of a device to
-  open the query log with the queries of that device only.
+  open the query log with the queries of that device only, in the same time range. The query log
+  has no range of 30 days, so from "30 days" it opens all the queries of the device.
 - "Top blocked names" says "Arrives with a later Tadoru release". The server cannot list the
   blocked names yet.
 
@@ -117,7 +130,8 @@ and their colors are the same as in the chart of queries: "Cached", "Answered", 
 The biggest part comes first. The percents add up to 100%.
 
 Under the list, a line says "Authoritative, resolved and forwarded arrive with a later Tadoru
-release.". The server cannot yet tell these parts of "Answered" apart.
+release.". The server cannot yet tell these parts of "Answered" apart. The line goes away when the
+server can.
 
 ## Panels that arrive later
 
@@ -149,7 +163,8 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
   Click it to read again.
 - If the first read of a card, the chart, a top list or the ring fails, it names the problem in
   red, for example "The console cannot reach the server.", and shows "Try again". Click it to
-  read again. The next read of the poll also tries again.
+  read again. While a read runs, "Try again" is gray and waits for it. The next read of the poll
+  also tries again.
 - If a later read fails, the page keeps the last numbers. The poll bar then says "The last read
   failed:" and names the problem.
 - The cards of queries can say "The server is busy. Try again soon.". The usual cause is a query

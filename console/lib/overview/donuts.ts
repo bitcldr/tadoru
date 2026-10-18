@@ -1,34 +1,27 @@
-// The parts of a donut and of its legend. A donut has at most 6 parts. The
-// rules are in docs/02-monitor/02-overview.md.
+// The parts of a donut and of its legend. The rules are in
+// docs/02-monitor/02-overview.md.
 import type { Hour } from "../api/stats.ts"
-import { partsOf } from "./series.ts"
+import { partsOf, type SeriesKey } from "./series.ts"
 
-// `key` is a key of common.json. The component calls `t` with it.
-export type DonutInput = { key: string; count: number }
+export type DonutInput<Key extends string = string> = { key: Key; count: number }
 
 // `percent` has one decimal, and the percents of one donut add up to 100.
-export type DonutPart = DonutInput & { percent: number }
+export type DonutPart<Key extends string = string> = DonutInput<Key> & { percent: number }
 
-export const OTHER_KEY = "overview.donut.other"
-
-// At most `max` parts, biggest first. With more parts than `max`, it keeps the
-// top `max - 1` and folds the rest into one "Other" part. A part of 0 is left
-// out first, so it never takes a place.
-export function donutParts(parts: readonly DonutInput[], max: number): DonutPart[] {
-  const sorted = parts.filter((part) => part.count > 0).toSorted((a, b) => b.count - a.count)
-  let kept: DonutInput[] = sorted
-  if (sorted.length > max) {
-    const rest = sorted.slice(max - 1).reduce((sum, part) => sum + part.count, 0)
-    kept = [...sorted.slice(0, max - 1), { key: OTHER_KEY, count: rest }]
-  }
+// Every part, biggest first. A part of 0 is left out. The one donut of today
+// has four parts. A donut that can have more than 6 parts will fold the rest
+// into one "Other" part, and that rule comes with it.
+export function donutParts<Key extends string>(parts: readonly DonutInput<Key>[]): DonutPart<Key>[] {
+  const kept = parts.filter((part) => part.count > 0).toSorted((a, b) => b.count - a.count)
   const tenths = tenthsOf(kept.map((part) => part.count))
   return kept.map((part, index) => ({ ...part, percent: (tenths[index] ?? 0) / 10 }))
 }
 
 // The "How answered" donut: the four parts of the chart, summed over the
-// range. The parts that wait for the server are not here.
-export function answeredParts(hours: readonly Hour[]): DonutPart[] {
-  const sums = { answered: 0, cached: 0, blocked: 0, failed: 0 }
+// range. Each part is keyed by its part of the chart, so it takes its words
+// and its color from SERIES. The parts that wait for the server are not here.
+export function answeredParts(hours: readonly Hour[]): DonutPart<SeriesKey>[] {
+  const sums: Record<SeriesKey, number> = { answered: 0, cached: 0, blocked: 0, failed: 0 }
   for (const hour of hours) {
     const parts = partsOf(hour)
     sums.answered += parts.answered
@@ -36,15 +29,7 @@ export function answeredParts(hours: readonly Hour[]): DonutPart[] {
     sums.blocked += parts.blocked
     sums.failed += parts.failed
   }
-  return donutParts(
-    [
-      { key: "overview.series.answered", count: sums.answered },
-      { key: "overview.series.cached", count: sums.cached },
-      { key: "overview.series.blocked", count: sums.blocked },
-      { key: "overview.series.failed", count: sums.failed },
-    ],
-    6,
-  )
+  return donutParts((["answered", "cached", "blocked", "failed"] as const).map((key) => ({ key, count: sums[key] })))
 }
 
 // Each count as tenths of a percent, so that they add up to exactly 1,000.

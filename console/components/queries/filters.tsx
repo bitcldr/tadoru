@@ -11,9 +11,10 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useApi } from "@/contexts/api"
+import { probeView } from "@/lib/api/capabilities"
 import { readTop } from "@/lib/api/stats"
 import { topRows } from "@/lib/overview/top"
-import { filterView, type WaitingFilter } from "@/lib/queries/filters"
+import { FILTER_PROBES, type WaitingFilter } from "@/lib/queries/filters"
 import { LOG_RANGES, type LogFilters, type LogRange, logHref, logSpan } from "@/lib/queries/paging"
 
 // The devices that the device field offers: the busiest of the range.
@@ -122,7 +123,7 @@ function useOfferedDevices(range: LogRange): string[] {
     void readTop({ list: "devices", ...logSpan(range, Date.now()), limit: OFFERED_DEVICES }, controller.signal).then(
       (result) => {
         if (controller.signal.aborted) return
-        setOffered(result.ok ? topRows(result.data, OFFERED_DEVICES).map((row) => row.key) : [])
+        setOffered(result.ok ? topRows(result.data).map((row) => row.key) : [])
       },
     )
     return () => controller.abort()
@@ -135,7 +136,7 @@ function useOfferedDevices(range: LogRange): string[] {
 // console has no control for the filter yet.
 function WaitingChip({ filter, label }: { filter: WaitingFilter; label: string }) {
   const { t } = useTranslation()
-  if (filterView(useApi(), filter) === "loading") return <Skeleton className="h-8 w-24" />
+  if (probeView(useApi(), FILTER_PROBES[filter]) === "loading") return <Skeleton className="h-8 w-24" />
   return (
     <Tooltip>
       <TooltipTrigger

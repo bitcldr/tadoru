@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { PANEL_PROBES, panelState, waitingView, type WaitingPanel } from "../../../lib/overview/waiting.ts"
+import { probeView } from "../../../lib/api/capabilities.ts"
+import { PANEL_PROBES, type WaitingPanel } from "../../../lib/overview/waiting.ts"
 import { readFixture, withProbe } from "../../helpers.ts"
 
 const fixture = readFixture()
@@ -21,25 +22,11 @@ test("the probes look for the route and the fields of the plan", () => {
 
 for (const panel of panels) {
   test(`the panel ${panel} waits for the fixture`, () => {
-    assert.equal(panelState(fixture, panel), "waiting")
+    assert.equal(probeView({ kind: "ready", spec: fixture }, PANEL_PROBES[panel]), "waiting")
   })
 
   test(`the panel ${panel} is ready when the server has its probe`, () => {
-    assert.equal(panelState(withProbe(fixture, PANEL_PROBES[panel]), panel), "ready")
+    const spec = withProbe(fixture, PANEL_PROBES[panel])
+    assert.equal(probeView({ kind: "ready", spec }, PANEL_PROBES[panel]), "ready")
   })
 }
-
-test("waitingView loads while the OpenAPI document loads", () => {
-  assert.equal(waitingView({ kind: "loading" }, "devicesPerHour"), "loading")
-})
-
-test("waitingView waits when the OpenAPI document cannot be read", () => {
-  const problem = { type: "about:blank", title: "Bad Gateway", status: 502 }
-  assert.equal(waitingView({ kind: "error", problem }, "devicesPerHour"), "waiting")
-})
-
-test("waitingView follows the probe once the OpenAPI document is read", () => {
-  assert.equal(waitingView({ kind: "ready", spec: fixture }, "devicesPerHour"), "waiting")
-  const spec = withProbe(fixture, PANEL_PROBES.devicesPerHour)
-  assert.equal(waitingView({ kind: "ready", spec }, "devicesPerHour"), "ready")
-})

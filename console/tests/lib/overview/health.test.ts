@@ -66,6 +66,22 @@ test("a blocking state that is on gives no problem", () => {
   assert.deepEqual(healthProblems({ ...BASE, blocking_disabled: { state: "on" } }, NOW), [])
 })
 
+test("a blocking disable that ends on another day gives the date with the time", () => {
+  withZone("UTC", () => {
+    const problems = healthProblems({ ...BASE, blocking_disabled: { state: "off", remaining_seconds: 20 * 3600 } }, NOW)
+    assert.deepEqual(problems, [
+      { key: "overview.health.blockingTill", level: "degraded", values: { time: "2026-10-19 17:00" } },
+    ])
+  })
+})
+
+// A newer server can send a state that the console does not know. It is not
+// "on", so blocking may not work, and the line names the state.
+test("a blocking state the console does not know is degraded and names the state", () => {
+  const problems = healthProblems({ ...BASE, blocking_disabled: { state: "paused" } }, NOW)
+  assert.deepEqual(problems, [{ key: "overview.health.blockingState", level: "degraded", values: { state: "paused" } }])
+})
+
 test("an expired certificate is failing and links to the node settings", () => {
   const problems = healthProblems({ ...BASE, certificates: [certificate("expired", NOW / 1000 - DAY_SECONDS)] }, NOW)
   assert.deepEqual(problems, [
@@ -112,6 +128,20 @@ test("a certificate in a state the console does not know is degraded and names t
       key: "overview.health.certificate.other",
       level: "degraded",
       values: { file: "certs/dot.pem", state: "revoked" },
+      href: "/settings/node/",
+    },
+  ])
+})
+
+test("a certificate gives the words of the server on why it failed", () => {
+  const failed = { ...certificate("renewal_failing"), problem: "the authority refused the order" }
+  const problems = healthProblems({ ...BASE, certificates: [failed] }, NOW)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.certificate.renewal_failing",
+      level: "degraded",
+      values: { file: "certs/dot.pem" },
+      detail: "the authority refused the order",
       href: "/settings/node/",
     },
   ])

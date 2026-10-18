@@ -1,6 +1,6 @@
 // Says whether the running server has a route or a field. A page uses this
 // to show a panel that waits for the server (ADR-013, ADR-015).
-import type { OpenApiDocument } from "./openapi.ts"
+import type { ApiState, OpenApiDocument } from "./openapi.ts"
 
 // The path is the template of the schema, such as /api/accounts/{account}.
 export function hasRoute(spec: OpenApiDocument, method: string, path: string): boolean {
@@ -33,6 +33,15 @@ export type ProbeState = "waiting" | "ready"
 
 export function probeState(spec: OpenApiDocument, probe: Probe): ProbeState {
   return found(spec, probe) ? "ready" : "waiting"
+}
+
+// What a waiting panel or filter shows: gray bars while the OpenAPI document
+// loads, or the state of its probe. A document that cannot be read keeps it
+// waiting, as a server without the probe does.
+export function probeView(api: ApiState, probe: Probe): "loading" | ProbeState {
+  if (api.kind === "loading") return "loading"
+  if (api.kind === "error") return "waiting"
+  return probeState(api.spec, probe)
 }
 
 function found(spec: OpenApiDocument, probe: Probe): boolean {

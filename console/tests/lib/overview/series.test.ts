@@ -25,18 +25,18 @@ test("an hour without a bucket gives zeros", () => {
   const hours = [hour(START + HOUR_MS, { queries: 100, cached: 40, blocked: 10, failed: 5 })]
   const points = hourlySeries(hours, START, START + 2 * HOUR_MS)
   assert.deepEqual(points, [
-    { hour: START, cached: 0, answered: 0, blocked: 0, failed: 0 },
-    { hour: START + HOUR_MS, cached: 40, answered: 45, blocked: 10, failed: 5 },
-    { hour: START + 2 * HOUR_MS, cached: 0, answered: 0, blocked: 0, failed: 0 },
+    { hour: START, queries: 0, cached: 0, answered: 0, blocked: 0, failed: 0 },
+    { hour: START + HOUR_MS, queries: 100, cached: 40, answered: 45, blocked: 10, failed: 5 },
+    { hour: START + 2 * HOUR_MS, queries: 0, cached: 0, answered: 0, blocked: 0, failed: 0 },
   ])
 })
 
-test("answered is never below 0", () => {
+test("answered is never below 0, and the point keeps the queries of the server", () => {
   // A cached failure counts in two parts, so the four parts can sum past the
-  // queries.
+  // queries. The tip of the bar gives the queries of the server, as the cards do.
   const hours = [hour(START, { queries: 10, cached: 6, blocked: 2, failed: 4 })]
   const [point] = hourlySeries(hours, START, START)
-  assert.deepEqual(point, { hour: START, cached: 6, answered: 0, blocked: 2, failed: 4 })
+  assert.deepEqual(point, { hour: START, queries: 10, cached: 6, answered: 0, blocked: 2, failed: 4 })
 })
 
 test("a bucket outside the range is left out", () => {

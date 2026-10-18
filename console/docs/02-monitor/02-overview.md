@@ -95,6 +95,7 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
 | `blocking.ok` false                  | "2 of 3 blocklists serve no rules" | failing  | `/blocklists/`       |
 | `blocking_disabled` with a time      | "Blocking is off until 21:40"      | degraded | none until phase 03  |
 | `blocking_disabled` with no time     | "Blocking is off"                  | degraded | none until phase 03  |
+| `blocking_disabled` in another state | Its `state`                        | degraded | none until phase 03  |
 | `certificates[]` with `ok` false     | Its `state` and the days left      | by state | `/settings/node/`    |
 | `dnssec.ok` false                    | "DNSSEC validation fails"          | failing  | `/settings/dns/`     |
 | `clock.state` is `wrong`             | "The clock of the server is wrong" | failing  | none                 |
@@ -105,6 +106,8 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
 - A certificate that is `expired` is failing. The states `expires_soon`, `reload_failed`,
   `renewal_failing` and `waiting_for_acme` are degraded.
 - A certificate gives its `file`, and `count`, the whole days left, when `expires_at` is known.
+  When the server says why the certificate failed, in `problem`, the problem gives those words in
+  `detail`. The line shows them under the words of the console.
   The key names its state, such as `overview.health.certificate.expired`. A state that the
   console does not know gives `overview.health.certificate.other` with the `state`, and is
   degraded.
@@ -113,7 +116,9 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
   clears it.
 - A clock in the state `unconfirmed` is normal at start, and is not a problem.
 - If `remaining_seconds` of `blocking_disabled` is `null`, blocking is off with no end, and the
-  line has no end time.
+  line has no end time. An end time on another day gives the date too: "2026-10-19 17:00".
+- A state of `blocking_disabled` other than `on` and `off` comes from a newer server. Blocking may
+  not work, so it is degraded, and the line names the state.
 - The line takes the color of the worst level: `crimson` for failing, `ochre` for degraded,
   `pine` for normal. It always has an icon and words too.
 
@@ -126,12 +131,15 @@ gives the card "Rules on lists" from its own read.
 - Blocked: the sum of `blocked`, and its share of the queries.
 - Answered from cache: the sum of `cached` over the sum of `queries`.
 - Rules on lists: the sum of `serving.rules`. A 503 of the blocklists gives "No blocklists".
+  The server names no problem type for that 503, so any 503 gives it.
 - Slowest answers: the `p95_us` of the newest hour, and the highest `p95_us` of the range as
-  "Worst hour". Percentiles of hours cannot be added into one percentile of the range.
+  "Worst hour", with the start of that hour. In a range of 7 or 30 days, the hour has its date.
+  Percentiles of hours cannot be added into one percentile of the range.
 
 Each card has its own loading and error state. The error state names the problem and has a
 small "Try again" button, which reads the whole page again (`PanelFailure` in
-`components/feedback/states.tsx`).
+`components/feedback/states.tsx`). While a read runs, the button is disabled, because a click
+would do nothing.
 
 ### The chart
 
@@ -150,6 +158,8 @@ small "Try again" button, which reads the whole page again (`PanelFailure` in
 - The time axis names every third hour in the range of 24 hours, and the first hour of each day
   in a longer range. `axisTicks(points, range)` in `lib/overview/series.ts` picks them in the time
   zone of the browser. The tip of a bar gives its hour, its queries, and the count of each part.
+  The queries are the count of the server, as on the cards. A cached failure is in two parts, so
+  the parts can add up to more.
 - A range with no query shows "No queries in this range" in place of the chart.
 - `pnpm build` runs `scripts/inline-styles.ts` after `next build`. A page in `out/` with a style
   attribute outside the sidebar stops the build.
@@ -159,22 +169,27 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 
 ### The top lists and the donut
 
-- `topRows(ranks, 10)` in `lib/overview/top.ts` leaves out the `other` row and keeps the first 10. Each row has the key, the queries and the blocked share.
+- `topRows(ranks)` in `lib/overview/top.ts` leaves out the `other` row. The read asks for 10
+  rows, so the server sends no more. Each row has the key, the queries and the blocked queries.
 - The top tables use TanStack Table. Names and addresses use the mono face. A device links to
-  `/queries/?device=<address>`. `deviceHref(address)` in `lib/overview/top.ts` builds the link,
-  and encodes the colons of an IPv6 address.
+  the query log of that device, over the range of the overview. The query log has no range of 30
+  days, so 30 days opens all its rows. `deviceHref(address, range)` in `lib/overview/top.ts`
+  builds the link, such as `/queries/?range=7d&device=<address>`, and encodes the colons of an
+  IPv6 address.
 - Each table has three columns: the name or the device, the queries, and the blocked share. A
   long name is cut with an ellipsis, and its full text is in the `title` of its cell.
 - One poll cycle reads the two top lists with `limit=10`, beside the other routes. Each list has
   its own loading and error state. A list with no rows says "No queries in this range".
-- `donutParts(parts, 6)` in `lib/overview/donuts.ts` gives at most 6 parts, biggest first. With 6
-  parts or fewer, it keeps them all. With more than 6, it keeps the top 5 and folds the rest into
-  one "Other" part. A part of 0 is left out. Each part has its number and its percent for the
-  legend. The percent has one decimal. The tenths that rounding leaves go to the parts with the
-  biggest remainders, so the percents of one donut add up to 100.
-- The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. Its parts
-  take the colors of the parts of the chart (ADR-018). A line under it names the parts that wait.
-  The console cannot draw those parts yet. So the line stays, also with a ready probe.
+- `donutParts(parts)` in `lib/overview/donuts.ts` gives every part, biggest first. A part of 0 is
+  left out. Each part has its number and its percent for the legend. The percent has one decimal.
+  The tenths that rounding leaves go to the parts with the biggest remainders, so the percents of
+  one donut add up to 100. A donut has at most 6 parts. The one donut of today has four, so
+  `donutParts` has no fold yet. The first donut that can have more than 6 parts adds it: the top 5
+  parts, and one "Other" part for the rest.
+- The "How answered" donut has four parts today: Cached, Answered, Blocked and Failed. Each part
+  has the key of its part of the chart, so it takes the words and the color of that part
+  (ADR-018). A line under it names the parts that wait. The line shows while the probe
+  `answerParts` waits, and goes once the server has the field.
 - The legend sits beside the ring. In a narrow panel, it moves under the ring.
 - A donut draws only in the browser, after its data arrives, as the chart does.
 
@@ -196,8 +211,9 @@ The probes guess the names that the server will use. A wrong guess keeps a panel
 change of one line fixes it. A waiting panel keeps its title and place, and says "Arrives with a
 later Tadoru release".
 
-`WaitingPanel` in `components/overview/waiting-panel.tsx` draws one. `waitingView(api, panel)`
-gives what it shows: gray bars while the OpenAPI document loads, the waiting line, or its content.
+`WaitingPanel` in `components/overview/waiting-panel.tsx` draws one. `probeView(api, probe)` in
+`lib/api/capabilities.ts` gives what it shows: gray bars while the OpenAPI document loads, the
+waiting line, or its content. The filters of the query log use the same function.
 A document that the console cannot read keeps the panel waiting. "Active devices per hour" has no
 content yet, because the shape of the field is not known. So it keeps its waiting line, also with
 a ready probe.
@@ -221,6 +237,7 @@ a ready probe.
 | `overview.health.blocklists`                   | {{failing}} of {{total}} blocklists serve no rules                        |
 | `overview.health.blockingOff`                  | Blocking is off                                                           |
 | `overview.health.blockingTill`                 | Blocking is off until {{time}}                                            |
+| `overview.health.blockingState`                | Blocking is in the state {{state}}                                        |
 | `overview.health.dnssec`                       | DNSSEC validation fails                                                   |
 | `overview.health.clock`                        | The clock of the server is wrong                                          |
 | `overview.health.discovery`                    | Encrypted DNS is not advertised                                           |
@@ -254,7 +271,6 @@ a ready probe.
 | `overview.top.queries`                         | Queries                                                                   |
 | `overview.top.blockedShare`                    | Blocked                                                                   |
 | `overview.donut.answered`                      | How answered                                                              |
-| `overview.donut.other`                         | Other                                                                     |
 | `overview.donut.waitingParts`                  | Authoritative, resolved and forwarded arrive with a later Tadoru release. |
 | `overview.devices`                             | Active devices per hour                                                   |
 | `overview.qtypes`                              | Record types                                                              |
