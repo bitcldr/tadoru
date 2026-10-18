@@ -11,14 +11,15 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
+import { BlockingSwitch } from "@/components/shell/blocking-switch"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { useSidebar } from "@/components/ui/sidebar"
 import { ACCOUNT_PATH, findPage, isCurrentPage } from "@/lib/navigation"
 
 // The bar at the top of each page. It holds the button that shows or hides
-// the sidebar, and the group and name of the current page. The blocking
-// switch arrives in phase 03, and the node selector in phase 05.
+// the sidebar, the group and name of the current page, and the blocking
+// switch at the right end. The node selector arrives in phase 05.
 export function TopBar() {
   const { t } = useTranslation()
   const { toggleSidebar } = useSidebar()
@@ -32,7 +33,7 @@ export function TopBar() {
         <span className="sr-only">{t("shell.toggleSidebar")}</span>
       </Button>
       <Separator orientation="vertical" className="mr-2" />
-      <Breadcrumb>
+      <Breadcrumb className="min-w-0">
         <BreadcrumbList>
           {page ? (
             <>
@@ -49,6 +50,7 @@ export function TopBar() {
           ) : null}
         </BreadcrumbList>
       </Breadcrumb>
+      <BlockingSwitch />
     </header>
   )
 }

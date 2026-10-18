@@ -35,6 +35,41 @@ over the page. Click a page, or press Escape, to close it.
 The top bar shows where you are, such as "Settings > DNS". On a narrow screen, it shows only the
 name of the page.
 
+### The blocking switch
+
+The blocking switch is at the right end of the top bar on every page. It shows whether the server
+blocks names now:
+
+- "Blocking on", with a green shield: the server blocks names.
+- "Blocking off", with a yellow shield: the server blocks nothing. If the off has an end, the switch
+  counts down, such as "4:32 left", and shows the time at which blocking turns on again, such as
+  "Turns on at 21:40".
+
+To turn blocking off, you must be an operator or an administrator:
+
+1. Click "Blocking on".
+2. Click one choice: "Turn off for 5 minutes", "Turn off for 30 minutes", "Turn off for 1 hour" or
+   "Turn off until you turn it on".
+
+A message shows the change, such as "Blocking is off for 5 minutes". When the time ends, the
+server turns blocking on by itself, and the switch shows "Blocking on" again.
+
+To turn blocking on before the end, click "Turn on". The message "Blocking is on" shows.
+
+A viewer sees the state and the countdown, but no menu and no "Turn on" button.
+
+A restart of the server turns blocking on, also after "Turn off until you turn it on". If you want
+blocking to stay off, look at the switch after a restart.
+
+The switch reads the state from the server every 15 seconds. So a change from another browser, or
+from the command line of the server, shows within 15 seconds. If the console cannot read the state,
+the switch shows "Blocking state unknown". Put the pointer on it to see the problem. The console
+tries again by itself.
+
+On a narrow screen, such as a phone, the words "Blocking on" and "Blocking off" are hidden, and the
+shield shows the state. The countdown and "Turn on" stay. To see the time at which blocking turns
+on, put the pointer on the countdown, or move to it with the Tab key.
+
 ## The user menu
 
 The user menu is at the bottom of the sidebar. Its button shows your user name and your role:

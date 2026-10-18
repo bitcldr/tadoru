@@ -7,7 +7,7 @@ The user sees each blocklist and each device, and acts on what the server allows
 ## Exit criteria
 
 - [ ] The blocklists page shows each source and its state, refreshes one, and accepts held content.
-- [ ] The user can turn blocking off for a time, and sees the time at which it turns on again.
+- [x] The user can turn blocking off for a time, and sees the time at which it turns on again.
 - [ ] The devices page shows each device, its name and its group.
 
 ## Features

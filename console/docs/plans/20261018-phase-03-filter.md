@@ -528,19 +528,19 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `tests/lib/blocking/words.test.ts`
 - Modify: `manual/the-console.md`
 
-- [ ] write the switch with its states: on with its menu, off with its countdown and "Turn on",
+- [x] write the switch with its states: on with its menu, off with its countdown and "Turn on",
       off with no end, an unknown state, the first read, and a failed first read.
-- [ ] show the end time of a timed off, "Turns on at 21:40", in small muted text next to the
+- [x] show the end time of a timed off, "Turns on at 21:40", in small muted text next to the
       countdown (exit criterion 2). At 360 px, put it in the tooltip of the countdown.
-- [ ] show the state with no menu and no button to a `viewer`. At 360 px, keep the icon, the
+- [x] show the state with no menu and no button to a `viewer`. At 360 px, keep the icon, the
       countdown and "Turn on" visible
-- [ ] show the `saved` toast of `changedPhrase`, or the `failed` toast. At the end of a timed off,
+- [x] show the `saved` toast of `changedPhrase`, or the `failed` toast. At the end of a timed off,
       call `readNow`
-- [ ] add the strings, and write the words test that holds them to the table of
+- [x] add the strings, and write the words test that holds them to the table of
       `01-blocking-switch.md`
-- [ ] write the switch into the top bar section of `manual/the-console.md`: each choice, the
+- [x] write the switch into the top bar section of `manual/the-console.md`: each choice, the
       countdown, "Turn on", the roles, and that a restart turns blocking on
-- [ ] run all five checks, which must pass before task 7
+- [x] run all five checks, which must pass before task 7
 
 ### Task 7: The overview follows the switch
 

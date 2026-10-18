@@ -179,7 +179,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - [x] Give `healthProblems` the optional `Switch`, with its tests.
 - [x] Write `BlockingProvider`, `useBlocking` and `useNow`, and put the provider in the dashboard
       layout. Write ADR-020.
-- [ ] Build the switch in the top bar, with its words test. Write the switch into
+- [x] Build the switch in the top bar, with its words test. Write the switch into
       `manual/the-console.md`.
 - [ ] Make the overview follow the switch. Update `manual/overview.md`.
 
@@ -200,3 +200,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - By hand: the switch at 360 px and wide, in both themes, and with the keyboard only. Check each
   choice, the countdown, the end time, "Turn on", the health line of the overview, and a `viewer`
   with no controls. Check the first read and a failed first read.
+- Task 6 of the plan ran these checks in headless Chrome against a scratch server. The checks
+  covered each choice, the countdown, the end time, "Turn on" and the end of a timed off. They
+  also covered a viewer, an operator, the first read, a failed first read and the keyboard, in
+  both themes and at 360 px.

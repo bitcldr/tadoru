@@ -62,6 +62,30 @@
   "shell": {
     "toggleSidebar": "Show or hide the sidebar"
   },
+  "blocking": {
+    "on": "Blocking on",
+    "off": "Blocking off",
+    "other": "Blocking {{state}}",
+    "left": "{{time}} left",
+    "endsAt": "Turns on at {{time}}",
+    "unknown": "Blocking state unknown",
+    "loading": "Reading the state of blocking",
+    "turnOn": "Turn on",
+    "choice": {
+      "fiveMinutes": "Turn off for 5 minutes",
+      "thirtyMinutes": "Turn off for 30 minutes",
+      "oneHour": "Turn off for 1 hour",
+      "untilOn": "Turn off until you turn it on"
+    },
+    "changed": {
+      "offMinutes": "Blocking is off for {{count, number}} minutes",
+      "offMinutes_one": "Blocking is off for {{count, number}} minute",
+      "offHours": "Blocking is off for {{count, number}} hours",
+      "offHours_one": "Blocking is off for {{count, number}} hour",
+      "offUntilOn": "Blocking is off until you turn it on",
+      "on": "Blocking is on"
+    }
+  },
   "userMenu": {
     "theme": "Theme",
     "themeLight": "Light",
