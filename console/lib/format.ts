@@ -21,17 +21,20 @@ export function formatShare(part: number, whole: number, lang: string): string {
   }).format(part / whole)
 }
 
+// From the smallest unit to the largest.
 const BYTE_UNITS = [
-  { unit: "gigabyte", size: 1e9 },
-  { unit: "megabyte", size: 1e6 },
   { unit: "kilobyte", size: 1e3 },
+  { unit: "megabyte", size: 1e6 },
+  { unit: "gigabyte", size: 1e9 },
 ] as const
 
 // A size in bytes, in kB, MB or GB with one decimal at most: "3.2 MB". A size
 // below 1 MB is in kB, so a small size gives "0 kB" and never a long count of
-// bytes.
+// bytes. The unit is the smallest one in which the value, rounded to one
+// decimal, stays below 1,000. So 999,950 bytes gives "1 MB" and not
+// "1,000 kB". GB, the last unit, takes any size.
 export function formatBytes(bytes: number, lang: string): string {
-  const { unit, size } = BYTE_UNITS.find((each) => bytes >= each.size) ?? BYTE_UNITS[2]
+  const { unit, size } = BYTE_UNITS.find((each) => Math.round((bytes / each.size) * 10) < 10_000) ?? BYTE_UNITS[2]
   return new Intl.NumberFormat(lang, { style: "unit", unit, maximumFractionDigits: 1 }).format(bytes / size)
 }
 
