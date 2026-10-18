@@ -1,0 +1,49 @@
+// The session of the user, kept in memory only. Nothing here goes to
+// localStorage, sessionStorage or indexedDB (ADR-003), so a reload loses it.
+
+export type Role = "admin" | "operator" | "viewer"
+
+export type Identity = {
+  id: string
+  user: string
+  role: Role
+}
+
+// The forgery token is optional, because the answer of setup has none.
+export type Session = {
+  identity: Identity
+  csrf?: string
+}
+
+type Listener = () => void
+
+let current: Session | null = null
+const listeners = new Set<Listener>()
+
+// Answers the same object until the next change, so React can compare it.
+export function get(): Session | null {
+  return current
+}
+
+export function set(session: Session): void {
+  current = session
+  notify()
+}
+
+export function clear(): void {
+  current = null
+  notify()
+}
+
+// Calls the listener after each change. The answer is a function that
+// stops the calls.
+export function subscribe(listener: Listener): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+function notify(): void {
+  for (const listener of [...listeners]) listener()
+}

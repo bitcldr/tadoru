@@ -140,10 +140,10 @@
 - Create: `lib/session/store.ts`
 - Create: `tests/lib/session/store.test.ts`
 
-- [ ] write tests: the store keeps the identity and the token after a sign-in, and clears both
-- [ ] write tests: a subscriber hears each change, and stops hearing after it leaves
-- [ ] write the store as a plain module with `get`, `set`, `clear` and `subscribe`
-- [ ] run tests, which must pass before task 4
+- [x] write tests: the store keeps the identity and the token after a sign-in, and clears both
+- [x] write tests: a subscriber hears each change, and stops hearing after it leaves
+- [x] write the store as a plain module with `get`, `set`, `clear` and `subscribe`
+- [x] run tests, which must pass before task 4
 
 ### Task 4: The request function
 

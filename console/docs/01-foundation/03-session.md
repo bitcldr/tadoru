@@ -91,7 +91,7 @@ map. A refused `next` becomes `/`.
 
 ## Tasks
 
-- [ ] Write the session store in `lib/session/store.ts`.
+- [x] Write the session store in `lib/session/store.ts`.
 - [ ] Write `logIn`, `setUp` and `logOut` in `lib/api/session.ts`.
 - [ ] Write the session context, which registers the 401 handler on mount and removes it on
       unmount.
