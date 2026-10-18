@@ -1,16 +1,18 @@
 // Holds the words of the settings forms to the tables "Words on the screen"
 // of docs/04-server/01-forms.md (the frame of the form) and
-// docs/04-server/02-dns.md (the DNS page). Each field of server.toml in
+// docs/04-server/02-dns.md (the DNS page) and docs/04-server/03-this-node.md
+// (the This node page). Each field of server.toml and node.toml in
 // lib/settings/fields.ts has a label and a help in common.json. The tables
 // do not hold the label and the help, so the test checks them by key.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { fieldsOf, SECTIONS } from "../../../lib/settings/fields.ts"
+import { fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/settings/fields.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
+const NODE = "docs/04-server/03-this-node.md"
 
 // The keys of the frame that a later task of the plan adds: the who of the
 // header (task 18). That task removes its keys from this list when it adds
@@ -39,33 +41,46 @@ test("each key of the DNS page has the text of the table", () => {
   }
 })
 
+test("each key of the This node page has the text of the table", () => {
+  const rows = wordsTable(NODE)
+  assert.ok(rows.length >= 14, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key of the tables is both a text and the parent of other keys", () => {
-  const keys = [...wordsTable(FORMS), ...wordsTable(DNS)].map(([key]) => key)
+  const keys = [...wordsTable(FORMS), ...wordsTable(DNS), ...wordsTable(NODE)].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
 })
 
-test("each section of server.toml has a name", () => {
-  for (const section of SECTIONS.server) {
-    const name = english(`settingsSections.server.${section}`)
-    assert.equal(typeof name, "string", section)
-    assert.notEqual(name, "", section)
-  }
-})
+const COUNTS: Record<SettingsFile, number> = { server: 54, node: 40 }
 
-test("each field of server.toml has a label and a help that are not empty", () => {
-  const fields = fieldsOf("server")
-  assert.equal(fields.length, 54)
-  for (const field of fields) {
-    for (const part of ["label", "help"]) {
-      const text = english(`settingsFields.server.${field.key}.${part}`)
-      assert.equal(typeof text, "string", `${field.key}.${part}`)
-      assert.notEqual((text as string).trim(), "", `${field.key}.${part}`)
+for (const file of ["server", "node"] as const) {
+  test(`each section of ${file}.toml has a name`, () => {
+    for (const section of SECTIONS[file]) {
+      const name = english(`settingsSections.${file}.${section}`)
+      assert.equal(typeof name, "string", section)
+      assert.notEqual(name, "", section)
     }
-  }
-})
+  })
 
-test("the empty page of the DNS settings is gone", () => {
+  test(`each field of ${file}.toml has a label and a help that are not empty`, () => {
+    const fields = fieldsOf(file)
+    assert.equal(fields.length, COUNTS[file])
+    for (const field of fields) {
+      for (const part of ["label", "help"]) {
+        const text = english(`settingsFields.${file}.${field.key}.${part}`)
+        assert.equal(typeof text, "string", `${field.key}.${part}`)
+        assert.notEqual((text as string).trim(), "", `${field.key}.${part}`)
+      }
+    }
+  })
+}
+
+test("the empty pages of the DNS and This node settings are gone", () => {
   assert.equal(english("emptyPage.dns"), undefined)
+  assert.equal(english("emptyPage.node"), undefined)
 })

@@ -1,5 +1,5 @@
-import { EmptyPage } from "@/components/shell/empty-page"
+import { SettingsForm } from "@/components/settings/form"
 
 export default function NodePage() {
-  return <EmptyPage title="nav.node" description="emptyPage.node" />
+  return <SettingsForm file="node" />
 }
