@@ -10,8 +10,8 @@
 
 use dns_proto::{Class, Name, RData, Record, Ttl, Update, UpdateRecord};
 use sha2::Digest;
-use state::{AcmeAction, AcmeEntry, StoreError};
-use tadoru_core::{ChangeOrigin, CommandId};
+use state::{AcmeAction, AcmeEntry, ControlStore, StoreError};
+use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use super::updates::{UpdateDone, UpdateFailed};
 use super::{Command, ConfigManager, Payload};
@@ -258,15 +258,16 @@ fn is_acme_id(id: &CommandId) -> bool {
 
 /// Why the applier refuses `record` for good against the snapshot served, under its lock, or
 /// `None`. An add proves its owner by the placement of its name, which holds the TXT set to its
-/// lifetime. A removal is refused until the ledger proves it.
+/// lifetime. A removal proves itself by the entry of its add.
 pub(super) fn refusal(
     record: &AcmeRecord,
     published: &Snapshot,
+    control: &ControlStore,
 ) -> Result<Option<String>, StoreError> {
     let AcmeChange::Add { name } = &record.change else {
-        return Ok(Some(String::from(
-            "the ledger holds no applied add of this record, which proves the removal",
-        )));
+        return Ok((!proves(record, control)?).then(|| {
+            String::from("the ledger holds no applied add of this record, which proves the removal")
+        }));
     };
     if let Err(why) = dns01_name(published, name) {
         return Ok(Some(why));
@@ -290,12 +291,46 @@ pub(super) fn refusal(
     Ok(None)
 }
 
+/// Why the id `id` cannot take `record`, or `None`: the ledger holds a row of it with another
+/// entry, or with none. The applier asks under its lock, in one read of the ledger.
+pub(super) fn taken(
+    record: &AcmeRecord,
+    id: &CommandId,
+    control: &ControlStore,
+) -> Result<Option<String>, StoreError> {
+    Ok(match control.acme_row(id)? {
+        Some((_, Some(entry))) if entry == record.entry() => None,
+        Some(_) => Some(format!("command {id} was another command")),
+        None => None,
+    })
+}
+
+/// Whether `record` is a removal that the ledger proves: the add it names is applied, of the same
+/// zone, and its entry has the digest of the record.
+pub(super) fn proves(record: &AcmeRecord, control: &ControlStore) -> Result<bool, StoreError> {
+    let AcmeChange::Remove { add } = &record.change else {
+        return Ok(false);
+    };
+    let (Some(row), Some((entry, _))) = (control.get(add)?, control.acme_entry(add)?) else {
+        return Ok(false);
+    };
+    let origin = ChangeOrigin::Acme {
+        zone: record.zone.as_str().to_owned(),
+    };
+    let added = AcmeEntry {
+        action: AcmeAction::Add,
+        digest: record.digest(),
+    };
+    Ok(row.state == CommandState::Activated && row.origin == origin && entry == added)
+}
+
 impl ConfigManager {
     /// The one entry point of [`Payload::AcmeRecord`] (ADR-082). It makes the whole command of
     /// `record` with `id`, an id of [`acme_id`] that the task wrote into its line first, and
     /// takes the journal change of an update, with the placement of the record or the proof of
     /// its removal in place of the update policy. An id of another form is refused before anything
-    /// is read.
+    /// is read, and an id that the ledger holds for another record or another command is refused
+    /// under the lock, before anything is written.
     pub fn submit_acme_record(&self, record: AcmeRecord, id: CommandId, now: i64) -> AcmeOutcome {
         if !is_acme_id(&id) {
             return AcmeOutcome::RefusedFinal(format!(
@@ -334,10 +369,11 @@ mod tests {
     use super::*;
     use crate::command::tests::{ZONE_RECORDS, id, manager};
     use std::sync::Arc;
-    use tadoru_core::CommandState;
 
     /// A value of a challenge.
     const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+    /// Another value of a challenge.
+    const OTHER: &str = "AeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
 
     /// A manager that serves `example.test` with no update policy, and orders a certificate of
     /// `example.test` with dns-01.
@@ -419,6 +455,22 @@ mod tests {
         zone::ZoneId::new("example-test").unwrap()
     }
 
+    /// The removal of `value` that the add of `add` put at the owner of `example.test`.
+    fn removal(value: &str, add: &CommandId) -> AcmeRecord {
+        AcmeRecord::remove(example_test(), owner(), value, add.clone()).unwrap()
+    }
+
+    /// Add the record of `example.test` with `value`, and give the id of the add.
+    fn added(manager: &ConfigManager, live: &crate::live::Live, value: &str) -> CommandId {
+        let record = AcmeRecord::add(&live.load(), "example.test", value).unwrap();
+        let add = acme_id();
+        assert_eq!(
+            manager.submit_acme_record(record, add.clone(), 200),
+            AcmeOutcome::Applied
+        );
+        add
+    }
+
     /// Whether the ledger holds the add `add` for its record.
     fn held(manager: &ConfigManager, add: &CommandId) -> bool {
         manager.control.acme_entry(add).unwrap().unwrap().1
@@ -458,9 +510,10 @@ mod tests {
 
     /// The record of a challenge goes into a zone that names no update policy, as one transaction
     /// of its journal, with a lifetime of 60 seconds and the origin `acme`, and its add is held. A
-    /// retry with the same id is a repeat.
+    /// retry with the same id is a repeat. The removal that its add proves takes it out and lets
+    /// the add go. A second removal finds it gone, with no transaction and the serial where it was.
     #[test]
-    fn a_challenge_record_goes_in_without_an_update_policy() {
+    fn a_challenge_record_comes_and_goes_without_an_update_policy() {
         let (_dir, manager, live) = serving();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
         let add = acme_id();
@@ -477,6 +530,27 @@ mod tests {
         assert!(held(&manager, &add));
         let again = manager.submit_acme_record(record, add.clone(), 210);
         assert_eq!(again, AcmeOutcome::Applied, "a repeat");
+
+        let removing = acme_id();
+        let outcome = manager.submit_acme_record(removal(VALUE, &add), removing.clone(), 220);
+        assert_eq!(outcome, AcmeOutcome::Applied);
+        assert!(txt(&live).is_empty());
+        assert!(!held(&manager, &add));
+        let places = |id: &CommandId| manager.control.places_of(id).unwrap().len();
+        assert_eq!((places(&add), places(&removing)), (1, 1));
+        let serial = |live: &crate::live::Live| {
+            let snapshot = live.load();
+            let zone = snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.id() == &example_test());
+            zone.unwrap().soa().serial
+        };
+        let before = serial(&live);
+        let second = acme_id();
+        let outcome = manager.submit_acme_record(removal(VALUE, &add), second.clone(), 230);
+        assert_eq!(outcome, AcmeOutcome::Gone);
+        assert_eq!((places(&second), serial(&live)), (0, before));
     }
 
     /// The add checks again under the lock: a name gone from `acme_names` since the request was
@@ -505,9 +579,11 @@ mod tests {
     }
 
     /// The entry point makes the whole command, with an id of `acme:` and 128 bits in hex: an id of
-    /// another form is refused before its row.
+    /// another form is refused before its row, and so is an id that the ledger holds for another
+    /// record or another command, before its row and where the row comes first. A removal that no
+    /// applied add of the same record proves is refused for good, and lets nothing go.
     #[test]
-    fn a_challenge_record_takes_its_own_entry_point() {
+    fn a_challenge_record_takes_its_own_entry_point_and_proves_itself() {
         let (_dir, manager, live) = serving();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
         for forged in [
@@ -519,5 +595,45 @@ mod tests {
             assert!(matches!(outcome, AcmeOutcome::RefusedFinal(_)), "{forged}");
             assert_eq!(manager.control.get(&id(forged)).unwrap(), None, "{forged}");
         }
+        let add = added(&manager, &live, VALUE);
+        let again = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
+        let outcome = manager.submit_acme_record(again.clone(), add.clone(), 210);
+        assert!(
+            matches!(outcome, AcmeOutcome::RefusedFinal(_)),
+            "an id used again"
+        );
+        assert_eq!(txt(&live).len(), 1);
+        for (value, claimed) in [(OTHER, add.clone()), (VALUE, acme_id())] {
+            let refused = manager.submit_acme_record(removal(value, &claimed), acme_id(), 220);
+            let AcmeOutcome::RefusedFinal(reason) = refused else {
+                panic!("{value}: an unproved removal is refused for good: {refused:?}");
+            };
+            assert!(reason.contains("proves the removal"), "{reason}");
+        }
+        assert_eq!(txt(&live).len(), 1);
+        assert!(held(&manager, &add));
+
+        // An id of the form of a challenge that a change of the files holds is another command, at
+        // the entry point and where the row comes first.
+        let taken = acme_id();
+        change(&manager, taken.as_str(), Payload::Adopt);
+        let outcome = manager.submit_acme_record(again.clone(), taken.clone(), 215);
+        assert!(
+            matches!(outcome, AcmeOutcome::RefusedFinal(_)),
+            "{outcome:?}"
+        );
+        let command = Command {
+            id: taken,
+            origin: ChangeOrigin::Acme {
+                zone: "example-test".into(),
+            },
+            revision: None,
+            payload: Payload::AcmeRecord(again),
+        };
+        let raced = manager.submit_change(command, 215, &|| true, &|| 215);
+        assert!(
+            matches!(raced, Err(UpdateFailed::Refused { .. })),
+            "{raced:?}"
+        );
     }
 }
