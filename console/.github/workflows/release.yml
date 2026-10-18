@@ -13,7 +13,11 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
+      # The token stays out of .git/config, so pnpm install and the build
+      # cannot read it. Only the publish step gets it, in GH_TOKEN.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Node and pnpm, in the versions of mise.toml.
       - uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
