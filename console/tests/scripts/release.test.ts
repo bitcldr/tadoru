@@ -27,7 +27,16 @@ function makeFolder(name: string): string {
   return dir
 }
 
-type Entry = { path: string; method: number; time: number; date: number; crc: number; size: number; data: Buffer }
+type Entry = {
+  path: string
+  method: number
+  flags: number
+  time: number
+  date: number
+  crc: number
+  size: number
+  data: Buffer
+}
 
 // Reads the zip back from its end: the end record gives the central
 // directory, and each record there gives its local header and its data.
@@ -51,6 +60,7 @@ function readZip(data: Buffer): Entry[] {
     entries.push({
       path: data.toString("utf8", at + 46, at + 46 + nameLength),
       method,
+      flags: data.readUInt16LE(at + 8),
       time: data.readUInt16LE(at + 12),
       date: data.readUInt16LE(at + 14),
       crc: data.readUInt32LE(at + 16),
@@ -103,6 +113,23 @@ test("the central directory holds each file with its size and its CRC, sorted by
     assert.equal(entry.date, (1 << 5) | 1, entry.path)
   }
   assert.equal(entries.find((entry) => entry.path === "login/index.html")?.method, 8, "a long file is deflated")
+})
+
+test("a file that does not get smaller is stored as it is", () => {
+  const entries = readZip(zip([{ path: "a.txt", data: Buffer.from("a") }]))
+  assert.equal(entries[0]?.method, 0)
+  assert.deepEqual(entries[0]?.data, Buffer.from("a"))
+})
+
+test("a path that is not ASCII keeps its UTF-8 bytes, and every entry has the UTF-8 flag", () => {
+  const entries = readZip(zip([{ path: "caf\u00e9/index.html", data: Buffer.from("x") }]))
+  assert.equal(entries[0]?.path, "caf\u00e9/index.html")
+  assert.equal(entries[0]?.flags, 1 << 11)
+})
+
+test("more files than a zip without zip64 holds fail with a message", () => {
+  const files = Array.from({ length: 0x10000 }, (_, index) => ({ path: `f${index}`, data: Buffer.alloc(0) }))
+  assert.throws(() => zip(files), /at most 65535 files/)
 })
 
 test("an empty folder gives an empty zip", () => {

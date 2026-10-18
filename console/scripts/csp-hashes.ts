@@ -18,8 +18,9 @@ export function hashSource(text: string): string {
 }
 
 // The content of a <script> element is raw text, so the browser hashes it as
-// it is in the file. A script with a src attribute has no inline code.
-const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
+// it is in the file. A script with a src attribute has no inline code. An
+// attribute value in quotes can hold a ">", so the attributes skip over it.
+const SCRIPT = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi
 const SRC = /(?:^|\s)src\s*=/i
 
 export function inlineScripts(html: string): string[] {
