@@ -5,6 +5,7 @@ import type { CacheView, FlushCounts } from "../../../lib/api/cache.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import {
   appendBelow,
+  busyRetryMs,
   cacheHref,
   canFlush,
   childName,
@@ -14,7 +15,6 @@ import {
   flushSummary,
   flushedMessage,
   isBusy,
-  retryAfterBusy,
   serverName,
   toAsciiName,
   validationOf,
@@ -262,10 +262,10 @@ test("isBusy is true for a 429 only", () => {
 
 // A stopped browse still runs on the server, so the next browse can get a
 // 429. The page waits one second and reads once more.
-test("retryAfterBusy waits one second after the first 429 only", () => {
-  assert.equal(retryAfterBusy(problem(429), 0), 1000)
-  assert.equal(retryAfterBusy(problem(429), 1), null)
-  assert.equal(retryAfterBusy(problem(500), 0), null)
+test("busyRetryMs waits one second after the first 429 only", () => {
+  assert.equal(busyRetryMs(problem(429), 0), 1000)
+  assert.equal(busyRetryMs(problem(429), 1), null)
+  assert.equal(busyRetryMs(problem(500), 0), null)
 })
 
 test("canFlush is true for an operator and an admin, and false for a viewer", () => {

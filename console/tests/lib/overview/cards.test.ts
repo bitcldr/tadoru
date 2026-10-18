@@ -4,7 +4,8 @@ import { test } from "node:test"
 import type { Result } from "../../../lib/api/client.ts"
 import type { Hour } from "../../../lib/api/stats.ts"
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
-import { overviewCards, rulesCard } from "../../../lib/overview/cards.ts"
+import { overviewCards, rulesCard, worstHourTime } from "../../../lib/overview/cards.ts"
+import { withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000
 const START = Date.UTC(2026, 9, 18, 0, 0, 0)
@@ -102,4 +103,13 @@ test("a 503 of another type also gives No blocklists", () => {
 test("another failure of the blocklists gives its problem", () => {
   const problem = { type: "console/network", title: "No answer", status: 0 }
   assert.deepEqual(rulesCard({ ok: false, problem }), { ok: false, problem })
+})
+
+test("the worst hour of 24 hours is the time of day, and of a longer range has the date", () => {
+  withZone("UTC", () => {
+    const hour = Date.UTC(2026, 9, 18, 21)
+    assert.equal(worstHourTime(hour, "24h"), "21:00")
+    assert.equal(worstHourTime(hour, "7d"), "2026-10-18 21:00")
+    assert.equal(worstHourTime(hour, "30d"), "2026-10-18 21:00")
+  })
 })

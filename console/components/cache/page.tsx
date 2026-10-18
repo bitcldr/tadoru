@@ -22,7 +22,7 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { browseCache, type CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
-import { appendBelow, cacheHref, crumbsOf, isBusy, retryAfterBusy, serverName, toAsciiName } from "@/lib/cache/view"
+import { appendBelow, cacheHref, crumbsOf, isBusy, busyRetryMs, serverName, toAsciiName } from "@/lib/cache/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { failed } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
@@ -132,7 +132,7 @@ function CacheName({ name }: { name: string }) {
 
   // "Read again" counts up, and each count reads the name once. A browse
   // that the page stopped still runs on the server, so a 429 gets one more
-  // read after a second (retryAfterBusy).
+  // read after a second (busyRetryMs).
   const [round, setRound] = useState(0)
   useEffect(() => {
     const signal = start()
@@ -140,9 +140,9 @@ function CacheName({ name }: { name: string }) {
     const browse = (tries: number) => {
       void browseCache({ name }, signal).then((result) => {
         if (signal.aborted) return
-        const wait = result.ok ? null : retryAfterBusy(result.problem, tries)
-        if (wait !== null) {
-          timer = setTimeout(() => browse(tries + 1), wait)
+        const waitMs = result.ok ? null : busyRetryMs(result.problem, tries)
+        if (waitMs !== null) {
+          timer = setTimeout(() => browse(tries + 1), waitMs)
           return
         }
         setReader((old) =>

@@ -1,14 +1,11 @@
-// The time range of the overview, from `?range=`. Each `hour` of the server
-// is the start of a UTC hour in epoch milliseconds, so `from` is floored in
-// epoch milliseconds too. The local `startOfHour` of date-fns is not used:
-// in a zone such as UTC+5:30, it misses every bucket.
+// The time range of the overview, from `?range=`. `from` is the start of a
+// UTC hour, as the server keys its buckets (../hours.ts).
 import type { Range } from "../api/stats.ts"
+import { floorToUtcHour, HOUR_MS } from "../hours.ts"
 
 export type OverviewRange = "24h" | "7d" | "30d"
 
 export const OVERVIEW_RANGES: readonly OverviewRange[] = ["24h", "7d", "30d"]
-
-const HOUR_MS = 3_600_000
 
 // The hours before the current hour that each range holds. With the current
 // hour, the ranges hold 24, 168 and 720 hours.
@@ -22,6 +19,5 @@ export function parseRange(text: string | null | undefined): OverviewRange {
 // `now` is the clock of the browser in epoch milliseconds, and is the end of
 // the range.
 export function rangeOf(range: OverviewRange, now: number): Range {
-  const hourStart = Math.floor(now / HOUR_MS) * HOUR_MS
-  return { from: hourStart - HOURS_BACK[range] * HOUR_MS, to: now }
+  return { from: floorToUtcHour(now) - HOURS_BACK[range] * HOUR_MS, to: now }
 }
