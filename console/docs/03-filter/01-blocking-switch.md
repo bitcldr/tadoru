@@ -213,3 +213,18 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
   and after "Turn on", the line changed in less than one second, with no new read of
   `/api/health`. An off from the shell showed in the line after the next read of the switch, and
   went away at its end.
+- Task 15 of the plan checked the switch again in headless Chrome, against a scratch server with
+  `pnpm serve:csp`. All checks passed:
+  - Each choice sent one `PUT` with the right body, and showed its toast. The countdown went down
+    each second. The end time in the top bar and in the health line was the same.
+  - The health line changed in about 120 ms after each choice and after "Turn on", with no new
+    read of `/api/health`. "Blocking is off" had no link.
+  - At 360 px, the icon, the countdown and "Turn on" stayed on the screen, with no sideways
+    scroll. The keyboard reached the countdown, and its tooltip showed the end time.
+  - A held first read showed the gray bar. A 503 showed "Blocking state unknown", and the next
+    read 15 seconds later showed the state.
+  - An operator saw the menu. A viewer saw "Blocking on" with no menu and no button.
+  - At 360 px, the user menu in the sidebar opened and changed the theme from light to dark and
+    back, by click and by keyboard. An earlier script failed here because of the script, not the
+    page. A toast at the foot of the screen covers the user menu button for a few seconds.
+  - The browser console showed no policy violation and no error, other than the forced answers.

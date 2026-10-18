@@ -711,9 +711,9 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Modify: `docs/03-filter/02-blocklists.md`
 - Modify: `docs/03-filter/03-devices.md`
 
-- [ ] if headless Chrome is not on the machine, mark the next four items skipped with a note, and
-      go on to the last item
-- [ ] start a scratch Tadoru from `~/Projects/tadoru/target/release/tadoru`, with its configuration root
+- [x] if headless Chrome is not on the machine, mark the next four items skipped with a note, and
+      go on to the last item. Chrome was on the machine, so nothing was skipped
+- [x] start a scratch Tadoru from `~/Projects/tadoru/target/release/tadoru`, with its configuration root
       and data in the scratchpad. Never use the server at `127.0.0.1:8080`:
   - DNS on port 5399 and metrics off, as in phase 02.
   - A `blocking.toml` with three sources. A path with 3 rules and `min_rules = 1` serves, so the
@@ -724,22 +724,22 @@ it as a draft for the review of the maintainer. The page map does not change.
   - The accounts `admin`, `keeper` as `operator`, and `watcher` as `viewer`.
   - A TCP bridge from a free port, such as `127.0.0.1:18399`, to its `api.sock`. Use the
     `node:http` bridge script of phase 02, kept in the scratchpad. `socat` is not on the machine.
-- [ ] note: the server takes a request on the socket with no credential as an `operator`. So
+- [x] note: the server takes a request on the socket with no credential as an `operator`. So
       through the bridge, a role check is valid only with the cookie of a logged-in account. A
       replay with the CDP Fetch domain and no cookie passes as an `operator`. The unit tests of
       the routes cover the 403 of a `viewer`.
-- [ ] run `pnpm build`, then `pnpm serve:csp` with `TADORU_API_URL` set on the command line to the
+- [x] run `pnpm build`, then `pnpm serve:csp` with `TADORU_API_URL` set on the command line to the
       bridge, not read from `.env.local`. Open each page with a CDP script in the scratchpad, at
       360 px and 1280 px, in both themes. Keep the screenshots for the pull request
-- [ ] check the switch: each choice, the countdown, the end time, "Turn on", the health line of the overview at
+- [x] check the switch: each choice, the countdown, the end time, "Turn on", the health line of the overview at
       once, and a `viewer` with no controls. Check the blocklists: refresh one, refresh all,
       accept the refused copy, and the unreachable row. Check the devices page
-- [ ] check each state with the CDP Fetch domain: loading, empty, a 503 of the blocklists, and a
+- [x] check each state with the CDP Fetch domain: loading, empty, a 503 of the blocklists, and a
       202 of a refresh. Read the browser console of each page. A violation of the policy stops the
       work
-- [ ] write what the check found in the Testing section of each feature file. Stop the scratch
+- [x] write what the check found in the Testing section of each feature file. Stop the scratch
       Tadoru and the bridge
-- [ ] run all five checks, which must pass before task 16
+- [x] run all five checks, which must pass before task 16
 
 ### Task 16: Verify acceptance criteria
 

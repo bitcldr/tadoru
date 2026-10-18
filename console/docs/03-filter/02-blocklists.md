@@ -270,3 +270,19 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 - `tests/lib/blocklists/words.test.ts`: holds `common.json` to the table above.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, a 503, and the actions as `viewer` and as `operator`.
+- Task 15 of the plan checked the page in headless Chrome, against a scratch server with three
+  sources and `pnpm serve:csp`. All checks passed:
+  - `ours` showed "Serving", `tiny` showed "Refused" with "Accept this copy", and `far-away` showed
+    "Unreachable" with the problem of the server.
+  - "Refresh" of one row sent one `POST` and showed "ours serves 12 rules", with no new read.
+    "Refresh" of `far-away` showed "far-away serves no rules" with the problem.
+  - "Refresh all" showed "Refreshing 1 of 3", sent the three refreshes in page order, one at a
+    time, and showed one toast "3 lists refreshed" and one read.
+  - A 202 of a refresh, from the CDP Fetch domain, showed "The read of ours goes on" and read the
+    list again.
+  - "Accept this copy" asked first, with the focus on "Cancel". It sent the checksum, and `tiny`
+    then showed "Serving" with "tiny serves 3 rules".
+  - The loading state, the empty state, a 503 and a 500 with "Try again" each showed as designed.
+  - The page had no sideways scroll at 360 px, in both themes. An operator saw the actions. A
+    viewer saw the table with no action.
+  - The browser console showed no policy violation and no error, other than the forced answers.

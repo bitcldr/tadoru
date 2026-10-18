@@ -142,3 +142,14 @@ text is a `Phrase`.
 - `tests/lib/devices/words.test.ts`: holds `common.json` to the table above.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states.
+- Task 15 of the plan checked the page in headless Chrome, against a scratch server with two
+  named devices and a group `kids`, and `pnpm serve:csp`. All checks passed:
+  - The devices table showed `laptop` and `kids-tablet` in the mono face, then "Every other
+    device" last.
+  - The groups table showed `kids` with "NXDOMAIN", "2 blocked, 1 allowed", the list `ours`, and
+    "Also: Tells Firefox that this network filters DNS."
+  - The page had only "Read again", and no control that edits. "Read again" read once.
+  - The loading state, the empty state of a policy with only `default`, and a 500 with "Try
+    again" each showed as designed.
+  - The page had no sideways scroll at 360 px, in both themes. A viewer saw the same tables.
+  - The browser console showed no policy violation and no error, other than the forced answers.
