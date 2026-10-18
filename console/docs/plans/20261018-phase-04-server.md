@@ -890,35 +890,35 @@ This design is a draft in `05-accounts.md` too.
 - Create: `tests/lib/settings/key.test.ts`
 - Modify: `docs/00-project/02-decisions.md`
 
-- [ ] write tests: a 200 gives `saved` after one try, with the revision and `still_stored`.
-- [ ] write tests: a 503 `still-writing`, then a 200, gives `saved` after two tries with the same
+- [x] write tests: a 200 gives `saved` after one try, with the revision and `still_stored`.
+- [x] write tests: a 503 `still-writing`, then a 200, gives `saved` after two tries with the same
       key and body, and one wait of 2 seconds.
-- [ ] write tests: three unknown outcomes give `unknown`. A deadline and a network problem count
+- [x] write tests: three unknown outcomes give `unknown`. A deadline and a network problem count
       as unknown.
-- [ ] write tests: a page abort during a try gives `aborted` with no resend, though `request`
+- [x] write tests: a page abort during a try gives `aborted` with no resend, though `request`
       gives the network problem. A deadline abort during a try gives a resend.
-- [ ] write tests: a 422 gives `refused` with its field, a 409 `stale-revision` gives
+- [x] write tests: a 422 gives `refused` with its field, a 409 `stale-revision` gives
       `conflict`, and a 503 `stopping` gives `failed` with no resend.
-- [ ] write tests for the replays. A 409 `already-refused` gives `refused` with no field and the
+- [x] write tests for the replays. A 409 `already-refused` gives `refused` with no field and the
       `detail` of the server. A 409 `unfinished` gives `unknown` with no more resends. A 200
       replay with an empty `still_stored` gives `saved` with no entries.
-- [ ] write tests for `keyFor`: no `pending` makes a new key. A `pending` with the same body keeps
+- [x] write tests for `keyFor`: no `pending` makes a new key. A `pending` with the same body keeps
       its key. A `pending` with another body makes a new key.
-- [ ] write tests for the key across two saves. After `unknown`, a second save of the same body
+- [x] write tests for the key across two saves. After `unknown`, a second save of the same body
       sends the first key. After `saved`, `refused` or `conflict`, a second save sends a new key.
-- [ ] write `saveSettings`, with `AbortSignal.any` for the signal of the page and the deadline.
+- [x] write `saveSettings`, with `AbortSignal.any` for the signal of the page and the deadline.
       Write `newKey(random)` with 16 bytes of `crypto.getRandomValues` in hexadecimal, and
       `keyFor`.
-- [ ] append ADR-023: the save of a settings form in detail (extends ADR-016). It covers the
+- [x] append ADR-023: the save of a settings form in detail (extends ADR-016). It covers the
       body, the deadline, the two resends and the outcomes, with the three replays. It also
       covers the read after a save.
-- [ ] in ADR-023, state the rule of the key. The key stays on the draft until the outcome is
+- [x] in ADR-023, state the rule of the key. The key stays on the draft until the outcome is
       known or the body changes. A save after `unknown` sends the same key, so the change never
       applies twice (ADR-016.3). A new key comes only after `saved`, `refused`, `conflict` or an
       edit.
-- [ ] in ADR-023, note that a replayed success has an empty `still_stored`. A save that succeeds
+- [x] in ADR-023, note that a replayed success has an empty `still_stored`. A save that succeeds
       only on a resend shows no `info` toast.
-- [ ] run all five checks, which must pass before task 11.
+- [x] run all five checks, which must pass before task 11.
 
 ### Task 11: The primitives, the toast link and the leave guard
 

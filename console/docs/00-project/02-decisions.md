@@ -359,3 +359,60 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     found by the test. The server checks the range, so the form only shows an old line of help.
   - A schema with defaults, limits and choices (C4) ends most of this table, and then a new ADR
     supersedes this one.
+
+## ADR-023: The save of a settings form, its resends and its key
+
+- **Context:** ADR-016 says that a save with no answer is sent again with the same
+  `Idempotency-Key`. It does not give the time of a resend, the count of resends, or the life of
+  the key. The server hashes the key with the body, and leaves the revision out. So the same key
+  with the same body is the same command. After 20 seconds, the server answers 503
+  `still-writing`, and the work goes on. A resend of a known key gets a replay of the first
+  outcome. The replay is one of three answers:
+  - a 200 with an empty `still_stored`
+  - a 409 `already-refused` with the first refusal in `detail`
+  - a 409 `unfinished` while the outcome is not settled
+
+  A 503 `stopping` or `too-many-changes` means that the server took no change.
+
+- **Decision:** This decision extends ADR-016.
+  1. The body holds only the changed settings, a `[zones]` setting by its dotted name. The form
+     never sends back the whole answer.
+  2. `saveSettings` in `lib/settings/save.ts` sends the body with `If-Match` and the key. Each try
+     has a deadline of 25 seconds: the 20 seconds of the server and a margin. The signal of a try
+     is `AbortSignal.any` of the signal of the page and the deadline.
+  3. A 503 `still-writing`, a network problem or the deadline makes the outcome unknown. The
+     sequence waits 2 seconds and sends the same body with the same key. It sends at most two
+     resends, and then gives `unknown`.
+  4. `request` turns any abort into the network problem. So after each try, the sequence reads the
+     signal of the page first. If the page aborted, the outcome is `aborted`, never a resend.
+  5. The outcomes are `saved`, `refused`, `conflict`, `unknown`, `failed` and `aborted`. A 200 is
+     `saved`, and a 200 replay is `saved` too. A 422 is `refused` with its field. A 409
+     `stale-revision` is `conflict`. Any other problem is `failed`, also a 503 `stopping` or
+     `too-many-changes`, with no resend.
+  6. The three replays: a 409 `already-refused` is `refused` with no field, and the form shows the
+     `detail` of the server above the first section. A 409 `unfinished` is `unknown` at once, with
+     no more resends, because only the recovery of the server settles it. A 200 replay is
+     `saved`.
+  7. A replayed success has an empty `still_stored`. So a save that succeeds only on a resend shows
+     no `info` toast about the rows that the log still holds.
+  8. The key is 16 random bytes in hexadecimal, from `crypto.getRandomValues`. `crypto.randomUUID`
+     needs a secure context, and the console can run on plain HTTP.
+  9. The key stays on the draft until the outcome is known or the body changes. Before the first
+     try, the form keeps `{ key, body }` as `pending`. `keyFor` gives the key of `pending` while
+     its body is the same as the new body.
+  10. A save after `unknown` sends the same key, so the change never applies twice (ADR-016.3).
+      The same is true after `failed` and `aborted`. A new key comes only after `saved`,
+      `refused`, `conflict` or an edit that changes the body. "Discard" removes `pending` with the
+      edits.
+  11. After `saved`, the form reads the file again, and the draft starts empty. So the server stays
+      the source of truth. After `conflict`, the form reads the file again and runs the merge of
+      ADR-016.2.
+- **Consequences:**
+  - A save can take up to about 80 seconds before it gives `unknown`: three tries of 25 seconds
+    and two waits of 2 seconds.
+  - A user who saves again after `unknown` gets the first outcome of the server, not a second
+    change.
+  - A user who changes the body after `unknown` sends a new command. If the first command applied
+    in the meantime, the new one meets a 409 `stale-revision`, and the merge shows it.
+  - The rows that a privacy setting leaves in the log show no `info` toast after a replayed
+    success. The History page still shows the revision.

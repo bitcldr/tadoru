@@ -1,0 +1,106 @@
+// The save sequence of a settings form: one PATCH, and two resends with the
+// same key and body while the outcome is not known. The server hashes the key
+// with the body, so a resend never applies the change twice. The design is in
+// docs/04-server/01-forms.md, under "When the server refuses" (ADR-023).
+
+import type { Result } from "../api/client.ts"
+import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
+import type { Applied, Guard, SettingsBody } from "../api/settings.ts"
+import { fieldOfProblem } from "./draft.ts"
+import type { Field } from "./fields.ts"
+
+export type StillStored = NonNullable<Applied["still_stored"]>[number]
+
+// The one outcome of a save. A 200 replay is saved too, with an empty
+// stillStored, because the server keeps no list for a replay.
+export type SaveOutcome =
+  | { kind: "saved"; revision: number; stillStored: StillStored[] }
+  | { kind: "refused"; problem: Problem; field: Field | null }
+  | { kind: "conflict"; problem: Problem }
+  | { kind: "unknown"; problem: Problem }
+  | { kind: "failed"; problem: Problem }
+  | { kind: "aborted" }
+
+// changeServerSettings or changeNodeSettings, or a stand-in in a test.
+export type ChangeSettings = (body: SettingsBody, guard: Guard) => Promise<Result<Applied>>
+
+export type SaveOptions = {
+  // The signal of the page. An abort gives aborted, never a resend.
+  signal?: AbortSignal
+  // Waits before a resend. A test gives one that returns at once.
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>
+  // The signal that ends one try after its deadline.
+  deadline?: (ms: number) => AbortSignal
+}
+
+// The server answers still-writing after 20 seconds. A try waits 5 more.
+export const TRY_DEADLINE_MS = 25_000
+export const RESEND_WAIT_MS = 2_000
+export const RESENDS = 2
+
+const STILL_WRITING = "/problems/still-writing"
+const STALE_REVISION = "/problems/stale-revision"
+const ALREADY_REFUSED = "/problems/already-refused"
+const UNFINISHED = "/problems/unfinished"
+
+// Sends the body with If-Match and the key. A 503 still-writing, a network
+// problem or the deadline makes the outcome unknown: the sequence waits 2
+// seconds and sends the same body with the same key, at most twice. Every
+// other answer settles the outcome at once.
+export async function saveSettings(
+  change: ChangeSettings,
+  body: SettingsBody,
+  etag: string,
+  key: string,
+  options: SaveOptions = {},
+): Promise<SaveOutcome> {
+  const { signal: page, wait = delay, deadline = (ms) => AbortSignal.timeout(ms) } = options
+  for (let attempt = 0; ; attempt += 1) {
+    if (attempt > 0) {
+      await wait(RESEND_WAIT_MS, page)
+      if (page?.aborted) return { kind: "aborted" }
+    }
+    const limit = deadline(TRY_DEADLINE_MS)
+    const signal = page === undefined ? limit : AbortSignal.any([page, limit])
+    const result = await change(body, { ifMatch: etag, idempotencyKey: key, signal })
+    // request turns any abort into the network problem, so the signal of the
+    // page tells a closed page from a deadline.
+    if (page?.aborted) return { kind: "aborted" }
+    if (result.ok) {
+      return { kind: "saved", revision: result.data.revision, stillStored: result.data.still_stored ?? [] }
+    }
+    const outcome = settled(result.problem)
+    if (outcome !== null) return outcome
+    if (attempt === RESENDS) return { kind: "unknown", problem: result.problem }
+  }
+}
+
+// The outcome of a problem, or null when the outcome is still unknown and
+// the sequence sends again.
+function settled(problem: Problem): SaveOutcome | null {
+  if (problem.type === NETWORK_PROBLEM_TYPE) return null
+  if (problem.status === 503 && problem.type === STILL_WRITING) return null
+  if (problem.status === 422) return { kind: "refused", problem, field: fieldOfProblem(problem.setting) }
+  if (problem.status === 409) {
+    if (problem.type === STALE_REVISION) return { kind: "conflict", problem }
+    // The replay of a first try that the server refused, as a 422 or as a
+    // stale revision. Its detail holds the first refusal.
+    if (problem.type === ALREADY_REFUSED) return { kind: "refused", problem, field: null }
+    // Only the recovery of the server settles it, so no resend helps.
+    if (problem.type === UNFINISHED) return { kind: "unknown", problem }
+  }
+  return { kind: "failed", problem }
+}
+
+// Waits, and returns early when the page aborts.
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener("abort", done, { once: true })
+    function done() {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", done)
+      resolve()
+    }
+  })
+}
