@@ -1940,8 +1940,11 @@ fn build_stub_routes(
 /// apex or the ordinary route given a new store, leaves them no proof
 /// (`09-authoritative-zones/07-zone-types.md`). Review found them kept.
 ///
-/// The stubs are read outer first, so a stub inside one that got a new store gets one too.
-fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
+/// The stubs are read outer first, so a stub inside one that got a new store gets one too. The
+/// apex of each stub that got one comes back, so the caller drops its spans as well: they rest on
+/// the links of the old store. Review found them kept, so an old Secure denial answered.
+fn renew_stub_chains(policy: &mut Policy, running: &Policy) -> Vec<Name<'static>> {
+    let mut renewed = Vec::new();
     // The chain store that the DS question at `apex` goes to under `policy`, where it validates.
     fn above<'p>(policy: &'p Policy, apex: &Name<'static>) -> Option<&'p Arc<resolver::Chain>> {
         let question = Question {
@@ -1981,11 +1984,13 @@ fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
         if !kept || same {
             continue;
         }
-        let renewed = forwarder.with_chain(Arc::new(resolver::Chain::new(
+        let fresh = forwarder.with_chain(Arc::new(resolver::Chain::new(
             resolver::Chain::FORWARD_BYTES,
         )));
-        policy.stubs[at].forwarder = Some(Arc::new(renewed));
+        policy.stubs[at].forwarder = Some(Arc::new(fresh));
+        renewed.push(policy.stubs[at].apex.clone());
     }
+    renewed
 }
 
 /// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
@@ -3515,8 +3520,11 @@ impl DnsService {
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             names_epoch,
         };
-        renew_stub_chains(&mut policy, &running);
+        let renewed = renew_stub_chains(&mut policy, &running);
         self.policy.store(Arc::new(policy));
+        for apex in renewed {
+            self.cache.forget_spans(&Via::Stub(apex));
+        }
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
         // flight under the old generation can still write one zone after this. It is never read,
@@ -6456,8 +6464,8 @@ impl DnsService {
         let unflushed = || !self.flushes.since(seen);
         // The part of the cache of the route that answered: the route of a stub keeps its answers
         // apart, so a lookup of another route never reads them (`09-authoritative-zones/07-zone-types.md`).
-        // The spans of a proof are kept apart by `Forwarder::via` instead, and the route of a stub
-        // shares its `Via` with a `[[forward]]` at the same apex until `Via::Stub` lands.
+        // The spans of a proof are kept apart by `Forwarder::via` instead, which names the route of
+        // a stub on its own, `Via::Stub`.
         let partition = forwarder.partition(policy.cache_generation);
         // An answer a server tailored to the client's network goes to the network-aware store,
         // under the network the rules of RFC 7871 section 7.3.1 decide, and not to the plain cache.
@@ -6797,11 +6805,14 @@ impl Forwarder {
 
     /// The route of the names this destination answers, which keeps the spans of one route from
     /// answering a name of another (`07-dnssec-validation/03-denial-of-existence.md`).
-    /// `Policy::route` picks the destination, so its suffix is the route.
+    /// `Policy::route` picks the destination, so its suffix is the route: the apex of the walk of a
+    /// stub, or the suffix of a `[[forward]]`. A stub and a forward at one name are two routes,
+    /// so neither reads the spans of the other (`09-authoritative-zones/07-zone-types.md`).
     fn via(&self) -> Via {
-        match &self.suffix {
-            Some(suffix) => Via::Forward(suffix.clone()),
-            None => Via::Upstream,
+        match (&self.walk, &self.suffix) {
+            (Some(RouteWalk::Stub(walk)), _) => Via::Stub(walk.start().apex().clone()),
+            (_, Some(suffix)) => Via::Forward(suffix.clone()),
+            (_, None) => Via::Upstream,
         }
     }
 
@@ -33584,6 +33595,8 @@ mod tests {
                 last: u8,
                 table: Arc<std::sync::Mutex<Table>>,
                 heard: Arc<std::sync::Mutex<Heard>>,
+                /// The authority section of an NXDOMAIN, for every name the table does not hold.
+                denial: Arc<std::sync::Mutex<Vec<Record<'static>>>>,
                 silent: Arc<std::sync::atomic::AtomicBool>,
             }
 
@@ -33593,6 +33606,7 @@ mod tests {
                         last,
                         table: Arc::default(),
                         heard: Arc::default(),
+                        denial: Arc::default(),
                         silent: Arc::default(),
                     }
                 }
@@ -33619,6 +33633,11 @@ mod tests {
                     for host in ["www", "ftp"] {
                         self.put(zone.sign(vec![host_in(host, &zone.apex)]));
                     }
+                }
+
+                /// Deny every name the table does not hold with `records` as the authority section.
+                fn deny(&self, records: Vec<Record<'static>>) {
+                    *self.denial.lock().unwrap() = records;
                 }
 
                 /// Answer nothing for `owner` of `qtype`.
@@ -33701,7 +33720,19 @@ mod tests {
                                 .cloned()
                                 .collect();
                         }
-                        None => reply.set_rcode(Rcode::NXDOMAIN),
+                        None => {
+                            reply.set_rcode(Rcode::NXDOMAIN);
+                            reply.authorities = self
+                                .denial
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .filter(|record| {
+                                    dnssec_ok || record.record_type() != RecordType::RRSIG
+                                })
+                                .cloned()
+                                .collect();
+                        }
                     }
                     let mut out = Vec::new();
                     reply.write(&mut out).unwrap();
@@ -34323,6 +34354,165 @@ mod tests {
                         assert!(private_in(&message, GOOD), "{middle}");
                     }
                 }
+            }
+
+            /// A Secure denial under a stub keeps the spans of its proof on the route of the stub,
+            /// `Via::Stub`, and a second name in the gap is answered from them, with no question to
+            /// the stub. The spans answer nothing on another route, a forward at the same apex
+            /// included (`09-authoritative-zones/07-zone-types.md`).
+            #[tokio::test]
+            async fn a_denial_under_a_stub_keeps_its_spans_on_the_route_of_the_stub() {
+                let (corp, _, dc, settings) = one_stub(Vec::new()).await;
+                dc.deny(denial_of(&corp, "www.corp"));
+                let service = DnsService::new().built_with(settings);
+                let nx = query_with_dnssec_ok(b"\x02nx\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &nx).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+                assert!(message.flags.authentic_data(), "AD");
+                let spanned = |via: &tadoru_core::Via| {
+                    let wall = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap();
+                    service.cache.read_spans(
+                        &name("corp"),
+                        via,
+                        service.cache_generation(),
+                        Instant::now(),
+                        u32::try_from(wall.as_secs()).unwrap(),
+                        |spans| spans.nsec_at_or_before(&name("nx.corp")).is_some(),
+                    )
+                };
+                assert_eq!(spanned(&tadoru_core::Via::Stub(name("corp"))), Some(true));
+                assert_eq!(
+                    spanned(&tadoru_core::Via::Forward(name("corp"))),
+                    None,
+                    "forward"
+                );
+                assert_eq!(spanned(&tadoru_core::Via::Upstream), None, "ordinary");
+                let before = dc.heard_under("corp");
+                let other = query_with_dnssec_ok(b"\x05other\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &other).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+                assert_eq!(dc.heard_under("corp"), before, "the stub was asked");
+            }
+
+            /// The NSEC record of `zone` from its apex to `next`, and the SOA of `zone`, each signed:
+            /// the authority section of an NXDOMAIN for a name between the two.
+            fn denial_of(zone: &Signed, next: &str) -> Vec<Record<'static>> {
+                let nsec = Record::new(
+                    zone.apex.clone(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Nsec(dns_proto::Nsec {
+                        next_domain_name: name(next),
+                        type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                            RecordType::SOA,
+                            RecordType::NS,
+                            RecordType::DNSKEY,
+                        ]),
+                    }),
+                );
+                let mut denial = zone.sign(vec![soa_at(&zone.apex)]);
+                denial.extend(zone.sign(vec![nsec]));
+                denial
+            }
+
+            /// A reload that gives a stub a new chain store drops the spans of the stub too, because
+            /// they rest on the links of the old store. Here a zone of this server comes to hold a
+            /// cut over the stub, so the stub reads Insecure: the next name in the gap goes to the
+            /// stub and carries no AD. Review found the old Secure span answering.
+            #[tokio::test]
+            async fn a_new_chain_of_a_stub_drops_its_spans() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                dc.deny(denial_of(&corp, "www.corp.test"));
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp.test", &[&dc])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(settings);
+                let nx = query_with_dnssec_ok(b"\x02nx\x04corp\x04test\x00", RecordType::A);
+                let message = answer_from(&service, &nx).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+                assert!(message.flags.authentic_data(), "the stub proved its denial");
+                // A zone of this server above the stub, with a cut at it.
+                let text = "$TTL 300\n\
+                            @    IN SOA ns.test. admin.test. ( 1 3600 600 604800 300 )\n\
+                            @    IN NS  ns.test.\n\
+                            ns   IN A   192.168.1.1\n\
+                            corp IN NS  ns0.corp.test.\n\
+                            ns0.corp IN A 192.0.2.61\n";
+                let test = zone::Zone::read(
+                    zone::ZoneId::new("test").expect("an id"),
+                    name("test"),
+                    text,
+                )
+                .expect("a zone");
+                let zones =
+                    Arc::new(zone::Zones::new(vec![test], zone::Served::Upstream).expect("zones"));
+                let running = service.settings();
+                let stubs: Vec<zone::StubZone> = running.stubs.iter().cloned().collect();
+                service.reload(
+                    2,
+                    Settings {
+                        stubs: Arc::new(zone::Stubs::new(stubs, &zones).expect("stubs")),
+                        zones,
+                        ..running
+                    },
+                );
+                let before = dc.heard_under("corp.test");
+                let other = query_with_dnssec_ok(b"\x05other\x04corp\x04test\x00", RecordType::A);
+                let message = answer_from(&service, &other).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+                assert!(!message.flags.authentic_data(), "the old span answered");
+                assert!(
+                    dc.heard_under("corp.test") > before,
+                    "the stub was not asked"
+                );
+            }
+
+            /// A span that the public route proved over the apex of a stub answers no name under
+            /// the stub: the servers of the stub are asked, and their answer goes out. Two rules
+            /// hold it: the read of the spans stops at the apex, which the walk of the stub holds as
+            /// a cut, and `Via::Stub` keeps the spans of the routes apart. The test fails only with
+            /// both gone, and the second stands where the store of the stub lost its start.
+            #[tokio::test]
+            async fn a_public_span_answers_no_name_of_a_stub() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let example = delegated(&root, &public, "example", &[&public]);
+                let corp = delegated(&example, &public, "corp.example", &[&dc]);
+                dc.put(corp.sign(vec![host_in("a", &corp.apex)]));
+                // The public `example` denies the names from its apex to `www.example`, and the
+                // names of the stub sort among them.
+                public.deny(denial_of(&example, "www.example"));
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp.example", &[&dc])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(settings);
+                let nx = query_with_dnssec_ok(b"\x02nx\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &nx).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+                assert!(message.flags.authentic_data(), "the public proof");
+                let under = query_with_dnssec_ok(b"\x01a\x04corp\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &under).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR, "the public span answered");
+                assert!(private_in(&message, GOOD));
+                assert_eq!(
+                    dc.heard("a.corp.example", RecordType::A),
+                    1,
+                    "the stub was asked"
+                );
             }
 
             /// A flush of every name, and of the names below the apex, reaches the chain store of
