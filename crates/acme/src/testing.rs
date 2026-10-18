@@ -367,6 +367,10 @@ pub(crate) struct Dns01Fake {
     pub(crate) requests: Vec<(crate::run::Dns01Request, bool)>,
     /// The outcomes to give, the first first. With none left, the applier works.
     pub(crate) script: std::collections::VecDeque<config::command::acme::AcmeOutcome>,
+    /// How long each request takes, the first first, before its outcome. With none left, none.
+    pub(crate) delays: std::collections::VecDeque<std::time::Duration>,
+    /// The request at which `challenges.toml` becomes a directory, so the store fails after.
+    pub(crate) break_lines_at: Option<usize>,
 }
 
 /// [`fixture`] with the applier of [`Dns01Fake`], which reads the lines under `root`.
@@ -383,6 +387,7 @@ pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01
         })
     });
     let (applier, store) = (Arc::clone(&fake), crate::store::Store::new(root));
+    let lines_at = root.join("pki/acme/challenges.toml");
     fixture.sinks.submit_dns01 = Arc::new(move |request: crate::run::Dns01Request| {
         let lines = store.challenges().unwrap_or_default();
         let lined = lines.iter().any(|line| match &request.change {
@@ -391,13 +396,20 @@ pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01
                 line.add == add.as_str() && line.removal.as_deref() == Some(request.id.as_str())
             }
         });
-        applier
-            .lock()
-            .unwrap()
-            .requests
-            .push((request.clone(), lined));
+        let delay = {
+            let mut fake = applier.lock().unwrap();
+            fake.requests.push((request.clone(), lined));
+            if fake.break_lines_at == Some(fake.requests.len() - 1) {
+                std::fs::remove_file(&lines_at).unwrap();
+                std::fs::create_dir(&lines_at).unwrap();
+            }
+            fake.delays.pop_front()
+        };
         let applier = Arc::clone(&applier);
         Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             let mut fake = applier.lock().unwrap();
             fake.script
                 .pop_front()
