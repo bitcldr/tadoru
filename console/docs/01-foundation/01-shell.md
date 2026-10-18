@@ -149,7 +149,6 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `role.admin`           | Administrator                                                                                   |
 | `role.operator`        | Operator                                                                                        |
 | `role.viewer`          | Viewer                                                                                          |
-| `userMenu.account`     | Your account                                                                                    |
 | `userMenu.theme`       | Theme                                                                                           |
 | `userMenu.themeLight`  | Light                                                                                           |
 | `userMenu.themeDark`   | Dark                                                                                            |
