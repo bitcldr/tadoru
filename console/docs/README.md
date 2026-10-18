@@ -16,7 +16,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 
 | Phase         | Status      | Notes                                                     |
 | ------------- | ----------- | --------------------------------------------------------- |
-| 01 foundation | in progress | The scaffold exists. The shell and the session are next   |
+| 01 foundation | in progress | All done except the first run of the release workflow     |
 | 02 monitor    | not started | Overview, query log, cache                                |
 | 03 filter     | not started | Blocklists and devices, read-only until the server writes |
 | 04 server     | not started | Settings, resolution, revisions, accounts                 |

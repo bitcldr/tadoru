@@ -1,0 +1,42 @@
+# Logging In and Out
+
+You log in to the console with the name and password of your account. The console then shows the
+overview and the sidebar. Each person has a role: administrator, operator or viewer. The role sets
+the pages that you see.
+
+## Log in
+
+1. Open the console in your browser. The "Log in to Tadoru" page opens.
+2. In "User name", type the name of your account.
+3. In "Password", type your password.
+4. Click "Log in".
+
+The console opens the overview. If the login page opened because you went to another page first,
+the console opens that page instead.
+
+If the name or the password is wrong, the form shows the words of the server, and the page stays
+open. Type them again. After too many wrong passwords, the server refuses for some time, and its
+message says how long to wait.
+
+If the server has no account yet, make the first administrator first, as
+[Setting Up the First Administrator](setup.md) tells.
+
+## Log out
+
+1. In the top bar, click your user name.
+2. Click "Log out".
+
+The server ends your session, and the console opens the "Log in to Tadoru" page. If the server
+cannot end the session, the console shows the problem in a message and you stay logged in.
+
+## When the session ends
+
+When the server no longer accepts your session, the console opens the "Log in to Tadoru" page. For
+example, the server ends your session after an administrator removes your account, or after a
+restore of a backup.
+
+After you log in again, the console opens the page that you were on. If that page is not a page of
+the console, it opens the overview.
+
+A reload of the page also opens the login page. The console keeps your session in the open page
+only, and the server cannot give it back yet. So after each reload, you must log in again.

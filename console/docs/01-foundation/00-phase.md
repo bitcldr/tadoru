@@ -17,6 +17,10 @@ release of the console is a zip file that the server can embed.
       security policy of `01-architecture.md`.
 - [ ] A release workflow publishes the zip file and its SHA-256.
 
+The release workflow and `pnpm release` exist, and a test makes sure that two runs give the same
+zip file. The workflow did not run yet, because this repository has no git remote. So the last
+criterion stays open until the first tag runs it.
+
 ## Features
 
 1. `01-shell.md` - the layout, the sidebar, the top bar, the theme, the empty pages of the map.

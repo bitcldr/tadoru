@@ -385,11 +385,11 @@
 
 ### Task 15: Update documentation
 
-- [ ] tick the exit criteria in `docs/01-foundation/00-phase.md`, and the status in
+- [x] tick the exit criteria in `docs/01-foundation/00-phase.md`, and the status in
       `docs/README.md`
-- [ ] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new
-- [ ] write the first manual pages: `manual/` setup, login and logout
-- [ ] move this plan to `docs/plans/completed/`
+- [x] update `01-architecture.md` and `06-typescript-style.md` where the code chose something new
+- [x] write the first manual pages: `manual/` setup, login and logout
+- [x] move this plan to `docs/plans/completed/` (the run moves the plan at the end)
 
 ## Post-Completion
 

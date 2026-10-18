@@ -11,7 +11,8 @@ do not.
 - One job per function and per component. No abstraction before a second real use. Prefer the
   plain solution to the clever one.
 - Data flows through props and hooks that a reader can follow. No module-level singleton holds
-  state, except the API client.
+  state, except the API client (its 401 handler) and the session store in
+  `lib/session/store.ts`. React reads the store through `contexts/session.tsx`.
 - Before you build a feature, read two or three features like it, and follow their patterns, their
   libraries and their tests.
 - When two approaches both work, choose in this order: the one easier to test, easier to read,
@@ -61,12 +62,27 @@ do not.
 - Every change with the cookie sends `x-csrf-token`. A configuration change sends `If-Match` with
   the revision it read.
 - A failure becomes one `Problem` type. Branch on its `type`, never on its text.
+- Every route function calls `request(method, path, options, send)` in `lib/api/client.ts`. The
+  answer is a `Result`: `{ ok: true, data, etag }` or `{ ok: false, problem }`. The function does
+  not throw.
+- `send` is the `fetch` to use, and it defaults to `globalThis.fetch`. A test gives its own `send`
+  and never patches the global.
+- A problem that the console makes itself has a type that starts with `console/`, exported as a
+  constant: `NETWORK_PROBLEM_TYPE`, `UNKNOWN_ROLE_PROBLEM_TYPE`.
+- `Problem` is written by hand in `lib/api/problem.ts`, as the exception to the rule of generated
+  types. A body that is not a problem document becomes a problem of type `about:blank`. So the type
+  cannot need the fields of the generated one.
 
 ## Errors
 
 - Fail where the fault is, with a message that says what failed. Never swallow an error.
 - Show the `title` and the `detail` of a problem document. Do not invent a message where the server
   gave one.
+- `problemMessage(problem, t)` in `lib/feedback/problem-message.ts` turns a problem into
+  `{ title, detail? }`. A problem of the console and a problem without words of the server get a
+  message from `common.json`.
+- A helper in `lib/` that needs i18next takes `t` as a parameter and does not import i18next. So a
+  test gives a stub, and Node never loads i18next.
 
 ## Tests
 
@@ -75,6 +91,15 @@ do not.
 - Test behavior, not implementation. Mock the network at the API client.
 - A test must be able to fail. Run it once against code that is wrong, and see it fail.
 - Every behavior change comes with a test. A fixed bug comes with the test that found it.
+- Put a rule that a test must reach in `lib/`, as data or as a pure function. Example: the sidebar
+  is the data `navigation` in `lib/navigation.ts`, and `visibleNavigation` and `canOpen` apply the
+  roles.
+- A test can read a file to hold two sources together. The navigation test reads the sidebar table
+  of `05-page-map.md`, so a change to the page map fails the test until the code follows.
+- A test can scan the source for a hard rule. Two tests do now: no `fetch(` outside `lib/api/`, and
+  no `localStorage`, `sessionStorage` or `indexedDB` in `lib/`.
+- A function that reads the outside world takes it as a parameter with a default. Example:
+  `buildId(readCommit)` in `scripts/build-id.ts`.
 
 ## Dependencies
 
