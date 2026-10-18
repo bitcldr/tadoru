@@ -172,7 +172,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 
 ## Tasks
 
-- [ ] Write `readBlockingState` and `setBlockingState`, with their tests.
+- [x] Write `readBlockingState` and `setBlockingState`, with their tests.
 - [ ] Write the rules of `lib/blocking/switch.ts`, with their tests.
 - [ ] Give `healthProblems` the optional `Switch`, with its tests.
 - [ ] Write `BlockingProvider`, `useBlocking` and `useNow`, and put the provider in the dashboard

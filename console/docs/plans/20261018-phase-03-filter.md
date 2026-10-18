@@ -448,15 +448,15 @@ it as a draft for the review of the maintainer. The page map does not change.
 - Create: `lib/api/blocking.ts`
 - Create: `tests/lib/api/blocking.test.ts`
 
-- [ ] write tests: `readBlockingState` sends `GET /api/blocking/state` and gives `on`, and an off
+- [x] write tests: `readBlockingState` sends `GET /api/blocking/state` and gives `on`, and an off
       with `remaining_seconds`
-- [ ] write tests: `setBlockingState` sends `PUT` with the forgery token, and the bodies
+- [x] write tests: `setBlockingState` sends `PUT` with the forgery token, and the bodies
       `{ disabled: true, seconds: 300 }`, `{ disabled: true }` and `{ disabled: false }`
-- [ ] write tests: the change `{ kind: "on" }` never sends `seconds` in its body
-- [ ] write tests: a 400, a 403, a 415 and a 422 each give the problem of the server
-- [ ] write `readBlockingState`, `setBlockingState` and the type of a change, typed from
+- [x] write tests: the change `{ kind: "on" }` never sends `seconds` in its body
+- [x] write tests: a 400, a 403, a 415 and a 422 each give the problem of the server
+- [x] write `readBlockingState`, `setBlockingState` and the type of a change, typed from
       `schema.d.ts`
-- [ ] run all five checks, which must pass before task 3
+- [x] run all five checks, which must pass before task 3
 
 ### Task 3: The rules of the switch
 
