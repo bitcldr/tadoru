@@ -321,6 +321,21 @@ brings secondaries, and the wait then covers NOTIFY and the transfer.
 The step does not check the NS set of the parent zone. A parent that names other servers than the zone
 does is a broken delegation, and the authority's failure says so.
 
+As built, the wait asks every address of every name server every 10 seconds (`DNS01_WAIT_EVERY`),
+for at most 5 minutes (`DNS01_WAIT_LIMIT`). That limit also bounds each lookup of the name servers
+and each probe. A round sends up to 16 probes at once, and each probe goes out with the outbound
+addresses, the excluded ports, the case marks and the socket budget of the server. An address
+passes only on an answer with AA set, in class IN, that holds the exact data. A TXT value is read
+as its strings joined together.
+
+The lookups of the NS names go through the internal path of the ANAME flattening, so they make no
+query-log row. The resolved addresses are put in canonical form before `acme_dns01_skip` removes
+its addresses, and the skip list is part of the order plan. A retry after an order that failed once
+its challenge POST may have gone waits the later of the backoff and the negative lifetime of the
+zone of the record. That lifetime is the lower of the TTL of its SOA record and its MINIMUM field
+(RFC 2308 section 5). The task logs a warning when the lifetime is the longer. This wait lives in
+memory, as the backoff does, so a restart forgets both.
+
 ### What the operator sees
 
 - `dns_acme_orders_total` keeps its labels. A failed DNS-01 wait counts as `failed`.
@@ -354,7 +369,7 @@ does is a broken delegation, and the authority's failure says so.
       each move the serial by the scheme of the zone (`08-zone-defaults.md`). An order whose record
       falls in a frozen zone fails and names the freeze (`06-freeze-thaw.md`).
 - [x] The removal at the start of every record that an unfinished order still names.
-- [ ] The wait for the name servers, with its interval, its limit, and the warning that names NAT
+- [x] The wait for the name servers, with its interval, its limit, and the warning that names NAT
       loopback.
 - [x] `manual/configuration.md`: the third value of `acme_challenge`, the wildcard names, and the
       refusal of this build.

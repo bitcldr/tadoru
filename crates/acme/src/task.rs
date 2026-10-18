@@ -433,11 +433,11 @@ impl Task {
             store: &self.store,
             sinks: &self.sinks,
         };
-        let outcome = run
+        let ordered = run
             .order_limited(generation, plan, limits, &mut state.warned)
             .await;
         let now = unix(&(self.wall)());
-        match outcome {
+        match ordered.outcome {
             Ok(Outcome::Served { serial }) => {
                 state.failures = 0;
                 state.retry_at = None;
@@ -455,7 +455,19 @@ impl Task {
             Ok(Outcome::Stale) => now,
             Err(error) => {
                 state.failures = state.failures.saturating_add(1);
-                let wait = backoff(state.failures, &error);
+                let mut wait = backoff(state.failures, &error);
+                // A resolver of the authority that asked before a record stood can keep its denial
+                // for the negative lifetime of the zone, so the next record waits it out.
+                if let Some(denial) = ordered.negative_ttl.filter(|denial| *denial > wait) {
+                    tracing::warn!(
+                        backoff = wait.as_secs(),
+                        negative_ttl = denial.as_secs(),
+                        "the retry of a DNS-01 order waits the negative lifetime of its zone, \
+                         because a resolver of the authority can keep a denial of the record that \
+                         long"
+                    );
+                    wait = denial;
+                }
                 let at = now.saturating_add(secs(wait));
                 state.retry_at = Some(at);
                 tracing::warn!(%error, %directory, retry_in = wait.as_secs(), "an ACME order failed");
@@ -1693,5 +1705,95 @@ mod tests {
         assert!(task.store.challenges().is_err());
         assert_eq!(state.sweep_at, Some(now + secs(SWEEP_EVERY)));
         assert!(wake <= now + secs(SWEEP_EVERY), "{wake} is past the sweep");
+    }
+
+    /// A failed DNS-01 order retries after the negative lifetime of its zone where that is longer
+    /// than the backoff, with a warning that says why. A shorter lifetime leaves the backoff.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_dns01_order_waits_the_negative_lifetime_of_its_zone() {
+        for (lifetime, waits) in [(300, FIRST_BACKOFF.as_secs()), (3 * 3_600, 3 * 3_600)] {
+            let authority = Authority::start(Vec::new()).await;
+            let mut answered = crate::testing::dns01_answers(&authority);
+            answered[6] = canned(
+                403,
+                json!({ "type": "urn:ietf:params:acme:error:unauthorized", "detail": "no TXT" }),
+            );
+            *authority.answers.lock().unwrap() = answered;
+            let dir = tempfile::tempdir().unwrap();
+            let now = JANUARY + DAY;
+            let wall = Arc::new(AtomicI64::new(now));
+            let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+            fake.lock().unwrap().negative_ttl = Duration::from_secs(lifetime);
+            let (guard, log) = crate::testing::captured();
+            let mut state = State::default();
+            task.turn(&mut state).await;
+            drop(guard);
+            let waited = i64::try_from(waits).unwrap();
+            assert_eq!(
+                state.retry_at,
+                Some(now + waited),
+                "a lifetime of {lifetime}"
+            );
+            let said = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+            let warned = said.contains("waits the negative lifetime of its zone");
+            assert_eq!(warned, lifetime > FIRST_BACKOFF.as_secs(), "{said}");
+        }
+    }
+
+    /// A DNS-01 order refused before the POST to its challenge keeps the plain backoff, whatever
+    /// the negative lifetime of its zone: no authority asked for the record.
+    #[tokio::test]
+    async fn a_dns01_order_that_fails_before_its_post_keeps_the_backoff() {
+        let authority = Authority::start(Vec::new()).await;
+        *authority.answers.lock().unwrap() = crate::testing::dns01_answers(&authority);
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+        {
+            let mut fake = fake.lock().unwrap();
+            fake.negative_ttl = Duration::from_secs(3 * 3_600);
+            fake.script
+                .push_back(AcmeOutcome::RefusedRetry(String::from(
+                    "zone example-net is frozen",
+                )));
+        }
+        let mut state = State::default();
+        task.turn(&mut state).await;
+        assert_eq!(state.retry_at, Some(now + secs(FIRST_BACKOFF)));
+    }
+
+    /// A POST to the challenge that never left keeps the plain backoff, whatever the negative
+    /// lifetime of the zone: a challenge URL that does not read, and an authority that takes no
+    /// connection. The records went in and the wait passed first.
+    #[tokio::test]
+    async fn a_post_that_never_left_keeps_the_backoff() {
+        for challenge in ["https://", "https://127.0.0.1:1/chall/1"] {
+            let authority = Authority::start(Vec::new()).await;
+            let mut answered = crate::testing::dns01_answers(&authority);
+            answered[4] = canned(
+                200,
+                json!({
+                    "status": "pending",
+                    "identifier": { "type": "dns", "value": "example.net" },
+                    "challenges": [{ "type": "dns-01", "url": challenge, "token": "tok_1" }],
+                }),
+            );
+            *authority.answers.lock().unwrap() = answered;
+            let dir = tempfile::tempdir().unwrap();
+            let now = JANUARY + DAY;
+            let wall = Arc::new(AtomicI64::new(now));
+            let (task, fake) = dns01_task(&authority, dir.path(), &wall, true);
+            fake.lock().unwrap().negative_ttl = Duration::from_secs(3 * 3_600);
+            let mut state = State::default();
+            task.turn(&mut state).await;
+            let kinds: Vec<String> = requests(&fake).into_iter().map(|(kind, _)| kind).collect();
+            assert_eq!(kinds, ["add", "add", "remove", "remove"], "{challenge}");
+            assert_eq!(
+                state.retry_at,
+                Some(now + secs(FIRST_BACKOFF)),
+                "{challenge}"
+            );
+        }
     }
 }

@@ -129,16 +129,61 @@ fn report(listeners: &Listeners, event: acme::task::Event) {
 }
 
 /// The placement of the record of a DNS-01 challenge, from the configuration that runs, as the
-/// add places it.
+/// add places it, with the CNAME that sent it there and the negative lifetime of its zone.
 fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
     Arc::new(move |name: &str, value: &str| {
-        let record = AcmeRecord::add(&live.snapshot(), name, value)?;
+        let snapshot = live.snapshot();
+        let record = AcmeRecord::add(&snapshot, name, value)?;
+        let Some(held) = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id() == record.zone())
+        else {
+            return Err(format!("zone {} is not held", record.zone()));
+        };
         Ok(acme::run::Dns01Placement {
             zone: record.zone().as_str().to_owned(),
             owner: record.owner().to_string(),
-            alias: None,
+            alias: alias_of(&snapshot.zones, name, record.owner()),
+            negative_ttl: negative_ttl(held)?,
         })
     })
+}
+
+/// The CNAME at `_acme-challenge` of `name` that sent its record to `owner`, with the zone that
+/// answers it, or `None` where the record stands at `_acme-challenge` itself.
+fn alias_of(
+    zones: &zone::Zones,
+    name: &str,
+    owner: &dns_proto::Name<'_>,
+) -> Option<acme::run::Dns01Alias> {
+    let base = name.strip_prefix("*.").unwrap_or(name);
+    let asked = dns_proto::Name::from_text(&format!("_acme-challenge.{base}"))?;
+    if asked == *owner {
+        return None;
+    }
+    let zone = zones.covering_query(&asked)?;
+    Some(acme::run::Dns01Alias {
+        zone: zone.id().as_str().to_owned(),
+        owner: asked.to_string(),
+        target: owner.to_string(),
+    })
+}
+
+/// How long a resolver can keep a denial of a name of `zone`: the lower of the TTL of its SOA
+/// record and the MINIMUM field (RFC 2308 section 5).
+fn negative_ttl(zone: &zone::Zone) -> Result<std::time::Duration, String> {
+    let zone::Found::Data(set) = zone.look_up(zone.apex(), dns_proto::RecordType::SOA) else {
+        return Err(format!("zone {} has no SOA record", zone.id()));
+    };
+    set.iter()
+        .find_map(|record| match &record.rdata {
+            dns_proto::RData::Soa(soa) => Some(std::time::Duration::from_secs(u64::from(
+                record.ttl.seconds().min(soa.minimum),
+            ))),
+            _ => None,
+        })
+        .ok_or_else(|| format!("zone {} has no SOA record", zone.id()))
 }
 
 /// The channel of DNS-01 records. Each try of a change runs on a blocking thread, because the
@@ -369,6 +414,7 @@ mod tests {
                 zone: String::from("example-test"),
                 owner: String::from("_acme-challenge.example.test."),
                 alias: None,
+                negative_ttl: std::time::Duration::from_secs(300),
             }
         );
         let adding = Dns01Request {
@@ -505,6 +551,82 @@ mod tests {
         manager.submit(command, 300).unwrap();
         let outcome = submit(request).await;
         assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
+    }
+
+    /// The placement gives the negative lifetime of the zone that takes the record, the lower of
+    /// the TTL of its SOA record and its MINIMUM, and the CNAME at `_acme-challenge` that sent the
+    /// record to another zone, with the zone that holds that CNAME.
+    #[tokio::test]
+    async fn the_placement_names_the_alias_and_the_negative_lifetime() {
+        let (_dir, manager, live) = served();
+        let place = place(Arc::clone(&live));
+        let file = |path: &str, content: &str| Payload::ReplaceFile {
+            path: std::path::PathBuf::from(path),
+            content: content.into(),
+        };
+        let records = |extra: &str| {
+            format!(
+                "$TTL 7200\n@ IN SOA ns admin ( 1 3600 600 604800 900 )\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n{extra}"
+            )
+        };
+        let target = "$TTL 600\n@ IN SOA ns admin ( 1 3600 600 604800 7200 )\n@ IN NS ns\n\
+                      ns IN A 192.0.2.3\n";
+        let commands = [
+            (
+                "minimum-lower",
+                file("zones/example-test/records.zone", &records("")),
+            ),
+            (
+                "alias",
+                Payload::Batch(vec![
+                    Payload::CreateFile {
+                        path: std::path::PathBuf::from("zones/example-org/zone.toml"),
+                        content: "name = \"example.org\"\nkind = \"primary\"\n".into(),
+                    },
+                    Payload::CreateFile {
+                        path: std::path::PathBuf::from("zones/example-org/records.zone"),
+                        content: target.into(),
+                    },
+                    file(
+                        "zones/example-test/records.zone",
+                        &records("_acme-challenge 300 IN CNAME _acme-challenge.example.org.\n"),
+                    ),
+                ]),
+            ),
+        ];
+        let mut placed = Vec::new();
+        for (id, payload) in commands {
+            let command = Command {
+                id: CommandId::new(id).unwrap(),
+                origin: ChangeOrigin::Filesystem,
+                revision: None,
+                payload,
+            };
+            manager.submit(command, 300).unwrap();
+            placed.push(place("example.test", VALUE).unwrap());
+        }
+        assert_eq!(
+            placed,
+            [
+                acme::run::Dns01Placement {
+                    zone: String::from("example-test"),
+                    owner: String::from("_acme-challenge.example.test."),
+                    alias: None,
+                    negative_ttl: std::time::Duration::from_secs(900),
+                },
+                acme::run::Dns01Placement {
+                    zone: String::from("example-org"),
+                    owner: String::from("_acme-challenge.example.org."),
+                    alias: Some(acme::run::Dns01Alias {
+                        zone: String::from("example-test"),
+                        owner: String::from("_acme-challenge.example.test."),
+                        target: String::from("_acme-challenge.example.org."),
+                    }),
+                    negative_ttl: std::time::Duration::from_secs(600),
+                },
+            ]
+        );
     }
 
     /// The addresses of `acme_dns01_skip` are part of the plan: another address is another plan,
