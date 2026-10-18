@@ -11,7 +11,8 @@ Above the filter bar are four buttons: "Last hour", "Last 24 hours", "Last 7 day
 "Everything". The page starts with "Last hour". Click a button to show the queries of that time
 range. The button of the range that is open is shaded.
 
-The page shows the newest 1,000 queries of the range.
+The page first shows the newest 1,000 queries of the range. To see more, use "Load older
+queries" under the rows.
 
 ## Show the queries of one device
 
@@ -46,21 +47,58 @@ complete.
 
 ## The rows
 
-Each row is one query. The columns are:
+Each row is one query, and the newest query is at the top. The columns are:
 
 - "Time": the time of day of the query, in the time zone of your browser. Put the pointer on it to
   see the date.
 - "Device": the name of the device, or its IP address. Put the pointer on a name to see the
   address.
-- "Name": the name that the device asked for.
+- "Name": the name that the device asked for. Put the pointer on a long name to see all of it.
 - "Type": the type of the question, such as A, AAAA or HTTPS.
-- "Result": what the server did, in a word, such as "Cached", "Blocked" or "Failed: SERVFAIL".
+- "Result": what the server did, in one word. See "The result words" below.
 - "Time taken": how long the server took to answer.
+
+The rows scroll in their own box, and the column names stay at the top of the box. The box can
+hold many thousands of rows and still scroll smoothly.
 
 A privacy setting of the server can stop it from keeping the name or the address of a query. The
 row then says "Hidden by privacy settings" in that column.
 
 If the range has no queries, the page says "No queries in this time range.".
+
+## The result words
+
+Each result has a word, and most words also have a color. The word always tells the result, so
+you do not need the color.
+
+| Word               | Color  | What the server did                                                      |
+| ------------------ | ------ | ------------------------------------------------------------------------ |
+| "Answered"         | Green  | It got the answer from an upstream server, or found it by recursion.     |
+| "Cached"           | Green  | It answered from its cache.                                              |
+| "Local"            | Green  | It answered from a local zone, or made the answer itself.                |
+| "Blocked"          | Red    | A rule of the blocking blocked the name.                                 |
+| "Failed: SERVFAIL" | Red    | It did not get an answer. The word after "Failed:" is the response code. |
+| "Stale"            | Orange | It answered from its cache with an old record, past its time to live.    |
+| "Update"           | None   | A device sent a dynamic update, not a question.                          |
+
+An answer that says the name does not exist (NXDOMAIN) is an answer, not a failure. It shows as
+"Answered" or "Cached".
+
+## Older queries
+
+Under the rows is the button "Load older queries". Click it to add the next 1,000 older queries
+of the range under the rows. When no older query is left in the range, the button goes away.
+
+## New queries
+
+At each read, the page asks the server for the queries that came after the newest row.
+
+- If the top row is in view, the new queries go on top of the rows at once.
+- If you scrolled down, the rows do not move. A line above the rows says how many new queries
+  wait, for example "3 new queries. Show them". Click the line to put them on top and go to the
+  top of the rows.
+- If more than 1,000 new queries came in, the line says "More than 1,000 new queries. Show the
+  newest". Click it to read the newest 1,000 queries again. They take the place of the rows.
 
 ## Dropped queries
 
@@ -86,6 +124,8 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
   again.
 - If a later read fails, the page keeps the last rows. The poll bar then says "The last read
   failed:" and names the problem.
+- If "Load older queries" or "Show the newest" fails, a message at the edge of the screen names
+  the problem. The rows stay as they were.
 - "The server is busy. Try again soon." The usual cause is a query log of the server that does
   not run. The line under it gives the words of the server.
 - "The server cannot read this request." The server refused the time range or the address. Choose
