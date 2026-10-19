@@ -28,6 +28,10 @@
 //!   same records turned off, where it fits the text one zone reads
 //!   (`09-authoritative-zones/05-dynamic-updates.md`).
 //! - The same update of the same zone gives the same zone and the same change.
+//! - Strict mode (`Zone::update_strict`) gives the same zone and the same change, or the same
+//!   refusal. Where it differs, it refuses with `UpdateError::Ignored` an update that the mode of
+//!   RFC 2136 applies, or refuses only after the changes. The mode of the RFC never refuses that
+//!   way.
 //! - An add of a record that the zone holds turned off changes nothing, and the records turned off
 //!   stay as they were (ADR-069).
 //! - The update explains the change, by a second reading of RFC 2136 that shares no code with
@@ -375,6 +379,164 @@ fn off_identities(zone: &Zone) -> HashSet<Identified> {
 fn turned_off(off: &HashSet<Identified>, change: &UpdateRecord<'_>) -> bool {
     matches!(change, UpdateRecord::Add(record)
         if off.contains(&(key(&record.name), record.record_type(), canonical(&record.rdata))))
+}
+
+/// The first change of the update section that strict mode refuses, by a reading of RFC 2136 in
+/// order that shares no code with `Zone::update`: the name and the type it names, and the name of
+/// the rule (`zone::Ignored`). It reads the sets of the zone by owner without case and by type, each
+/// record by its canonical data and its lifetime, and applies each change that it does not refuse.
+fn first_ignored(
+    zone: &Zone,
+    update: &Update<'_>,
+) -> Option<(Name<'static>, RecordType, &'static str)> {
+    type Set = Vec<(Vec<u8>, u32, Option<Vec<u8>>)>;
+    let apex = key(zone.apex());
+    let start = zone.soa().serial;
+    let mut serial = start;
+    let anames: HashSet<Vec<u8>> = zone
+        .anames()
+        .iter()
+        .map(|owner| key(owner.name()))
+        .collect();
+    let off = off_identities(zone);
+    // The sets by owner, then by type, so a change reads the sets of its owner alone rather than
+    // every set of the zone.
+    let mut sets: HashMap<Vec<u8>, HashMap<u16, Set>> = HashMap::new();
+    for record in zone.holds() {
+        sets.entry(key(&record.name))
+            .or_default()
+            .entry(record.record_type().value())
+            .or_default()
+            .push((
+                canonical(&record.rdata),
+                record.ttl.seconds(),
+                wks_head(record),
+            ));
+    }
+    let types_at = |sets: &HashMap<Vec<u8>, HashMap<u16, Set>>, owner: &[u8]| -> Vec<u16> {
+        sets.get(owner).map_or_else(Vec::new, |types| {
+            types
+                .iter()
+                .filter(|(_, set)| !set.is_empty())
+                .map(|(rtype, _)| *rtype)
+                .collect()
+        })
+    };
+    let (soa, ns, cname, dname) = (6, 2, 5, 39);
+    for change in update.updates() {
+        let refused = |name: &Name<'_>, rtype: RecordType, rule: &'static str| {
+            Some((name.clone().into_owned(), rtype, rule))
+        };
+        match change {
+            UpdateRecord::Add(record) => {
+                let owner = key(&record.name);
+                let rtype = record.record_type();
+                if turned_off(&off, change) {
+                    return refused(&record.name, rtype, "TurnedOff");
+                }
+                if rtype.value() == soa {
+                    let RData::Soa(new) = &record.rdata else {
+                        return refused(&record.name, rtype, "Soa");
+                    };
+                    if owner != apex || !(ahead(new.serial, serial) && ahead(new.serial, start)) {
+                        return refused(&record.name, rtype, "Soa");
+                    }
+                    serial = new.serial;
+                    continue;
+                }
+                let held_types = types_at(&sets, &owner);
+                if rtype.value() == cname
+                    && (held_types.iter().any(|held| *held != cname) || anames.contains(&owner))
+                {
+                    return refused(&record.name, rtype, "CnameBesideData");
+                }
+                if rtype.value() != cname && held_types.contains(&cname) {
+                    return refused(&record.name, rtype, "DataAtCname");
+                }
+                let data = canonical(&record.rdata);
+                let ttl = record.ttl.seconds();
+                let set = sets
+                    .entry(owner)
+                    .or_default()
+                    .entry(rtype.value())
+                    .or_default();
+                let held = set.iter().any(|(at, _, _)| *at == data);
+                let same_ttl = held && set.iter().all(|(_, at, _)| *at == ttl);
+                let mut replaced = false;
+                if rtype.value() == cname || rtype.value() == dname {
+                    if !held {
+                        set.clear();
+                    }
+                } else if let Some(head) = wks_head(record) {
+                    let before = set.len();
+                    set.retain(|(at, _, of)| *at == data || of.as_ref() != Some(&head));
+                    replaced = set.len() != before;
+                }
+                for held in set.iter_mut() {
+                    held.1 = ttl;
+                }
+                if !held {
+                    set.push((data, ttl, wks_head(record)));
+                }
+                if same_ttl && !replaced {
+                    return refused(&record.name, rtype, "NoEffect");
+                }
+            }
+            UpdateRecord::DeleteName(name) => {
+                let owner = key(name);
+                if owner == apex {
+                    return refused(name, RecordType::ANY, "ApexKept");
+                }
+                let held = !types_at(&sets, &owner).is_empty();
+                sets.remove(&owner);
+                if !held {
+                    return refused(name, RecordType::ANY, "NoEffect");
+                }
+            }
+            UpdateRecord::DeleteSet { name, rtype } => {
+                let owner = key(name);
+                if owner == apex && (rtype.value() == soa || rtype.value() == ns) {
+                    return refused(name, *rtype, "ApexKept");
+                }
+                if rtype.value() == soa {
+                    return refused(name, *rtype, "NoEffect");
+                }
+                let held = sets
+                    .get_mut(&owner)
+                    .and_then(|types| types.remove(&rtype.value()))
+                    .is_some_and(|set| !set.is_empty());
+                if !held {
+                    return refused(name, *rtype, "NoEffect");
+                }
+            }
+            UpdateRecord::DeleteRecord(record) => {
+                let owner = key(&record.name);
+                let rtype = record.record_type();
+                if rtype.value() == soa {
+                    let rule = if owner == apex {
+                        "ApexKept"
+                    } else {
+                        "NoEffect"
+                    };
+                    return refused(&record.name, rtype, rule);
+                }
+                let data = canonical(&record.rdata);
+                let set = sets
+                    .entry(owner.clone())
+                    .or_default()
+                    .entry(rtype.value())
+                    .or_default();
+                let Some(at) = set.iter().position(|(held, _, _)| *held == data) else {
+                    return refused(&record.name, rtype, "NoEffect");
+                };
+                if rtype.value() == ns && owner == apex && set.len() <= 1 {
+                    return refused(&record.name, rtype, "LastApexNs");
+                }
+                set.remove(at);
+            }
+        }
+    }
+    None
 }
 
 /// The code that one condition fails with against the zone before, or `None`. A name is in use
@@ -820,7 +982,10 @@ fn replay_explained(before: &Zone, after: &Zone, change: &Change) {
         Ok(_) => {
             let reading = zone::journal::read(&bytes).expect("a journal this target wrote");
             let [(read, _)] = &reading.transactions[..] else {
-                panic!("one transaction written, and {} read", reading.transactions.len());
+                panic!(
+                    "one transaction written, and {} read",
+                    reading.transactions.len()
+                );
             };
             assert_eq!(*read, transaction, "the transaction reads back");
             read.clone()
@@ -915,7 +1080,63 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     let allowed = zone.allows(&update, SENDER, false);
-    let applied = match zone.update(&update, SerialScheme::Increment, NOW) {
+    // Strict mode against an ordered reading of its own. A refusal before the changes is the same
+    // in both modes. Past them, the first change that the reading finds ignored, deleting what
+    // the zone keeps, or changing nothing is the refusal of strict mode, by its name, its type and
+    // its rule. Where the reading finds none, strict mode gives what the mode of RFC 2136 gives.
+    let strict = zone.update_strict(&update, SerialScheme::Increment, NOW);
+    let rfc = zone.update(&update, SerialScheme::Increment, NOW);
+    let past_the_changes = matches!(
+        &rfc,
+        Ok(_) | Err(UpdateError::Broken(_) | UpdateError::Unreplayable { .. })
+    );
+    if !past_the_changes {
+        assert_eq!(
+            strict.as_ref().err(),
+            rfc.as_ref().err(),
+            "strict mode refused another way before the changes"
+        );
+    } else {
+        match (first_ignored(&zone, &update), &strict) {
+            (
+                Some((name, rtype, rule)),
+                Err(UpdateError::Ignored {
+                    name: found,
+                    rtype: of,
+                    rule: why,
+                }),
+            ) => {
+                assert_eq!(found, &name, "strict mode named another change");
+                assert_eq!(*of, rtype, "strict mode named another type");
+                assert_eq!(format!("{why:?}"), rule, "strict mode named another rule");
+            }
+            (Some(expected), strict) => {
+                panic!("the reading finds {expected:?} ignored, and strict mode gave {strict:?}")
+            }
+            (None, Ok(strict)) => {
+                let Ok(rfc) = &rfc else {
+                    panic!("strict mode applied what the mode of RFC 2136 refused: {rfc:?}");
+                };
+                assert_eq!(strict.change, rfc.change, "strict mode changed another way");
+                assert_eq!(strict.zone, rfc.zone, "strict mode gave another zone");
+            }
+            (None, Err(error)) => {
+                assert!(
+                    !matches!(
+                        error,
+                        UpdateError::Ignored { .. } | UpdateError::Unreplayable { .. }
+                    ),
+                    "strict mode refused what the reading takes: {error:?}"
+                );
+                assert_eq!(
+                    Some(error),
+                    rfc.as_ref().err(),
+                    "strict mode refused another way"
+                );
+            }
+        }
+    }
+    let applied = match rfc {
         Ok(applied) => applied,
         Err(error) => {
             assert!(
@@ -924,6 +1145,7 @@ fuzz_target!(|data: &[u8]| {
                     UpdateError::OtherZone { .. }
                         | UpdateError::BuiltIn { .. }
                         | UpdateError::TooManyRecords { .. }
+                        | UpdateError::Ignored { .. }
                 ),
                 "a refusal the input cannot reach: {error}"
             );

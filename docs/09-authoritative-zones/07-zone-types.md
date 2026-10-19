@@ -585,7 +585,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       frozen zone under the lock of the applier.
 - [ ] `GET /api/zones/{id}/records` in pages, with an opaque version of the records that the cursor
       of the pages reads, and `GET /api/zones/{id}/export` as a master file.
-- [ ] A strict mode of the apply of an update in `zone`, which names each record that an update
+- [x] A strict mode of the apply of an update in `zone`, which names each record that an update
       ignores and its rule, with a property test against the mode of RFC 2136.
 - [ ] The record change of `POST /api/zones/{id}/records`, under its own ADR. ADR-087 is parked
       (2026-10-19). Drafts 1 to 4 are in `/tmp/tadoru-review/routes/adr-draft.md` and
