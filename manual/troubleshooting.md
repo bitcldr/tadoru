@@ -175,10 +175,8 @@ The rest of the group refusals read `clients.toml` alone:
 
 ## A zone whose kind or keys this build refuses
 
-`zone.toml` names the kind of the zone, and some keys belong to one kind alone. This build serves a
-stub whose servers are in `records.zone`, and it does not serve a stub that learns them from
-`primaries` yet. The message names the key, and `tadoru config validate` reports a mistake in
-`zone.toml` before you apply anything.
+`zone.toml` names the kind of the zone, and some keys belong to one kind alone. The message names
+the key, and `tadoru config validate` reports a mistake in `zone.toml` before you apply anything.
 
 | The refusal says                                    | What to change                                                               |
 | --------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -186,7 +184,6 @@ stub whose servers are in `records.zone`, and it does not serve a stub that lear
 | `is not a kind of zone`                             | Write `primary` or `stub`                                                    |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                       |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                                 |
-| `does not refresh a learned one yet`                | Write the servers in `records.zone`, and delete `primaries`                  |
 | `so this command has nothing to read`               | Give the command a primary zone. A stub holds no records of this server      |
 | `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there       |
 | `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                      |
