@@ -541,7 +541,8 @@ included. It was 4 MiB before, which refused 100,000 such PTR records by the bou
       the notes are the section "What this file adds to the RFCs" above. RFC 9471 is `done`, and
       RFC 9499 is `partial`.
 - [ ] The live check: a public domain delegated to this server, with a delegated subdomain, passes
-      Zonemaster and DNSViz without an error.
+      Zonemaster and DNSViz without an error
+      (waits for a public domain from the maintainer, a later follow-up).
 
 ## Testing
 
