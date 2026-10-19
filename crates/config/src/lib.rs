@@ -274,16 +274,16 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
         }
         // What a zone is called, what kind it is, and who can update it. The records beside it are
         // not read here, because a zone is the pair and this call has one file. `zones::check_one`
-        // takes the directory and reads both, which is what the command line uses. A stub, which
-        // this build reads and does not serve, is refused last, as the read of the pair does. A
-        // zone turned off is refused once its records read, which this call does not do.
+        // takes the directory and reads both, which is what the command line uses. A learned
+        // stub, which this build reads and does not serve, is refused last, as the read of the pair
+        // does. A zone turned off is refused once its records read, which this call does not do.
         zones::META => {
             let raw: raw::Zone = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             let checked = zones::validate_meta(&raw, path)?;
             zones::policy_of(&raw, path, checked.apex())?;
             zones::overrides_of(&raw, &checked, path)?;
-            zones::refuse_a_stub(&checked, path)?;
+            zones::refuse_a_learned_stub(&checked, path)?;
         }
         _ => {}
     }
@@ -955,6 +955,84 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// The servers of a static stub, as `records.zone` of a stub holds them.
+    const STUB_SERVERS: &str =
+        "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.9\n";
+
+    /// A static stub loads with the rule of its route, a forward at its name is refused, and so
+    /// is a stub at the name of a zone (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_static_stub_loads_and_a_second_answer_for_its_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        let stub = roots.config.path.join(zones::DIR).join("lab");
+        std::fs::create_dir_all(&stub).unwrap();
+        std::fs::write(
+            stub.join(zones::META),
+            "name = \"lab.example\"\nkind = \"stub\"\ndnssec = \"insecure\"\n",
+        )
+        .unwrap();
+        std::fs::write(stub.join(zones::RECORDS), STUB_SERVERS).unwrap();
+        let config = load(&roots).expect("a static stub");
+        let apex = dns_proto::Name::from_text("lab.example").unwrap();
+        let stubs: Vec<_> = config.stubs.iter().map(zone::StubZone::apex).collect();
+        assert_eq!(stubs, [&apex]);
+        assert_eq!(config.stub_rules.len(), 1);
+        assert_eq!(config.stub_rules[0].apex(), &apex);
+        let insecure = tadoru_core::Dnssec::Insecure { note: None };
+        assert_eq!(config.stub_rules[0].dnssec(), &insecure);
+        assert!(config.zones.covering(&apex).is_none(), "a stub is no zone");
+
+        let forward = "[[forward]]\nsuffix = \"lab.example\"\nto = [\"192.168.1.1\"]\n";
+        std::fs::write(roots.config.path.join(server::FILE), forward).unwrap();
+        let error = load(&roots).expect_err("a forward and a stub for one name");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+        assert!(error.to_string().contains("stub zone lab"), "{error}");
+        std::fs::write(roots.config.path.join(server::FILE), "").unwrap();
+
+        let zone = roots.config.path.join(zones::DIR).join("records");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join(zones::META), "name = \"lab.example\"\n").unwrap();
+        std::fs::write(
+            zone.join(zones::RECORDS),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.0.2.9\n",
+        )
+        .unwrap();
+        let error = load(&roots).expect_err("a stub and a zone for one name");
+        assert_eq!(error.file, stub.join(zones::META), "{error}");
+        assert_eq!(error.setting.as_deref(), Some("name"));
+        assert!(error.to_string().contains("the zone records"), "{error}");
+    }
+
+    /// The same stub from names and text, which is the path a restore takes.
+    #[test]
+    fn a_static_stub_is_checked_in_a_staged_set() {
+        let root = Path::new("generations").join("7");
+        let file = |name: &str| {
+            Path::new(zones::DIR)
+                .join("lab")
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (meta, records) = (file(zones::META), file(zones::RECORDS));
+        let stub = "name = \"lab.example\"\nkind = \"stub\"\n";
+        check_set(&root, &[(&meta, stub), (&records, STUB_SERVERS)]).expect("a static stub");
+        let forward = "[[forward]]\nsuffix = \"lab.example\"\nto = [\"192.168.1.1\"]\n";
+        let error = check_set(
+            &root,
+            &[
+                (server::FILE, forward),
+                (&meta, stub),
+                (&records, STUB_SERVERS),
+            ],
+        )
+        .expect_err("a forward and a stub for one name");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
     }
 
     /// The same answer from names and text, with no directory to read.

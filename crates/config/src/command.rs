@@ -4334,6 +4334,82 @@ mod tests {
         );
     }
 
+    /// The write path serves a static stub, and a restart reads it the same. It refuses a forward
+    /// and a zone at the name of the stub, which would be a second answer for its names
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_static_stub_is_served_by_the_write_path() {
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+        let stub = Payload::Batch(vec![
+            Payload::CreateFile {
+                path: PathBuf::from("zones/lab/zone.toml"),
+                content: String::from("name = \"lab.example\"\nkind = \"stub\"\n"),
+            },
+            Payload::CreateFile {
+                path: PathBuf::from("zones/lab/records.zone"),
+                content: String::from(
+                    "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.9\n",
+                ),
+            },
+        ]);
+        manager
+            .submit(command("c1", stub), 100)
+            .expect("a static stub");
+        let apex = dns_proto::Name::from_text("lab.example").unwrap();
+        let apexes = |snapshot: &Snapshot| -> Vec<dns_proto::Name<'static>> {
+            snapshot
+                .stubs
+                .iter()
+                .map(|stub| stub.apex().clone())
+                .collect()
+        };
+        let published = live.snapshot();
+        assert_eq!(apexes(&published), std::slice::from_ref(&apex));
+        assert_eq!(published.stub_rules.len(), 1);
+        let restarted = served_of(&manager, published.revision);
+        assert_eq!(apexes(&restarted), [apex]);
+        assert_eq!(restarted.stub_rules, published.stub_rules);
+
+        let forward = replace(
+            "server.toml",
+            "[[forward]]\nsuffix = \"lab.example\"\nto = [\"192.168.1.1\"]\n",
+        );
+        let refused = manager
+            .submit(command("c2", forward), 200)
+            .expect_err("a forward and a stub for one name");
+        assert!(
+            refused.to_string().contains("forward[0].suffix"),
+            "{refused}"
+        );
+        let zone = Payload::Batch(vec![
+            Payload::CreateFile {
+                path: PathBuf::from("zones/records/zone.toml"),
+                content: String::from("name = \"lab.example\"\n"),
+            },
+            Payload::CreateFile {
+                path: PathBuf::from("zones/records/records.zone"),
+                content: String::from(
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                     ns IN A 192.0.2.9\n",
+                ),
+            },
+        ]);
+        let refused = manager
+            .submit(command("c3", zone), 300)
+            .expect_err("a zone and a stub for one name");
+        assert!(
+            refused.to_string().contains("the zone records"),
+            "{refused}"
+        );
+        assert_eq!(
+            live.revision(),
+            published.revision,
+            "a refusal publishes nothing"
+        );
+    }
+
     /// A preflight that refuses stops the change before anything moves.
     ///
     /// This is what a listener that cannot bind does. Nothing is staged, the
