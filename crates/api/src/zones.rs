@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::rejection::PathRejection;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
@@ -225,6 +225,203 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
     }
 }
 
+/// The most records one page of `GET /api/zones/{id}/records` carries.
+pub const MAX_RECORDS_PAGE: usize = 1000;
+
+/// Which page of the records of a zone. All three are optional query parameters.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RecordsAt {
+    /// Where the page starts: `next` of the page before. Left out, the first page. A page after
+    /// the first names the `version` of the page before too.
+    #[param(example = 1000)]
+    pub from: Option<usize>,
+    /// How many records at most. A thousand by default, which is also the most one page carries.
+    #[param(example = 100)]
+    pub limit: Option<usize>,
+    /// The version of the page before, so this page comes from the same records. A version that
+    /// moved since is a 409, and the reader starts again from the first page. Left out, the page
+    /// is of the records as they stand, which only the first page can be.
+    #[param(example = "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d")]
+    pub version: Option<String>,
+}
+
+/// One page of the records of a zone at its head, with the version they belong to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RecordsPage {
+    /// The id of the zone.
+    pub zone: String,
+    /// The version of the records, opaque to a client. Only the cursor of the pages reads it: a
+    /// page after the first names it, so the page comes from the same records. It promises
+    /// nothing else, and a new revision moves it though the records stay. The entity tag carries
+    /// the same value, and no route takes it as a condition.
+    pub version: String,
+    /// The records of the page, in the order of the zone: owner, type, then the text.
+    pub records: Vec<RecordLine>,
+    /// Where the next page starts, as `from`. Absent on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub next: Option<usize>,
+}
+
+/// One record of a zone, as a line of the master file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RecordLine {
+    /// The record: owner, lifetime, class, type and data, with every name absolute. The data is in
+    /// the text form where the reader of a zone file takes it, and in the generic form of RFC 3597
+    /// otherwise, so the line reads back into the same record.
+    pub record: String,
+    /// Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it.
+    pub off: bool,
+}
+
+/// The records of a zone at its head, in pages.
+///
+/// Role: any role.
+#[utoipa::path(
+    get,
+    path = "/api/zones/{id}/records",
+    tag = "zones",
+    params(
+        ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
+        RecordsAt,
+    ),
+    responses(
+        (
+            status = 200,
+            body = RecordsPage,
+            description = "One page of the records the zone serves and the records it turns off, with every update applied",
+            headers(("etag" = String, description = "The version of the records, opaque, which only the cursor of the pages reads")),
+            example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true}], "next": 2}),
+        ),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
+    ),
+)]
+pub async fn records(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    asked: Result<axum::extract::Query<RecordsAt>, QueryRejection>,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
+    let id = match zone_id(path) {
+        Ok(id) => id,
+        Err(problem) => return problem.into_response(),
+    };
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request(
+            "the page is asked with `from` and `limit`, two numbers, and `version`",
+        )
+        .into_response();
+    };
+    let limit = asked
+        .limit
+        .unwrap_or(MAX_RECORDS_PAGE)
+        .min(MAX_RECORDS_PAGE);
+    if limit == 0 {
+        return Problem::bad_request("a page of no record").into_response();
+    }
+    let from = asked.from.unwrap_or(0);
+    // A page after the first must come from the records of the first, which only a version says.
+    if from > 0 && asked.version.is_none() {
+        return Problem::bad_request("a page after the first names the version of the page before")
+            .into_response();
+    }
+    let view = match view_of(&state) {
+        Ok(view) => view,
+        Err(problem) => return problem.into_response(),
+    };
+    let (version, zone) = match at_head(&view, &id) {
+        Ok(read) => read,
+        Err(problem) => return problem.into_response(),
+    };
+    if let Some(asked) = asked.version
+        && asked != version
+    {
+        return Problem::new(
+            axum::http::StatusCode::CONFLICT,
+            "version-moved",
+            "The records moved",
+            format!(
+                "the records are at version {version}, not {asked}. Read again from the first \
+                 page"
+            ),
+        )
+        .into_response();
+    }
+    let lines = lines_of(zone);
+    let next = (from.saturating_add(limit) < lines.len()).then(|| from + limit);
+    let records: Vec<RecordLine> = lines.into_iter().skip(from).take(limit).collect();
+    let page = RecordsPage {
+        zone: id.as_str().to_owned(),
+        version: version.clone(),
+        records,
+        next,
+    };
+    entity(&version, Json(page))
+}
+
+/// The zone at its head as a master file.
+///
+/// The text is the one that BIND and Knot read, with every record turned off as its `;off` line.
+/// ANAME lines are the exception: only this server reads them, and another server refuses them.
+///
+/// Role: any role.
+#[utoipa::path(
+    get,
+    path = "/api/zones/{id}/export",
+    tag = "zones",
+    params(("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`")),
+    responses(
+        (
+            status = 200,
+            body = String,
+            content_type = "text/dns",
+            description = "The zone as master file text, with every update applied. It reads back into the same zone",
+            headers(("etag" = String, description = "The version of the records the text holds, opaque, which only the cursor of the pages reads")),
+        ),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
+    ),
+)]
+pub async fn export(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
+    let id = match zone_id(path) {
+        Ok(id) => id,
+        Err(problem) => return problem.into_response(),
+    };
+    let view = match view_of(&state) {
+        Ok(view) => view,
+        Err(problem) => return problem.into_response(),
+    };
+    match at_head(&view, &id) {
+        Ok((version, zone)) => entity(
+            &version,
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/dns")],
+                zone.export(),
+            ),
+        ),
+        Err(problem) => problem.into_response(),
+    }
+}
+
 /// The id of the zone that `path` names, or the problem that says why it names none. The id names
 /// a directory, so nothing uses it before this. A caller asks for the credential first, so a path
 /// that does not read tells a stranger nothing.
@@ -236,6 +433,86 @@ fn zone_id(path: Result<Path<String>, PathRejection>) -> Result<zone::ZoneId, Pr
     };
     zone::ZoneId::new(&text)
         .map_err(|why| Problem::bad_request(format!("{text:?} is not the id of a zone: {why}")))
+}
+
+/// The version of the records of zone `id` in `view`, and the zone at its head, borrowed from the
+/// view. A zone that the view does not hold as a zone of an operator is a 404. A zone whose records
+/// are not known is a 503: one stopped for its journal holds no record, and one whose last update
+/// did not settle serves records that nothing names.
+fn at_head<'v>(
+    view: &'v config::command::view::ZoneView,
+    id: &zone::ZoneId,
+) -> Result<(String, &'v zone::Zone), Problem> {
+    let statuses = statuses_of(view)?;
+    let Some(zone) = view
+        .snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
+    else {
+        return Err(Problem::not_found(format!("no zone {id}")));
+    };
+    if let Some(reason) = zone.stopped() {
+        return Err(Problem::unavailable(format!(
+            "zone {id} is stopped for its journal, so its records are not known: {reason}"
+        )));
+    }
+    let version = statuses
+        .get(id)
+        .and_then(|status| status.records_version(view.snapshot.revision))
+        .ok_or_else(|| {
+            Problem::unavailable(format!(
+                "the last update of zone {id} did not settle, so its records are not known \
+                 until the next start"
+            ))
+        })?;
+    Ok((version, zone))
+}
+
+/// An answer with `version` as its entity tag.
+fn entity(version: &str, body: impl axum::response::IntoResponse) -> axum::response::Response {
+    ([(axum::http::header::ETAG, format!("\"{version}\""))], body).into_response()
+}
+
+/// Every record of `zone`, served and turned off, its ANAME records included, in the order of a
+/// page: owner, type, then the text.
+fn lines_of(zone: &zone::Zone) -> Vec<RecordLine> {
+    let mut keyed: Vec<(String, String, RecordLine)> = Vec::new();
+    let line = |owner: &dns_proto::Name<'_>, rtype: String, record: String, off: bool| {
+        (
+            owner.to_string().to_ascii_lowercase(),
+            rtype,
+            RecordLine { record, off },
+        )
+    };
+    for record in zone.holds() {
+        keyed.push(line(
+            &record.name,
+            record.rdata.record_type().to_string(),
+            zone::Zone::master_line(record),
+            false,
+        ));
+    }
+    for record in zone.turned_off() {
+        keyed.push(line(
+            &record.name,
+            record.rdata.record_type().to_string(),
+            zone::Zone::master_line(record),
+            true,
+        ));
+    }
+    for owner in zone.anames() {
+        for target in owner.targets() {
+            keyed.push(line(
+                owner.name(),
+                String::from("ANAME"),
+                format!("{} {} IN ANAME {target}", owner.name(), owner.ttl()),
+                false,
+            ));
+        }
+    }
+    keyed.sort_by(|a, b| (&a.0, &a.1, &a.2.record).cmp(&(&b.0, &b.1, &b.2.record)));
+    keyed.into_iter().map(|(_, _, line)| line).collect()
 }
 
 #[cfg(test)]
@@ -398,7 +675,13 @@ mod tests {
         assert_eq!(row["state"], "frozen");
         let (status, _, body) = call(&router, get("/api/zones/no-zone")).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-        for path in ["/api/zones/%2e%2e", "/api/zones/a.b", "/api/zones/a%2Fb"] {
+        for path in [
+            "/api/zones/%2e%2e",
+            "/api/zones/a.b",
+            "/api/zones/a%2Fb",
+            "/api/zones/a.b/records",
+            "/api/zones/%2e%2e/export",
+        ] {
             let (status, _, body) = call(&router, get(path)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
         }
@@ -408,7 +691,12 @@ mod tests {
     #[tokio::test]
     async fn the_zone_routes_need_a_credential() {
         let (_dir, router) = four_zones();
-        for path in ["/api/zones", "/api/zones/static-zone"] {
+        for path in [
+            "/api/zones",
+            "/api/zones/static-zone",
+            "/api/zones/static-zone/records",
+            "/api/zones/static-zone/export",
+        ] {
             let request = Request::builder().uri(path).body(Body::empty()).unwrap();
             let (status, _, body) = call(&router, request).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
@@ -420,7 +708,12 @@ mod tests {
     #[tokio::test]
     async fn a_caller_on_the_socket_needs_a_credential() {
         let (_dir, router) = four_zones();
-        for path in ["/api/zones", "/api/zones/static-zone"] {
+        for path in [
+            "/api/zones",
+            "/api/zones/static-zone",
+            "/api/zones/static-zone/records",
+            "/api/zones/static-zone/export",
+        ] {
             let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
             request.extensions_mut().insert(crate::Local {
                 uid: 998,
@@ -436,7 +729,12 @@ mod tests {
     #[tokio::test]
     async fn a_path_that_does_not_read_meets_the_credential_first() {
         let (_dir, router) = four_zones();
-        for path in ["/api/zones/%FF"] {
+        for path in [
+            "/api/zones/%FF",
+            "/api/zones/%FF/records",
+            "/api/zones/%FF/export",
+            "/api/zones/static-zone/records?limit=many",
+        ] {
             let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
             let (status, _, body) = call(&router, bare).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
@@ -479,6 +777,158 @@ mod tests {
         assert!(row.records.is_none());
     }
 
+    /// The records of a zone come in pages, each record once across the pages, the record turned
+    /// off marked as such, and every page under the one version that its entity tag names. A
+    /// page of no record is a 400.
+    #[tokio::test]
+    async fn the_records_are_read_in_pages() {
+        let (_dir, router) = four_zones();
+        let mut lines = Vec::new();
+        let mut from = Some(0);
+        let mut versions = std::collections::BTreeSet::new();
+        let mut pages = 0;
+        while let Some(at) = from {
+            let path = match versions.iter().next() {
+                Some(version) => {
+                    format!("/api/zones/static-zone/records?limit=2&from={at}&version={version}")
+                }
+                None => format!("/api/zones/static-zone/records?limit=2&from={at}"),
+            };
+            let (status, tag, body) = call(&router, get(&path)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let page: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                tag.unwrap(),
+                format!("\"{}\"", page["version"].as_str().unwrap())
+            );
+            versions.insert(page["version"].as_str().unwrap().to_owned());
+            for line in page["records"].as_array().unwrap() {
+                lines.push((
+                    line["record"].as_str().unwrap().to_owned(),
+                    line["off"].as_bool().unwrap(),
+                ));
+            }
+            from = page["next"]
+                .as_u64()
+                .map(|next| usize::try_from(next).unwrap());
+            pages += 1;
+        }
+        assert_eq!(pages, 3, "{lines:?}");
+        assert_eq!(versions.len(), 1, "{versions:?}");
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        let unique: std::collections::BTreeSet<&String> =
+            lines.iter().map(|(text, _)| text).collect();
+        assert_eq!(unique.len(), 5, "a record twice: {lines:?}");
+        let off: Vec<&String> = lines
+            .iter()
+            .filter(|(_, off)| *off)
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(off, ["www.static.test. 300 IN A 192.0.2.9"]);
+        let (status, _, body) = call(&router, get("/api/zones/static-zone/records?limit=0")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, _, body) = call(&router, get("/api/zones/static-zone/records?from=2")).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "a page after the first, unbound: {body}"
+        );
+    }
+
+    /// The version of the records follows the journal of the zone: a frozen zone has another
+    /// version than a zone that took no transaction, and a record that an ACME challenge adds
+    /// moves the version and shows in the records. A page after it with the version before is a
+    /// 409.
+    #[tokio::test]
+    async fn the_version_follows_the_journal() {
+        let (_dir, router, manager) = four_zones_with_manager();
+        let version = |body: &str| {
+            let page: serde_json::Value = serde_json::from_str(body).unwrap();
+            page["version"].as_str().unwrap().to_owned()
+        };
+        let (_, _, frozen) = call(&router, get("/api/zones/frozen-zone/records")).await;
+        let (_, _, before) = call(&router, get("/api/zones/static-zone/records")).await;
+        assert_ne!(version(&frozen), version(&before));
+
+        let node = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                    acme_challenge = \"dns-01\"\nacme_names = [\"static.test\"]\n";
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("dns-01").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("node.toml"),
+                        content: node.into(),
+                    },
+                },
+                400,
+            )
+            .unwrap();
+        let (_, _, moved) = call(&router, get("/api/zones/static-zone/records")).await;
+        let value = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+        let snapshot = manager.live().unwrap().snapshot();
+        let record =
+            config::command::acme::AcmeRecord::add(&snapshot, "static.test", value).unwrap();
+        let outcome = manager.submit_acme_record(record, config::command::acme::acme_id(), 500);
+        assert_eq!(outcome, config::command::acme::AcmeOutcome::Applied);
+        let (status, tag, after) = call(&router, get("/api/zones/static-zone/records")).await;
+        assert_eq!(status, StatusCode::OK, "{after}");
+        assert_ne!(version(&after), version(&moved), "the version stayed");
+        let stale = format!(
+            "/api/zones/static-zone/records?limit=2&from=2&version={}",
+            version(&moved)
+        );
+        let (status, _, body) = call(&router, get(&stale)).await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "a page joined two versions: {body}"
+        );
+        let current = format!(
+            "/api/zones/static-zone/records?limit=2&from=2&version={}",
+            version(&after)
+        );
+        let (status, _, body) = call(&router, get(&current)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(tag.unwrap(), format!("\"{}\"", version(&after)));
+        assert!(
+            after.contains(&format!(
+                "_acme-challenge.static.test. 60 IN TXT \\\"{value}\\\""
+            )),
+            "{after}"
+        );
+    }
+
+    /// The export of a zone is master file text that reads back into the zone, with its record
+    /// turned off as an `;off` line, and the version as its entity tag.
+    #[tokio::test]
+    async fn the_export_reads_back() {
+        let (_dir, router) = four_zones();
+        let response = router
+            .clone()
+            .oneshot(get("/api/zones/static-zone/export"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/dns");
+        assert!(response.headers().contains_key(header::ETAG));
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains(";off "), "{text}");
+        let zone = zone::Zone::read(
+            zone::ZoneId::new("static-zone").unwrap(),
+            dns_proto::Name::from_text("static.test").unwrap(),
+            &text,
+        )
+        .unwrap();
+        assert_eq!(zone.records(), 4);
+        assert_eq!(zone.turned_off().len(), 1);
+    }
+
     /// A view whose states do not read, such as one whose revision has no record that reads,
     /// answers a 503 problem on both routes, never a healthy zone.
     #[tokio::test]
@@ -489,7 +939,12 @@ mod tests {
             snapshot,
             Err(Arc::from("revision 3 has no record that reads")),
         ));
-        for path in ["/api/zones", "/api/zones/static-zone"] {
+        for path in [
+            "/api/zones",
+            "/api/zones/static-zone",
+            "/api/zones/static-zone/records",
+            "/api/zones/static-zone/export",
+        ] {
             let response = router.clone().oneshot(get(path)).await.unwrap();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
             assert_eq!(
@@ -497,6 +952,121 @@ mod tests {
                 "application/problem+json",
                 "{path}"
             );
+        }
+    }
+
+    /// The records and the export of a zone whose last update did not settle, or of a zone
+    /// stopped for its journal, are a 503: the records that such a zone serves are not known.
+    #[tokio::test]
+    async fn an_unsettled_or_stopped_zone_has_no_records_to_read() {
+        let (_dir, router, manager) = four_zones_with_manager();
+        let view = manager.zone_view().unwrap();
+        let mut statuses = view.zones().unwrap().clone();
+        let unsettled = zone::ZoneId::new("dynamic-zone").unwrap();
+        statuses.get_mut(&unsettled).unwrap().head = config::command::view::ZoneHead::Unsettled;
+        let mut snapshot = (*view.snapshot).clone();
+        let stopped = zone::ZoneId::new("static-zone").unwrap();
+        snapshot.zones = Arc::new(
+            snapshot
+                .zones
+                .with_stopped(&[(stopped, Arc::from("its journal is lost"))]),
+        );
+        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
+            Arc::new(snapshot),
+            Ok(statuses),
+        ));
+        for zone in ["dynamic-zone", "static-zone"] {
+            for route in ["records", "export"] {
+                let path = format!("/api/zones/{zone}/{route}");
+                let (status, _, body) = call(&router, get(&path)).await;
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+            }
+        }
+        let (status, _, body) = call(&router, get("/api/zones/off-zone/records")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A record of a type that the reader of a zone file takes in the generic form alone, MB here,
+    /// comes out in that form, served or turned off, so each line reads back into its record.
+    #[tokio::test]
+    async fn a_record_of_a_generic_type_reads_back() {
+        let (_dir, router, manager) = four_zones_with_manager();
+        let records = "$TTL 300\n@ SOA ns admin ( 7 3600 600 604800 300 )\n@ NS ns\n\
+                       ns A 192.0.2.1\nmail TYPE7 \\# 9 026e73047465737400\n\
+                       ;off old TYPE7 \\# 9 026e73047465737400\n";
+        let file = |name: &str, content: &str| config::Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/generic-zone/{name}")),
+            content: content.into(),
+        };
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("generic-zone").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::Batch(vec![
+                        file("zone.toml", "name = \"generic.test\"\nkind = \"primary\"\n"),
+                        file("records.zone", records),
+                    ]),
+                },
+                300,
+            )
+            .unwrap();
+        let (status, _, body) = call(&router, get("/api/zones/generic-zone/records")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let page: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let lines: Vec<(String, bool)> = page["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| {
+                (
+                    line["record"].as_str().unwrap().to_owned(),
+                    line["off"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        let generic: Vec<&(String, bool)> = lines
+            .iter()
+            .filter(|(line, _)| line.contains("MB"))
+            .collect();
+        assert_eq!(generic.len(), 2, "{lines:?}");
+        // The lines as they come, the records turned off as their `;off` lines, read back as a
+        // zone: the same records, the same records turned off.
+        let mut text = String::new();
+        for (line, off) in &lines {
+            if *off {
+                text.push_str(";off ");
+            }
+            text.push_str(line);
+            text.push('\n');
+        }
+        let read = zone::Zone::read(
+            zone::ZoneId::new("generic-zone").unwrap(),
+            dns_proto::Name::from_text("generic.test").unwrap(),
+            &text,
+        )
+        .unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(read.records(), lines.iter().filter(|(_, off)| !off).count());
+        assert_eq!(read.turned_off().len(), 1);
+    }
+
+    /// The schema declares the three parameters of a page as optional query parameters.
+    #[test]
+    fn the_parameters_of_a_page_are_optional_query_parameters() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let parameters = document["paths"]["/api/zones/{id}/records"]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .clone();
+        for name in ["from", "limit", "version"] {
+            let parameter = parameters
+                .iter()
+                .find(|parameter| parameter["name"] == name)
+                .unwrap_or_else(|| panic!("no parameter {name}"));
+            assert_eq!(parameter["in"], "query", "{name}");
+            assert_ne!(parameter["required"], true, "{name}");
         }
     }
 

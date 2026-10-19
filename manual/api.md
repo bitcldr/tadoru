@@ -790,6 +790,79 @@ curl -s --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/zones/{id}/export
+
+The zone at its head as a master file.
+
+The text is the one that BIND and Knot read, with every record turned off as its `;off` line.
+ANAME lines are the exception: only this server reads them, and another server refuses them.
+
+Role: any role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | string as `text/dns` | The zone as master file text, with every update applied. It reads back into the same zone. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/zones/{id}/export
+```
+
+### GET /api/zones/{id}/records
+
+The records of a zone at its head, in pages.
+
+Role: any role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| query | `from` | integer | no | Where the page starts: `next` of the page before. Left out, the first page. A page after the first names the `version` of the page before too. |
+| query | `limit` | integer | no | How many records at most. A thousand by default, which is also the most one page carries. |
+| query | `version` | string | no | The version of the page before, so this page comes from the same records. A version that moved since is a 409, and the reader starts again from the first page. Left out, the page is of the records as they stand, which only the first page can be. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, or a page after the first names no version |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/zones/{id}/records?from=1000&limit=100&version=5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d"
+```
+
+```json
+{
+  "next": 2,
+  "records": [
+    {
+      "off": false,
+      "record": "example.net. 3600 IN NS ns.example.net."
+    },
+    {
+      "off": true,
+      "record": "www.example.net. 300 IN A 192.0.2.9"
+    }
+  ],
+  "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d",
+  "zone": "example-net"
+}
+```
+
 ## Revisions
 
 ### GET /api/revisions
@@ -2402,6 +2475,30 @@ One name or client in a top list.
 | `blocked` | integer | yes | How many of those a blocklist answered. |
 | `key` | string | yes | The name or the address, or `other` for everything the list left out. That row is what makes the totals add up. |
 | `queries` | integer | yes | How many queries that name or client accounted for in the range. |
+
+<a id="schema-recordline"></a>
+
+### RecordLine
+
+One record of a zone, as a line of the master file.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `off` | boolean | yes | Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it. |
+| `record` | string | yes | The record: owner, lifetime, class, type and data, with every name absolute. The data is in the text form where the reader of a zone file takes it, and in the generic form of RFC 3597 otherwise, so the line reads back into the same record. |
+
+<a id="schema-recordspage"></a>
+
+### RecordsPage
+
+One page of the records of a zone at its head, with the version they belong to.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `next` | integer | no | Where the next page starts, as `from`. Absent on the last page. |
+| `records` | array of [`RecordLine`](#schema-recordline) | yes | The records of the page, in the order of the zone: owner, type, then the text. |
+| `version` | string | yes | The version of the records, opaque to a client. Only the cursor of the pages reads it: a page after the first names it, so the page comes from the same records. It promises nothing else, and a new revision moves it though the records stay. The entity tag carries the same value, and no route takes it as a condition. |
+| `zone` | string | yes | The id of the zone. |
 
 <a id="schema-redact"></a>
 
