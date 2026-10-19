@@ -417,7 +417,10 @@ journal that does not say there refuses a command that keeps the zone, with the 
 journal commands. A rollback that changes a file of a frozen zone is refused too, because the
 projection would leave the file and the zone would serve files that its directory does not show.
 Where the record of the running revision cannot be read, or names another revision, nothing proves
-which files a rollback changes, so any frozen zone refuses it. Review found such a rollback passing
+which files a rollback changes, so a frozen zone of the running or the target revision refuses
+it, and so does one whose journal does not say. The zones of the running revision come from its
+directory, and a directory that does not list refuses the rollback. A frozen journal of a zone that
+neither revision holds refuses nothing. Review found such a rollback passing
 every check. The tests of a generation
 that changes a frozen zone, which a restore still makes, keep that path with the same switch. A
 restore over a frozen zone is not checked yet.
@@ -478,12 +481,30 @@ update between the two.
       the thaw, durably, so that the projection and the start write over that text alone. Test a
       crash before the record, before the flip and after the flip (review FZ1-002, FZ2-001 to
       FZ2-003).
-- [ ] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
+- [x] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
       `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file. A `Batch` that deletes a zone
       and makes it again under the same id, and a change of `name` in `zone.toml`, are hand edits
       too, because `journal::marks` moves the marks of the journal forward over them. On a frozen
-      zone, `ReplaceFile`, `CreateFile` and `DeleteFile` of a file of the zone write the
-      configuration root and make no generation, and the thaw imports them.
+      zone, a command that changes a file of the zone is refused, and so is a rollback that changes
+      one. The operator edits the configuration root, and the thaw imports it.
+- [ ] Recovery checks a staged hand edit too. A binary from before the hand-edit refusal can
+      stage a forbidden edit of a dynamic or a frozen zone and crash before the flip, and the
+      start of a newer binary then activates it, because the staged row holds no payload. Store
+      an optional kind of the command, or the result of `check_frozen` and `check_hand_edit`, with
+      the staged row, so that `finish` can refuse such an edit and fail its row with a log line.
+      A legacy staged generation without a kind that changes the files of an operator zone
+      fails closed, and its command must be sent again. The optional kind covers new rows. Test a
+      legacy staged row across a restart. It changes a durable format of `control.sqlite`, so it
+      needs an ADR or an addition to ADR-079 (review HE1-001).
+- [ ] A journal cut whose kept journal still ends in the same freeze, so a frozen zone stopped
+      for a damaged tail after its freeze has a way back. Test: freeze, a damaged tail, a
+      restart that stops the zone, a cut at the freeze, a restart that finds the zone frozen,
+      then a thaw (review HE2-003).
+- [ ] A restore (`Payload::Adopt`) over a frozen zone: refuse it, or record the thaw it needs, so
+      the files that it puts back do not differ from a configuration root that the projection
+      leaves alone. A restore that deletes a frozen zone, with its journal kept, also lets a later
+      command make the zone again, which then publishes frozen with no files in the configuration
+      root, so its thaw finds none. The refusal of the hand edit left both out.
 - [x] The warning for a static zone whose records changed without its serial.
 - [ ] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
       The route of the freeze first waits until the queue of updates is empty, at most for the
