@@ -475,6 +475,12 @@ pub struct Settings {
     /// encrypted transport needs the TCP or QUIC handshake first, which proves that the client
     /// owns its address, so nobody can forge a source and use the answer as a reflection.
     pub encrypted_recursion: tadoru_core::Recursion,
+    /// Whether this node listens on a transport that reads [`Settings::encrypted_recursion`]: DNS
+    /// over TLS, over HTTPS, over QUIC or over HTTP/3, or plain HTTP from a reverse proxy. The
+    /// lookup of an ANAME reads it, because a target behind a `[[forward]]` or a stub goes only to
+    /// the clients of each list that a listener of this node reads
+    /// (`09-authoritative-zones/03-aname.md`).
+    pub encrypted_listener: bool,
     /// How much one client inside that list can ask, and who is exempt
     /// (`05-recursive-resolver/07-rate-limiting.md`).
     pub rates: tadoru_core::RateLimits,
@@ -830,6 +836,7 @@ impl Default for Settings {
             blocking: Blocking::default(),
             recursion: tadoru_core::Recursion::default(),
             encrypted_recursion: tadoru_core::Recursion::default(),
+            encrypted_listener: false,
             rates: tadoru_core::RateLimits::default(),
             subnets: tadoru_core::SubnetPolicy::default(),
             max_resolutions: DnsService::DEFAULT_MAX_RESOLUTIONS,
@@ -1299,6 +1306,101 @@ impl Policy {
             (None, Some((_, forwarder))) => Route::Forwarded(forwarder),
             (None, None) => Route::Upstream,
         }
+    }
+
+    /// Whether the zone `owner` of an operator may hand on what a lookup of one of its ANAME
+    /// targets read, whose chain holds `names`, the target first: the two rules of
+    /// `09-authoritative-zones/03-aname.md` at each lookup. A zone of an operator that the chain
+    /// reaches must answer every client of `owner`: its `query_from` covers that of `owner`. A
+    /// name that a `[[forward]]` or a stub answers must be one that every client of `owner` may
+    /// resolve: the `query_from` of `owner` lies inside `allow_recursion`, and inside
+    /// `encrypted_allow_recursion` where [`Settings::encrypted_listener`] says a listener reads
+    /// it. The upstream route and the zones that this build serves itself answer everybody.
+    ///
+    /// Each name takes the route of the query path. A name at or below a cut of a zone keeps the
+    /// rule of that zone, whose `query_from` refuses an outsider there too (`08-zone-defaults.md`),
+    /// and then takes the route of a name that no zone holds ([`Policy::elsewhere`]): a forward or a
+    /// stub at, below or above the cut, as the query path answers it. Review found such a name
+    /// read as the zone alone.
+    fn may_flatten(
+        &self,
+        owner: &zone::ZoneId,
+        names: &[Name<'static>],
+        qtype: RecordType,
+        dnssec_ok: bool,
+    ) -> Result<(), Forbidden> {
+        let list_of = |zone: &zone::Zone| {
+            zone.overrides()
+                .query_from()
+                .unwrap_or(&self.settings.zone_query_from)
+                .to_vec()
+        };
+        // A network covers another where it holds the other whole, as the check of the set reads
+        // it (`config::cross_file`).
+        let covers = |outer: &[dns_proto::IpNet], inner: &[dns_proto::IpNet]| {
+            inner.iter().all(|net| {
+                outer
+                    .iter()
+                    .any(|wide| wide.prefix() <= net.prefix() && wide.contains(net.address()))
+            })
+        };
+        let Some(home) = self
+            .settings
+            .zones
+            .iter()
+            .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == owner)
+        else {
+            return Err(Forbidden::NoZone {
+                zone: owner.clone(),
+            });
+        };
+        let open = list_of(home);
+        let mut lists = vec![(RecursionList::Plain, self.settings.recursion.allowed())];
+        if self.settings.encrypted_listener {
+            lists.push((
+                RecursionList::Encrypted,
+                self.settings.encrypted_recursion.allowed(),
+            ));
+        }
+        let private =
+            |name: &Name<'static>| match lists.iter().find(|(_, list)| !covers(list, &open)) {
+                Some((list, _)) => Err(Forbidden::Private {
+                    name: name.clone(),
+                    list: *list,
+                    owner: owner.clone(),
+                }),
+                None => Ok(()),
+            };
+        for name in names {
+            let step = Question {
+                name: name.clone(),
+                qtype,
+                qclass: Class::IN,
+            };
+            match self.route(&step, dnssec_ok) {
+                // A stopped zone answers SERVFAIL for every name in it, as the query path answers
+                // it, so the chain ends there with nothing read, and the lookup fails as SERVFAIL
+                // rather than as a refusal (`05-dynamic-updates.md`). Review found it refused.
+                Route::Zone(zone) if zone.stopped().is_some() => break,
+                Route::Zone(zone) => {
+                    if zone.origin() == zone::Origin::Operator && !covers(&list_of(zone), &open) {
+                        return Err(Forbidden::Narrower {
+                            name: name.clone(),
+                            zone: zone.id().clone(),
+                            owner: owner.clone(),
+                        });
+                    }
+                    if matches!(zone.look_up(name, qtype), zone::Found::Referral(_))
+                        && let Route::Forwarded(_) | Route::Stub(_) = self.elsewhere(name)
+                    {
+                        private(name)?;
+                    }
+                }
+                Route::Forwarded(_) | Route::Stub(_) => private(name)?,
+                Route::Upstream => {}
+            }
+        }
+        Ok(())
     }
 
     /// Whether `client` may ask `holder` about `name` of type `qtype`, by `query_from`
@@ -2787,6 +2889,51 @@ fn dropped_after(before: &Settings, after: &Settings) -> flattened::Dropped {
     flattened::Dropped::These(changed)
 }
 
+/// The rule of an ANAME that a lookup of the flattening task broke, as
+/// [`DnsService::flatten_lookup_of`] reads its chain (`09-authoritative-zones/03-aname.md`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Forbidden {
+    /// The running revision holds no zone of the owner.
+    #[error("the running revision holds no zone {zone}")]
+    NoZone { zone: zone::ZoneId },
+    /// A name of the chain is in a zone whose `query_from` does not cover that of the owner's zone.
+    #[error("{name} is in zone {zone}, whose query_from does not cover that of zone {owner}")]
+    Narrower {
+        name: Name<'static>,
+        zone: zone::ZoneId,
+        owner: zone::ZoneId,
+    },
+    /// A name of the chain goes to a `[[forward]]` or a stub, and a recursion list does not cover
+    /// the `query_from` of the owner's zone.
+    #[error(
+        "{name} goes to a [[forward]] or a stub, and {list} does not cover the query_from of zone \
+         {owner}"
+    )]
+    Private {
+        name: Name<'static>,
+        list: RecursionList,
+        owner: zone::ZoneId,
+    },
+}
+
+/// A recursion list of `node.toml`, as a refusal names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecursionList {
+    /// `allow_recursion`, which every node reads.
+    Plain,
+    /// `encrypted_allow_recursion`, which an encrypted listener reads.
+    Encrypted,
+}
+
+impl std::fmt::Display for RecursionList {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Plain => "allow_recursion",
+            Self::Encrypted => "encrypted_allow_recursion",
+        })
+    }
+}
+
 /// What one lookup of the flattening task found (`09-authoritative-zones/03-aname.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
@@ -3258,6 +3405,41 @@ impl DnsService {
     /// answers [`Lookup::Skipped`]. A local answer and a cache hit need no place. It holds the
     /// deadline of a query.
     pub async fn flatten_lookup(&self, target: &Name<'static>, qtype: RecordType) -> Lookup {
+        // With no owner, no rule of an ANAME applies, so no refusal comes back.
+        self.lookup_as_server(None, target, qtype)
+            .await
+            .unwrap_or_else(|_| Lookup::Answered {
+                rcode: Rcode::SERVFAIL,
+                answers: Vec::new(),
+                authorities: Vec::new(),
+            })
+    }
+
+    /// [`DnsService::flatten_lookup`] for an ANAME of the zone `owner`, with the two rules of
+    /// `09-authoritative-zones/03-aname.md` checked again on the chain of this lookup (step 3 of
+    /// the flattening task). Each zone of an operator that the chain reaches must answer every
+    /// client of the zone `owner`, and a name of the chain that a `[[forward]]` or a stub answers
+    /// must be one that every client of that zone may resolve: inside `allow_recursion`, and inside
+    /// `encrypted_allow_recursion` where an encrypted listener reads it. An outside alias can change
+    /// after the check of the set, so a lookup that breaks either rule is the refusal that names
+    /// it, and the task keeps the last good value of the set.
+    pub async fn flatten_lookup_of(
+        &self,
+        owner: &zone::ZoneId,
+        target: &Name<'static>,
+        qtype: RecordType,
+    ) -> Result<Lookup, Forbidden> {
+        self.lookup_as_server(Some(owner), target, qtype).await
+    }
+
+    /// The lookup of [`DnsService::flatten_lookup`], held to the rules of an ANAME of `owner`
+    /// where it names one ([`DnsService::flatten_lookup_of`]).
+    async fn lookup_as_server(
+        &self,
+        owner: Option<&zone::ZoneId>,
+        target: &Name<'static>,
+        qtype: RecordType,
+    ) -> Result<Lookup, Forbidden> {
         let policy = self.policy.load_full();
         let question = Question {
             name: target.clone(),
@@ -3293,7 +3475,7 @@ impl DnsService {
         // A resolution that found no place under half the cap. A local answer and a cache hit
         // need none, so only a lookup that had to ask outside gets here.
         if answer.skipped {
-            return Lookup::Skipped;
+            return Ok(Lookup::Skipped);
         }
         // An alias from outside that leads to an ANAME owner of this server. The answer from
         // there stops at the alias, and the address behind it is the set of that owner. Only the
@@ -3310,7 +3492,8 @@ impl DnsService {
         // `Zones::covering` here, and a stopped zone at `arpa` failing a chain into
         // `resolver.arpa`.
         let dnssec = dnssec_ok(&request);
-        let meets_owner = flattened::chain(target, &owned).iter().skip(1).any(|name| {
+        let names = flattened::chain(target, &owned);
+        let meets_owner = names.iter().skip(1).any(|name| {
             let step = Question {
                 name: name.clone(),
                 qtype,
@@ -3324,17 +3507,21 @@ impl DnsService {
                 Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => false,
             }
         });
+        // The two rules of the ANAME of `owner` on every name of the chain, the target included.
+        if let Some(owner) = owner {
+            policy.may_flatten(owner, &names, qtype, dnssec)?;
+        }
         // An answer that failed validation is SERVFAIL to a client, and it fails the lookup the
         // same way, before anything reads its records. Stale data never gets here: `resolve` serves
         // none to the server.
         if meets_owner || bogus(answer.verdict.as_ref()) {
-            return Lookup::Answered {
+            return Ok(Lookup::Answered {
                 rcode: Rcode::SERVFAIL,
                 answers: Vec::new(),
                 authorities: Vec::new(),
-            };
+            });
         }
-        Lookup::Answered {
+        Ok(Lookup::Answered {
             rcode: answer.rcode,
             answers: answer.records.into_iter().map(Record::into_owned).collect(),
             authorities: answer
@@ -3342,7 +3529,7 @@ impl DnsService {
                 .into_iter()
                 .map(Record::into_owned)
                 .collect(),
-        }
+        })
     }
 
     /// The revision in force, and the ANAME owners of its zones that this server answers for, each
@@ -32807,6 +32994,275 @@ mod tests {
             }
         }
 
+        /// The code of a lookup of the flattening task.
+        fn rcode_of(lookup: Lookup) -> Rcode {
+            match lookup {
+                Lookup::Answered { rcode, .. } => rcode,
+                Lookup::Skipped => panic!("the lookup found no place"),
+            }
+        }
+
+        /// What a lookup for an ANAME owner gave: its code, or the rule that its chain broke.
+        fn verdict(lookup: Result<Lookup, Forbidden>) -> Result<Rcode, Forbidden> {
+            lookup.map(rcode_of)
+        }
+
+        /// The lookup for an ANAME of a zone open to everybody fails where its chain reaches a
+        /// narrower zone: a target there, a local alias into it, and an outside alias into it,
+        /// which can change after the check of the set (`09-authoritative-zones/03-aname.md`, step 3
+        /// of the flattening task). The refusal names the narrower zone. The same lookup for an
+        /// owner in the narrow zone passes, and so does a lookup with no owner, which no client
+        /// reads.
+        #[tokio::test]
+        async fn a_lookup_into_a_narrower_zone_fails_for_a_wider_owner() {
+            let alias = Record::new(
+                Name::from_text("x.example.net").expect("a name"),
+                Class::IN,
+                Ttl::new(300).expect("a lifetime"),
+                RData::Cname(Name::from_text("nas.home.test").expect("a name")),
+            );
+            let (upstream, _) = answering_at(vec![alias]).await;
+            let zones = zone::Zones::new(
+                vec![
+                    listed(
+                        "open-test",
+                        "open.test.",
+                        OPEN,
+                        Some(&["0.0.0.0/0", "::/0"]),
+                    ),
+                    listed("home-test", "home.test.", HOME, Some(&["192.168.1.0/24"])),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote");
+            let service = DnsService::new().built_with(Settings {
+                zones: Arc::new(zones),
+                zone_query_from: ranges(&["0.0.0.0/0", "::/0"]),
+                recursion: tadoru_core::Recursion::default(),
+                forwarding: Forwarding::to(vec![Upstream::udp([upstream])]),
+                // With the rebinding check off, so the outside alias into this network reads, and
+                // only the rule of the narrower zone fails its lookup.
+                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                ..settings()
+            });
+            let open = zone::ZoneId::new("open-test").expect("an id");
+            let home = zone::ZoneId::new("home-test").expect("an id");
+            for target in ["nas.home.test", "www.open.test", "x.example.net"] {
+                let target = Name::from_text(target).expect("a name");
+                let owned = service.flatten_lookup_of(&open, &target, RecordType::A);
+                assert!(
+                    matches!(
+                        verdict(owned.await),
+                        Err(Forbidden::Narrower { ref zone, .. }) if *zone == home
+                    ),
+                    "{target}"
+                );
+                let ownerless = service.flatten_lookup(&target, RecordType::A);
+                assert_eq!(rcode_of(ownerless.await), Rcode::NOERROR, "{target}");
+            }
+            let nas = Name::from_text("nas.home.test").expect("a name");
+            let inside = service.flatten_lookup_of(&home, &nas, RecordType::A);
+            assert_eq!(verdict(inside.await), Ok(Rcode::NOERROR));
+            // An owner zone that the revision does not hold reads nothing.
+            let gone = zone::ZoneId::new("gone-test").expect("an id");
+            let looked = service.flatten_lookup_of(&gone, &nas, RecordType::A);
+            assert_eq!(verdict(looked.await), Err(Forbidden::NoZone { zone: gone }));
+        }
+
+        /// A target in a stopped zone answers SERVFAIL, as the query path answers every name of
+        /// such a zone, and no rule refuses it: nothing of the narrower zone was read.
+        #[tokio::test]
+        async fn a_target_in_a_stopped_zone_fails_as_servfail() {
+            let zones = zone::Zones::new(
+                vec![
+                    listed(
+                        "open-test",
+                        "open.test.",
+                        OPEN,
+                        Some(&["0.0.0.0/0", "::/0"]),
+                    ),
+                    listed("home-test", "home.test.", HOME, Some(&["192.168.1.0/24"])),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote")
+            .with_stopped(&[(
+                zone::ZoneId::new("home-test").expect("an id"),
+                Arc::from("damaged"),
+            )]);
+            let service = DnsService::new().built_with(Settings {
+                zones: Arc::new(zones),
+                recursion: tadoru_core::Recursion::default(),
+                ..settings()
+            });
+            let open = zone::ZoneId::new("open-test").expect("an id");
+            for target in ["nas.home.test", "www.open.test"] {
+                let target = Name::from_text(target).expect("a name");
+                let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
+                assert_eq!(verdict(lookup.await), Ok(Rcode::SERVFAIL), "{target}");
+            }
+        }
+
+        /// The lookup for an ANAME whose target goes to a `[[forward]]` passes only where the
+        /// `query_from` of the owner's zone lies inside `allow_recursion`, and inside
+        /// `encrypted_allow_recursion` where an encrypted listener reads that list. An open list for
+        /// the encrypted transports does not stand in for a narrow `allow_recursion`. The refusal
+        /// names the list.
+        #[tokio::test]
+        async fn a_lookup_behind_a_forward_needs_the_owner_inside_each_recursion_list() {
+            let (upstream, _) =
+                answering_at(vec![address_of("www.corp.example", [10, 1, 2, 3])]).await;
+            let target = Name::from_text("www.corp.example").expect("a name");
+            let open = zone::ZoneId::new("open-test").expect("an id");
+            let ten = || tadoru_core::Recursion::of(ranges(&["10.0.0.0/8"]));
+            let refused = |list: RecursionList| {
+                Err(Forbidden::Private {
+                    name: target.clone(),
+                    list,
+                    owner: open.clone(),
+                })
+            };
+            let cases = [
+                (
+                    &["0.0.0.0/0", "::/0"][..],
+                    everybody(),
+                    true,
+                    refused(RecursionList::Plain),
+                ),
+                (
+                    &["192.168.1.0/24"][..],
+                    everybody(),
+                    true,
+                    Ok(Rcode::NOERROR),
+                ),
+                (
+                    &["192.168.1.0/24"][..],
+                    ten(),
+                    true,
+                    refused(RecursionList::Encrypted),
+                ),
+                (&["192.168.1.0/24"][..], ten(), false, Ok(Rcode::NOERROR)),
+            ];
+            for (list, encrypted, listener, expected) in cases {
+                let zones = zone::Zones::new(
+                    vec![listed("open-test", "open.test.", OPEN, Some(list))],
+                    zone::Served::Upstream,
+                )
+                .expect("the zones this test wrote");
+                let service = DnsService::new().built_with(Settings {
+                    zones: Arc::new(zones),
+                    recursion: tadoru_core::Recursion::default(),
+                    encrypted_recursion: encrypted.clone(),
+                    encrypted_listener: listener,
+                    forwards: tadoru_core::Forwards::of(vec![forward_to_router(
+                        "corp.example",
+                        upstream,
+                    )]),
+                    ..settings()
+                });
+                let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
+                assert_eq!(
+                    verdict(lookup.await),
+                    expected,
+                    "{list:?} {encrypted:?} {listener}"
+                );
+            }
+        }
+
+        /// A target at or below a cut of a zone of this server takes the route of a name that no
+        /// zone holds, as the query path answers it: a `[[forward]]` below the cut, at it, or above
+        /// the zone. So the rule of a forward holds there too: an open owner zone is refused, and
+        /// one inside `allow_recursion` passes. Review found the cut read as the zone alone.
+        #[tokio::test]
+        async fn a_target_below_a_cut_is_held_to_the_rule_of_its_forward() {
+            let open = zone::ZoneId::new("example-test").expect("an id");
+            for (suffix, target) in [
+                ("x.lab.example.test", "www.x.lab.example.test"),
+                ("lab.example.test", "www.lab.example.test"),
+                ("test", "www.lab.example.test"),
+            ] {
+                let (upstream, _) = answering_at(vec![address_of(target, [10, 1, 2, 3])]).await;
+                let target = Name::from_text(target).expect("a name");
+                for (list, expected) in [
+                    (
+                        &["0.0.0.0/0", "::/0"][..],
+                        Err(Forbidden::Private {
+                            name: target.clone(),
+                            list: RecursionList::Plain,
+                            owner: open.clone(),
+                        }),
+                    ),
+                    (&["192.168.1.0/24"][..], Ok(Rcode::NOERROR)),
+                ] {
+                    let service = DnsService::new().built_with(Settings {
+                        zones: cut_zone(""),
+                        zone_query_from: ranges(list),
+                        recursion: tadoru_core::Recursion::default(),
+                        forwards: tadoru_core::Forwards::of(vec![forward_to_router(
+                            suffix, upstream,
+                        )]),
+                        ..settings()
+                    });
+                    let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
+                    assert_eq!(verdict(lookup.await), expected, "{suffix} {list:?}");
+                }
+            }
+        }
+
+        /// A target below a cut keeps the rule of the zone that holds the cut, whose `query_from`
+        /// refuses an outsider there too (`08-zone-defaults.md`): an open owner whose target lies
+        /// below a cut of a narrower zone is refused for that zone, before the forward below the
+        /// cut is read.
+        #[tokio::test]
+        async fn a_target_below_a_cut_keeps_the_rule_of_its_zone() {
+            const CUT: &str = "$TTL 300\n\
+                 @      IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                 @      IN NS  ns.example.test.\n\
+                 ns     IN A   192.168.1.1\n\
+                 lab    IN NS  ns.lab.example.test.\n\
+                 ns.lab IN A   192.168.5.2\n";
+            let (upstream, _) =
+                answering_at(vec![address_of("www.lab.example.test", [10, 1, 2, 3])]).await;
+            let zones = zone::Zones::new(
+                vec![
+                    listed(
+                        "open-test",
+                        "open.test.",
+                        OPEN,
+                        Some(&["0.0.0.0/0", "::/0"]),
+                    ),
+                    listed(
+                        "example-test",
+                        "example.test.",
+                        CUT,
+                        Some(&["192.168.1.0/24"]),
+                    ),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote");
+            let service = DnsService::new().built_with(Settings {
+                zones: Arc::new(zones),
+                recursion: everybody(),
+                forwards: tadoru_core::Forwards::of(vec![forward_to_router(
+                    "lab.example.test",
+                    upstream,
+                )]),
+                ..settings()
+            });
+            let open = zone::ZoneId::new("open-test").expect("an id");
+            let target = Name::from_text("www.lab.example.test").expect("a name");
+            let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
+            assert_eq!(
+                verdict(lookup.await),
+                Err(Forbidden::Narrower {
+                    name: target.clone(),
+                    zone: zone::ZoneId::new("example-test").expect("an id"),
+                    owner: open,
+                })
+            );
+        }
+
         /// A refusal moves `dns_refused_total{reason="zone"}` once. The same name asked from
         /// inside the list, and a built-in zone asked from outside it, do not move it.
         #[test]
@@ -33734,6 +34190,95 @@ mod tests {
             assert!(!message.flags.authoritative());
             assert!(message.flags.recursion_available());
             assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// The lookup for an ANAME whose target goes to a stub zone passes only where the
+        /// `query_from` of the owner's zone lies inside `allow_recursion`, as behind a
+        /// `[[forward]]` (`09-authoritative-zones/03-aname.md`).
+        #[tokio::test]
+        async fn a_lookup_behind_a_stub_needs_the_owner_inside_recursion() {
+            let (server, _) = dc1().await;
+            let text = "$TTL 300\n@ IN SOA ns.open.test. admin.open.test. ( 1 3600 600 604800 300 )\n\
+                        @ IN NS ns.open.test.\nns IN A 192.0.2.1\n";
+            let target = name("www.corp.example");
+            let open = zone::ZoneId::new("open-test").expect("an id");
+            for (list, rcode) in [
+                (&["0.0.0.0/0", "::/0"][..], Rcode::SERVFAIL),
+                (&["192.168.1.0/24"][..], Rcode::NOERROR),
+            ] {
+                let ranges = list
+                    .iter()
+                    .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
+                    .collect();
+                let zone = zone::Zone::read(open.clone(), name("open.test"), text)
+                    .expect("a zone this test wrote")
+                    .with_overrides(zone::Overrides::new(None, None, Some(ranges)));
+                let zones = zone::Zones::new(vec![zone], zone::Served::Upstream)
+                    .expect("the zones this test wrote");
+                let service = DnsService::new().built_with(Settings {
+                    recursion: tadoru_core::Recursion::default(),
+                    ..with_stubs(server, vec![stub("corp.example")], Arc::new(zones))
+                });
+                let got = match service
+                    .flatten_lookup_of(&open, &target, RecordType::A)
+                    .await
+                {
+                    Ok(Lookup::Answered { rcode, .. }) => rcode,
+                    Ok(Lookup::Skipped) => panic!("the lookup found no place"),
+                    Err(Forbidden::Private { .. }) => Rcode::SERVFAIL,
+                    Err(other) => panic!("{other}"),
+                };
+                assert_eq!(got, rcode, "{list:?}");
+            }
+        }
+
+        /// A target below a cut of a zone of this server that a stub covers takes the route of the
+        /// stub, as the query path answers it, so the rule of the stub holds there: an open owner
+        /// zone is refused, and one inside `allow_recursion` passes. Review found the cut read as
+        /// the zone alone.
+        #[tokio::test]
+        async fn a_target_below_a_cut_is_held_to_the_rule_of_its_stub() {
+            let (server, _) = dc1().await;
+            let owner = zone::ZoneId::new("example-test").expect("an id");
+            let target = name("www.x.lab.example.test");
+            for (list, refused) in [
+                (&["0.0.0.0/0", "::/0"][..], true),
+                (&["192.168.1.0/24"][..], false),
+            ] {
+                let service = DnsService::new().built_with(Settings {
+                    recursion: tadoru_core::Recursion::default(),
+                    zone_query_from: list
+                        .iter()
+                        .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
+                        .collect(),
+                    ..with_stubs(server, vec![stub("x.lab.example.test")], cut_zone(""))
+                });
+                let looked = service
+                    .flatten_lookup_of(&owner, &target, RecordType::A)
+                    .await;
+                match refused {
+                    true => assert!(
+                        matches!(
+                            looked,
+                            Err(Forbidden::Private {
+                                list: RecursionList::Plain,
+                                ..
+                            })
+                        ),
+                        "{looked:?}"
+                    ),
+                    false => assert!(
+                        matches!(
+                            looked,
+                            Ok(Lookup::Answered {
+                                rcode: Rcode::NOERROR,
+                                ..
+                            })
+                        ),
+                        "{looked:?}"
+                    ),
+                }
+            }
         }
 
         /// A client that asks for no recursion gets REFUSED with code 20 under a stub that no zone

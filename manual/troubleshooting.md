@@ -739,7 +739,13 @@ A name with an ANAME answers A, AAAA and ANY with SERVFAIL and Extended DNS Erro
 while it has no addresses yet. The server looks up the targets when the zone loads or the ANAME
 records of the name change, and again before the addresses expire. Every other type answers from the
 records of the name. Not Ready that stays means a lookup fails: a target that does not exist, or one
-that does not resolve. Ask for the target yourself, through this server, to see why. A target
+that does not resolve. Ask for the target yourself, through this server, to see why. A lookup fails
+too where the way to the target reaches a zone whose `query_from` does not cover that of the zone of
+the ANAME. It also fails where that way goes to a `[[forward]]` or a stub zone, and the
+`query_from` of the zone of the ANAME is not inside `allow_recursion`, or not inside
+`encrypted_allow_recursion` where an encrypted listener answers. Your own question can still
+succeed then. The warning `the lookup of an ANAME target broke a rule of the zone of its owner`
+names the zone and the rule. Narrow the `query_from` of the zone of the ANAME, or widen the other list. A target
 outside your zones also needs a place for background work, which takes at most half of
 `max_concurrent_resolutions`. With that setting at 1, no place is left, and such a name stays Not
 Ready. One failed target fails the whole name, because a part of its addresses would hide the

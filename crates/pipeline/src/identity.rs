@@ -81,6 +81,10 @@ impl AnswerIdentity {
             blocking: _,
             recursion: _,
             encrypted_recursion: _,
+            // Whether an encrypted listener reads that list says who may ask, as `recursion`
+            // does. No cached answer depends on it: the lookup of an ANAME reads it after the
+            // answer, for the set alone.
+            encrypted_listener: _,
             rates: _,
             subnets,
             max_resolutions: _,

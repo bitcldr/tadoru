@@ -324,6 +324,24 @@ impl Node {
         &self.encrypted_recursion
     }
 
+    /// Whether a listener of this node reads [`Node::encrypted_recursion`]: DNS over TLS, over
+    /// HTTPS, over QUIC or over HTTP/3, or plain HTTP from a reverse proxy, on an address or on
+    /// `doh.sock`. Each of them answers as DNS over HTTPS or over an encrypted transport. A target
+    /// of an ANAME behind a `[[forward]]` or a stub must then be one that this list may resolve
+    /// too (`09-authoritative-zones/03-aname.md`).
+    pub fn encrypted_listener(&self) -> bool {
+        self.http_socket
+            || [
+                &self.tls_listen,
+                &self.https_listen,
+                &self.http_listen,
+                &self.quic_listen,
+                &self.http3_listen,
+            ]
+            .iter()
+            .any(|addresses| !addresses.is_empty())
+    }
+
     /// Which clients this server resolves for.
     ///
     /// Node-local, the same as `listen`, because it is about the networks this machine is
@@ -1756,6 +1774,32 @@ mod tests {
             assert!(parse(&format!("{listener}\n{files}")).is_ok(), "{listener}");
         }
         assert!(parse(&format!("http_listen = [\"127.0.0.1:8080\"]\n{files}")).is_err());
+    }
+
+    /// Each listener that reads `encrypted_allow_recursion` counts as an encrypted listener, the
+    /// plain HTTP of a reverse proxy and `doh.sock` included, and the plain listeners alone do not
+    /// (`09-authoritative-zones/03-aname.md`).
+    #[test]
+    fn each_listener_of_the_encrypted_list_counts() {
+        assert!(!parse("").unwrap().encrypted_listener());
+        assert!(
+            !parse("listen = [\"127.0.0.1:53\"]")
+                .unwrap()
+                .encrypted_listener()
+        );
+        let files = "tls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
+                     tls_private_key_file = \"/etc/tadoru/key.pem\"\n";
+        for listener in [
+            "tls_listen = [\"127.0.0.1:853\"]",
+            "https_listen = [\"127.0.0.1:443\"]",
+            "http_listen = [\"127.0.0.1:8080\"]",
+            "quic_listen = [\"127.0.0.1:853\"]",
+            "http3_listen = [\"127.0.0.1:443\"]",
+            "http_socket = true",
+        ] {
+            let node = parse(&format!("{listener}\n{files}")).unwrap();
+            assert!(node.encrypted_listener(), "{listener}");
+        }
     }
 
     /// A missing value and a written-out default take one path, so an empty
