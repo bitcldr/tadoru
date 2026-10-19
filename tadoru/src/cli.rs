@@ -250,8 +250,8 @@ pub enum ZoneCommand {
     /// Freeze a zone: write the updates of its journal into its files, and take no change that
     /// does not come from them, so its files can be edited by hand.
     ///
-    /// It needs the server stopped, because a freeze of a running server comes with a route of
-    /// the management API that this build does not have yet.
+    /// While the server runs, it goes over the socket to the management API, which waits for the
+    /// updates of the zone in the queue first. With the server stopped, it takes the state root.
     Freeze {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -260,8 +260,8 @@ pub enum ZoneCommand {
     /// Thaw a frozen zone: check the files of its directory, and make them the zone, so the
     /// changes that do not come from them are taken again.
     ///
-    /// It needs the server stopped, because a thaw of a running server comes with a route of the
-    /// management API that this build does not have yet.
+    /// While the server runs, it goes over the socket to the management API. With the server
+    /// stopped, it takes the state root.
     Thaw {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -352,7 +352,10 @@ pub fn zone(
         ),
         ZoneCommand::Freeze { zone } => (
             "freeze",
-            roots().and_then(|roots| freeze_zone(&roots, &zone)),
+            roots().and_then(|roots| match answering(&roots)? {
+                Some(server) => freeze_online(&server, &zone),
+                None => freeze_zone(&roots, &zone),
+            }),
         ),
         ZoneCommand::Thaw { zone, serial_bump } => {
             let serial = if serial_bump {
@@ -362,7 +365,10 @@ pub fn zone(
             };
             (
                 "thaw",
-                roots().and_then(|roots| thaw_zone(&roots, &zone, serial)),
+                roots().and_then(|roots| match answering(&roots)? {
+                    Some(server) => thaw_online(&server, &zone, serial),
+                    None => thaw_zone(&roots, &zone, serial),
+                }),
             )
         }
         ZoneCommand::Journal {
@@ -798,15 +804,15 @@ fn imported(
 /// What `zone journal remake` says where the root is held.
 const ZONE_JOURNAL_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards";
 
-/// What `zone freeze` says while the server runs.
-const ZONE_FREEZE_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards. A \
-                                   freeze of a running server comes with a route of the \
-                                   management API, which a later version adds";
+/// What `zone freeze` says where nothing answers on the socket and another command holds the state
+/// root. A running server is asked over its socket instead (`freeze_online`).
+const ZONE_FREEZE_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
+                                   Wait for that command to finish, then run this again";
 
-/// What `zone thaw` says while the server runs.
-const ZONE_THAW_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards. A \
-                                 thaw of a running server comes with a route of the management \
-                                 API, which a later version adds";
+/// What `zone thaw` says where nothing answers on the socket and another command holds the state
+/// root. A running server is asked over its socket instead (`thaw_online`).
+const ZONE_THAW_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
+                                 Wait for that command to finish, then run this again";
 
 /// The id of a command of the command line that `verb` names, for zone `id`: unique to the
 /// nanosecond, so each run is a command of its own.
@@ -879,6 +885,66 @@ fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
             frozen.serial
         ),
     }
+    Ok(())
+}
+
+/// `zone freeze`, against a server that is running: `POST /api/zones/{id}/freeze` over the socket,
+/// whose kernel's word proves an operator (ADR-087). The server waits for the updates of the zone in
+/// its queue first. A freeze of a frozen zone is refused there, and the refusal says that a freeze
+/// sent before can have landed, so this fails with it rather than saying that nothing was written.
+fn freeze_online(server: &crate::socket::Running, zone: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let answer = asking(server.change("POST", &format!("/api/zones/{id}/freeze"), "", None))?;
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    let serial = serde_json::from_str::<serde_json::Value>(&answer.body)
+        .ok()
+        .and_then(|frozen| frozen.get("serial")?.as_u64())
+        .ok_or_else(|| {
+            format!(
+                "the server answered {} and said nothing about a serial, so this cannot say \
+                 whether the zone is frozen: {}",
+                answer.status,
+                answer.body.trim()
+            )
+        })?;
+    println!(
+        "froze zone {id} at serial {serial}. Edit its files in the configuration root, then thaw it \
+         with `tadoru zone thaw {id}`. Until then it takes no change that does not come from its \
+         files"
+    );
+    Ok(())
+}
+
+/// `zone thaw`, against a server that is running: `POST /api/zones/{id}/thaw` over the socket, with
+/// `serial_bump` where it is asked for. A thaw of a zone that is not frozen is refused there, and
+/// the refusal says that a thaw sent before can have landed.
+fn thaw_online(
+    server: &crate::socket::Running,
+    zone: &str,
+    serial: config::ThawSerial,
+) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let body = match serial {
+        config::ThawSerial::Bump => r#"{"serial_bump": true}"#,
+        config::ThawSerial::AsWritten => "",
+    };
+    let answer = asking(server.change("POST", &format!("/api/zones/{id}/thaw"), body, None))?;
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    let Some(revision) = revision_of(&answer.body) else {
+        return Err(format!(
+            "the server answered {} and said nothing about a revision, so this cannot say whether \
+             the zone is thawed: {}",
+            answer.status,
+            answer.body.trim()
+        ));
+    };
+    println!(
+        "thawed zone {id} as revision {revision}. Its files serve, and it takes updates again"
+    );
     Ok(())
 }
 
