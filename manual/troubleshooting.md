@@ -217,6 +217,7 @@ tadoru config: ./data/config/zones/corp/records.zone, line 5: the stub holds an 
 | `outside the zone`                                   | Delete the record. The address of a server outside comes from DNS    |
 | `under localhost`                                    | Name the servers of the zone, not this machine                       |
 | `sends no query there`                               | Write the address of the server on its network                       |
+| `that this server can ask`                           | Give one server an address it can use, or a way to its address      |
 | `twice`                                              | Delete one of the two lines                                          |
 | `reads no $INCLUDE`                                  | Write the records of that file in `records.zone`                     |
 | `turned off` or `an ANAME record`                    | Delete the line                                                      |

@@ -100,6 +100,7 @@ pub fn check_zones(
     stubs
         .check_against(zones)
         .map_err(|error| crate::zones::stub_set_refused(root, &error))?;
+    every_stub_has_a_way_in(root, server, zones, stubs)?;
     no_negative_anchor_lands_where_nothing_validates(root, server, zones)?;
     every_aname_target_has_a_route(root, server, zones)?;
     no_aname_target_is_narrower_than_its_owner(root, server, zones)
@@ -112,6 +113,200 @@ pub fn check_zones(
 /// no update changes either.
 pub fn check_stubs(root: &Path, server: &Server, stubs: &zone::Stubs) -> Result<(), ConfigError> {
     no_forward_at_the_apex_of_a_stub(root, server, stubs)
+}
+
+/// A static stub that is on, with no server that this server can ask, is refused: the stub would
+/// answer SERVFAIL for every name. Review found such stubs accepted. A server counts as a way in
+/// where:
+///
+/// - it is inside the stub and `records.zone` gives it an address in a family that `server.toml`
+///   uses, IPv4 alone where `ipv6` is off;
+/// - it is outside the stub, the server recurses or forwards to an upstream, and the route of its
+///   name gives an address, as the walk of the stub finds it (`07-zone-types.md`): a name under a
+///   `[[forward]]` or another stub, or of the ordinary route, counts, and a name under a zone of
+///   this server counts where the zone holds an address for it in a family in use, its glue at a
+///   cut included.
+///
+/// A server outside the stub gets no address without an ordinary route, because the walk then has
+/// nothing to look it up with. A stopped zone counts as a way, because its files can lack what its
+/// journal holds, so stopping a zone adds no refusal.
+fn every_stub_has_a_way_in(
+    root: &Path,
+    server: &Server,
+    zones: &Zones,
+    stubs: &zone::Stubs,
+) -> Result<(), ConfigError> {
+    use dns_proto::RecordType;
+    let ordinary = match server.resolving() {
+        crate::Resolving::Recurse => true,
+        crate::Resolving::Forward(list) => !list.is_empty(),
+    };
+    let families: &[RecordType] = match server.ipv6() {
+        crate::Ipv6::Disabled => &[RecordType::A],
+        crate::Ipv6::Enabled | crate::Ipv6::Preferred => &[RecordType::A, RecordType::AAAA],
+    };
+    let in_use = |address: &std::net::IpAddr| match address {
+        std::net::IpAddr::V4(_) => true,
+        std::net::IpAddr::V6(_) => families.contains(&RecordType::AAAA),
+    };
+    for stub in stubs.iter().filter(|stub| stub.enabled()) {
+        let zone::StubSource::Static(servers) = stub.source() else {
+            continue;
+        };
+        let way =
+            servers
+                .servers()
+                .iter()
+                .any(|named| match named.name().is_subdomain_of(stub.apex()) {
+                    true => named.addresses().iter().any(in_use),
+                    false => ordinary && reached(server, zones, stubs, named.name(), families),
+                });
+        if !way {
+            return Err(ConfigError::invalid(
+                &root
+                    .join(crate::zones::DIR)
+                    .join(stub.id().as_str())
+                    .join(crate::zones::RECORDS),
+                "zones",
+                format!(
+                    "names no server of the stub zone {} that this server can ask. A server inside \
+                     the zone needs an address of a family that `server.toml` uses, and a server \
+                     outside it needs recursion or an upstream, and an address in the zone of this \
+                     server that holds its name. Write such an address, or give the server a way \
+                     to one",
+                    stub.id()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the route of `name`, a server of a stub named outside it, gives an address of one of
+/// `families`, in the order of the query path: a zone of an operator, and below a cut of it a stub
+/// or a forward, then a zone of this build at or below the cut, then the glue; else a stub or a
+/// forward, then a zone of this build, then the ordinary route. A stub or a forward routes the
+/// name, and so does the ordinary route. A zone counts where it holds an address.
+fn reached(
+    server: &Server,
+    zones: &Zones,
+    stubs: &zone::Stubs,
+    name: &dns_proto::Name<'_>,
+    families: &[dns_proto::RecordType],
+) -> bool {
+    use dns_proto::RecordType;
+    // The stub or the forward of the longest apex, as `Policy::elsewhere` picks it. A forward gives
+    // the address. A stub gives it only where its own walk can start with no route of a private
+    // name, because the walk of a stub that a server of another stub is named under takes none
+    // (`07-zone-types.md`). Review found two stubs named under each other accepted.
+    let stub = stubs.covering(name);
+    let forward = server
+        .forwards()
+        .iter()
+        .filter(|forward| name.is_subdomain_of(forward.suffix()))
+        .max_by_key(|forward| forward.suffix().label_count());
+    let elsewhere = match (stub, forward) {
+        (Some(stub), Some(forward)) if !stub.apex().is_subdomain_of(forward.suffix()) => Some(true),
+        (Some(stub), _) => Some(asked_directly(server, zones, stubs, stub, families)),
+        (None, Some(_)) => Some(true),
+        (None, None) => None,
+    };
+    let addressed = |zone: &zone::Zone| {
+        zone.stopped().is_some()
+            || families.iter().any(|rtype| {
+                let sendable = |record: &dns_proto::Record<'_>| match record.rdata {
+                    dns_proto::RData::A(address) => {
+                        dns_proto::ip_net::sendable(std::net::IpAddr::V4(address))
+                    }
+                    dns_proto::RData::Aaaa(address) => {
+                        dns_proto::ip_net::sendable(std::net::IpAddr::V6(address))
+                    }
+                    _ => false,
+                };
+                match zone.look_up(name, *rtype) {
+                    zone::Found::Data(records) => records.iter().any(sendable),
+                    zone::Found::Made(records) => records.iter().any(sendable),
+                    zone::Found::Referral(cut) => cut
+                        .glue()
+                        .chain(cut.sibling_glue())
+                        .filter(|record| record.name == *name && record.record_type() == *rtype)
+                        .any(sendable),
+                    _ => false,
+                }
+            })
+    };
+    if zone::under_resolver_arpa(name)
+        && let Some(built) = zones.covering_in(name, zone::Origin::BuiltIn)
+    {
+        return addressed(built);
+    }
+    if let Some(zone) = zones.covering_in(name, zone::Origin::Operator) {
+        if zone.stopped().is_some() {
+            return true;
+        }
+        let zone::Found::Referral(cut) = zone.look_up(name, RecordType::A) else {
+            return addressed(zone);
+        };
+        if let Some(way) = elsewhere {
+            return way;
+        }
+        return match zones
+            .covering_in(name, zone::Origin::BuiltIn)
+            .filter(|built| built.apex().is_subdomain_of(cut.name()))
+        {
+            Some(built) => addressed(built),
+            None => addressed(zone),
+        };
+    }
+    if let Some(way) = elsewhere {
+        return way;
+    }
+    zones
+        .covering_in(name, zone::Origin::BuiltIn)
+        .is_none_or(addressed)
+}
+
+/// Whether the walk of `stub` can start with no route of a private name, as the walk of a stub
+/// that a server of another stub is named under does: a server inside it with an address of one of
+/// `families`, or a server outside it whose name is under no private name of this server, with an
+/// ordinary route to look it up. A learned stub counts, because its servers come with each refresh.
+fn asked_directly(
+    server: &Server,
+    zones: &Zones,
+    stubs: &zone::Stubs,
+    stub: &zone::StubZone,
+    families: &[dns_proto::RecordType],
+) -> bool {
+    let zone::StubSource::Static(servers) = stub.source() else {
+        return true;
+    };
+    let ordinary = match server.resolving() {
+        crate::Resolving::Recurse => true,
+        crate::Resolving::Forward(list) => !list.is_empty(),
+    };
+    let in_use = |address: &std::net::IpAddr| match address {
+        std::net::IpAddr::V4(_) => true,
+        std::net::IpAddr::V6(_) => families.contains(&dns_proto::RecordType::AAAA),
+    };
+    let private = |name: &dns_proto::Name<'_>| {
+        zones
+            .iter()
+            .any(|zone| zone.enabled() && name.is_subdomain_of(zone.apex()))
+            || server
+                .forwards()
+                .iter()
+                .any(|forward| name.is_subdomain_of(forward.suffix()))
+            || stubs
+                .iter()
+                .any(|other| other.enabled() && name.is_subdomain_of(other.apex()))
+    };
+    servers
+        .servers()
+        .iter()
+        .any(|named| match named.name().is_subdomain_of(stub.apex()) {
+            true => named.addresses().iter().any(in_use),
+            false => ordinary && !private(named.name()),
+        })
 }
 
 /// A `[[forward]]` whose suffix is the apex of a stub zone that is on is refused: the two would
@@ -1969,6 +2164,135 @@ mod tests {
     /// The checks of the zones alone, on a server that `text` writes.
     fn zones_with(text: &str, zones: &Zones) -> Result<(), ConfigError> {
         check_zones(root(), &server(text), zones, &zone::Stubs::default())
+    }
+
+    /// Two stubs whose servers are each named inside the other are refused: the walk of the stub
+    /// that a server is named under takes no route of a private name, so neither can start. Where
+    /// one of them holds the address of its own server, both pass (ST3-001).
+    #[test]
+    fn two_stubs_named_inside_each_other_are_refused() {
+        let stub = |apex: &str, text: &str| {
+            let name = dns_proto::Name::from_text(apex).unwrap();
+            let servers = zone::StubServers::read(&name, text).expect("a stub this test wrote");
+            zone::StubZone::new(
+                zone::ZoneId::new(&apex.replace('.', "-")).expect("an id"),
+                name,
+                true,
+                zone::StubSource::Static(servers),
+            )
+            .expect("a stub zone")
+        };
+        let zones = Zones::new(Vec::new(), zone::Served::Upstream).expect("the built-in zones");
+        let a = stub("a.example", "a.example. 300 IN NS ns.b.example.\n");
+        let b = |text: &str| stub("b.example", text);
+        let crossed =
+            zone::Stubs::without_zones(vec![a.clone(), b("b.example. 300 IN NS ns.a.example.\n")])
+                .expect("a set");
+        let recursing = server("resolution = \"recurse\"\n");
+        let refused = check_zones(root(), &recursing, &zones, &crossed).expect_err("a cycle");
+        assert!(refused.to_string().contains("a-example"), "{refused}");
+        let glued = zone::Stubs::without_zones(vec![
+            a,
+            b(
+                "b.example. 300 IN NS ns.a.example.\nb.example. 300 IN NS dc1.b.example.\n\
+               dc1.b.example. 300 IN A 10.0.0.53\n",
+            ),
+        ])
+        .expect("a set");
+        assert!(check_zones(root(), &recursing, &zones, &glued).is_ok());
+    }
+
+    /// A static stub with no server that this server can ask is refused, naming its
+    /// `records.zone`. Without an ordinary route, a server inside the stub with an address is the
+    /// one way in (ST1-003). With recursion or an upstream, a server outside the stub counts where
+    /// the route of its name gives an address: a zone of this server that holds one, a
+    /// `[[forward]]`, or the ordinary route, and not a zone that holds none (ST2-002). An address
+    /// counts in a family that `server.toml` uses, so with `ipv6` off a server with AAAA records
+    /// alone is no way in (ST2-003). A stub that is off is not checked.
+    #[test]
+    fn a_stub_with_no_way_in_is_refused() {
+        let stubs = |text: &str, enabled: bool| {
+            let apex = dns_proto::Name::from_text("corp.example").unwrap();
+            let servers = zone::StubServers::read(&apex, text).expect("a stub this test wrote");
+            let stub = zone::StubZone::new(
+                zone::ZoneId::new("corp").expect("an id"),
+                apex,
+                enabled,
+                zone::StubSource::Static(servers),
+            )
+            .expect("a stub zone");
+            zone::Stubs::without_zones(vec![stub]).expect("a set of stubs")
+        };
+        let check = |toml: &str, zones: &Zones, stubs: &zone::Stubs| {
+            check_zones(root(), &server(toml), zones, stubs)
+        };
+        let lab = |lines: &str| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns.example.net. admin.example.net. ( 1 3600 600 604800 300 )\n\
+                 @ IN NS ns.example.net.\nwww IN A 192.0.2.80\n{lines}"
+            );
+            let zone = zone::Zone::read(
+                zone::ZoneId::new("lab-test").expect("an id"),
+                dns_proto::Name::from_text("lab.test").unwrap(),
+                &text,
+            )
+            .expect("a zone this test wrote");
+            Zones::new(vec![zone], zone::Served::Upstream).expect("a set")
+        };
+        let none = Zones::new(Vec::new(), zone::Served::Upstream).expect("the built-in zones");
+        let outside = stubs("corp.example. 300 IN NS ns.elsewhere.example.\n", true);
+        let inside = stubs(
+            "corp.example. 300 IN NS dc1.corp.example.\ndc1.corp.example. 300 IN A 10.0.0.53\n",
+            true,
+        );
+        let six = stubs(
+            "corp.example. 300 IN NS dc1.corp.example.\n\
+             dc1.corp.example. 300 IN AAAA 2001:db8::53\n",
+            true,
+        );
+        let under_lab = stubs("corp.example. 300 IN NS ns.lab.test.\n", true);
+
+        let error = check("", &none, &outside).expect_err("no ordinary route");
+        assert_eq!(
+            error.file,
+            root()
+                .join(crate::zones::DIR)
+                .join("corp")
+                .join(crate::zones::RECORDS)
+        );
+        assert!(
+            error.to_string().contains("that this server can ask"),
+            "{error}"
+        );
+        assert!(check("", &none, &inside).is_ok());
+        let off = stubs("corp.example. 300 IN NS ns.elsewhere.example.\n", false);
+        assert!(check("", &none, &off).is_ok());
+
+        for mode in [
+            "resolution = \"recurse\"\n",
+            "forwarders = [\"192.0.2.1\"]\n",
+        ] {
+            let disabled = format!("{mode}ipv6 = \"disabled\"\n");
+            assert!(check(mode, &none, &outside).is_ok(), "{mode}");
+            // The zone that holds the name of the server holds no address for it.
+            assert!(check(mode, &lab(""), &under_lab).is_err(), "{mode}");
+            assert!(
+                check(mode, &lab("ns IN A 192.0.2.5\n"), &under_lab).is_ok(),
+                "{mode}"
+            );
+            let aaaa = lab("ns IN AAAA 2001:db8::5\n");
+            assert!(check(mode, &aaaa, &under_lab).is_ok(), "{mode}");
+            assert!(check(&disabled, &aaaa, &under_lab).is_err(), "{mode}");
+            // A name under `test.`, a zone of this build, with no zone of the operator.
+            assert!(check(mode, &none, &under_lab).is_err(), "{mode}");
+            let forward =
+                format!("{mode}[[forward]]\nsuffix = \"lab.test\"\nto = [\"192.0.2.9\"]\n");
+            assert!(check(&forward, &none, &under_lab).is_ok(), "{mode}");
+            // An inside server with AAAA records alone.
+            assert!(check(mode, &none, &six).is_ok(), "{mode}");
+            assert!(check(&disabled, &none, &six).is_err(), "{mode}");
+        }
+        assert!(check("ipv6 = \"disabled\"\n", &none, &six).is_err());
     }
 
     /// A `[[forward]]` at the apex of a stub zone that is on is refused, naming the suffix and the
