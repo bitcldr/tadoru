@@ -75,6 +75,8 @@ pub fn router() -> Router<ApiState> {
         .route("/cache/flush", post(crate::cache::flush))
         .route("/zones", get(crate::zones::list))
         .route("/zones/{id}", get(crate::zones::one))
+        .route("/zones/{id}/records", get(crate::zones::records))
+        .route("/zones/{id}/export", get(crate::zones::export))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -106,6 +108,8 @@ pub const PATHS: &[&str] = &[
     "/api/cache/flush",
     "/api/zones",
     "/api/zones/{id}",
+    "/api/zones/{id}/records",
+    "/api/zones/{id}/export",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -4926,6 +4930,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::flush,
         crate::zones::list,
         crate::zones::one,
+        crate::zones::records,
+        crate::zones::export,
     ),
     components(schemas(
         config::raw::Server,
@@ -4976,6 +4982,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::ZoneRow,
         crate::zones::ZoneKind,
         crate::zones::ZoneEdits,
+        crate::zones::RecordsPage,
+        crate::zones::RecordLine,
         ZoneState,
     )),
     info(
