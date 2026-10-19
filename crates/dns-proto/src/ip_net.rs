@@ -112,6 +112,45 @@ pub fn embeds_ipv4_address(address: IpAddr) -> bool {
         || (six.to_ipv4().is_some() && !six.is_unspecified() && !six.is_loopback())
 }
 
+/// Whether `address` is a host somewhere on a network, which is what a query can go to.
+///
+/// Never, in either family, to:
+///
+/// - unspecified, and the rest of 0.0.0.0/8, which is "this network" (RFC 6890 section 2.2.2);
+/// - loopback, which is this machine, and this server among it;
+/// - link-local, which needs an interface to mean anything and holds the metadata service of
+///   most clouds at 169.254.169.254;
+/// - multicast, and the IPv4 broadcast address.
+///
+/// An IPv4 address in its IPv6 form is read as the IPv4 address. Any zone can name any address
+/// for its server, and a zone that names 127.0.0.1 turns the walk on this server itself or on a
+/// service on this machine. A private address is allowed, because a zone delegated to a server
+/// inside the network the operator runs is real. The rebinding check is about answers, and this
+/// rule is about the servers asked.
+///
+/// In `dns-proto`, beside [`IpNet`], because three crates hold the same rule: the recursive walk
+/// refuses to ask a name server at such an address, the configuration reader refuses a root hint
+/// at one, and `zone` refuses a static stub that names one, and `zone` depends on `dns-proto`
+/// alone (ADR-073). `tadoru_core::destination` names it from here. A second copy of the list is
+/// how two of them come to disagree (`05-recursive-resolver/01-iterative-resolution.md`).
+pub fn sendable(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(four) => {
+            !(four.octets()[0] == 0
+                || four.is_loopback()
+                || four.is_link_local()
+                || four.is_multicast()
+                || four.is_broadcast())
+        }
+        IpAddr::V6(six) => {
+            !(six.is_unspecified()
+                || six.is_loopback()
+                || six.is_unicast_link_local()
+                || six.is_multicast())
+        }
+    }
+}
+
 /// The width of the family `address` belongs to, in bits.
 fn width_of(address: IpAddr) -> u8 {
     match address {

@@ -117,6 +117,13 @@ pub enum StubError {
     TooManyServers { line: usize, apex: Name<'static> },
     /// An address of one server past [`MAX_STUB_ADDRESSES`], at the line of the first one past it.
     TooManyAddresses { line: usize, server: Name<'static> },
+    /// An address that the walk never sends a query to: this machine, an unspecified address,
+    /// link-local or multicast, by the rule of [`dns_proto::ip_net::sendable`].
+    Unsendable {
+        line: usize,
+        server: Name<'static>,
+        address: IpAddr,
+    },
     /// No NS record at the apex.
     NoServers { apex: Name<'static> },
     /// Every server inside the zone and none with an address, so the walk can ask nobody.
@@ -137,7 +144,8 @@ impl StubError {
             | Self::AddressOfNoServer { line, .. }
             | Self::Duplicate { line, .. }
             | Self::TooManyServers { line, .. }
-            | Self::TooManyAddresses { line, .. } => Some(*line),
+            | Self::TooManyAddresses { line, .. }
+            | Self::Unsendable { line, .. } => Some(*line),
             Self::NoServers { .. } | Self::Unreachable { .. } => None,
         }
     }
@@ -184,6 +192,13 @@ impl StubError {
             Self::TooManyAddresses { server, .. } => format!(
                 "the stub gives {server} more than {MAX_STUB_ADDRESSES} addresses, and a server \
                  has {MAX_STUB_ADDRESSES} at most"
+            ),
+            Self::Unsendable {
+                server, address, ..
+            } => format!(
+                "the stub gives {server} the address {address}, and this server sends no query \
+                 there: it is this machine, no address, link-local or multicast. Write the address \
+                 of the server on its network"
             ),
             Self::NoServers { apex } => format!(
                 "the stub holds no NS record at {apex}, and its NS set names the servers it asks"
@@ -314,6 +329,15 @@ impl StubServers {
                 RData::Aaaa(address) => IpAddr::V6(*address),
                 _ => continue,
             };
+            // The walk drops such an address, so a stub of such servers alone would ask nobody.
+            // The rule is the one of the walk. Review found such a stub read and then never asked.
+            if !dns_proto::ip_net::sendable(address) {
+                return Err(StubError::Unsendable {
+                    line,
+                    server: record.name.clone(),
+                    address,
+                });
+            }
             let owner = key_of(&record.name);
             let mut named = servers
                 .iter_mut()
@@ -443,6 +467,48 @@ mod tests {
             "{refused}"
         );
         assert_eq!(refused.line(), None, "about the file as a whole");
+    }
+
+    /// An address that the walk never asks is refused at its line, by the rule of the walk: this
+    /// machine, no address, link-local and multicast, in both families. A private address is a
+    /// server on the network of the operator, and reads (ST1-002).
+    #[test]
+    fn an_address_that_the_walk_never_asks_is_refused() {
+        for bad in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "169.254.1.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let rtype = if bad.contains(':') { "AAAA" } else { "A" };
+            let refused = stub(&format!(
+                "@ IN NS dc1\ndc1 IN A 10.0.0.53\ndc1 IN {rtype} {bad}"
+            ))
+            .expect_err(bad);
+            assert_eq!(
+                refused,
+                StubError::Unsendable {
+                    line: 4,
+                    server: name("dc1.corp.example"),
+                    address: address(bad),
+                },
+                "{bad}"
+            );
+            assert!(
+                refused.to_string().contains("sends no query there"),
+                "{refused}"
+            );
+        }
+        for good in ["10.0.0.53", "192.168.1.5", "fd00::53"] {
+            let rtype = if good.contains(':') { "AAAA" } else { "A" };
+            stub(&format!("@ IN NS dc1\ndc1 IN {rtype} {good}")).expect(good);
+        }
     }
 
     /// Everything but the NS set of the apex and the addresses of its servers is refused, each at
