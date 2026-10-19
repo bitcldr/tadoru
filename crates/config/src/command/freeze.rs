@@ -386,6 +386,19 @@ impl ConfigManager {
         let record = self
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
+        self.changes_in(zone, &record, &reading)
+    }
+
+    /// Whether `reading`, the journal of `zone`, holds a change transaction past the point that
+    /// its files hold under the generation `record`: the floor of its chain, the base of its
+    /// marks, or else the base of its header.
+    pub(super) fn changes_in(
+        &self,
+        zone: &zone::ZoneId,
+        record: &crate::generation::ConfigGeneration,
+        reading: &zone::journal::Reading,
+    ) -> Result<bool, CommandError> {
+        let revision = record.revision;
         let marks = record
             .journals
             .iter()

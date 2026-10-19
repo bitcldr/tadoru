@@ -635,7 +635,8 @@ zone into `records.zone` as a new revision. [When something is refused](troubles
 numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it
 cannot, it writes the zone whole, and the log says that the layout was not kept. An update that
 arrives while the checkpoint runs waits for it. A hand edit of the records of a zone with an update
-rule is refused. Freeze the zone first with `tadoru zone freeze`, edit its files, then thaw it ([The command line](cli.md)).
+rule is refused, and so is one of a zone whose changes wait for the checkpoint. Freeze the zone
+first with `tadoru zone freeze`, edit its files, then thaw it ([The command line](cli.md)).
 
 ### What a policy by address does not prove
 

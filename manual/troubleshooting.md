@@ -376,10 +376,13 @@ tadoru config: ./data/config/zones/home-arpa, setting zones: zone home-arpa take
 | The refusal says                        | What to do                                                       |
 | --------------------------------------- | ---------------------------------------------------------------- |
 | `takes dynamic updates`                 | Run `tadoru zone freeze <zone-id>`, which writes the updates into `records.zone`. Edit the files, then run `tadoru zone thaw <zone-id>` |
+| `five minutes after the last change`    | A zone without an update rule took a change through the API or an ACME challenge. The server writes it into `records.zone` five minutes after the last one. Edit the file after that, or freeze the zone first |
+| `its journal does not read`, or `is stopped` | The server cannot read the journal of the zone, or it stops the zone, so it cannot say which changes the file lacks, and the zone takes no freeze. [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) has the way out, such as `tadoru zone journal cut` and `tadoru zone journal remake`. A stopped zone whose journal ends in a freeze says `known dead end`: the thaw, the freeze and those commands all refuse it in this release, so restore it from a backup |
 
 A change of `zone.toml` that keeps `name`, such as a new update rule, passes. So does a command that
 deletes the whole zone, which keeps its journal, and one that makes a zone where none of that id
-was.
+was. A zone in the state `at_files` serves its files and takes no update, so it takes a hand edit,
+until a journal remake or cut lets it take updates again.
 
 ## A change that the updates of a zone refuse
 
