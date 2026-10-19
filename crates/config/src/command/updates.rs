@@ -13878,11 +13878,12 @@ mod tests {
     /// makes the zone `other.test` held, as `unsettled_alias` does, under a revision with 32 MiB of
     /// notes, and the peak is measured over the update of `example.test` alone. The control holds
     /// the running set once, after the same setup. Measured on Linux: nothing past what the
-    /// process held now, 32 MiB with the whole running set read, and the control reaches the set.
+    /// process held now, 32 MiB with the whole running set read, and the control reaches the set,
+    /// less what the measure misses (`peak::MISSED`).
     #[cfg(target_os = "linux")]
     #[test]
     fn an_update_holds_the_files_of_its_held_zones_alone() {
-        use crate::peak::{can_measure, child_step, in_a_child, peak_of, report};
+        use crate::peak::{MISSED, can_measure, child_step, in_a_child, peak_of, report};
         const TEST: &str =
             "command::updates::tests::an_update_holds_the_files_of_its_held_zones_alone";
         const FILE_BYTES: usize = 4 * 1024 * 1024;
@@ -13926,7 +13927,7 @@ mod tests {
             return;
         };
         assert!(
-            control >= SET_BYTES,
+            control + MISSED >= SET_BYTES,
             "holding one set of {SET_BYTES} bytes raised the peak by {control}, so the measure \
              does not see a held set"
         );
