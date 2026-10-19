@@ -684,6 +684,13 @@ The word `insecure` then decides what a cached answer is, so it has to move the 
 The forward's tuple in `AnswerIdentity` gains the `dnssec` word, and `cache_generation_after` reads it
 through the identity. The note stays out, because it changes no answer. Found by review.
 
+The route above a validating forward decides its answers in the same way, because the DS set that
+proves its keys comes from there. A zone of this server over the suffix makes the answers Insecure,
+and the public route makes them Secure. So `AnswerIdentity` also holds that route by its kind, and
+the routes above it to the ordinary route (`Policy::routes_above`). A change of it moves the cache
+generation, and a snapshot of the old route does not load
+(`09-authoritative-zones/07-zone-types.md`).
+
 That reverses one paragraph of `04-blocking-and-first-deploy/12-reverse-forwarding.md`. It said that
 `insecure` on a name in the public tree is an NTA "whatever it was written for". It also said that the
 forward's `note` becomes the text of code 33. No read of the file can test the first half. And it gives

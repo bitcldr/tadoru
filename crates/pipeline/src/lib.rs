@@ -1718,6 +1718,14 @@ impl Policy {
     /// The name above is routed for NS, a type with no rule of its own, so the move to the parent
     /// happens here once. The DS question of a zone one label below a stub then goes to the stub,
     /// which holds the cut. Review found it moved twice, to the public route.
+    ///
+    /// A name at or below a cut of a zone of this server takes the route of a name that no zone
+    /// holds ([`Policy::elsewhere`]), as the query path sends it. So a forward or a stub below a
+    /// cut asks its own route for its keys, and its DS question goes to the route of the child of
+    /// the cut. Where that route has nobody to ask, no ordinary upstream or a stub with no servers,
+    /// the zone that holds the cut answers, as `Local`. Review found every name of a zone read as
+    /// `Local`, so a route above a forward below a cut that changed went unseen, and then the
+    /// route with nobody to ask answering SERVFAIL.
     fn chain_route(&self, question: &Question<'_>) -> ChainRoute<'_> {
         let routed = match question.qtype == RecordType::DS {
             true => Question {
@@ -1730,13 +1738,87 @@ impl Policy {
             },
             false => question.clone().into_owned(),
         };
-        let asked = match self.route(&routed, true) {
+        let route = match self.route(&routed, true) {
+            Route::Zone(zone)
+                if matches!(
+                    zone.look_up(&routed.name, routed.qtype),
+                    zone::Found::Referral(_)
+                ) =>
+            {
+                // The unsigned zone that holds the cut is the boundary where the route of the child
+                // has nobody to ask, so the chain reads Insecure there rather than unbuilt, as a
+                // stub below a cut reads (`07-zone-types.md`). Review found it SERVFAIL.
+                match self.elsewhere(&routed.name) {
+                    Route::Upstream if self.forwarder.is_none() => return ChainRoute::Local,
+                    Route::Stub(stub) if stub.forwarder.is_none() => return ChainRoute::Local,
+                    route => route,
+                }
+            }
+            route => route,
+        };
+        let asked = match route {
             Route::Forwarded(forwarder) => Some(forwarder),
             Route::Stub(stub) => stub.forwarder.as_ref(),
             Route::Upstream => self.forwarder.as_ref(),
             Route::Zone(_) => return ChainRoute::Local,
         };
         asked.map_or(ChainRoute::Unreachable, ChainRoute::Ask)
+    }
+
+    /// The route of the DS question above each validating `[[forward]]`, and above each route
+    /// that question goes to, up to the ordinary route: a zone of this server, nobody, or the
+    /// route that answers, by kind and name, with the servers of a stub. Sorted, each once. A
+    /// value of the policy rather than of the settings, because a learned stub has its servers
+    /// from its last refresh, and none before the first.
+    ///
+    /// A forward shares the part of the cache of the ordinary route, with no trust epoch of its
+    /// own, and its answers rest on the DS set that this chain gave. So the cache generation moves
+    /// where this changes ([`DnsService::settle_generation`]), and a snapshot carries it
+    /// ([`Policy::identity`]). No pointer is in it, such as the chain store of a route, so a start
+    /// of the server under the same routes reads the same value
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    fn routes_above(&self) -> Vec<(String, String)> {
+        let mut above = Vec::new();
+        for (forward, forwarder) in &self.by_suffix {
+            if forwarder.validator.is_none() {
+                continue;
+            }
+            let mut at = forward.suffix().clone();
+            loop {
+                let question = Question {
+                    name: at.clone(),
+                    qtype: RecordType::DS,
+                    qclass: Class::IN,
+                };
+                let (kind, next) = match self.chain_route(&question) {
+                    ChainRoute::Local => ("local".to_owned(), None),
+                    ChainRoute::Unreachable => ("unreachable".to_owned(), None),
+                    ChainRoute::Ask(route) => match (&route.walk, &route.suffix) {
+                        (Some(RouteWalk::Stub(walk)), suffix) => {
+                            (format!("stub {}", walk.start()), suffix.clone())
+                        }
+                        (_, Some(suffix)) => (format!("forward {suffix}"), Some(suffix.clone())),
+                        (_, None) => ("ordinary".to_owned(), None),
+                    },
+                };
+                above.push((at.to_string().to_ascii_lowercase(), kind));
+                // The route above answers for a name above `at`, so the chain ends.
+                match next.filter(|next| next.label_count() < at.label_count()) {
+                    Some(next) => at = next,
+                    None => break,
+                }
+            }
+        }
+        above.sort();
+        above.dedup();
+        above
+    }
+
+    /// The identity of the answers of this policy, which a snapshot carries
+    /// (`06-advanced-cache/03-persistent-cache.md`): that of its settings, and the routes above its
+    /// validating forwards ([`Policy::routes_above`]).
+    fn identity(&self) -> identity::AnswerIdentity {
+        identity::AnswerIdentity::of(&self.settings).with_routes_above(self.routes_above())
     }
 
     /// The chain store of the route that holds the zone at `apex`, which is the route of its
@@ -2072,7 +2154,7 @@ fn build_stub_routes(
                 (walk, _) => walk,
             };
             // The chain store is kept where the stub is, as the store of a forward is, and not
-            // where the rule of SHA-1 changed. [`renew_stub_chains`] gives a new one where the
+            // where the rule of SHA-1 changed. [`renew_chains`] gives a new one where the
             // route above the apex changed.
             let validator = settings
                 .dnssec
@@ -2134,16 +2216,23 @@ fn build_stub_routes(
         .collect()
 }
 
-/// Give a new chain store to each stub of `policy` that kept the store of `running` where the DS
-/// question at its apex goes to another chain store than it did. The links of the stub rest on the
-/// DS set that the route above gave, so a route above that changed, a `[[forward]]` added over the
-/// apex or the ordinary route given a new store, leaves them no proof
-/// (`09-authoritative-zones/07-zone-types.md`). Review found them kept.
+/// Give a new chain store to each validating stub and each validating `[[forward]]` of `policy`
+/// that kept the store of `running`, where the DS question at its apex or its suffix goes to another
+/// chain store than it did. The links of the route rest on the DS set that the route above gave, so
+/// a route above that changed leaves them no proof (`09-authoritative-zones/07-zone-types.md`): a
+/// zone of this server that comes or goes over the name, a `[[forward]]` or a stub added above it,
+/// or the route above given a new store. Review found them kept, for the stubs and then for the
+/// forwards.
 ///
-/// The stubs are read outer first, so a stub inside one that got a new store gets one too. A new
-/// store moves the trust epoch of the stub ([`Forwarder::with_chain`]), so its answers and spans
-/// of the old store go too. Review found them kept, so an old Secure denial answered.
-fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
+/// The routes are read outer first, stubs and forwards in one pass, so a stub inside a forward
+/// that got a new store gets one too, and a forward inside such a stub. A new store moves the trust
+/// epoch of the route ([`Forwarder::with_chain`]). The answers and the spans of a stub carry that
+/// epoch, so those of its old store answer nothing. A forward shares the part of the cache of the
+/// ordinary route, so its answers go by the cache generation, which moves where the kind of route
+/// above it changed ([`Policy::routes_above`]). That is decided apart from this, because a store
+/// that a reload made anew is not renewed here, and its answers still rest on the route above.
+/// Review found the answers kept where the store was not. Whether a forward got a new store.
+fn renew_chains(policy: &mut Policy, running: &Policy) -> bool {
     // Where the DS question at an apex goes: a zone of this server, nobody, or a route with the
     // chain store it validates with, where it validates.
     #[derive(PartialEq)]
@@ -2171,12 +2260,44 @@ fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
             ChainRoute::Unreachable => Above::Unreachable,
         }
     }
-    let mut order: Vec<usize> = (0..policy.stubs.len()).collect();
-    order.sort_by_key(|at| policy.stubs[*at].apex.label_count());
+    // One route of either kind, by its place in its list.
+    #[derive(Clone, Copy)]
+    enum At {
+        Stub(usize),
+        Forward(usize),
+    }
+    let name_of = |policy: &Policy, at: At| match at {
+        At::Stub(at) => policy.stubs[at].apex.clone(),
+        At::Forward(at) => policy.by_suffix[at].0.suffix().clone(),
+    };
+    let mut order: Vec<At> = (0..policy.stubs.len())
+        .map(At::Stub)
+        .chain((0..policy.by_suffix.len()).map(At::Forward))
+        .collect();
+    order.sort_by_key(|at| name_of(policy, *at).label_count());
+    let mut renewed = false;
     for at in order {
-        let stub = &policy.stubs[at];
-        let Some(forwarder) = &stub.forwarder else {
-            continue;
+        let name = name_of(policy, at);
+        let (forwarder, held) = match at {
+            At::Stub(at) => {
+                let Some(forwarder) = &policy.stubs[at].forwarder else {
+                    continue;
+                };
+                let held = running
+                    .stubs
+                    .iter()
+                    .find(|held| held.apex == name)
+                    .and_then(|held| held.forwarder.as_ref());
+                (forwarder, held)
+            }
+            At::Forward(at) => {
+                let held = running
+                    .by_suffix
+                    .iter()
+                    .find(|(forward, _)| *forward.suffix() == name)
+                    .map(|(_, forwarder)| forwarder);
+                (&policy.by_suffix[at].1, held)
+            }
         };
         let Some(chain) = forwarder
             .validator
@@ -2185,22 +2306,27 @@ fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
         else {
             continue;
         };
-        let kept = running
-            .stubs
-            .iter()
-            .find(|held| held.apex == stub.apex)
-            .and_then(|held| held.forwarder.as_ref()?.validator.as_ref())
+        let kept = held
+            .and_then(|held| held.validator.as_ref())
             .is_some_and(|held| Arc::ptr_eq(&held.chain, chain));
-        let same = above(policy, &stub.apex) == above(running, &stub.apex);
-        if !kept || same {
+        if !kept || above(policy, &name) == above(running, &name) {
             continue;
         }
-        let fresh = forwarder.with_chain(Arc::new(resolver::Chain::new(
+        let fresh = Arc::new(forwarder.with_chain(Arc::new(resolver::Chain::new(
             resolver::Chain::FORWARD_BYTES,
-        )));
-        policy.stubs[at].epoch = fresh.epoch;
-        policy.stubs[at].forwarder = Some(Arc::new(fresh));
+        ))));
+        match at {
+            At::Stub(at) => {
+                policy.stubs[at].epoch = fresh.epoch;
+                policy.stubs[at].forwarder = Some(fresh);
+            }
+            At::Forward(at) => {
+                policy.by_suffix[at].1 = fresh;
+                renewed = true;
+            }
+        }
     }
+    renewed
 }
 
 /// Give the walk of each stub the route of each of its servers named under a private name of this
@@ -3056,7 +3182,10 @@ impl DnsService {
             asking: Arc::clone(&running.asking),
             names_epoch: Arc::clone(&running.names_epoch),
         };
-        renew_stub_chains(&mut policy, &running);
+        // A validating forward inside a stub whose servers changed rests on a DS set of other
+        // servers, so the generation moves, as a reload moves it.
+        self.settle_generation(&mut policy, &running, running.forwarder.as_deref());
+        let renewed = renew_chains(&mut policy, &running);
         route_stub_servers(&mut policy);
         // A question in flight to the old servers of a stub whose epoch moved is no answer under
         // the new epoch, so no question joins it. A new table of questions in flight, as a reload
@@ -3068,7 +3197,9 @@ impl DnsService {
                 .find(|held| held.apex == stub.apex)
                 .is_none_or(|held| held.epoch != stub.epoch)
         });
-        if moved {
+        // So does a question in flight to a forward inside a stub, whose chain store is new, and
+        // every question of the generation before.
+        if moved || renewed || policy.cache_generation != running.cache_generation {
             policy.asking = Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT));
         }
         self.policy.store(Arc::new(policy));
@@ -3605,6 +3736,53 @@ impl DnsService {
         }
     }
 
+    /// The cache generation of a policy of `settings` built from `running`: that of `running` where
+    /// [`Policy::cache_generation_after`] keeps it, and the next one that the cache gives
+    /// ([`cache::Cache::next_generation`]) where it moves it, so that two services built from one
+    /// over one cache never share a generation.
+    fn generation_after(&self, running: &Policy, settings: &Settings) -> Generation {
+        match Policy::cache_generation_after(running, settings) == running.cache_generation {
+            true => running.cache_generation,
+            false => self.cache.next_generation(running.cache_generation),
+        }
+    }
+
+    /// Move the cache generation of `policy`, built from `running` and still at its generation,
+    /// where the routes above its validating forwards differ from those of `running`
+    /// ([`Policy::routes_above`]): a zone of this server that comes or goes over a suffix, a cut
+    /// added or removed, a stub above that has servers or none, or other servers of a stub above.
+    /// The ordinary route and the stubs are built again at the new generation, with `keep` as the
+    /// forwarder whose latency history holds, because the walk from the root writes under the
+    /// generation it was built with.
+    ///
+    /// The answers, the tailored answers and the spans of a forward rest on the DS set that the
+    /// route above gave, and a forward has no trust epoch of its own. So the generation moves with
+    /// the policy in one store: a query of the new policy reads none of them, and a resolution of
+    /// the old policy that ends later writes them under the old generation, which nothing reads.
+    /// Review found a flush after the store leaving both open. The cost is a cold cache on a rare
+    /// reload (`07-dnssec-validation/01-chain-of-trust.md`).
+    fn settle_generation(&self, policy: &mut Policy, running: &Policy, keep: Option<&Forwarder>) {
+        if policy.cache_generation != running.cache_generation
+            || policy.routes_above() == running.routes_above()
+        {
+            return;
+        }
+        policy.cache_generation = self.cache.next_generation(running.cache_generation);
+        policy.forwarder = build_ordinary(
+            &policy.settings,
+            keep,
+            (&self.cache, policy.cache_generation),
+            &self.flushes,
+        );
+        policy.stubs = build_stub_routes(
+            &policy.settings,
+            Some(running),
+            policy.forwarder.as_ref(),
+            &self.flushes,
+            &self.learned,
+        );
+    }
+
     /// Whether these settings would move the cache generation, which is what makes every answer
     /// stored under the running one unreachable.
     ///
@@ -3612,6 +3790,12 @@ impl DnsService {
     /// one generation: the links the chain of trust proved
     /// (`07-dnssec-validation/01-chain-of-trust.md`). Asked before [`DnsService::reload`], because
     /// it answers about the settings that are about to be put in force.
+    ///
+    /// It reads the settings alone. A reload also moves the generation where the route above a
+    /// validating forward changed, which only the routes built show
+    /// ([`DnsService::settle_generation`]). The store of the binary keeps its links then, because
+    /// they are links of the ordinary route, and no zone of this server changes what the public
+    /// tree says.
     pub fn moves_cache_generation(&self, settings: &Settings) -> bool {
         let running = self.policy.load_full();
         Policy::cache_generation_after(&running, settings) != running.cache_generation
@@ -3640,7 +3824,7 @@ impl DnsService {
         let Kept::From(since) = names.settle(Instant::now()) else {
             return None;
         };
-        let identity = identity::AnswerIdentity::of(&policy.settings).to_bytes();
+        let identity = policy.identity().to_bytes();
         let seen = self.flushes.seen();
         let copy = |anchors: Vec<u8>| {
             self.cache
@@ -3817,7 +4001,7 @@ impl DnsService {
         let read = cache::snapshot::decode(&bytes);
         drop(bytes);
         let mut read = read.map_err(RestoreProblem::Unreadable)?;
-        if read.identity != identity::AnswerIdentity::of(&policy.settings).to_bytes() {
+        if read.identity != policy.identity().to_bytes() {
             return Err(RestoreProblem::OtherConfiguration);
         }
         let anchors = match policy.settings.dnssec.as_deref() {
@@ -3910,7 +4094,7 @@ impl DnsService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replaced(&running, &settings, &names_epoch, Instant::now());
-        let cache_generation = Policy::cache_generation_after(&running, &settings);
+        let cache_generation = self.generation_after(&running, &settings);
         // A map of sets of its own, as it has a policy of its own: a set read under the zones of
         // the clone is no answer under these (`09-authoritative-zones/03-aname.md`).
         self.flattened = Arc::new(flattened::Flattened::at(running.revision));
@@ -3943,7 +4127,8 @@ impl DnsService {
             names_epoch,
             settings,
         };
-        renew_stub_chains(&mut policy, &running);
+        self.settle_generation(&mut policy, &running, None);
+        renew_chains(&mut policy, &running);
         route_stub_servers(&mut policy);
         self.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
@@ -3987,7 +4172,7 @@ impl DnsService {
                 && running.settings.forwarding.resolution.upstream_timeout()
                     == settings.forwarding.resolution.upstream_timeout()
         });
-        let cache_generation = Policy::cache_generation_after(&running, &settings);
+        let cache_generation = self.generation_after(&running, &settings);
         let forwarder = build_ordinary(
             &settings,
             unchanged.map(Arc::as_ref),
@@ -4025,7 +4210,9 @@ impl DnsService {
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             names_epoch,
         };
-        renew_stub_chains(&mut policy, &running);
+        self.settle_generation(&mut policy, &running, unchanged.map(Arc::as_ref));
+        let cache_generation = policy.cache_generation;
+        renew_chains(&mut policy, &running);
         route_stub_servers(&mut policy);
         // The flattened sets take the revision before any query reads it, so no query under the
         // new policy meets a set that its rebinding check forbids, that answers for other targets,
@@ -4063,9 +4250,14 @@ impl DnsService {
     /// flushed. An update also adds and removes no ANAME owner, so the flattening task has nothing
     /// to take over.
     ///
+    /// One exception: an update that adds or removes a cut can change the kind of route above a
+    /// validating forward or stub ([`Policy::routes_above`]). That route then gets a new chain
+    /// store, and above a forward the cache generation moves, as a reload moves it.
+    ///
     /// One pointer swap, as [`DnsService::reload`] is, so a query in flight finishes under the
-    /// zones it started with. It takes no lock, blocks on nothing and allocates one policy, so the
-    /// binary can call it while it holds its own locks. The caller keeps it in series with
+    /// zones it started with. It takes no lock and blocks on nothing. It allocates one policy, and
+    /// the ordinary route and the stubs where the generation moves, so the binary can call it
+    /// while it holds its own locks. The caller keeps it in series with
     /// `reload`: a `reload` that ran between the load and the store here would be lost. The binary
     /// runs both under `Live::hold()`.
     pub fn reload_zones(
@@ -4088,6 +4280,22 @@ impl DnsService {
             asking: Arc::clone(&running.asking),
             names_epoch: Arc::clone(&running.names_epoch),
         };
+        // An update can add or remove a cut above a validating forward or stub, which sends the DS
+        // question at its name to another kind of route. The forward then moves the generation,
+        // and the route gets a new chain store, as a reload gives it. The spans of the generation
+        // before stay until the bound removes them, as nothing reads them.
+        self.settle_generation(&mut policy, &running, running.forwarder.as_deref());
+        let renewed = renew_chains(&mut policy, &running);
+        let moved = policy.stubs.iter().any(|stub| {
+            running
+                .stubs
+                .iter()
+                .find(|held| held.apex == stub.apex)
+                .is_none_or(|held| held.epoch != stub.epoch)
+        });
+        if moved || renewed || policy.cache_generation != running.cache_generation {
+            policy.asking = Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT));
+        }
         // The addresses that a zone holds for a server of a stub are read again from the zones
         // in force. The walks keep their fence of private names: a publish carries the zones of
         // the revision with the same ones on, and only a revision turns a zone on or off.
@@ -21196,19 +21404,25 @@ mod tests {
             cache::StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
         ));
-        let with = |aggressive: bool| {
-            DnsService::new()
-                .with_cache(Arc::clone(&cache))
-                .built_with(Settings {
-                    forwarding: Forwarding::to(vec![Upstream::udp([local])]),
-                    dnssec: Some(Arc::new(resolver::Validator {
-                        aggressive,
-                        ..resolver::Validator::clone(&validating(anchor.clone()))
-                    })),
-                    ..settings()
-                })
+        let validator = |aggressive: bool| {
+            Some(Arc::new(resolver::Validator {
+                aggressive,
+                ..resolver::Validator::clone(&validating(anchor.clone()))
+            }))
         };
-        let (on, off) = (with(true), with(false));
+        let on = DnsService::new()
+            .with_cache(Arc::clone(&cache))
+            .built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+                dnssec: validator(true),
+                ..settings()
+            });
+        // Built from the first, as each generation of one cache is given once: the setting moves
+        // no generation, so the two read one part of the cache.
+        let off = on.clone().built_with(Settings {
+            dnssec: validator(false),
+            ..on.settings()
+        });
         assert_eq!(on.cache_generation(), off.cache_generation());
         let nx = query_for(b"\x02nx\x07example\x00", RecordType::A);
         assert_eq!(answer_from(&on, &nx).await.rcode(), Rcode::NXDOMAIN);
@@ -30933,8 +31147,9 @@ mod tests {
         /// `dnssec_sha1` decides the answers of a zone signed with SHA-1: Secure under one word,
         /// Insecure under the other. So a change of the word moves the generation both ways, and a
         /// snapshot written under one word does not load under the other. A new validator with the
-        /// same word moves nothing (ADR-047). A validating forward keeps its store of links under
-        /// the same word and starts a new one under the other, because a link proved under
+        /// same word moves no generation (ADR-047). A validating forward keeps its store of links
+        /// under the same word and the same store of the ordinary route, and starts a new one under
+        /// the other word, because a link proved under
         /// `validate` is not a link under `insecure`. Found by review.
         #[tokio::test]
         async fn the_sha1_word_decides_the_answers() {
@@ -30960,9 +31175,19 @@ mod tests {
             let bytes = service.cache_snapshot().expect("store_names is on");
             let first = links(&service);
 
-            service.reload(2, under(resolver::Sha1::Insecure));
+            // A new validator with the same word moves no generation. The binary keeps the chain
+            // store of the ordinary route where the generation stays, as `insecure` does here, and
+            // then the forward keeps its links too. A new store of the ordinary route gives the
+            // forward a new one (`renew_chains`).
+            service.reload(2, insecure.clone());
             assert_eq!(service.cache_generation(), before, "the same word");
             assert!(Arc::ptr_eq(&links(&service), &first), "the same word");
+            let renewed = under(resolver::Sha1::Insecure);
+            assert_eq!(
+                Policy::cache_generation_after(&service.policy.load_full(), &renewed),
+                before,
+                "a new validator with the same word"
+            );
             let validate = under(resolver::Sha1::Validate);
             service.reload(3, validate.clone());
             let validated = service.cache_generation();
@@ -36579,6 +36804,767 @@ mod tests {
                 )
                 .await;
                 assert!(!again.flags.authentic_data(), "the old answer was read");
+            }
+
+            /// The zone `test` of this server with a cut at `corp`, over the suffix `corp.test`: the
+            /// DS question at `corp.test` then goes to this zone, and the chain of the route under
+            /// it no longer rests on the DS set of the public root.
+            fn cut_over_corp() -> Arc<zone::Zones> {
+                let text = "$TTL 300\n\
+                            @    IN SOA ns.test. admin.test. ( 1 3600 600 604800 300 )\n\
+                            @    IN NS  ns.test.\n\
+                            ns   IN A   192.168.1.1\n\
+                            corp IN NS  ns0.corp.test.\n\
+                            ns0.corp IN A 192.0.2.61\n";
+                let test = zone::Zone::read(
+                    zone::ZoneId::new("test").expect("an id"),
+                    name("test"),
+                    text,
+                )
+                .expect("a zone");
+                Arc::new(zone::Zones::new(vec![test], zone::Served::Upstream).expect("zones"))
+            }
+
+            /// A validating `[[forward]]` for `corp.test` to `dc`, which serves a signed `corp.test`
+            /// delegated from a signed root on `public`, with `dnssec` as its word. Gives `corp.test`,
+            /// `dc` and the service.
+            async fn corp_forward(dnssec: tadoru_core::Dnssec) -> (Signed, Served, DnsService) {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                let at = dc.serve().await;
+                let settings =
+                    signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+                let forward = tadoru_core::Forward::new(
+                    name("corp.test"),
+                    tadoru_core::Forwarder::Plain(at),
+                    Vec::new(),
+                    dnssec,
+                    false,
+                );
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward]),
+                    ..settings
+                });
+                (corp, dc, service)
+            }
+
+            /// The chain store of the forward at `suffix`, where it validates.
+            fn forward_links(service: &DnsService, suffix: &str) -> Option<Arc<resolver::Chain>> {
+                let policy = service.policy.load_full();
+                let (_, forwarder) = policy
+                    .by_suffix
+                    .iter()
+                    .find(|(forward, _)| *forward.suffix() == name(suffix))?;
+                Some(Arc::clone(&forwarder.validator.as_ref()?.chain))
+            }
+
+            /// The chain store of the stub at `apex`.
+            fn stub_links(service: &DnsService, apex: &str) -> Arc<resolver::Chain> {
+                let policy = service.policy.load_full();
+                let stub = policy
+                    .stubs
+                    .iter()
+                    .find(|stub| stub.apex == name(apex))
+                    .expect("the stub");
+                Arc::clone(
+                    &stub
+                        .forwarder
+                        .as_ref()
+                        .unwrap()
+                        .validator
+                        .as_ref()
+                        .unwrap()
+                        .chain,
+                )
+            }
+
+            /// A reload that puts a zone of this server over the suffix of a validating forward,
+            /// a cut at the forward, gives the forward a new chain store, as a stub gets one: its
+            /// links rest on the DS set of the route above, which changed. The cache generation
+            /// moves, because the kind of route above the forward is in it. Review found the links
+            /// kept, and then the answers.
+            #[tokio::test]
+            async fn a_new_route_above_a_forward_gives_it_a_new_chain_store() {
+                let (_, _, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let first = forward_links(&service, "corp.test").expect("a validating forward");
+                assert!(first.get(&name("corp.test"), Instant::now()).is_some());
+                let generation = service.cache_generation();
+                service.reload(
+                    2,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..service.settings()
+                    },
+                );
+                assert_ne!(service.cache_generation(), generation, "a new generation");
+                let renewed = forward_links(&service, "corp.test").expect("a validating forward");
+                assert!(!Arc::ptr_eq(&renewed, &first), "the old store kept");
+                assert!(renewed.get(&name("corp.test"), Instant::now()).is_none());
+            }
+
+            /// The same reload leaves what the forward proved under the old route unread: its
+            /// cached Secure answer and its span. The next question for the name is asked again
+            /// and reads Insecure, and a name in the old gap goes to the forward rather than to the
+            /// span. A reload that changes nothing keeps the store, the generation and the answer.
+            #[tokio::test]
+            async fn a_new_route_above_a_forward_leaves_its_answers_and_spans_unread() {
+                let (corp, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                dc.deny(denial_of(&corp, "www.corp.test"));
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                let nx = query_with_dnssec_ok(b"\x02nx\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let denied = answer_from(&service, &nx).await;
+                assert_eq!(denied.rcode(), Rcode::NXDOMAIN);
+                assert!(
+                    denied.flags.authentic_data(),
+                    "the forward proved its denial"
+                );
+
+                let first = forward_links(&service, "corp.test");
+                let generation = service.cache_generation();
+                service.reload(2, service.settings());
+                assert_eq!(service.cache_generation(), generation);
+                assert!(Arc::ptr_eq(
+                    &forward_links(&service, "corp.test").unwrap(),
+                    first.as_ref().unwrap()
+                ));
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                assert_eq!(
+                    dc.heard("www.corp.test", RecordType::A),
+                    1,
+                    "from the cache"
+                );
+
+                service.reload(
+                    3,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..service.settings()
+                    },
+                );
+                let again = answer_from(&service, &www).await;
+                assert_eq!(again.rcode(), Rcode::NOERROR);
+                assert!(!again.flags.authentic_data(), "the old answer read");
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+                let before = dc.heard_under("corp.test");
+                let other = query_with_dnssec_ok(b"\x05other\x04corp\x04test\x00", RecordType::A);
+                let message = answer_from(&service, &other).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+                assert!(!message.flags.authentic_data(), "the old span answered");
+                assert!(
+                    dc.heard_under("corp.test") > before,
+                    "the forward not asked"
+                );
+            }
+
+            /// A question of the old policy that the old store proves while the reload runs writes
+            /// under the old generation, which no later question reads, so the next question is
+            /// asked again.
+            #[tokio::test]
+            async fn a_proof_that_lands_after_the_renewal_of_a_forward_is_not_kept() {
+                let (corp, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                dc.deny(denial_of(&corp, "www.corp.test"));
+                let service = Arc::new(service);
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let (arrived, release) = dc.hold("nx.corp.test");
+                let asking = {
+                    let service = Arc::clone(&service);
+                    tokio::spawn(async move {
+                        let nx = query_with_dnssec_ok(b"\x02nx\x04corp\x04test\x00", RecordType::A);
+                        answer_from(&service, &nx).await
+                    })
+                };
+                arrived.notified().await;
+                service.reload(
+                    2,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..service.settings()
+                    },
+                );
+                release.send(true).expect("the server holds");
+                let old = asking.await.expect("the question ended");
+                assert_eq!(old.rcode(), Rcode::NXDOMAIN);
+                let again = answer_from(
+                    &service,
+                    &query_with_dnssec_ok(b"\x02nx\x04corp\x04test\x00", RecordType::A),
+                )
+                .await;
+                assert!(!again.flags.authentic_data(), "the old proof was read");
+                assert_eq!(dc.heard("nx.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// A task that took the old policy before the reload and starts its resolution after
+            /// it, as a refresh or a prefetch can, writes under the old generation too. Review
+            /// found a flush after the store missing it.
+            #[tokio::test]
+            async fn a_resolution_of_the_old_policy_after_the_reload_is_not_read() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let old = service.policy.load_full();
+                let forwarder = Arc::clone(&old.by_suffix[0].1);
+                service.reload(
+                    2,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..service.settings()
+                    },
+                );
+                let request = resolver::Request {
+                    dnssec_ok: true,
+                    checking_disabled: true,
+                    ..resolver::Request::new(Question {
+                        name: name("www.corp.test"),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    })
+                };
+                let fetched = service
+                    .fetch(&forwarder, &request, false, old, Trigger::Background)
+                    .await;
+                assert!(!fetched.failed, "the old route answered");
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                let again = answer_from(&service, &www).await;
+                assert!(!again.flags.authentic_data(), "the old proof was read");
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// A builder that puts a zone over the suffix moves the generation of the service it
+            /// makes, over the cache it shares, so the new service reads none of the answers of the
+            /// forward, and the service it was cloned from still reads them. Review found a
+            /// builder flushing the shared cache (FE1-005).
+            #[tokio::test]
+            async fn a_builder_over_a_new_route_above_a_forward_reads_none_of_its_answers() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let built = service.clone().with_zones(cut_over_corp());
+                assert_ne!(built.cache_generation(), service.cache_generation());
+                assert!(!answer_from(&built, &www).await.flags.authentic_data());
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                assert_eq!(
+                    dc.heard("www.corp.test", RecordType::A),
+                    2,
+                    "from the cache"
+                );
+            }
+
+            /// Two services built from one over its cache, each with a change that moves the
+            /// generation, get two generations: one that puts a zone over the suffix, and one
+            /// with another rule of SHA-1. The Insecure answer that the first stores is no answer
+            /// of the second, which asks again and reads Secure. Review found both given the
+            /// generation after the one they were built from (FE2-001).
+            #[tokio::test]
+            async fn two_builders_over_one_cache_share_no_generation() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                let cut = service.clone().with_zones(cut_over_corp());
+                let running = service.settings();
+                let validator = running.dnssec.clone().expect("a validator");
+                let sha1 = service.clone().built_with(Settings {
+                    dnssec: Some(Arc::new(resolver::Validator {
+                        support: resolver::Support::new(resolver::Sha1::Validate),
+                        ..resolver::Validator::clone(&validator)
+                    })),
+                    ..running
+                });
+                assert_ne!(cut.cache_generation(), sha1.cache_generation());
+                assert!(!answer_from(&cut, &www).await.flags.authentic_data());
+                assert!(
+                    answer_from(&sha1, &www).await.flags.authentic_data(),
+                    "the answer of the other builder read"
+                );
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// The reverse: a reload that takes the zone over the suffix away sends the DS
+            /// question to the public route again, so the Insecure answers of the time under the
+            /// zone go, and the next question reads Secure.
+            #[tokio::test]
+            async fn a_route_above_a_forward_that_goes_back_to_the_root_validates_again() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let plain = service.settings();
+                service.reload(
+                    2,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..plain.clone()
+                    },
+                );
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(!answer_from(&service, &www).await.flags.authentic_data());
+                let generation = service.cache_generation();
+                service.reload(3, plain);
+                assert_ne!(service.cache_generation(), generation);
+                assert!(
+                    answer_from(&service, &www).await.flags.authentic_data(),
+                    "the Insecure answer read"
+                );
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// A reload that changes the latency alpha gives the forward a new store, which is no
+            /// store that the reload kept. With a new cut over the suffix in the same revision,
+            /// the answers of the forward still go: the move of the generation reads the route
+            /// above, not whether the store was kept. Review found them kept (FEN1-001).
+            #[tokio::test]
+            async fn a_new_cut_over_a_forward_with_another_alpha_leaves_its_answers_unread() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let mut settings = service.settings();
+                settings.zones = cut_over_corp();
+                settings.forwarding.latency_alpha += 10;
+                settings.forwarding.resolution = Resolution::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(900)),
+                    resolver::RetryPolicy::default(),
+                );
+                service.reload(2, settings);
+                let again = answer_from(&service, &www).await;
+                assert!(!again.flags.authentic_data(), "the old answer read");
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// A snapshot written under one route above a validating forward does not load under
+            /// another, so a restart after the revision serves none of the old proofs. Under the
+            /// same route it loads (FE1-003).
+            #[tokio::test]
+            async fn a_snapshot_of_another_route_above_a_forward_does_not_load() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let bytes = service.cache_snapshot().expect("store_names is on");
+                let same = DnsService::new().built_with(service.settings());
+                assert!(same.restore_cache(bytes.clone(), || true).is_ok());
+                let cut = DnsService::new().built_with(Settings {
+                    zones: cut_over_corp(),
+                    ..service.settings()
+                });
+                assert_eq!(
+                    cut.restore_cache(bytes, || true),
+                    Err(RestoreProblem::OtherConfiguration)
+                );
+                assert!(!answer_from(&cut, &www).await.flags.authentic_data());
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// A reload that gives the ordinary route a new chain store, with the same SHA-1 word, so
+            /// no new generation.
+            fn new_ordinary_store(service: &DnsService, revision: u64) {
+                let running = service.settings();
+                let old = running.dnssec.clone().expect("a validator");
+                let fresh = Arc::new(resolver::Validator {
+                    chain: Arc::new(resolver::Chain::default()),
+                    ..resolver::Validator::clone(&old)
+                });
+                service.reload(
+                    revision,
+                    Settings {
+                        dnssec: Some(fresh),
+                        ..running
+                    },
+                );
+            }
+
+            /// The routes renew outer first, stubs and forwards in one pass: a stub inside a forward
+            /// that got a new store gets one too, and so does a forward inside a stub that got one.
+            /// The outer route renews because the ordinary route above it got a new store. The inner
+            /// one renews only because the outer one did.
+            #[tokio::test]
+            async fn a_route_inside_a_renewed_one_is_renewed_too() {
+                // A stub `lab.corp.test` inside the forward for `corp.test`.
+                let root = Signed::around_now(".");
+                let (public, dc, lab) = (Served::at(60), Served::at(61), Served::at(62));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                delegated(&corp, &dc, "lab.corp.test", &[&lab]);
+                let at = dc.serve().await;
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("lab.corp.test", &[&lab])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward_to("corp.test", at)]),
+                    ..settings
+                });
+                let outer = forward_links(&service, "corp.test").expect("a validating forward");
+                let inner = stub_links(&service, "lab.corp.test");
+                new_ordinary_store(&service, 2);
+                assert!(!Arc::ptr_eq(
+                    &forward_links(&service, "corp.test").unwrap(),
+                    &outer
+                ));
+                assert!(
+                    !Arc::ptr_eq(&stub_links(&service, "lab.corp.test"), &inner),
+                    "a stub inside a renewed forward"
+                );
+
+                // A forward for `lab.corp.test` inside the stub `corp.test`.
+                let root = Signed::around_now(".");
+                let (public, dc, lab) = (Served::at(60), Served::at(61), Served::at(62));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                delegated(&corp, &dc, "lab.corp.test", &[&lab]);
+                let at = lab.serve().await;
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp.test", &[&dc])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward_to("lab.corp.test", at)]),
+                    ..settings
+                });
+                let outer = stub_links(&service, "corp.test");
+                let inner = forward_links(&service, "lab.corp.test").expect("a validating forward");
+                new_ordinary_store(&service, 2);
+                assert!(!Arc::ptr_eq(&stub_links(&service, "corp.test"), &outer));
+                assert!(
+                    !Arc::ptr_eq(&forward_links(&service, "lab.corp.test").unwrap(), &inner),
+                    "a forward inside a renewed stub"
+                );
+            }
+
+            /// A forward that validates nothing has no chain store, so a new route above it moves
+            /// no generation: its cached answer answers after the reload.
+            #[tokio::test]
+            async fn a_forward_that_validates_nothing_is_passed_over() {
+                let (_, dc, service) =
+                    corp_forward(tadoru_core::Dnssec::Insecure { note: None }).await;
+                assert!(forward_links(&service, "corp.test").is_none());
+                // No DO bit, because a route that checks no signature caches no answer to a DO query.
+                let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                service.reload(
+                    2,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..service.settings()
+                    },
+                );
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                assert_eq!(
+                    dc.heard("www.corp.test", RecordType::A),
+                    1,
+                    "from the cache"
+                );
+            }
+
+            /// The zone `test` of this server, with a cut at `corp` where `cut` says so.
+            fn over_corp(cut: bool) -> Arc<zone::Zones> {
+                let mut text = "$TTL 300\n\
+                                @    IN SOA ns.test. admin.test. ( 1 3600 600 604800 300 )\n\
+                                @    IN NS  ns.test.\n\
+                                ns   IN A   192.168.1.1\n"
+                    .to_owned();
+                if cut {
+                    text.push_str("corp IN NS  ns0.corp.test.\nns0.corp IN A 192.0.2.61\n");
+                }
+                let test = zone::Zone::read(
+                    zone::ZoneId::new("test").expect("an id"),
+                    name("test"),
+                    &text,
+                )
+                .expect("a zone");
+                Arc::new(zone::Zones::new(vec![test], zone::Served::Upstream).expect("zones"))
+            }
+
+            /// A validating route for `lab.corp.test` to `lab`, a `[[forward]]` where `forward`
+            /// says so and a stub otherwise, inside a validating stub `corp.test` that learns its
+            /// servers, at first `dc1`, and that sits at a cut of the zone `test` of this server
+            /// where `cut` says so. `dc1` and `dc2` both serve a signed `corp.test`, delegated from
+            /// a signed root on `public`, with the DS set of `lab.corp.test`. Gives `lab`, `dc2`,
+            /// the held servers, the id of the stub, what a refresh learns from `dc2`, and the
+            /// service.
+            async fn inside_learned_stub(
+                forward: bool,
+                cut: bool,
+            ) -> (
+                Served,
+                Served,
+                Arc<LearnedStubs>,
+                zone::ZoneId,
+                zone::LearnedStub,
+                DnsService,
+            ) {
+                let root = Signed::around_now(".");
+                let (public, dc1, dc2, lab) = (
+                    Served::at(60),
+                    Served::at(61),
+                    Served::at(62),
+                    Served::at(63),
+                );
+                let corp = delegated(&root, &public, "corp.test", &[&dc1, &dc2]);
+                let inner = delegated(&corp, &dc1, "lab.corp.test", &[&lab]);
+                dc2.put(corp.sign(vec![inner.ds()]));
+                let zones = match cut {
+                    true => over_corp(true),
+                    false => Arc::default(),
+                };
+                let static_stubs: &[(&str, &[&Served])] = match forward {
+                    true => &[],
+                    false => &[("lab.corp.test", &[&lab])],
+                };
+                let mut settings =
+                    signed_settings(&root, &public, static_stubs, Vec::new(), Arc::clone(&zones))
+                        .await;
+                let Some(WalkBase::Stubs(mut base)) = settings.walk.take() else {
+                    panic!("the walk of the stubs");
+                };
+                for server in [&dc1, &dc2] {
+                    let address = server.serve().await;
+                    base = base.with_route(std::net::IpAddr::V4(server.ip()), address);
+                }
+                settings.walk = Some(WalkBase::Stubs(base));
+                let id = zone::ZoneId::new("corp-test").expect("an id");
+                let primary: SocketAddr = "192.0.2.53:53".parse().expect("an address");
+                let learning = zone::StubZone::new(
+                    id.clone(),
+                    name("corp.test"),
+                    true,
+                    zone::StubSource::Learned {
+                        primaries: vec![primary],
+                    },
+                )
+                .expect("a stub zone");
+                let mut all: Vec<zone::StubZone> = settings.stubs.iter().cloned().collect();
+                all.push(learning);
+                settings.stubs = Arc::new(zone::Stubs::new(all, &zones).expect("stubs"));
+                let learned_of = |server: &Served| {
+                    let text = format!(
+                        "corp.test. 300 IN NS dc.corp.test.\ndc.corp.test. 300 IN A {}\n",
+                        server.ip()
+                    );
+                    let servers =
+                        zone::StubServers::read(&name("corp.test"), &text).expect("servers");
+                    let soa = dns_proto::Soa {
+                        mname: name("dc.corp.test"),
+                        rname: name("admin.corp.test"),
+                        serial: 1,
+                        refresh: 3600,
+                        retry: 600,
+                        expire: 86_400,
+                        minimum: 300,
+                    };
+                    zone::LearnedStub::new(
+                        servers,
+                        std::time::SystemTime::now(),
+                        zone::StubTimers::of_soa(&soa),
+                        &[primary],
+                    )
+                };
+                let held = Arc::new(LearnedStubs::default());
+                held.put(id.clone(), learned_of(&dc1));
+                if forward {
+                    settings.forwards = tadoru_core::Forwards::of(vec![forward_to(
+                        "lab.corp.test",
+                        lab.serve().await,
+                    )]);
+                }
+                let service = DnsService::new()
+                    .with_learned_stubs(Arc::clone(&held))
+                    .built_with(settings);
+                let moved = learned_of(&dc2);
+                (lab, dc2, held, id, moved, service)
+            }
+
+            /// A refresh of a learned stub that gives it other servers moves the generation where
+            /// a validating forward sits inside it: the forward has no trust epoch of its own, and
+            /// its answers rest on the DS set of the servers before. The new servers prove the
+            /// answer again.
+            #[tokio::test]
+            async fn a_refresh_of_a_learned_stub_above_a_forward_leaves_its_answers_unread() {
+                let (lab, dc2, held, id, moved, service) = inside_learned_stub(true, false).await;
+                let www =
+                    query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let first = forward_links(&service, "lab.corp.test").expect("a validating forward");
+                let generation = service.cache_generation();
+                held.put(id, moved);
+                service.reload_learned_stubs();
+                assert_ne!(service.cache_generation(), generation, "a new generation");
+                assert!(!Arc::ptr_eq(
+                    &forward_links(&service, "lab.corp.test").unwrap(),
+                    &first
+                ));
+                assert!(
+                    answer_from(&service, &www).await.flags.authentic_data(),
+                    "the new servers prove it"
+                );
+                assert_eq!(
+                    lab.heard("www.lab.corp.test", RecordType::A),
+                    2,
+                    "asked again"
+                );
+                assert!(
+                    dc2.heard("lab.corp.test", RecordType::DS) >= 1,
+                    "the new servers"
+                );
+            }
+
+            /// A route below a cut of a zone of this server takes the route of the child of the
+            /// cut for its DS question, as the query path sends a name there: here the learned stub
+            /// at the cut. So a refresh of that stub renews a forward below it, and a stub below
+            /// it, and their answers are asked again. Review found both read as the zone, so the
+            /// refresh went unseen (FE1-004).
+            #[tokio::test]
+            async fn a_route_below_a_cut_follows_the_route_of_the_child() {
+                let (lab, _, held, id, moved, service) = inside_learned_stub(true, true).await;
+                let above = service.policy.load_full().routes_above();
+                assert!(
+                    above.contains(&(
+                        "lab.corp.test.".to_owned(),
+                        "stub corp.test. dc.corp.test. 192.0.2.61".to_owned()
+                    )),
+                    "{above:?}"
+                );
+                let www =
+                    query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x04test\x00", RecordType::A);
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                held.put(id, moved);
+                service.reload_learned_stubs();
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                assert_eq!(
+                    lab.heard("www.lab.corp.test", RecordType::A),
+                    2,
+                    "a forward"
+                );
+
+                let (lab, _, held, id, moved, service) = inside_learned_stub(false, true).await;
+                let epoch = |service: &DnsService| {
+                    let policy = service.policy.load_full();
+                    let stub = policy
+                        .stubs
+                        .iter()
+                        .find(|stub| stub.apex == name("lab.corp.test"));
+                    stub.expect("the stub").epoch
+                };
+                let before = epoch(&service);
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                held.put(id, moved);
+                service.reload_learned_stubs();
+                assert_ne!(epoch(&service), before, "the epoch of the inner stub");
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                assert!(lab.heard("www.lab.corp.test", RecordType::A) >= 2, "a stub");
+            }
+
+            /// A forward and a stub below a cut of a zone of this server, on a server with no
+            /// ordinary upstream: the route of the child of the cut has nobody to ask, so the
+            /// unsigned zone that holds the cut is the boundary, and the answers read Insecure
+            /// rather than SERVFAIL (`07-zone-types.md`). Review found them SERVFAIL (FE2-002).
+            #[tokio::test]
+            async fn a_route_below_a_cut_with_nobody_above_reads_insecure() {
+                for forward in [true, false] {
+                    let root = Signed::around_now(".");
+                    let (public, lab) = (Served::at(60), Served::at(63));
+                    let corp = delegated(&root, &public, "corp.test", &[&public]);
+                    delegated(&corp, &public, "lab.corp.test", &[&lab]);
+                    let stubs: &[(&str, &[&Served])] = match forward {
+                        true => &[],
+                        false => &[("lab.corp.test", &[&lab])],
+                    };
+                    let mut settings =
+                        signed_settings(&root, &public, stubs, Vec::new(), over_corp(true)).await;
+                    settings.forwarding = Forwarding::to(Vec::new());
+                    if forward {
+                        settings.forwards = tadoru_core::Forwards::of(vec![forward_to(
+                            "lab.corp.test",
+                            lab.serve().await,
+                        )]);
+                    }
+                    let service = DnsService::new().built_with(settings);
+                    let www =
+                        query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x04test\x00", RecordType::A);
+                    let message = answer_from(&service, &www).await;
+                    assert_eq!(message.rcode(), Rcode::NOERROR, "forward {forward}");
+                    assert!(!message.flags.authentic_data(), "forward {forward}");
+                    assert!(lab.heard("www.lab.corp.test", RecordType::A) >= 1);
+                }
+            }
+
+            /// A dynamic update that removes the cut above a validating forward sends its DS
+            /// question to the zone of this server rather than to the route of the child, so the
+            /// publish moves the generation and gives the forward a new chain store, as a reload
+            /// does.
+            #[tokio::test]
+            async fn a_publish_that_moves_a_cut_above_a_forward_moves_the_generation() {
+                let root = Signed::around_now(".");
+                let (public, lab) = (Served::at(60), Served::at(63));
+                let corp = delegated(&root, &public, "corp.test", &[&public]);
+                delegated(&corp, &public, "lab.corp.test", &[&lab]);
+                let settings =
+                    signed_settings(&root, &public, &[], Vec::new(), over_corp(true)).await;
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward_to(
+                        "lab.corp.test",
+                        lab.serve().await,
+                    )]),
+                    ..settings
+                });
+                let first = forward_links(&service, "lab.corp.test").expect("a validating forward");
+                let generation = service.cache_generation();
+                service.reload_zones(over_corp(true), None);
+                assert_eq!(service.cache_generation(), generation, "the same cut");
+                service.reload_zones(over_corp(false), None);
+                assert_ne!(service.cache_generation(), generation, "the cut removed");
+                assert!(!Arc::ptr_eq(
+                    &forward_links(&service, "lab.corp.test").unwrap(),
+                    &first
+                ));
+            }
+
+            /// The chain above a forward counts to its end: a zone of this server put over the stub
+            /// that the DS question of the forward goes to changes the route above the stub, not
+            /// the one above the forward, and the Secure answers of the forward still go, because
+            /// they rest on the DS set of the stub. The next question reads Insecure.
+            #[tokio::test]
+            async fn a_new_route_above_the_stub_above_a_forward_leaves_its_answers_unread() {
+                let root = Signed::around_now(".");
+                let (public, dc, lab) = (Served::at(60), Served::at(61), Served::at(63));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                delegated(&corp, &dc, "lab.corp.test", &[&lab]);
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp.test", &[&dc])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward_to(
+                        "lab.corp.test",
+                        lab.serve().await,
+                    )]),
+                    ..settings
+                });
+                let www =
+                    query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                service.reload(
+                    2,
+                    Settings {
+                        zones: over_corp(true),
+                        ..service.settings()
+                    },
+                );
+                let again = answer_from(&service, &www).await;
+                assert_eq!(again.rcode(), Rcode::NOERROR);
+                assert!(!again.flags.authentic_data(), "the old answer read");
+                assert_eq!(
+                    lab.heard("www.lab.corp.test", RecordType::A),
+                    2,
+                    "asked again"
+                );
             }
 
             /// The stub of a test of a new chain store: a signed `corp.test` on `dc`, delegated

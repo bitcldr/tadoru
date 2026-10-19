@@ -556,6 +556,9 @@ Two counters, under the `dns_cache_` prefix the cache already uses:
 Neither label carries a name. `dns_cache_entries` and `dns_cache_accounted_bytes` fall after a flush
 without a change of their own.
 
+A new route above a validating forward is no flush. It moves the cache generation, so neither
+counter counts it (`09-authoritative-zones/07-zone-types.md`).
+
 ## Tasks
 
 - [x] `tadoru_core::cached`: `Flush`, `Flushed`, `Survey` and its parts, as plain data.
