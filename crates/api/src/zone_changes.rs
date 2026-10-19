@@ -1,5 +1,6 @@
 //! The routes that change the zones of an operator (`09-authoritative-zones/07-zone-types.md`):
-//! the creation of a primary zone from the defaults, and the deletion of a zone.
+//! the creation of a primary zone from the defaults, a change of its `zone.toml`, and the
+//! deletion of a zone.
 //!
 //! Each one is a command of the configuration, through the write path of every other file
 //! (`03-config-store-and-api/04-command-write-path.md`): `If-Match` as the revision,
@@ -417,6 +418,148 @@ fn unlisted(why: &str) -> axum::response::Response {
     .into_response()
 }
 
+/// Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.
+///
+/// Role: `operator` or `admin`.
+#[utoipa::path(
+    patch,
+    path = "/api/zones/{id}",
+    tag = "zones",
+    params(
+        ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
+        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = Object,
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name. `name` and `kind`, however the key spells them, are refused: a zone with another apex or kind is another zone, so delete it and make it again",
+        example = json!({"enabled": false, "default_ttl": 600}),
+    ),
+    responses(
+        (status = 200, body = crate::routes::Applied, description = "Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping"),
+    ),
+)]
+pub async fn patch(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let id = match crate::zones::zone_id(path) {
+        Ok(id) => id,
+        Err(problem) => return problem.into_response(),
+    };
+    let text = match crate::problem::text_of(&body) {
+        Ok(text) => text,
+        Err(problem) => return problem.into_response(),
+    };
+    let file = format!(
+        "{}/{}/{}",
+        config::zones::DIR,
+        id.as_str(),
+        config::zones::META
+    );
+    let payload = match crate::routes::settings_payload(&headers, &file, &text) {
+        Ok(payload) => payload,
+        Err(problem) => return problem.into_response(),
+    };
+    for _ in 0..ATTEMPTS {
+        if let Some(answer) = repeated(&state, &headers, &payload, &caller).await {
+            return answer;
+        }
+        let Some(view) = state.config.zone_view() else {
+            return unpublished();
+        };
+        let base = view.snapshot.revision;
+        let refusal = match keep_name_and_kind(&id, &payload) {
+            Err(problem) => Some(problem),
+            Ok(()) if !operator_zone(&view.snapshot, &id) => {
+                Some(Problem::not_found(format!("no zone {id}")))
+            }
+            Ok(()) => None,
+        };
+        let step = match refusal {
+            Some(problem) => {
+                crate::routes::refuse_keyed(&state, &headers, &payload, &caller, problem, base)
+                    .await
+            }
+            None => {
+                let change = crate::routes::Change {
+                    payload: payload.clone(),
+                    identity: None,
+                    caller: &caller,
+                    turned_off: Vec::new(),
+                    refine: |_| None,
+                    base: Some(base),
+                };
+                crate::routes::change_on(&state, &headers, change).await
+            }
+        };
+        if let Step::Answer(answer) = step {
+            return answer;
+        }
+    }
+    crate::routes::moving().into_response()
+}
+
+/// Refuse each `Set` of `payload` whose key, read as the applier reads it, is `name` or `kind`, or
+/// a table under either, and each key that does not read. The applier reads a key as a TOML key
+/// path, so `"name"`, `'name'` and ` name` are all `name`. Review found the quoted spellings past
+/// a check of the text.
+fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<(), Problem> {
+    let settings: Vec<&str> = match payload {
+        config::Payload::Set { setting, .. } => vec![setting.as_str()],
+        config::Payload::Batch(members) => members
+            .iter()
+            .filter_map(|member| match member {
+                config::Payload::Set { setting, .. } => Some(setting.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    for setting in settings {
+        let path = toml_edit::Key::parse(setting).map_err(|error| {
+            Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unreadable-key",
+                "That key does not read",
+                format!("{setting:?} does not read as a key of zone.toml: {error}"),
+            )
+        })?;
+        if let Some(first) = path.first()
+            && matches!(first.get(), "name" | "kind")
+        {
+            return Err(Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "zone-key",
+                "That setting makes another zone",
+                format!(
+                    "{} decides what zone {id} is, so it does not change here. Delete the zone \
+                     and make it again",
+                    first.get()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -792,6 +935,91 @@ mod tests {
         assert!(!ids(&viewer).await.contains(&String::from("home-arpa")));
     }
 
+    fn patch(zone: &str, body: &str, headers: &[(&str, &str)]) -> Request<Body> {
+        let mut all = vec![("content-type", "application/json")];
+        all.extend_from_slice(headers);
+        send("PATCH", &format!("/api/zones/{zone}"), &all, body)
+    }
+
+    async fn row(router: &Router, zone: &str) -> serde_json::Value {
+        let (status, _, body) = call(router, get(&format!("/api/zones/{zone}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    /// A change of `zone.toml` lands as one revision: a static zone turned off, and a zone with an
+    /// update policy whose lifetime moves, which takes the change because its apex stays.
+    #[tokio::test]
+    async fn a_change_of_zone_toml_lands_in_one_revision() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap().unwrap();
+        let (status, _, body) =
+            call(&router, patch("static-zone", r#"{"enabled": false}"#, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(applied["revision"], before + 1);
+        assert_eq!(row(&router, "static-zone").await["enabled"], false);
+        let (status, _, body) = call(
+            &router,
+            patch("dynamic-zone", r#"{"default_ttl": 600}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(row(&router, "dynamic-zone").await["state"], "dynamic");
+    }
+
+    /// A frozen zone is a 409 that names the freeze, a zone that is not held is a 404, `name` and
+    /// `kind` are a 422, and a stale revision is a 409. None of them changes anything.
+    #[tokio::test]
+    async fn a_change_of_zone_toml_is_refused_where_it_cannot_land() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap().unwrap();
+        let (status, _, body) =
+            call(&router, patch("frozen-zone", r#"{"enabled": false}"#, &[])).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-frozen"), "{body}");
+        let (status, _, body) =
+            call(&router, patch("nothing-here", r#"{"enabled": false}"#, &[])).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        for body in [r#"{"name": "other.test"}"#, r#"{"kind": "stub"}"#] {
+            let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+            assert!(answer.contains("/problems/zone-key"), "{answer}");
+        }
+        let (status, _, body) =
+            call(&router, patch("static-zone", r#"{"no_such_key": 1}"#, &[])).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let stale = format!("\"{}\"", before - 1);
+        let (status, _, body) = call(
+            &router,
+            patch(
+                "static-zone",
+                r#"{"enabled": false}"#,
+                &[("if-match", &stale)],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(row(&router, "static-zone").await["enabled"], true);
+        assert_eq!(row(&router, "frozen-zone").await["enabled"], true);
+    }
+
+    /// A viewer may not change a zone, and a caller with no credential meets 401 whatever the path.
+    #[tokio::test]
+    async fn a_change_of_zone_toml_needs_a_writer_before_the_path() {
+        let (_dir, viewer, _manager) = four_zones_as(Role::Viewer);
+        let (status, _, body) =
+            call(&viewer, patch("static-zone", r#"{"enabled": false}"#, &[])).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let anonymous = Request::builder()
+            .method("PATCH")
+            .uri("/api/zones/%FF")
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, _, body) = call(&viewer, anonymous).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+
     /// A static stub `lab` of `lab.example`, which holds `zone.toml` and `records.zone` as a
     /// primary does.
     fn with_stub(manager: &config::ConfigManager) {
@@ -920,6 +1148,32 @@ mod tests {
         assert!(holds_stub(&manager));
     }
 
+    /// A change of `zone.toml` sent again with its key after its zone was deleted gets its first
+    /// answer. Review found it refused by the check of the zone before the ledger.
+    #[tokio::test]
+    async fn a_repeat_of_a_change_gets_its_first_answer_after_the_zone_is_gone() {
+        let (_dir, router, _manager) = four_zones_as(Role::Operator);
+        let keyed = [("idempotency-key", "turn-off")];
+        let (status, _, first) = call(
+            &router,
+            patch("static-zone", r#"{"enabled": false}"#, &keyed),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let (status, _, body) =
+            call(&router, send("DELETE", "/api/zones/static-zone", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, again) = call(
+            &router,
+            patch("static-zone", r#"{"enabled": false}"#, &keyed),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(first["command"], again["command"]);
+    }
+
     /// A creation sent again with its key after the defaults lost their name server gets its
     /// first answer. Review found it refused by the defaults before the ledger.
     #[tokio::test]
@@ -953,6 +1207,40 @@ mod tests {
         assert_eq!(first["command"], again["command"]);
     }
 
+    /// A key of `name` or `kind` in any spelling that TOML reads as that key is a 422 `zone-key`,
+    /// a key that does not read is a 422 `unreadable-key`, and the revision stays. Review found the
+    /// quoted spellings written as `name`.
+    #[tokio::test]
+    async fn a_key_of_name_or_kind_in_any_spelling_is_refused() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap();
+        for body in [
+            r#"{"\"name\"": "other.test"}"#,
+            r#"{"'kind'": "stub"}"#,
+            r#"{" name": "other.test"}"#,
+            r#"{"name.inner": 1}"#,
+        ] {
+            let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+            assert!(answer.contains("/problems/zone-key"), "{body}: {answer}");
+        }
+        let (status, _, answer) = call(&router, patch("static-zone", r#"{"a b": 1}"#, &[])).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(answer.contains("/problems/unreadable-key"), "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), before);
+    }
+
+    /// A change of a frozen zone with a key that `zone.toml` cannot hold meets the freeze first: a
+    /// 409 `zone-frozen` rather than the 422 of the file.
+    #[tokio::test]
+    async fn a_frozen_zone_answers_the_freeze_before_the_file() {
+        let (_dir, router, _manager) = four_zones_as(Role::Operator);
+        let (status, _, body) =
+            call(&router, patch("frozen-zone", r#"{"nosuch.key": 1}"#, &[])).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-frozen"), "{body}");
+    }
+
     /// The identifier of a creation with a key is a digest of the canonical form of the request,
     /// which does not move with the build: this one stays this one.
     #[test]
@@ -979,6 +1267,48 @@ mod tests {
     }
 
     const GOLDEN: &str = "api:e70c088e16c7f5f9ef31c24f";
+
+    /// A key keeps the refusal of what its route checked, so the same key after the state changed
+    /// is the 409 `already-refused` and never applies: a deletion of a missing zone after the zone
+    /// is made, a change of a missing zone after it is made, and a creation over an existing id
+    /// after the zone is deleted. Review found the retry deleting the new zone.
+    #[tokio::test]
+    async fn a_key_keeps_the_refusal_of_its_check() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "increment");
+        let make = r#"{"id": "home-arpa", "name": "home.arpa"}"#;
+        let delete = [("idempotency-key", "drop-home")];
+        let off = [("idempotency-key", "turn-home-off")];
+        let (status, _, body) =
+            call(&router, send("DELETE", "/api/zones/home-arpa", &delete, "")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        let (status, _, body) =
+            call(&router, patch("home-arpa", r#"{"enabled": false}"#, &off)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        let (status, _, body) = call(&router, post(make, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, body) =
+            call(&router, send("DELETE", "/api/zones/home-arpa", &delete, "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/already-refused"), "{body}");
+        let (status, _, body) =
+            call(&router, patch("home-arpa", r#"{"enabled": false}"#, &off)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/already-refused"), "{body}");
+        assert_eq!(row(&router, "home-arpa").await["enabled"], true);
+
+        let over = [("idempotency-key", "make-over")];
+        let (status, _, body) = call(&router, post(make, &over)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-exists"), "{body}");
+        let (status, _, body) =
+            call(&router, send("DELETE", "/api/zones/home-arpa", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, body) = call(&router, post(make, &over)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/already-refused"), "{body}");
+        assert!(!ids(&router).await.contains(&String::from("home-arpa")));
+    }
 
     /// Put back a view of the zones from before the last change, as a route that read the view
     /// just before another writer landed sees it.
@@ -1029,7 +1359,7 @@ mod tests {
     /// by a check made before it.
     #[tokio::test]
     async fn a_change_that_lands_after_the_check_is_checked_again() {
-        for (method, body) in [("DELETE", "")] {
+        for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
             let (_dir, router, manager) = four_zones_as(Role::Operator);
             let before = manager.zone_view().unwrap();
             turn_into_a_stub(&manager);
@@ -1062,7 +1392,7 @@ mod tests {
     /// again and answer 404, and the stub stays. Review found `If-Match` dropping the base.
     #[tokio::test]
     async fn if_match_does_not_skip_the_revision_of_the_check() {
-        for (method, body) in [("DELETE", "")] {
+        for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
             let (_dir, router, manager) = four_zones_as(Role::Operator);
             let before = manager.zone_view().unwrap();
             turn_into_a_stub(&manager);

@@ -79,7 +79,9 @@ pub fn router() -> Router<ApiState> {
         )
         .route(
             "/zones/{id}",
-            get(crate::zones::one).delete(crate::zone_changes::delete),
+            get(crate::zones::one)
+                .patch(crate::zone_changes::patch)
+                .delete(crate::zone_changes::delete),
         )
         .route("/zones/{id}/records", get(crate::zones::records))
         .route("/zones/{id}/export", get(crate::zones::export))
@@ -4597,7 +4599,7 @@ impl utoipa::ToSchema for ServerPatch {
 /// A batch, so several settings become one revision: a client that changes two
 /// things asked for one change, and half of it applying is a state nobody asked
 /// for.
-async fn patch_file(
+pub(crate) async fn patch_file(
     state: &ApiState,
     headers: &HeaderMap,
     file: &str,
@@ -4605,21 +4607,44 @@ async fn patch_file(
     caller: &auth::Caller,
     turned_off: Vec<state::telemetry::Column>,
 ) -> axum::response::Response {
+    match settings_payload(headers, file, body) {
+        Ok(payload) => {
+            apply_and_say(
+                state,
+                headers,
+                payload,
+                None,
+                caller,
+                turned_off,
+                no_refinement,
+            )
+            .await
+        }
+        Err(problem) => problem.into_response(),
+    }
+}
+
+/// The `Set` of each setting of a JSON object in `body`, for `file`: one, or a `Batch` of them.
+/// The refusals are the answers of [`patch_file`].
+pub(crate) fn settings_payload(
+    headers: &HeaderMap,
+    file: &str,
+    body: &str,
+) -> Result<Payload, Problem> {
     // The content type is checked here, not only the body. Every other route that
     // takes JSON checks it through this function, and these two declare the 415 it
     // gives. Parsing a body labelled TOML as JSON is the confusion that costs an
     // operator an hour. Found by review of a declared answer no code produced.
-    let asked: serde_json::Value = match crate::problem::json_of(headers, body.as_bytes()) {
-        Ok(value) => value,
-        Err(problem) => return problem.into_response(),
-    };
+    let asked: serde_json::Value = crate::problem::json_of(headers, body.as_bytes())?;
     let Some(object) = asked.as_object() else {
-        return Problem::bad_request("the body has to be a JSON object of settings")
-            .into_response();
+        return Err(Problem::bad_request(
+            "the body has to be a JSON object of settings",
+        ));
     };
     if object.is_empty() {
-        return Problem::bad_request("the body names no settings, so there is nothing to change")
-            .into_response();
+        return Err(Problem::bad_request(
+            "the body names no settings, so there is nothing to change",
+        ));
     }
 
     let mut members = Vec::with_capacity(object.len());
@@ -4632,12 +4657,11 @@ async fn patch_file(
             // The file can hold a table. This body cannot carry one, because it changes one
             // setting at a time and a table is a group of them. Review found the earlier wording
             // blaming the file for that.
-            return Problem::bad_request(format!(
+            return Err(Problem::bad_request(format!(
                 "{setting} was sent as a value this body cannot carry. A table, such as a \
                  [[forward]] or a [[source]], goes in the whole file sent as text/plain. One key \
                  of a table such as [zones] goes by its dotted name, such as zones.default_ttl"
-            ))
-            .into_response();
+            )));
         };
         members.push(Payload::Set {
             path: PathBuf::from(file),
@@ -4646,21 +4670,11 @@ async fn patch_file(
         });
     }
 
-    let payload = if members.len() == 1 {
+    Ok(if members.len() == 1 {
         members.remove(0)
     } else {
         Payload::Batch(members)
-    };
-    apply_and_say(
-        state,
-        headers,
-        payload,
-        None,
-        caller,
-        turned_off,
-        no_refinement,
-    )
-    .await
+    })
 }
 
 /// One JSON value as the TOML text a configuration file holds.
@@ -5148,6 +5162,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::list,
         crate::zones::one,
         crate::zone_changes::create,
+        crate::zone_changes::patch,
         crate::zone_changes::delete,
         crate::zones::records,
         crate::zones::export,
