@@ -711,14 +711,14 @@ curl -s --unix-socket $S -H "$A" \
 
 The zones of an operator, by id.
 
-Role: any role.
+Role: any role, or the server's own uid or root on the socket.
 
 This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed. Carries `etag`. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
 
@@ -759,7 +759,7 @@ Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with 
 NS set of one name server and the addresses of that server where it is inside the zone, in one
 revision.
 
-Role: `operator` or `admin`.
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -775,7 +775,7 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Made, with the revision it became. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON, or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
@@ -803,7 +803,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
 Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
 one revision. Its journal stays in the state root, as for a zone deleted by hand.
 
-Role: `operator` or `admin`.
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -816,7 +816,7 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
@@ -841,7 +841,7 @@ curl -s -X DELETE --unix-socket $S -H "$A" \
 
 One zone of an operator.
 
-Role: any role.
+Role: any role, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -851,7 +851,7 @@ Role: any role.
 | --- | --- | --- |
 | 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
@@ -878,7 +878,7 @@ curl -s --unix-socket $S -H "$A" \
 
 Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.
 
-Role: `operator` or `admin`.
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -892,7 +892,7 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
@@ -923,7 +923,7 @@ The zone at its head as a master file.
 The text is the one that BIND and Knot read, with every record turned off as its `;off` line.
 ANAME lines are the exception: only this server reads them, and another server refuses them.
 
-Role: any role.
+Role: any role, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -933,7 +933,7 @@ Role: any role.
 | --- | --- | --- |
 | 200 | string as `text/dns` | The zone as master file text, with every update applied. It reads back into the same zone. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read |
@@ -947,7 +947,7 @@ curl -s --unix-socket $S -H "$A" \
 
 The records of a zone at its head, in pages.
 
-Role: any role.
+Role: any role, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -960,7 +960,7 @@ Role: any role.
 | --- | --- | --- |
 | 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, or a page after the first names no version |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
