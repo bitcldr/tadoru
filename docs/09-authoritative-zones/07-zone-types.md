@@ -128,8 +128,8 @@ One server at least is reachable: inside the zone with an address, or outside it
 server inside the zone without an address is a warning. A static stub reads no `$INCLUDE`, no `;off`
 line and no ANAME, and no other `*.zone` file sits beside `records.zone`. Its lines and lifetimes
 read as in any master file, and the lifetimes are not kept. `zone::StubServers::read` reads it, and
-each refusal of a record names its line. `config` reads it before the stub refusal, which stays
-until the route of a stub serves it.
+each refusal of a record names its line. `config` reads it with the zones of the set, and the stub
+is served.
 
 A zone with `primaries` and a `records.zone` is refused, because the server reads only one of the two.
 
@@ -226,6 +226,24 @@ upstream, a server outside the stub is passed over, and a start of such servers 
 over. A stub at the root or at a reserved name, a stub whose servers name another apex, two stubs
 at one apex, a stub at the apex of a zone of the operator, and a stub inside such a zone at no cut
 of it are refused. A stub at or below a cut is allowed.
+
+As built, `config::zones::stubs_in` reads the stub zones of a set with their rules, once each, and
+`Stubs::without_zones` checks them against each other. `Stubs::check_against` checks them against
+the zones in `cross_file::check_zones`, on every set as it is served: the check of an update, the
+replay at a start, the check of a generation and a remake. So an RFC 2136 update or an API record
+change that deletes the cut over a stub is refused, and a cut that an update added holds a stub. A
+restore checks the generations of its history without that rule, and a rollback runs it against the
+zones as served at its time. `cross_file::check_stubs` refuses a `[[forward]]` at the apex of a stub
+that is on.
+
+`check_zones` also refuses a static stub that is on with no server that this server can ask. A
+server inside it needs an address in a family in use, IPv4 alone where `ipv6` is off. A server
+outside it needs recursion or an upstream, and a route of its name that gives an address: a
+`[[forward]]`, the ordinary route, a zone of this server that holds an address for it, or a stub
+whose own walk can start with no route of a private name. The walk of a stub that a server of
+another stub is named under takes no route of a private name, so two stubs named inside each other
+are refused. A stopped zone counts. A static stub, and a learned refresh, refuse an address that the
+walk never asks, by `dns_proto::ip_net::sendable`.
 
 The delegations that the walk learns below a stub stay in a store of that route. They never enter the
 public tree, because a private `corp.example` and a public one are different zones. This is the
@@ -490,8 +508,12 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [x] The learned stub: the timers and their bounds, its states, and the text of `stub.zone`
       (`zone::StubTimers`, `zone::LearnedStub`).
 - [x] The exchange of a learned stub with one primary (`zone::Learning`).
+- [ ] A restore checks a `[[forward]]` of a generation of its history without the check against the
+      zones at its files, as `check_set_of_history` checks a stub: a forward at a cut that only the
+      journal holds still fails the restore of such an archive.
 - [ ] The refresh task of a learned stub: its timers, the durable write of `stub.zone` through
       `config`, the load at a start, and SERVFAIL to the walk past the expire.
+      Until it lands, `config` refuses a stub with `primaries`, at the key `primaries`.
 - [x] The stub zones of a revision and their rules beside the zones of the operator
       (`zone::Stubs`).
 - [x] The route of a stub (`Route::Stub`).
@@ -536,7 +558,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       `turning_on_the_protection_of_a_stub_drops_the_flattened_sets` hold it.
 - [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
 - [x] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
-- [ ] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
+- [x] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
       key, the rebinding rule, `Via::Stub` and `AnswerIdentity`, so no answer of a stub reaches the
       public cache.
 - [x] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
