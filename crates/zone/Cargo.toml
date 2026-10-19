@@ -15,6 +15,8 @@ dns-proto.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]
+# The manifests that `tests/boundary.rs` reads, which holds this crate to the crates it may name.
+toml.workspace = true
 # The zone lookup against a map from an apex to its zone, which
 # `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number, and the
 # cost of an update (`docs/09-authoritative-zones/05-dynamic-updates.md`).

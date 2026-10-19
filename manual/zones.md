@@ -714,7 +714,8 @@ dc2  IN A    10.0.0.54
 The file holds nothing else. It holds no SOA and no other type. It holds no NS record below the
 name of the zone, and no address of a name that no NS record names. Every record is inside the
 zone. The file names one to eight servers, with eight addresses at most for each. A server under
-`localhost` is refused, because it is this machine.
+`localhost` is refused, because it is this machine. So is an address that this server sends no
+query to: loopback, an unspecified address, link-local or multicast.
 
 A server inside the zone is reached by its address in the file alone, because its name resolves
 through the stub itself. A server outside the zone has no address here, because a zone file holds

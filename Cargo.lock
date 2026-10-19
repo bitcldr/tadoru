@@ -3237,4 +3237,5 @@ dependencies = [
  "criterion",
  "dns-proto",
  "thiserror",
+ "toml",
 ]

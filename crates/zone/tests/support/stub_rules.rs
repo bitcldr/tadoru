@@ -62,6 +62,30 @@ pub fn under_localhost(name: &Name<'_>) -> bool {
         .is_some_and(|label| label.eq_ignore_ascii_case(b"localhost"))
 }
 
+/// Whether the walk can send a query to `address`: not loopback, no address and the rest of
+/// 0.0.0.0/8, not link-local, multicast or the IPv4 broadcast address, with an IPv4 address in its
+/// IPv6 form read as the IPv4 address. Written here rather than taken from `tadoru_core`, so the
+/// checks share no code with what they check.
+pub fn sendable(address: std::net::IpAddr) -> bool {
+    match address.to_canonical() {
+        std::net::IpAddr::V4(four) => {
+            let [first, second, ..] = four.octets();
+            !(first == 0
+                || first == 127
+                || (first == 169 && second == 254)
+                || (224..=239).contains(&first)
+                || four == std::net::Ipv4Addr::BROADCAST)
+        }
+        std::net::IpAddr::V6(six) => {
+            let first = six.segments()[0];
+            !(six == std::net::Ipv6Addr::UNSPECIFIED
+                || six == std::net::Ipv6Addr::LOCALHOST
+                || first & 0xffc0 == 0xfe80
+                || first & 0xff00 == 0xff00)
+        }
+    }
+}
+
 /// Hold the static stub reader to its rules on the text of `records.zone`, as `config` reads a
 /// static stub: the servers or a refusal, never a panic. `named` says where the text came from.
 pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
@@ -85,6 +109,10 @@ pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
     let mut names = HashSet::new();
     for server in servers {
         assert!(server.addresses().len() <= 8, "{named}");
+        assert!(
+            server.addresses().iter().all(|address| sendable(*address)),
+            "{named}: an address that the walk never asks: {server:?}"
+        );
         // A master file holds no name outside its zone, so an address is of a server inside it.
         assert!(
             server.addresses().is_empty() || server.name().is_subdomain_of(apex),
