@@ -57,6 +57,15 @@ caches, fast purge propagation.
    (console ADR-005). An API token works on every node. A session works only on the node that issued
    it, so that node forwards the request. Issue #342.
 
+## Carried in from earlier phases
+
+- [ ] The rule of an ANAME behind a `[[forward]]` or a stub reads `node.toml`, which each node keeps
+      for itself (`09-authoritative-zones/03-aname.md`), so one node can accept a generation of the
+      shared `server.toml` and zones that another node refuses for its own recursion lists or
+      listeners. Decide before replication how a generation is judged: a preflight against every
+      node, a rule that reads no node-local file for shared content, or a node that stops the
+      owner zone rather than the generation. Test two nodes with different `allow_recursion`.
+
 ## Key design notes
 
 - **Two channels carry cluster state, not one** (ADR-023). Config generations carry the

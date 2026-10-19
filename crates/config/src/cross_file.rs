@@ -35,6 +35,7 @@ use zone::Zones;
 use crate::blocking::Blocking;
 use crate::clients::{Checked, Selection};
 use crate::error::ConfigError;
+use crate::node::Node;
 use crate::server::Server;
 
 /// How many source ids a refusal names before it counts the rest.
@@ -53,12 +54,13 @@ pub fn check(
     root: &Path,
     blocking: &Blocking,
     clients: &Checked,
+    node: Option<&Node>,
     server: &Server,
     zones: &Zones,
     stubs: &zone::Stubs,
 ) -> Result<(), ConfigError> {
     check_groups(root, blocking, clients)?;
-    check_zones(root, server, zones, stubs)
+    check_zones(root, node, server, zones, stubs)
 }
 
 /// Check `blocking.toml` and `clients.toml` against each other.
@@ -81,7 +83,14 @@ pub fn check_groups(
     every_group_a_pattern_names_exists(root, blocking, clients)
 }
 
-/// Check `server.toml` against the zones of the set.
+/// Check `server.toml`, and the recursion lists and the listeners of `node.toml`, against the zones
+/// of the set.
+///
+/// `node` is the `node.toml` of the revision that the caller judges, which the rule of an ANAME
+/// behind a forward reads. `None` leaves that rule out, for a generation of the history, which a
+/// rollback checks whole at its time, as the stubs of such a generation are left out
+/// (`crate::check_set_of_history`). The rule reads one node: in a cluster, each node judges a
+/// generation by its own `node.toml` (`09-authoritative-zones/03-aname.md`).
 ///
 /// A stopped zone takes part by its name alone. It answers SERVFAIL for every name in it. Its files
 /// can lack what its journal holds, so what it delegates and what its ANAMEs ask for are not known
@@ -92,6 +101,7 @@ pub fn check_groups(
 /// that adds a cut lets a revision add a stub at it (`09-authoritative-zones/07-zone-types.md`).
 pub fn check_zones(
     root: &Path,
+    node: Option<&Node>,
     server: &Server,
     zones: &Zones,
     stubs: &zone::Stubs,
@@ -103,7 +113,11 @@ pub fn check_zones(
     every_stub_has_a_way_in(root, server, zones, stubs)?;
     no_negative_anchor_lands_where_nothing_validates(root, server, zones)?;
     every_aname_target_has_a_route(root, server, zones)?;
-    no_aname_target_is_narrower_than_its_owner(root, server, zones)
+    no_aname_target_is_narrower_than_its_owner(root, server, zones)?;
+    match node {
+        Some(node) => no_private_aname_route_serves_a_wider_owner(root, node, server, zones, stubs),
+        None => Ok(()),
+    }
 }
 
 /// Check `server.toml` against the stub zones of the set
@@ -1106,6 +1120,116 @@ fn no_aname_target_is_narrower_than_its_owner(
     Ok(())
 }
 
+/// An ANAME whose target leaves the zones of this server by a `[[forward]]` or a stub, for an owner
+/// zone that answers clients who may not resolve through that route, is a refused revision
+/// (`09-authoritative-zones/03-aname.md`).
+///
+/// A forward or a stub answers only the clients on a recursion list, and its answers can be
+/// private. The flattening task asks as the server, so the flattened set would hand those answers
+/// to every client of the owner's zone. So the `query_from` of the owner's zone, its own from
+/// `zone.toml` or else that of `[zones]`, must lie inside `allow_recursion`, and inside
+/// `encrypted_allow_recursion` where a listener reads that list ([`Node::encrypted_listener`]).
+/// The name that the route must answer is where the chain from the target leaves the zones of the
+/// set, read in the route order of the query path ([`Zones::exit_by_route`]): the built-in zone of
+/// `resolver.arpa`, a zone of an operator, then a forward or a stub, and only then another
+/// built-in zone. So a name of no zone, one at or below a cut, which takes the route past the cut,
+/// and a name of a built-in zone such as `home.arpa` that a forward or a stub covers each leave.
+/// Review found the built-in zone read ahead of the forward. A forward and a stub are found as for
+/// a name of no zone: the longest suffix of each. The ordinary route answers everybody, so it needs
+/// no list. A stopped zone, a zone turned off, and an owner that a deeper zone answers for flatten
+/// nothing, as the two checks above read them.
+///
+/// A list holds the owner's `query_from` where its networks together hold every address of it
+/// ([`dns_proto::IpNet::union_covers`]): two halves of a network hold the network. Review found
+/// a network that only one entry may hold.
+///
+/// The refusal names the master file of the owner, the target, the route and the list. It names
+/// the narrower `query_from` and a target of the ordinary route first, because a recursion list of
+/// every address makes an open resolver.
+fn no_private_aname_route_serves_a_wider_owner(
+    root: &Path,
+    node: &Node,
+    server: &Server,
+    zones: &Zones,
+    stubs: &zone::Stubs,
+) -> Result<(), ConfigError> {
+    let covers = dns_proto::IpNet::union_covers;
+    let mut lists = vec![("allow_recursion", node.recursion().allowed())];
+    if node.encrypted_listener() {
+        lists.push((
+            "encrypted_allow_recursion",
+            node.encrypted_recursion().allowed(),
+        ));
+    }
+    for zone in zones.iter().filter(|zone| {
+        zone.stopped().is_none() && zone.enabled() && zone.origin() == zone::Origin::Operator
+    }) {
+        let open = zone
+            .overrides()
+            .query_from()
+            .unwrap_or(server.zone_defaults().query_from());
+        let Some((list, _)) = lists.iter().find(|(_, list)| !covers(list, open)) else {
+            continue;
+        };
+        for owner in zone.anames() {
+            if zones
+                .covering_query(owner.name())
+                .is_some_and(|answering| answering.apex() != zone.apex())
+            {
+                continue;
+            }
+            for target in owner.targets() {
+                let routed = |at: &dns_proto::Name<'_>| {
+                    server.forwards().for_name(at).is_some() || stubs.covering(at).is_some()
+                };
+                let Some(exit) = zones.exit_by_route(target, routed) else {
+                    continue;
+                };
+                let forward = server
+                    .forwards()
+                    .for_name(&exit)
+                    .map(|(_, forward)| forward);
+                let stub = stubs.covering(&exit);
+                // The longer apex of the two answers, as the query path picks a route.
+                let route = match (forward, stub) {
+                    (Some(forward), Some(stub))
+                        if stub.apex().is_subdomain_of(forward.suffix()) =>
+                    {
+                        format!("the stub zone {}", stub.id())
+                    }
+                    (Some(forward), _) => format!("the [[forward]] for {}", forward.suffix()),
+                    (None, Some(stub)) => format!("the stub zone {}", stub.id()),
+                    (None, None) => continue,
+                };
+                let reached = match exit == *target {
+                    true => format!("whose target {target}"),
+                    false => format!("whose target {target} leads to {exit}, which"),
+                };
+                return Err(ConfigError::invalid(
+                    &root
+                        .join(crate::zones::DIR)
+                        .join(zone.id().as_str())
+                        .join(crate::zones::RECORDS),
+                    "zones",
+                    format!(
+                        "zone {} holds an ANAME at {} {reached} goes to {route}, and {list} does \
+                         not cover the query_from of zone {}. The flattened addresses would go to \
+                         clients that the route does not resolve for. Narrow query_from of zone {} \
+                         to the clients that {list} holds, or point the ANAME at a name that the \
+                         ordinary route answers. Widening {list} to every address instead \
+                         would make this server an open resolver",
+                        zone.id(),
+                        owner.name(),
+                        zone.id(),
+                        zone.id()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A group naming a source `blocking.toml` does not define is a refused revision.
 ///
 /// The message names the group, the id and the ids there are. A typo in a source name would
@@ -1241,6 +1365,18 @@ mod tests {
     /// One source, so a group has something real to name.
     fn one_source() -> Blocking {
         blocking("[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n")
+    }
+
+    /// A `node.toml` from `text`.
+    fn node(text: &str) -> Node {
+        let raw: crate::raw::Node = toml::from_str(text).expect("the test wrote valid TOML");
+        Node::validate(raw, Path::new("node.toml")).expect("a node.toml this test wrote")
+    }
+
+    /// A node that resolves for every client, so no check of a route behind a forward or a stub
+    /// refuses an owner zone of any `query_from`.
+    fn open_node() -> Node {
+        node("allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n")
     }
 
     /// A `server.toml` holding the forwards this text writes.
@@ -1610,6 +1746,7 @@ mod tests {
                 root(),
                 &blocking(""),
                 &Checked::default(),
+                Some(&open_node()),
                 &server,
                 &zones,
                 &zone::Stubs::default(),
@@ -1640,6 +1777,7 @@ mod tests {
                     root(),
                     &blocking(""),
                     &Checked::default(),
+                    Some(&open_node()),
                     &server,
                     &zones,
                     &zone::Stubs::default()
@@ -1684,6 +1822,7 @@ mod tests {
                 root(),
                 &blocking(""),
                 &Checked::default(),
+                Some(&open_node()),
                 &server,
                 &zones,
                 &zone::Stubs::default(),
@@ -1703,6 +1842,7 @@ mod tests {
                 root(),
                 &blocking(""),
                 &Checked::default(),
+                Some(&open_node()),
                 &server,
                 &zones,
                 &zone::Stubs::default(),
@@ -1729,6 +1869,7 @@ mod tests {
             root(),
             &blocking(""),
             &Checked::default(),
+            Some(&open_node()),
             &server,
             &with_cuts(),
             &zone::Stubs::default(),
@@ -1764,6 +1905,7 @@ mod tests {
                 root(),
                 &blocking(""),
                 &Checked::default(),
+                Some(&open_node()),
                 &server(&entry(suffix)),
                 &zones,
                 &zone::Stubs::default(),
@@ -1786,6 +1928,7 @@ mod tests {
                     root(),
                     &blocking(""),
                     &Checked::default(),
+                    Some(&open_node()),
                     &server(&entry(suffix)),
                     &zones,
                     &zone::Stubs::default()
@@ -1817,6 +1960,7 @@ mod tests {
                 root(),
                 &blocking(""),
                 &Checked::default(),
+                Some(&open_node()),
                 &server(&text(forward, suffix)),
                 &zones,
                 &zone::Stubs::default(),
@@ -1877,6 +2021,7 @@ mod tests {
             root(),
             &blocking(""),
             &Checked::default(),
+            Some(&open_node()),
             &server,
             &with_zone("in-addr.arpa"),
             &zone::Stubs::default(),
@@ -1901,6 +2046,7 @@ mod tests {
             root(),
             &blocking(""),
             &Checked::default(),
+            Some(&open_node()),
             &server,
             &with_zone("home.arpa"),
             &zone::Stubs::default(),
@@ -1934,6 +2080,7 @@ mod tests {
             root(),
             &blocking(""),
             &Checked::default(),
+            Some(&open_node()),
             &server,
             &zones,
             &zone::Stubs::default(),
@@ -2051,6 +2198,276 @@ mod tests {
         assert!(narrowed.is_ok(), "{narrowed:?}");
     }
 
+    /// An ANAME whose target goes to a `[[forward]]` or a stub is refused where the owner's zone
+    /// answers clients that `allow_recursion` does not hold, or that `encrypted_allow_recursion`
+    /// does not hold while a listener reads it (`03-aname.md`). The name where the chain leaves the
+    /// zones decides: a target of no zone, a local alias that leads out, and a target at or below a
+    /// cut, which takes the route past the cut. An owner zone inside the lists passes, and so does a
+    /// target of the ordinary route.
+    #[test]
+    fn an_aname_behind_a_private_route_is_refused_for_a_wider_owner() {
+        let home: &[&str] = &["192.168.1.0/24"];
+        let owner = |lines: &str, list: Option<&[&str]>| {
+            Zones::new(
+                vec![listed_zone(
+                    "home.arpa",
+                    &format!("lab IN NS ns.example.org.\n{lines}"),
+                    list,
+                )],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote")
+        };
+        let forward = |suffix: &str| {
+            server(&format!(
+                "resolution = \"recurse\"\n[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
+            ))
+        };
+        let refused = |node: &Node, server: &Server, zones: &Zones, stubs: &zone::Stubs| {
+            check_zones(root(), Some(node), server, zones, stubs)
+                .err()
+                .map(|error| error.to_string())
+        };
+        let plain = node("");
+        let none = zone::Stubs::default();
+        for (lines, suffix) in [
+            ("@ IN ANAME lb.example.net.\n", "example.net"),
+            (
+                "@ IN ANAME web\nweb IN CNAME lb.example.net.\n",
+                "example.net",
+            ),
+            ("@ IN ANAME www.lab\n", "lab.home.arpa"),
+            ("@ IN ANAME www.x.lab\n", "x.lab.home.arpa"),
+        ] {
+            let said = refused(&plain, &forward(suffix), &owner(lines, None), &none)
+                .unwrap_or_else(|| panic!("{lines}: an open owner"));
+            assert!(
+                said.contains(&format!("goes to the [[forward]] for {suffix}."))
+                    && said.contains(
+                        "allow_recursion does not cover the query_from of zone home-arpa"
+                    ),
+                "{lines}: {said}"
+            );
+            assert_eq!(
+                refused(&plain, &forward(suffix), &owner(lines, Some(home)), &none),
+                None,
+                "{lines}: an owner inside allow_recursion"
+            );
+        }
+        // The ordinary route answers everybody.
+        let ordinary = server("resolution = \"recurse\"\n");
+        let lines = "@ IN ANAME lb.example.net.\n";
+        assert_eq!(refused(&plain, &ordinary, &owner(lines, None), &none), None);
+
+        // A stub that covers the name where the chain leaves.
+        let apex = dns_proto::Name::from_text("example.net").expect("a name");
+        let servers = zone::StubServers::read(
+            &apex,
+            "example.net. 300 IN NS dc1.example.net.\ndc1.example.net. 300 IN A 192.168.1.53\n",
+        )
+        .expect("a stub this test wrote");
+        let stub = zone::StubZone::new(
+            zone::ZoneId::new("example-net").expect("an id"),
+            apex,
+            true,
+            zone::StubSource::Static(servers),
+        )
+        .expect("a stub zone");
+        let stubs = zone::Stubs::without_zones(vec![stub]).expect("a set of stubs");
+        let said = refused(&plain, &ordinary, &owner(lines, None), &stubs).expect("a stub");
+        assert!(said.contains("goes to the stub zone example-net"), "{said}");
+        assert_eq!(
+            refused(&plain, &ordinary, &owner(lines, Some(home)), &stubs),
+            None
+        );
+
+        // The encrypted list counts where a listener reads it, and not otherwise.
+        let open = "allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\nencrypted_allow_recursion = [\"10.0.0.0/8\"]\n";
+        let listening = node(&format!("{open}http_socket = true\n"));
+        let said = refused(
+            &listening,
+            &forward("example.net"),
+            &owner(lines, None),
+            &none,
+        )
+        .expect("a listener of the encrypted list");
+        assert!(
+            said.contains("encrypted_allow_recursion does not cover"),
+            "{said}"
+        );
+        assert_eq!(
+            refused(
+                &node(open),
+                &forward("example.net"),
+                &owner(lines, None),
+                &none
+            ),
+            None,
+            "no listener of the encrypted list"
+        );
+        // An open encrypted list does not stand in for the plain one.
+        let phones =
+            node("encrypted_allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\nhttp_socket = true\n");
+        let said = refused(&phones, &forward("example.net"), &owner(lines, None), &none)
+            .expect("the default allow_recursion");
+        assert!(
+            said.contains(", and allow_recursion does not cover"),
+            "{said}"
+        );
+
+        // A list holds the owner's list where its networks together hold it.
+        let halves = node("allow_recursion = [\"192.168.1.0/25\", \"192.168.1.128/25\"]\n");
+        assert_eq!(
+            refused(
+                &halves,
+                &forward("example.net"),
+                &owner(lines, Some(home)),
+                &none
+            ),
+            None,
+            "two halves hold the network"
+        );
+        let half = node("allow_recursion = [\"192.168.1.0/25\"]\n");
+        assert!(
+            refused(
+                &half,
+                &forward("example.net"),
+                &owner(lines, Some(home)),
+                &none
+            )
+            .is_some()
+        );
+        // Two adjacent IPv6 halves hold their network, and an owner of an IPv4 and an IPv6
+        // network is refused where the list holds the IPv4 one alone. Review asked for both.
+        let six: &[&str] = &["fd00::/8"];
+        let six_halves = node("allow_recursion = [\"fd00::/9\", \"fd80::/9\"]\n");
+        assert_eq!(
+            refused(
+                &six_halves,
+                &forward("example.net"),
+                &owner(lines, Some(six)),
+                &none
+            ),
+            None,
+            "two IPv6 halves hold the network"
+        );
+        let dual: &[&str] = &["192.168.1.0/24", "fd00::/8"];
+        let four = node("allow_recursion = [\"192.168.1.0/24\"]\n");
+        assert!(
+            refused(
+                &four,
+                &forward("example.net"),
+                &owner(lines, Some(dual)),
+                &none
+            )
+            .is_some(),
+            "an IPv6 network of the owner outside the list"
+        );
+
+        // The refusal names the narrower list and a target of the ordinary route first, and warns
+        // of an open resolver.
+        let said = refused(&plain, &forward("example.net"), &owner(lines, None), &none)
+            .expect("an open owner");
+        assert!(
+            said.contains(
+                "Narrow query_from of zone home-arpa to the clients that allow_recursion holds"
+            ) && said.contains("a name that the ordinary route answers")
+                && said.contains("open resolver"),
+            "{said}"
+        );
+    }
+
+    /// A forward or a stub at a zone that this build serves, such as `home.arpa`, takes the names
+    /// of that zone, as the query path routes them, so the chain of an ANAME target leaves there:
+    /// directly, through a local CNAME, and through a local DNAME. An open owner is refused, and
+    /// the refusal names the route. Review found the built-in zone read ahead of the route.
+    #[test]
+    fn a_route_over_a_built_in_zone_is_held_to_its_list() {
+        let owner = |lines: &str| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n{lines}"
+            );
+            let zone = zone::Zone::read(
+                zone::ZoneId::new("example-com").expect("an id"),
+                dns_proto::Name::from_text("example.com").expect("a name"),
+                &text,
+            )
+            .expect("the zone this test wrote");
+            Zones::new(vec![zone], zone::Served::Locally).expect("one zone and the built-in ones")
+        };
+        let forward = server("[[forward]]\nsuffix = \"home.arpa\"\nto = [\"192.168.1.1\"]\n");
+        let apex = dns_proto::Name::from_text("home.arpa").expect("a name");
+        let servers = zone::StubServers::read(
+            &apex,
+            "home.arpa. 300 IN NS router.home.arpa.\nrouter.home.arpa. 300 IN A 192.168.1.1\n",
+        )
+        .expect("a stub this test wrote");
+        let stub = zone::StubZone::new(
+            zone::ZoneId::new("home-arpa").expect("an id"),
+            apex,
+            true,
+            zone::StubSource::Static(servers),
+        )
+        .expect("a stub zone");
+        let stubs = zone::Stubs::without_zones(vec![stub]).expect("a set of stubs");
+        let recurse = server("resolution = \"recurse\"\n");
+        for lines in [
+            "@ IN ANAME nas.home.arpa.\n",
+            "@ IN ANAME web\nweb IN CNAME nas.home.arpa.\n",
+            "@ IN ANAME nas.lan\nlan IN DNAME home.arpa.\n",
+        ] {
+            for (server, stubs, route) in [
+                (
+                    &forward,
+                    &zone::Stubs::default(),
+                    "the [[forward]] for home.arpa.",
+                ),
+                (&recurse, &stubs, "the stub zone home-arpa"),
+            ] {
+                let said = check_zones(root(), Some(&node("")), server, &owner(lines), stubs)
+                    .expect_err(lines)
+                    .to_string();
+                assert!(
+                    said.contains(&format!("goes to {route}")),
+                    "{lines}: {said}"
+                );
+            }
+            // With no route over it, the built-in zone answers, and nothing is refused.
+            assert!(
+                check_zones(
+                    root(),
+                    Some(&node("")),
+                    &recurse,
+                    &owner(lines),
+                    &zone::Stubs::default()
+                )
+                .is_ok(),
+                "{lines}"
+            );
+        }
+        // Two names that `Policy::route` gives a zone ahead of a route over them: a name of
+        // `resolver.arpa` under a forward for `arpa`, and a name of a zone of the operator under a
+        // forward for a wider suffix. Neither is refused. Review found that a check of the route
+        // ahead of the zones refused both, and that no test said so.
+        for (forward, lines) in [
+            ("arpa", "@ IN ANAME _dns.resolver.arpa.\n"),
+            ("com", "@ IN ANAME www\nwww IN A 192.0.2.5\n"),
+        ] {
+            let server = server(&format!(
+                "resolution = \"recurse\"\n[[forward]]\nsuffix = \"{forward}\"\nto = [\"192.168.1.1\"]\n"
+            ));
+            let checked = check_zones(
+                root(),
+                Some(&node("")),
+                &server,
+                &owner(lines),
+                &zone::Stubs::default(),
+            );
+            assert!(checked.is_ok(), "{forward}: {checked:?}");
+        }
+    }
+
     /// An ANAME target with no route is refused: one outside every zone, one at or below a cut, and
     /// one whose local chain leaves the zones. A forward that covers the name where the chain
     /// leaves, the forwarders, or recursion is a route. A target that a zone answers needs none.
@@ -2082,6 +2499,7 @@ mod tests {
                 root(),
                 &blocking(""),
                 &Checked::default(),
+                Some(&open_node()),
                 &none,
                 &home_with(lines),
                 &zone::Stubs::default(),
@@ -2119,6 +2537,7 @@ mod tests {
                     root(),
                     &blocking(""),
                     &Checked::default(),
+                    Some(&open_node()),
                     route,
                     &home_with(lines),
                     &zone::Stubs::default()
@@ -2137,6 +2556,7 @@ mod tests {
                     root(),
                     &blocking(""),
                     &Checked::default(),
+                    Some(&open_node()),
                     &none,
                     &home_with(lines),
                     &zone::Stubs::default()
@@ -2163,7 +2583,13 @@ mod tests {
 
     /// The checks of the zones alone, on a server that `text` writes.
     fn zones_with(text: &str, zones: &Zones) -> Result<(), ConfigError> {
-        check_zones(root(), &server(text), zones, &zone::Stubs::default())
+        check_zones(
+            root(),
+            Some(&open_node()),
+            &server(text),
+            zones,
+            &zone::Stubs::default(),
+        )
     }
 
     /// Two stubs whose servers are each named inside the other are refused: the walk of the stub
@@ -2189,7 +2615,8 @@ mod tests {
             zone::Stubs::without_zones(vec![a.clone(), b("b.example. 300 IN NS ns.a.example.\n")])
                 .expect("a set");
         let recursing = server("resolution = \"recurse\"\n");
-        let refused = check_zones(root(), &recursing, &zones, &crossed).expect_err("a cycle");
+        let refused = check_zones(root(), Some(&open_node()), &recursing, &zones, &crossed)
+            .expect_err("a cycle");
         assert!(refused.to_string().contains("a-example"), "{refused}");
         let glued = zone::Stubs::without_zones(vec![
             a,
@@ -2199,7 +2626,7 @@ mod tests {
             ),
         ])
         .expect("a set");
-        assert!(check_zones(root(), &recursing, &zones, &glued).is_ok());
+        assert!(check_zones(root(), Some(&open_node()), &recursing, &zones, &glued).is_ok());
     }
 
     /// A static stub with no server that this server can ask is refused, naming its
@@ -2224,7 +2651,7 @@ mod tests {
             zone::Stubs::without_zones(vec![stub]).expect("a set of stubs")
         };
         let check = |toml: &str, zones: &Zones, stubs: &zone::Stubs| {
-            check_zones(root(), &server(toml), zones, stubs)
+            check_zones(root(), Some(&open_node()), &server(toml), zones, stubs)
         };
         let lab = |lines: &str| {
             let text = format!(
@@ -2596,7 +3023,14 @@ mod tests {
             let server = server(text);
             let passes: Vec<bool> = (0..all)
                 .map(|mask| {
-                    check_zones(root(), &server, &with(mask), &zone::Stubs::default()).is_ok()
+                    check_zones(
+                        root(),
+                        Some(&open_node()),
+                        &server,
+                        &with(mask),
+                        &zone::Stubs::default(),
+                    )
+                    .is_ok()
                 })
                 .collect();
             for (mask, passed) in passes.iter().enumerate() {

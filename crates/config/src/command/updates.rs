@@ -1311,6 +1311,7 @@ impl ConfigManager {
                 &self.roots.config.path,
                 &published.blocking,
                 &published.clients,
+                Some(&published.node),
                 &published.server,
                 zones,
                 &published.stubs,
@@ -1709,6 +1710,7 @@ impl ConfigManager {
                 })?;
             crate::cross_file::check_zones(
                 &self.roots.config.path,
+                Some(&unserved.node),
                 &unserved.server,
                 &set,
                 &unserved.stubs,
@@ -1828,6 +1830,7 @@ impl ConfigManager {
             let snapshot = unserved.serve(Arc::new(zones));
             crate::cross_file::check_zones(
                 &self.roots.config.path,
+                Some(&snapshot.node),
                 &snapshot.server,
                 &snapshot.zones,
                 &snapshot.stubs,
@@ -1928,6 +1931,7 @@ impl ConfigManager {
         // whose journal replays counts with its replay, and a listed zone with its files.
         crate::cross_file::check_zones(
             &self.roots.config.path,
+            Some(&snapshot.node),
             &snapshot.server,
             &snapshot.zones,
             &snapshot.stubs,
@@ -2304,6 +2308,7 @@ impl ConfigManager {
         // start refuses that set, as a check of the files alone did.
         crate::cross_file::check_zones(
             &self.roots.config.path,
+            Some(&snapshot.node),
             &snapshot.server,
             &snapshot.zones,
             &snapshot.stubs,
@@ -18683,6 +18688,218 @@ pub(super) mod tests {
         assert!(!journal(&dir).exists());
     }
 
+    /// Every path that checks a set reads the `node.toml` of its revision in the check of an ANAME
+    /// behind a forward (`03-aname.md`). A zone whose ANAME target goes to a `[[forward]]` is
+    /// refused while `allow_recursion` is the default and the zone answers everybody, and it passes
+    /// once `allow_recursion` holds everybody. Under the open list:
+    /// - the check of a generation whose zones replay a journal passes;
+    /// - an update passes;
+    /// - the start passes;
+    /// - the check after a remake passes.
+    ///
+    /// An edit of `node.toml` that narrows the list again is refused, and so is a start of the same
+    /// files under a narrow `node.toml`. Each of them would refuse with the default `node.toml` in
+    /// place of the one of its revision.
+    #[test]
+    fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
+        let (dir, manager, _live) = serving();
+        // A journal, so the check of each generation replays it.
+        update_n(&manager, 0, 105);
+        generation(
+            &manager,
+            "forward",
+            super::super::tests::replace(
+                "server.toml",
+                "resolution = \"recurse\"\n[[forward]]\nsuffix = \"example.net\"\n\
+                 to = [\"192.168.1.1\"]\n",
+            ),
+            110,
+        );
+        let other = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        let zone = || {
+            Payload::Batch(vec![
+                other("zone.toml", "name = \"other.test\"\nkind = \"primary\"\n"),
+                other(
+                    "records.zone",
+                    "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 300)\n\
+                     @ IN NS ns.other.test.\nns IN A 192.0.2.2\n@ IN ANAME lb.example.net.\n",
+                ),
+            ])
+        };
+        let refusal = |error: CommandError| {
+            let said = error.to_string();
+            assert!(
+                said.contains("goes to the [[forward]] for example.net.")
+                    && said.contains("allow_recursion does not cover"),
+                "{said}"
+            );
+        };
+        refusal(
+            manager
+                .submit(super::super::tests::command("refused", zone()), 120)
+                .expect_err("the default allow_recursion"),
+        );
+        let open = "allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n";
+        generation(
+            &manager,
+            "open",
+            super::super::tests::replace("node.toml", open),
+            130,
+        );
+        generation(&manager, "zone", zone(), 140);
+        // The check of an update reads the node of the revision in force.
+        update_n(&manager, 1, 145);
+        refusal(
+            manager
+                .submit(
+                    super::super::tests::command(
+                        "narrow",
+                        super::super::tests::replace("node.toml", ""),
+                    ),
+                    150,
+                )
+                .expect_err("allow_recursion narrowed again"),
+        );
+        // The start reads the node of the revision that it starts.
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        // The same files under a narrow `node.toml`, as a build before the rule took them, refuse
+        // the start.
+        let running = manager.generations.current().unwrap().unwrap();
+        let mut narrow = manager.snapshot_of(running).unwrap();
+        narrow.node = crate::node::Node::default();
+        let refused = manager
+            .replay_and_publish(narrow, |_| Ok::<(), CommandError>(()))
+            .expect_err("a narrow node.toml");
+        refusal(refused);
+        drop(manager);
+        // The check after a remake reads it too: a damaged tail stops the zone at the start, and
+        // the remake of its journal is decided.
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(&dir), bytes).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        drop(manager);
+        let decided = stopped(&dir).decide_cut(&example_test(), None);
+        assert!(decided.is_ok(), "{decided:?}");
+    }
+
+    /// The same paths with a narrow `node.toml`, so that a path that read no node would pass what
+    /// they refuse. `other.test` holds `@ ANAME t.other.test.`, which its own zone answers.
+    /// - An update that makes `t` an alias of a name behind the forward is refused with the
+    ///   default `allow_recursion`, and passes once the list is open.
+    /// - A narrow list put in force by a check of the files alone, as a build before the rule made
+    ///   it, leaves the journal holding that alias. The start then stops `other.test` for the rule.
+    /// - The check after a cut of that journal, damaged at its tail, keeps the alias, and is
+    ///   refused.
+    ///
+    /// Review asked for a narrow failure beside each open success.
+    #[test]
+    fn every_path_refuses_an_aname_behind_a_forward_under_a_narrow_node_toml() {
+        let (dir, manager, _live) = serving();
+        generation(
+            &manager,
+            "forward",
+            super::super::tests::replace(
+                "server.toml",
+                "resolution = \"recurse\"\n[[forward]]\nsuffix = \"example.net\"\n\
+                 to = [\"192.168.1.1\"]\n",
+            ),
+            110,
+        );
+        let other = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        generation(
+            &manager,
+            "other",
+            Payload::Batch(vec![
+                other("zone.toml", &meta("other.test")),
+                other(
+                    "records.zone",
+                    "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 300)\n\
+                     @ IN NS ns.other.test.\nns IN A 192.0.2.2\n@ IN ANAME t.other.test.\n",
+                ),
+            ]),
+            120,
+        );
+        let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 16];
+        alias.extend_from_slice(b"\x02lb\x07example\x03net\x00");
+        let update = |name: &str| command_other(name, update_in(OTHER, &alias, b"\x01t"));
+        let refused = manager
+            .submit_update(update("u-narrow"), 200)
+            .expect_err("the default allow_recursion");
+        assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("allow_recursion does not cover"),
+            "{refused}"
+        );
+        let open = "allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n";
+        generation(
+            &manager,
+            "open",
+            super::super::tests::replace("node.toml", open),
+            210,
+        );
+        assert_eq!(
+            manager.submit_update(update("u-open"), 220).unwrap(),
+            UpdateDone::Applied
+        );
+        generation_of_files(
+            &manager,
+            "narrow-files",
+            super::super::tests::replace("node.toml", ""),
+            230,
+        );
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        let stops: Vec<_> = replayed
+            .stopped
+            .iter()
+            .filter(|(id, reason)| {
+                id.as_str() == "other-test" && reason.contains("allow_recursion does not cover")
+            })
+            .collect();
+        assert_eq!(stops.len(), 1, "{:?}", replayed.stopped);
+        drop(manager);
+        // A damaged tail stops the zone for its journal at the next start, and the cut keeps
+        // every whole transaction, the alias included.
+        let path = dir
+            .path()
+            .join("state")
+            .join(crate::zones::DIR)
+            .join("other-test")
+            .join(FILE);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(&path, bytes).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(
+            replayed
+                .stopped
+                .iter()
+                .any(|(id, _)| id.as_str() == "other-test"),
+            "{:?}",
+            replayed.stopped
+        );
+        drop(manager);
+        let decided = stopped(&dir).decide_cut(&other_test(), None);
+        assert!(
+            decided
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("allow_recursion does not cover")),
+            "{decided:?}"
+        );
+    }
+
     /// The check of an update reads a zone stopped for its journal by its name alone. An update of
     /// `other.test` makes the target of its ANAME an alias into the cut `lab` of `example.test`.
     /// Where `example.test` is served, the chain leaves at the cut. The server has no route, so the
@@ -22673,6 +22890,7 @@ pub(super) mod tests {
                         &million.manager.roots.config.path,
                         &published.blocking,
                         &published.clients,
+                        Some(&published.node),
                         &published.server,
                         &with,
                         &published.stubs,

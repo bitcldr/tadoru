@@ -492,6 +492,7 @@ impl ConfigManager {
             .map_err(|error| refused(format!("break a rule of a set of zones: {error}")))?;
         crate::cross_file::check_zones(
             &self.roots.config.path,
+            Some(&read.unserved.node),
             &read.unserved.server,
             &set,
             &read.unserved.stubs,

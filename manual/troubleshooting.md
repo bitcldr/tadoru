@@ -749,6 +749,41 @@ Set `forwarders`, set `resolution = "recurse"`, or add a `[[forward]]` for the n
 `No route reaches`. Where a CNAME of your zones leads out of them, the message names that name, and
 the forward must cover it. All your zones together hold at most 1,000 names with an ANAME.
 
+A target that a `[[forward]]` or a stub zone answers is refused where the owner's zone answers
+clients that this server does not resolve for. A forward or a stub answers only the clients of
+`allow_recursion`, and its answers can be private. The server looks the target up itself, so the
+addresses would go to every client of the owner's zone. So the `query_from` of the owner's zone,
+from its `zone.toml` or else from `[zones]`, must lie inside `allow_recursion` of `node.toml`. Where
+this node has an encrypted listener, it must lie inside `encrypted_allow_recursion` too. The
+networks of a list count together, so two halves of a network hold that network. A target at or
+below a delegation of your zones, or in a zone that this server serves itself such as `home.arpa`,
+counts by the forward or the stub zone that answers it. With the defaults, `query_from` holds every
+address and `allow_recursion` holds the private ranges, so such a target is refused:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home holds an ANAME at home.arpa. whose target lb.corp.example. goes to the [[forward]] for corp.example., and allow_recursion does not cover the query_from of zone home. The flattened addresses would go to clients that the route does not resolve for. Narrow query_from of zone home to the clients that allow_recursion holds, or point the ANAME at a name that the ordinary route answers. Widening allow_recursion to every address instead would make this server an open resolver
+```
+
+Do one of these:
+
+- Narrow `query_from` of the owner's zone to the networks of your house, in its `zone.toml`.
+- Point the ANAME at a name that the forwarders or the walk answer, rather than at a name of the
+  forward or the stub.
+
+Do not widen `allow_recursion` to every address to make the refusal go. That makes this server an
+open resolver, which [Configuration](configuration.md) warns against. A wider list that still holds
+only your own networks is fine.
+
+The refusal comes from any change you apply, and also from a change of `node.toml` that narrows a
+list. In a cluster, each node judges the zones by its own `node.toml`.
+
+After an upgrade to a build with this rule, a configuration that the server ran before can be
+refused at the start. The server then does not start, and the log names the file, the zone and the
+list, in the form `tadoru: ./data/config/zones/<zone>/records.zone, setting zones: zone <zone> holds
+an ANAME at ...`. Stop the service, for example with `systemctl stop tadoru`, edit the `zone.toml`
+of the zone or the ANAME in its `records.zone` with `tadoru config edit`, and start the service
+again.
+
 A name with an ANAME answers A, AAAA and ANY with SERVFAIL and Extended DNS Error 14, Not Ready,
 while it has no addresses yet. The server looks up the targets when the zone loads or the ANAME
 records of the name change, and again before the addresses expire. Every other type answers from the

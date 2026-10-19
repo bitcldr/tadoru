@@ -83,6 +83,60 @@ impl IpNet {
     }
 }
 
+impl IpNet {
+    /// The first and the last address of this range as numbers of its family, with whether the
+    /// family is IPv6.
+    fn bounds(&self) -> (bool, u128, u128) {
+        let (six, first, host_bits) = match self.address {
+            IpAddr::V4(four) => (
+                false,
+                u128::from(u32::from(four)),
+                32 - u32::from(self.prefix),
+            ),
+            IpAddr::V6(six) => (true, u128::from(six), 128 - u32::from(self.prefix)),
+        };
+        let last = match host_bits {
+            128 => u128::MAX,
+            bits => first | ((1u128 << bits) - 1),
+        };
+        (six, first, last)
+    }
+
+    /// Whether the ranges of `outer`, taken together, hold every address of every range of
+    /// `inner`. Two ranges that meet can cover a range that neither holds alone:
+    /// `192.168.0.0/25` and `192.168.0.128/25` cover `192.168.0.0/24`. An address of one family
+    /// is never held by a range of the other, as [`IpNet::contains`] reads it. An empty `inner` is
+    /// covered by anything.
+    ///
+    /// The one reading of a list of clients inside another, for `config`, which checks a
+    /// revision, and `pipeline`, which checks a lookup (`09-authoritative-zones/03-aname.md`).
+    pub fn union_covers(outer: &[IpNet], inner: &[IpNet]) -> bool {
+        inner.iter().all(|net| {
+            let (six, first, last) = net.bounds();
+            let mut ranges: Vec<(u128, u128)> = outer
+                .iter()
+                .map(IpNet::bounds)
+                .filter(|(family, _, _)| *family == six)
+                .map(|(_, low, high)| (low, high))
+                .collect();
+            ranges.sort_unstable();
+            // The first address of `net` that no range seen so far holds.
+            let mut need = first;
+            for (low, high) in ranges {
+                if low > need {
+                    return false;
+                }
+                if high >= last {
+                    return true;
+                }
+                // `high` is below `last`, so one more fits.
+                need = need.max(high + 1);
+            }
+            false
+        })
+    }
+}
+
 impl std::fmt::Display for IpNet {
     /// The address alone where every bit of it decides the range, and `/` with the number
     /// otherwise, so a host written as a bare address reads back as one.
@@ -204,6 +258,93 @@ fn mask128(bits: u8) -> u128 {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// The union reading of [`IpNet::union_covers`] agrees with the reading address by address,
+    /// for every range inside `10.0.0.0/29` as `inner`, against every set of up to three such
+    /// ranges as `outer`: 8,640 cases, the gaps and the ranges that meet included. A range of the
+    /// other family covers nothing.
+    #[test]
+    fn a_union_of_ranges_covers_as_its_addresses_do() {
+        let nets: Vec<IpNet> = (29u8..=32)
+            .flat_map(|prefix| {
+                let size = 1u32 << (32 - u32::from(prefix));
+                (0..8 / size).map(move |at| {
+                    let address = Ipv4Addr::from(u32::from(Ipv4Addr::new(10, 0, 0, 0)) + at * size);
+                    IpNet::new(IpAddr::V4(address), prefix).unwrap()
+                })
+            })
+            .collect();
+        assert_eq!(nets.len(), 15);
+        let addresses = |net: &IpNet| -> Vec<u32> {
+            (0..8u32)
+                .filter(|last| net.contains(IpAddr::V4(Ipv4Addr::new(10, 0, 0, *last as u8))))
+                .collect()
+        };
+        let mut sets: Vec<Vec<IpNet>> = vec![Vec::new()];
+        for a in 0..nets.len() {
+            sets.push(vec![nets[a]]);
+            for b in a + 1..nets.len() {
+                sets.push(vec![nets[a], nets[b]]);
+                for c in b + 1..nets.len() {
+                    sets.push(vec![nets[a], nets[b], nets[c]]);
+                }
+            }
+        }
+        assert_eq!(sets.len(), 576);
+        for outer in &sets {
+            let held: Vec<u32> = outer.iter().flat_map(addresses).collect();
+            for inner in &nets {
+                let expected = addresses(inner)
+                    .iter()
+                    .all(|address| held.contains(address));
+                assert_eq!(
+                    IpNet::union_covers(outer, &[*inner]),
+                    expected,
+                    "{outer:?} over {inner}"
+                );
+            }
+        }
+        let halves = [
+            IpNet::parse("192.168.0.0/25").unwrap(),
+            IpNet::parse("192.168.0.128/25").unwrap(),
+        ];
+        assert!(IpNet::union_covers(
+            &halves,
+            &[IpNet::parse("192.168.0.0/24").unwrap()]
+        ));
+        let every = [
+            IpNet::parse("0.0.0.0/0").unwrap(),
+            IpNet::parse("::/0").unwrap(),
+        ];
+        assert!(IpNet::union_covers(&every, &every));
+        assert!(
+            !IpNet::union_covers(&every[..1], &every[1..]),
+            "another family"
+        );
+        assert!(IpNet::union_covers(&[], &[]));
+        // A list that covers nothing is covered by any list, and no list but one that covers it
+        // covers a list of two networks. Review asked for each.
+        assert!(IpNet::union_covers(&halves, &[]));
+        let two = [
+            IpNet::parse("10.0.0.0/24").unwrap(),
+            IpNet::parse("10.0.1.0/24").unwrap(),
+        ];
+        assert!(!IpNet::union_covers(&two[..1], &two), "the first alone");
+        assert!(!IpNet::union_covers(&two[1..], &two), "the second alone");
+        assert!(IpNet::union_covers(&two, &two));
+        let both = [
+            IpNet::parse("10.0.0.0/8").unwrap(),
+            IpNet::parse("2001:db8::/32").unwrap(),
+        ];
+        assert!(!IpNet::union_covers(&both[..1], &both), "IPv4 alone");
+        let six = [
+            IpNet::parse("2001:db8::/33").unwrap(),
+            IpNet::parse("2001:db8:8000::/33").unwrap(),
+        ];
+        assert!(IpNet::union_covers(&six, &both[1..]), "two IPv6 halves");
+        assert!(!IpNet::union_covers(&six[1..], &both[1..]), "one IPv6 half");
+    }
+
     use super::*;
 
     #[test]

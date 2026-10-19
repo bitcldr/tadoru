@@ -193,6 +193,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         &roots.config.path,
         &config.blocking,
         &config.clients,
+        Some(&config.node),
         &config.server,
         &config.zones,
         &config.stubs,
@@ -328,6 +329,7 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
     let mut blocking = Blocking::default();
     let mut clients = clients::Checked::default();
     let mut server = Server::default();
+    let mut node = Node::default();
     let mut zone_parts = std::collections::BTreeMap::new();
     for (name, text) in files {
         match *name {
@@ -340,6 +342,14 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
                 let raw: raw::Server = toml::from_str(text)
                     .map_err(|error| ConfigError::unparsable(&path, &error, text))?;
                 server = Server::validate(raw, &path)?;
+            }
+            // For its recursion lists and its listeners, which the check of an ANAME behind a
+            // forward reads (`09-authoritative-zones/03-aname.md`).
+            node::FILE => {
+                let path = root.join(name);
+                let raw: raw::Node = toml::from_str(text)
+                    .map_err(|error| ConfigError::unparsable(&path, &error, text))?;
+                node = Node::validate(raw, &path)?;
             }
             // Every other name, because a zone is a path rather than a name and the two
             // files of one are found by where they are. A path under `zones/` that is
@@ -364,7 +374,13 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
         Held::Active => &stubs,
         Held::History => &none,
     };
-    cross_file::check(root, &blocking, &clients, &server, &zones, against)?;
+    // A generation of the history is judged at its time, so the rule that reads `node.toml` is
+    // left out for it, as its stubs are.
+    let node = match held {
+        Held::Active => Some(&node),
+        Held::History => None,
+    };
+    cross_file::check(root, &blocking, &clients, node, &server, &zones, against)?;
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
     // the restore rather than the start that follows it.
@@ -630,6 +646,45 @@ mod tests {
             state: decided("state"),
             runtime: decided("run"),
         }
+    }
+
+    /// The check of a staged set reads its `node.toml` for an ANAME behind a forward: the same
+    /// zone and forward pass with `allow_recursion` open to everybody, and are refused with the
+    /// default list or with no `node.toml` in the set (`09-authoritative-zones/03-aname.md`). The
+    /// check of a generation of the history leaves the rule out.
+    #[test]
+    fn the_check_of_a_set_reads_its_node_toml() {
+        let root = Path::new("/config");
+        let server = "resolution = \"recurse\"\n[[forward]]\nsuffix = \"example.net\"\n\
+                      to = [\"192.168.1.1\"]\n";
+        let records = "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. (1 3600 600 604800 300)\n\
+                       @ IN NS ns.other.test.\nns IN A 192.0.2.2\n@ IN ANAME lb.example.net.\n";
+        let meta = "name = \"other.test\"\nkind = \"primary\"\n";
+        let set = |node: Option<&'static str>| {
+            let mut files = vec![
+                (server::FILE, server),
+                ("zones/other-test/zone.toml", meta),
+                ("zones/other-test/records.zone", records),
+            ];
+            files.extend(node.map(|node| (node::FILE, node)));
+            check_set(root, &files)
+        };
+        assert!(set(Some("allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n")).is_ok());
+        for node in [Some(""), None] {
+            let error = set(node).expect_err("the default allow_recursion");
+            assert!(
+                error.to_string().contains("allow_recursion does not cover"),
+                "{node:?}: {error}"
+            );
+        }
+        // A generation of the history is judged at its time, so the rule is left out for it.
+        let mut files = vec![
+            (server::FILE, server),
+            ("zones/other-test/zone.toml", meta),
+            ("zones/other-test/records.zone", records),
+        ];
+        files.push((node::FILE, ""));
+        assert!(check_set_of_history(root, &files).is_ok());
     }
 
     /// `root_hints` has no spelling for its default, so `show` says what an unset one means rather
@@ -939,6 +994,41 @@ mod tests {
         .unwrap();
         let config = load(&roots).expect("a forward at a cut of the zone");
         assert_eq!(config.server.forwards().len(), 1);
+    }
+
+    /// `load` reads `node.toml` for an ANAME behind a forward: the zone and the forward are refused
+    /// with the default `allow_recursion`, and load once it is open. Review found `load` untested.
+    #[test]
+    fn a_load_reads_node_toml_for_an_aname_behind_a_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        let zone = roots.config.path.join(zones::DIR).join("other-test");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join(zones::META), "name = \"other.test\"\n").unwrap();
+        std::fs::write(
+            zone.join(zones::RECORDS),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.0.2.2\n@ IN ANAME lb.example.net.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            "resolution = \"recurse\"\n[[forward]]\nsuffix = \"example.net\"\nto = [\"192.168.1.1\"]\n",
+        )
+        .unwrap();
+        std::fs::write(roots.config.path.join(node::FILE), "").unwrap();
+        let error = load(&roots).expect_err("the default allow_recursion");
+        assert!(
+            error.to_string().contains("allow_recursion does not cover"),
+            "{error}"
+        );
+        std::fs::write(
+            roots.config.path.join(node::FILE),
+            "allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n",
+        )
+        .unwrap();
+        assert!(load(&roots).is_ok());
     }
 
     /// The same refusal from names and text, which is the path a restore takes.
