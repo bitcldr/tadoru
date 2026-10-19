@@ -240,10 +240,26 @@ from a frozen one: its `zone.toml` names the apex of the frozen zone, or it hold
 with the same bytes, every one. That is a frozen zone moved to another directory, and its files wait
 together. A file that two zones share, such as a common include, says nothing alone, so a new zone
 that shares one with a frozen zone and names another apex is added. A frozen zone whose directory
-is renamed, with a new apex in its `zone.toml` and every file edited, is not seen as moved: its new
-directory reads as a new zone, while the deletion of the old directory waits, so the frozen zone
-stays. An exact copy of a frozen zone waits until the thaw. The maintainer kept this limit on
-2026-10-17, and a task below pairs a vanished frozen directory with its new one.
+is renamed, with a new apex in its `zone.toml` and every file edited, is paired by its absence:
+where the directory of a frozen zone of the revision is gone from the configuration root, every
+new zone of the pass waits with it, whatever it holds (`Waiting::vanished`). A `zone.toml` that an
+editor saves by a rename leaves the directory, so it moves nothing. A pass decides that rule from
+its own walk, once the walk is done (`Waiting::saw`, `Waiting::walked`), so a move back during the
+pass cannot let the new zone in, and every file of a new zone is noted before the pass asks about
+it, so a new zone that names the apex of a frozen zone that is there waits for that zone. The walk
+lists the directories of zones too (`Waiting::saw_directories`), so an empty directory of a frozen
+zone is there. A projection, which walks nothing, looks at the directory where a new zone is there
+(`Waiting::look_at_directories`): only a directory that is not there is gone, and any other failure
+of the look fails the projection with the reason, rather than hold every new zone. It removes a file that this server wrote
+for a zone that the generation no longer holds before it reads the rule, so a rollback that
+deletes a zone takes its files while a frozen directory is gone. One new zone is that zone moved,
+and the log says `the directory of a frozen zone is gone and a new zone is there`. More than one
+leaves it unclear which moved where, so all of them wait, and the log names the doubt. Each pair of
+a new zone and a vanished zone is logged once in the process. A copy beside a frozen zone whose
+directory stays is no move, so an edited copy is added, and an exact copy waits until the thaw by
+its bytes. A new zone added while a frozen directory is gone waits too, which is the cautious side.
+The maintainer kept the limit of an unpaired rename on 2026-10-17 for
+one round, and this pair replaced it.
 
 `ConfigManager::files_held` says whether the files of a zone wait. After a replay, the start's or a
 generation's, the frozen state that the replay published says, and no journal is read. The freeze

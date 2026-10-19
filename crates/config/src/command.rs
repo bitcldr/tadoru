@@ -335,6 +335,9 @@ pub struct ConfigManager {
     /// sequence of the freeze, or no sequence where its journal did not say. Shared by every
     /// reconciler of the process, so one freeze is logged once (`watcher.rs`).
     logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, Option<u64>)>>,
+    /// Each new zone that a pass of the watcher logged as waiting for a vanished frozen directory,
+    /// with that zone.
+    logged_moves: Mutex<std::collections::BTreeSet<(zone::ZoneId, zone::ZoneId)>>,
     /// Why the last append of a thaw failed, by its zone, for the answer of the thaw that made it
     /// (`command/thaw.rs`). The hold of the thaw comes from the journal, not from this.
     thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,
@@ -429,6 +432,7 @@ impl ConfigManager {
             frozen: Mutex::default(),
             frozen_read: std::sync::atomic::AtomicBool::new(false),
             logged_waiting: Mutex::default(),
+            logged_moves: Mutex::default(),
             thaw_problem: Mutex::default(),
             checkpoints: Mutex::default(),
             clock: None,
@@ -8957,11 +8961,20 @@ impl ConfigManager {
                 .filter(|(path, _)| !wanted.contains(*path))
                 .map(|(path, (contents, _))| (path.as_path(), contents.as_slice())),
         );
+        // Where a new zone is there, whether a frozen directory is gone, or why it cannot be said.
+        if waiting.has_new() {
+            waiting
+                .look_at_directories()
+                .map_err(|error| ConfigError::unreadable(&root.join(crate::zones::DIR), &error))?;
+        }
         for (path, (contents, _)) in on_disk {
             if wanted.contains(&path) {
                 continue;
             }
-            if waiting.waits(&path).is_some() {
+            // A file that this server wrote, of a zone that the generation no longer holds, is the
+            // generation's to remove, before any rule of a frozen zone moved away reads it.
+            let owned = written.matches(&path, Some(&contents)) && !waiting.holds_path(&path);
+            if !owned && waiting.waits(&path).is_some() {
                 projected.frozen.push(path);
                 continue;
             }
