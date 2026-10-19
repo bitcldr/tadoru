@@ -9008,6 +9008,117 @@ pub(super) mod tests {
         }
     }
 
+    /// `submit_on` answers a repeat that the ledger holds before it looks at its base, records
+    /// nothing where its base moved, and applies where its base runs.
+    #[test]
+    fn submit_on_answers_a_repeat_first_and_records_nothing_where_its_base_moved() {
+        let (_dir, manager, _live) = serving();
+        let base = manager.generations.current().unwrap().unwrap();
+        let command = super::super::tests::command("on-base", note());
+        let error = manager
+            .submit_on(command.clone(), base - 1, false, 300)
+            .expect_err("a base that moved");
+        assert!(matches!(error, CommandError::Moved { .. }), "{error}");
+        assert!(manager.control.get(&command.id).unwrap().is_none());
+        assert_eq!(manager.generations.current().unwrap(), Some(base));
+        let applied = manager
+            .submit_on(command.clone(), base, false, 310)
+            .unwrap();
+        assert_eq!(applied.revision, base + 1);
+        // The base is the old one now, and the repeat still gets its first answer.
+        let error = manager
+            .submit_on(command, base, false, 320)
+            .expect_err("a repeat");
+        assert!(
+            matches!(&error, CommandError::AlreadyApplied(again) if again.revision == base + 1),
+            "{error}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), Some(base + 1));
+    }
+
+    /// `refuse_on` records a refused key once, where its base runs, and that command never applies
+    /// later. A base that moved records nothing. A request without a key records nothing. A stale
+    /// `If-Match` is the answer, and a key records it as the refusal.
+    #[test]
+    fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
+        let (_dir, manager, _live) = serving();
+        let base = manager.generations.current().unwrap().unwrap();
+        let rows = || manager.audit(0, 1000).unwrap().len();
+        let command = super::super::tests::command("off-base", note());
+        let error = manager
+            .refuse_on(Some(&command), None, "no zone x", base - 1, 300)
+            .expect_err("a base that moved");
+        assert!(matches!(error, CommandError::Moved { .. }), "{error}");
+        assert!(manager.control.get(&command.id).unwrap().is_none());
+        manager
+            .refuse_on(Some(&command), None, "no zone x", base, 310)
+            .unwrap();
+        let row = manager.control.get(&command.id).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed);
+        assert_eq!(row.problem.as_deref(), Some("no zone x"));
+        let recorded = rows();
+        let again = manager
+            .refuse_on(Some(&command), None, "no zone x", base, 320)
+            .expect_err("a repeat");
+        assert!(
+            matches!(again, CommandError::AlreadyFailed { .. }),
+            "{again}"
+        );
+        for error in [
+            manager.submit_on(command.clone(), base, false, 330),
+            manager.submit(command.clone(), 340),
+        ]
+        .map(|outcome| outcome.expect_err("the refused key"))
+        {
+            assert!(
+                matches!(error, CommandError::AlreadyFailed { .. }),
+                "{error}"
+            );
+        }
+        assert_eq!(rows(), recorded);
+        assert_eq!(manager.generations.current().unwrap(), Some(base));
+        manager
+            .refuse_on(None, None, "no zone x", base, 350)
+            .unwrap();
+        assert_eq!(rows(), recorded);
+        let stale = manager
+            .refuse_on(None, Some(base - 1), "no zone x", base, 360)
+            .expect_err("a stale If-Match");
+        assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");
+        assert_eq!(rows(), recorded);
+        let keyed = super::super::tests::command("off-stale", note());
+        let stale = manager
+            .refuse_on(Some(&keyed), Some(base - 1), "no zone x", base, 370)
+            .expect_err("a stale If-Match with a key");
+        assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");
+        let row = manager.control.get(&keyed.id).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed);
+        assert_eq!(manager.generations.current().unwrap(), Some(base));
+    }
+
+    /// A creation of a file that the configuration holds is [`CommandError::Exists`], and a
+    /// deletion of one that it does not hold is [`CommandError::Missing`], so a route that makes or
+    /// deletes a whole zone answers them as a zone that exists or that is not there.
+    #[test]
+    fn a_file_that_exists_or_is_missing_is_a_typed_refusal() {
+        let (_dir, manager, _live) = serving();
+        let exists = Payload::CreateFile {
+            path: zone_file("example-test", "zone.toml"),
+            content: String::from("name = \"other.test\"\nkind = \"primary\"\n"),
+        };
+        let error = manager
+            .submit(super::super::tests::command("exists", exists), 300)
+            .expect_err("the file exists");
+        assert!(matches!(error, CommandError::Exists(_)), "{error}");
+        let missing = Payload::DeleteFile {
+            path: zone_file("nothing-here", "zone.toml"),
+        };
+        let error = manager
+            .submit(super::super::tests::command("missing", missing), 310)
+            .expect_err("the file is missing");
+        assert!(matches!(error, CommandError::Missing(_)), "{error}");
+    }
+
     /// A rollback that changes the files of a frozen zone is refused, because the projection leaves
     /// them alone and the zone would serve files that its directory does not show. A rollback that
     /// leaves them passes.
