@@ -142,6 +142,10 @@ pub enum IterationError {
     /// stub does not ask about (`crate::stub::Outside`).
     #[error("the ordinary route of a stub does not ask about {private}, a private name")]
     PrivateName { private: Name<'static> },
+    /// The servers that the stub at `apex` learned are past their expire, so the walk asks none of
+    /// them: they can be gone (`09-authoritative-zones/07-zone-types.md`).
+    #[error("the servers that the stub {apex} learned are past their expire")]
+    StubExpired { apex: Name<'static> },
 }
 
 impl IterationError {
@@ -172,6 +176,7 @@ impl IterationError {
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::OutsideStub { .. } => "outside_stub",
             Self::PrivateName { .. } => "private_name",
+            Self::StubExpired { .. } => "stub_expired",
         }
     }
 }
@@ -8186,6 +8191,58 @@ mod tests {
             );
         }
 
+        /// Past the expire of its learned servers, the walk of a stub asks none of them, and a
+        /// probe gets no reply. A walk that was under way when the expire passed ends in the
+        /// refusal too, so what it brought back answers nobody
+        /// (`09-authoritative-zones/07-zone-types.md`).
+        #[tokio::test]
+        async fn a_walk_past_the_expire_of_its_servers_asks_nobody() {
+            let dc1 = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                if qname == "slow.corp.example" {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Some(answer(query, vec![a(&qname, ip(80))]))
+            }))
+            .await;
+            let (walk, _) = stub_walk(&[(ip(53), &dc1)]);
+            let now = std::time::SystemTime::now();
+            let gone = walk
+                .clone()
+                .with_expires(Some(now - Duration::from_secs(1)));
+            let refused = gone.resolve(&request("www.corp.example"), deadline()).await;
+            let apex = name("corp.example");
+            assert!(
+                matches!(&refused, Err(IterationError::StubExpired { apex: at }) if *at == apex),
+                "{refused:?}"
+            );
+            assert!(!refused.unwrap_err().is_network());
+            assert!(
+                gone.probe(&name("www.corp.example"), deadline())
+                    .await
+                    .is_empty()
+            );
+            assert_eq!(dc1.queries(), 0);
+            let soon = walk
+                .clone()
+                .with_expires(Some(now + Duration::from_millis(100)));
+            let late = soon
+                .resolve(&request("slow.corp.example"), deadline())
+                .await;
+            assert!(
+                matches!(&late, Err(IterationError::StubExpired { .. })),
+                "{late:?}"
+            );
+            assert_eq!(dc1.queries(), 1, "the walk was under way");
+            let fresh = walk.with_expires(Some(now + Duration::from_secs(3600)));
+            assert!(
+                fresh
+                    .resolve(&request("www.corp.example"), deadline())
+                    .await
+                    .is_ok()
+            );
+        }
+
         /// The start is pinned: the NS set that a server of the stub gives at the apex, in an answer
         /// to the question of the NS set, or beside an answer, never replaces it. The next names
         /// still go to `dc1`. Review found the start an ordinary delegation that such a set replaced.
@@ -9004,6 +9061,44 @@ mod tests {
                     assert!(!health.unfound(&name(server_name), std::time::Instant::now()));
                 }
             }
+        }
+
+        /// A server of a stub named under another stub whose learned servers are past their expire
+        /// gets no address through it: the walk of the other stub asks none of them, and the stub
+        /// asks nobody (`09-authoritative-zones/07-zone-types.md`).
+        #[tokio::test]
+        async fn a_server_under_an_expired_stub_gets_no_address() {
+            use crate::stub::PrivateRoute;
+            let root = FakeServer::serve(Box::new(|_| None)).await;
+            let home = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(answer(query, vec![a(&qname, ip(55))]))
+            }))
+            .await;
+            let server = stub_server().await;
+            let (walk, namespace) = walk_private(
+                &[(ip(1), &root), (ip(55), &server), (ip(56), &home)],
+                start(vec![("ns.home.example", Vec::new())]),
+                Limits::default(),
+                &["home.example"],
+                |public| Ordinary::Walk(public.clone()),
+            );
+            let other = StubStart::new(
+                name("home.example"),
+                vec![(name("dc.home.example"), vec![IpAddr::V4(ip(56))])],
+            )
+            .expect("a start");
+            let gone = std::time::SystemTime::now() - Duration::from_secs(1);
+            let other = StubWalk::new(&namespace.iteration, other, None)
+                .expect("a walk")
+                .with_expires(Some(gone));
+            let walk = walk.with_routes(vec![(
+                name("ns.home.example"),
+                PrivateRoute::Stub(Box::new(other)),
+            )]);
+            let failed = walk.resolve(&request("www.corp.example"), deadline()).await;
+            assert!(failed.is_err(), "{failed:?}");
+            assert_eq!((home.queries(), server.queries()), (0, 0));
         }
 
         /// A server named under a private name of this server takes the route of that name where
