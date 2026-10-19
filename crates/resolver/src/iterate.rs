@@ -8217,10 +8217,10 @@ mod tests {
                 "{refused:?}"
             );
             assert!(!refused.unwrap_err().is_network());
+            let probed = gone.probe(&name("www.corp.example"), deadline()).await;
             assert!(
-                gone.probe(&name("www.corp.example"), deadline())
-                    .await
-                    .is_empty()
+                matches!(&probed, Err(IterationError::StubExpired { apex: at }) if *at == apex),
+                "{probed:?}"
             );
             assert_eq!(dc1.queries(), 0);
             let soon = walk
@@ -8443,7 +8443,7 @@ mod tests {
                 .expect("a walk")
                 .with_dnssec(true);
             let deadline = Instant::now() + Duration::from_secs(2);
-            let replies = walk.probe(&name("corp.example"), deadline).await;
+            let replies = walk.probe(&name("corp.example"), deadline).await.unwrap();
             assert_eq!(replies.len(), 3, "{replies:?}");
             let read = |reply: &ProbeReply| match reply {
                 ProbeReply::Read(reply) => Some(reply.answers.clone()),
@@ -8464,7 +8464,12 @@ mod tests {
                     .iter()
                     .all(|&seen| seen == (true, true))
             );
-            assert!(walk.probe(&name("example"), deadline).await.is_empty());
+            assert!(
+                walk.probe(&name("example"), deadline)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
         }
 
         /// The probe of a stub reads the reply of a server that is an alias as an alias, the
@@ -8483,7 +8488,10 @@ mod tests {
             let walk = StubWalk::new(&namespace.iteration, dc1_start(), None)
                 .expect("a walk")
                 .with_dnssec(true);
-            let replies = walk.probe(&name("www.corp.example"), deadline()).await;
+            let replies = walk
+                .probe(&name("www.corp.example"), deadline())
+                .await
+                .unwrap();
             assert_eq!(replies, vec![ProbeReply::Alias, ProbeReply::Alias]);
         }
 
