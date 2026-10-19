@@ -9,6 +9,9 @@ the design of each stays in `05-dynamic-updates.md`.
 
 ## Tasks
 
+- [ ] A check that every writer of a zone shares, so an accepted update cannot make a checkpoint of
+      16 MiB or a generation of 256 MiB that can no longer be written. Review of the record change
+      of the API found the gap (AD4-002, 2026-10-19).
 - [ ] A replay in `zone` that folds every change of a journal and builds the zone once, so a
       start or a generation costs the records plus the changes, not the records times the
       changes. `Zone::replay`, `Zone::update` and `Zones::with_zone` rebuild the whole zone for each

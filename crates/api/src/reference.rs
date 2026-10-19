@@ -48,6 +48,7 @@ const GROUPS: &[&str] = &[
     "session",
     "configuration",
     "clients",
+    "zones",
     "revisions",
     "accounts",
     "tokens",

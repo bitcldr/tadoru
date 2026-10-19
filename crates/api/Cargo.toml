@@ -14,6 +14,9 @@ tadoru-core.workspace = true
 # crate, so this adds no IO.
 dns-proto.workspace = true
 config.workspace = true
+# The zones of the running revision, which the zone routes list: the id of a zone read from a path,
+# and the records, the state and the freeze of each zone. A pure crate, so this adds no IO.
+zone.workspace = true
 # The health line reports what the compiled sets hold and what the last pass over each source did.
 # The pure half only: nothing here fetches or writes a list (ADR-029).
 blocklist.workspace = true
@@ -41,6 +44,8 @@ tempfile.workspace = true
 # setup token is not in it.
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["full"] }
+# The hooks of `config` that put a view of the zones in place, for the tests of the zone routes.
+config = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

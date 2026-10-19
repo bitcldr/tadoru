@@ -459,13 +459,21 @@ does. Records turned off count toward the record limit of a zone and the budget 
 | -------------------------------------- | ------------------------------------------------------------ | -------- |
 | `GET /api/zones`                       | Each zone: id, name, kind, enabled, state, serial, records   | Viewer   |
 | `POST /api/zones`                      | Create a zone: one `Batch` of `zone.toml` and `records.zone` | Operator |
-| `GET /api/zones/{id}`                  | One zone, with its stub state or its ANAME states            | Viewer   |
+| `GET /api/zones/{id}`                  | One zone: the row that the list gives it                     | Viewer   |
 | `PATCH /api/zones/{id}`                | Change `zone.toml`                                           | Operator |
 | `DELETE /api/zones/{id}`               | Delete the zone                                              | Operator |
 | `GET /api/zones/{id}/records`          | The records at the head, in text form, in pages              | Viewer   |
 | `POST /api/zones/{id}/records`         | One change: records to add, remove, turn off and turn on     | Operator |
 | `GET /api/zones/{id}/export`           | The zone as a master file (`04-zone-files.md`)               | Viewer   |
 | `POST /api/zones/{id}/freeze` and `thaw` | `06-freeze-thaw.md`                                         | Operator |
+
+The list, one zone, the records and the export read the view of the zones (`config::command::view`).
+The view is the live snapshot and the state of each zone in one pointer, published together, which
+no reader locks. A reader gets the view before a writer or the view after it, each whole. The query
+path switches inside the writer, before the view is published. So for that moment a GET can show
+the zones before, while the query path already serves the zones after. A writer that panics under
+the lock leaves a view whose states do not read. The routes then answer `503` until the next writer
+builds the view again. A later task adds the stub state of a stub zone and the ANAME states of a zone.
 
 What a zone directory holds depends on the kind. A primary and a static stub hold `zone.toml` and
 `records.zone`. A learned stub holds `zone.toml` alone. `config` reads the pair by kind, and refuses a
@@ -563,12 +571,30 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       public cache.
 - [x] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
       and `quic://`. This closes the open task of `08-encrypted-transports/04-encrypted-forwarders.md`.
-- [ ] The routes of the table, with the `Batch` of `POST /api/zones`. A record change moves the
-      serial by the scheme of the zone (`08-zone-defaults.md`). This closes the three open tasks of
-      `03-config-store-and-api/09-http-api.md`. On a frozen zone, `POST /api/zones/{id}/records`,
-      `PATCH /api/zones/{id}` and `DELETE /api/zones/{id}` answer `409 Conflict`, with a problem
-      that names the freeze (`06-freeze-thaw.md`). The zone editor of the console waits for these
-      routes (#349).
+- [x] `GET /api/zones` and `GET /api/zones/{id}`: each zone of an operator with its kind, its state
+      (dynamic, frozen or static, with the time of a freeze), what it answers where it is not served
+      as usual, its serial and its counts, read from the view of the zones with no lock. This closes
+      the task `GET /api/zones` of `03-config-store-and-api/09-http-api.md`.
+- [ ] `POST /api/zones` for a primary, one `Batch` of `zone.toml` and the `records.zone` of the
+      defaults (`08-zone-defaults.md`), with each refusal of the defaults as a problem, and
+      `DELETE /api/zones/{id}`, with `409 Conflict` on a frozen zone under the lock of the applier.
+      This closes the tasks of `POST`, `DELETE` and the `Batch` in
+      `03-config-store-and-api/09-http-api.md`, and the task of `POST /api/zones` in
+      `08-zone-defaults.md`.
+- [ ] `PATCH /api/zones/{id}`: a `Set` of `zone.toml` with `If-Match`, and `409 Conflict` on a
+      frozen zone under the lock of the applier.
+- [ ] `GET /api/zones/{id}/records` in pages, with an opaque version of the records that the cursor
+      of the pages reads, and `GET /api/zones/{id}/export` as a master file.
+- [ ] A strict mode of the apply of an update in `zone`, which names each record that an update
+      ignores and its rule, with a property test against the mode of RFC 2136.
+- [ ] The record change of `POST /api/zones/{id}/records`, under its own ADR. ADR-087 is parked
+      (2026-10-19). Drafts 1 to 4 are in `/tmp/tadoru-review/routes/adr-draft.md` and
+      `adr-draft2.md` to `adr-draft4.md`, and their reviews in `/tmp/tadoru-review/routes/adrr/`.
+      A record change moves the serial by the scheme of the zone (`08-zone-defaults.md`), and it
+      answers `409 Conflict` on a frozen zone (`06-freeze-thaw.md`). Turning a record off and on
+      through the route comes with it.
+- [ ] The stub state and the ANAME states in `GET /api/zones/{id}`, through a handle in the state
+      of the API. The zone editor of the console waits for these routes (#349).
 - [ ] The commands, with `manual/cli.md`.
 - [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
 - [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
