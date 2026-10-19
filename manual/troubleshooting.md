@@ -308,8 +308,8 @@ it. An update that changes nothing gets NOERROR too. The other answers:
 | Answer                               | Why                                                                                   |
 | ------------------------------------ | ------------------------------------------------------------------------------------- |
 | REFUSED, with code 18                | A rule names you, and the update needs a name, type or transport it lacks. A name outside the zone is such a case, because no rule can name it. The code comes only over a connection, and only with an OPT record |
-| REFUSED, with code 18 and the text `zone frozen` | A rule lets the update in, and the zone is frozen: it takes no update until `tadoru zone thaw <zone-id>`. The code comes only over a connection, and only with an OPT record |
-| REFUSED, with no code                | No rule names you, or the zone section names no zone here, or one of the cases above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)). Or the zone was frozen while the update waited, and takes no update until its thaw |
+| REFUSED, with code 18 and the text `zone frozen` | A rule lets the update in, and the zone is frozen, or was frozen while the update waited: it takes no update until `tadoru zone thaw <zone-id>`. The code comes only over a connection, and only with an OPT record |
+| REFUSED, with no code                | No rule names you, or the zone section names no zone here, or one of the cases above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)) |
 | NOTAUTH                              | A rule names you, and the zone section names a name below the apex                    |
 | FORMERR                              | The zone section is not one SOA entry, or a rule names you and a record is broken     |
 | BADVERS                              | The OPT record of the update names an EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) version that this server does not speak    |

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use config::{ConfigManager, UpdateDone, UpdateFailed};
 use dns_proto::Rcode;
-use pipeline::{Reply, UpdateAnswer, UpdateQueue, UpdateRequest, UpdateResult};
+use pipeline::{Reply, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult};
 use tokio::sync::mpsc;
 
 /// Apply each update until the query path's end of the channel is gone, and answer its code.
@@ -151,16 +151,28 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
             UpdateAnswer {
                 rcode: Rcode::NOERROR,
                 result,
+                extended: None,
             }
         }
         // A refusal is the answer the zone gives the update: a prerequisite that fails, the
         // policy, a rule of the zones. A DHCP server meets the first every day.
+        // A freeze that came after the query path let the update in: REFUSED, with the code 18
+        // that the query path gives an update of a frozen zone (`06-freeze-thaw.md`).
+        Err(frozen @ UpdateFailed::Frozen { .. }) => {
+            tracing::debug!(%zone, command = %id, reason = %frozen, "an update of a frozen zone was refused");
+            UpdateAnswer {
+                rcode: frozen.rcode(),
+                result: UpdateResult::Refused,
+                extended: Some(UpdateExtended::Frozen),
+            }
+        }
         Err(refused @ UpdateFailed::Refused { .. }) => {
             let rcode = refused.rcode();
             tracing::debug!(%zone, command = %id, %rcode, reason = %refused, "an update was refused");
             UpdateAnswer {
                 rcode,
                 result: UpdateResult::Refused,
+                extended: None,
             }
         }
         // A stop closed the applier, and the update wrote nothing. Each update of a stop would
@@ -171,6 +183,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
             UpdateAnswer {
                 rcode,
                 result: UpdateResult::Failed,
+                extended: None,
             }
         }
         Err(failed) => {
@@ -179,6 +192,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
             UpdateAnswer {
                 rcode,
                 result: UpdateResult::Failed,
+                extended: None,
             }
         }
     };
@@ -319,7 +333,11 @@ mod tests {
 
     /// The answer of the applier with this code and this result.
     fn replied(rcode: Rcode, result: UpdateResult) -> UpdateAnswer {
-        UpdateAnswer { rcode, result }
+        UpdateAnswer {
+            rcode,
+            result,
+            extended: None,
+        }
     }
 
     /// Whether the live snapshot serves a record at `label.home.arpa`.
@@ -363,6 +381,37 @@ mod tests {
         );
         assert!(holds(&live, "a"));
         assert_eq!(transactions(&dir), 1);
+    }
+
+    /// An update that the query path let in waits in the queue, and its zone is frozen before the
+    /// command applier takes it: the applier refuses it with REFUSED, counted as refused, and the
+    /// answer carries the code 18 of a frozen zone, which the query path writes over a connection.
+    /// Nothing is written to the journal of the zone after the freeze.
+    #[tokio::test]
+    async fn an_update_that_waits_while_its_zone_freezes_gets_code_18() {
+        let (dir, manager, live) = served(None);
+        let waiting = request(update(&[], &[("a", &address(1))]));
+        let id = zone::ZoneId::new("home-arpa").unwrap();
+        manager
+            .freeze(
+                &id,
+                config::CommandId::new("freeze").unwrap(),
+                config::ChangeOrigin::Filesystem,
+                200,
+            )
+            .unwrap();
+        let before = transactions(&dir);
+        let codes = answered(&manager, vec![waiting]).await;
+        assert_eq!(
+            codes,
+            [Some(UpdateAnswer {
+                rcode: Rcode::REFUSED,
+                result: UpdateResult::Refused,
+                extended: Some(UpdateExtended::Frozen),
+            })]
+        );
+        assert!(!holds(&live, "a"));
+        assert_eq!(transactions(&dir), before);
     }
 
     /// Two identical requests are two commands: the first applies and the second changes nothing.
