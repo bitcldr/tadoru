@@ -6503,6 +6503,76 @@ mod tests {
         assert!(super::settled(Some(applied)).is_some());
     }
 
+    /// A session in a later `Cookie` header is a credential that arrives, so it wins over the
+    /// kernel's word on the socket: a viewer's session there changes nothing, though the first
+    /// `Cookie` header holds another cookie alone. Review found the first header read alone, and
+    /// the socket peer acting as the local operator.
+    #[tokio::test]
+    async fn a_session_in_a_later_cookie_header_wins_over_the_socket() {
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
+        let router = crate::router(state);
+        let login = Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"user": "tester", "password": "a long enough passphrase"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = router.clone().oneshot(login).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let jar = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let identity: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let csrf = identity["csrf"].as_str().unwrap().to_owned();
+        let mut request = Request::builder()
+            .method("PATCH")
+            .uri("/api/node")
+            .header("content-type", "application/json")
+            .header("cookie", "theme=dark")
+            .header("cookie", &jar)
+            .header("x-csrf-token", &csrf)
+            .body(Body::from(r#"{"udp_workers": 4}"#))
+            .unwrap();
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+
+    /// A session cookie with no value is a credential that arrived, so a peer of the socket that
+    /// sends it is refused with 401 rather than taken for the local operator. Review found the name
+    /// alone passed over.
+    #[tokio::test]
+    async fn a_bare_session_cookie_wins_over_the_socket() {
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
+        let router = crate::router(state);
+        let mut request = Request::builder()
+            .method("PATCH")
+            .uri("/api/node")
+            .header("content-type", "application/json")
+            .header("cookie", "tadoru_session")
+            .body(Body::from(r#"{"udp_workers": 4}"#))
+            .unwrap();
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+
     /// A build with no refresh task behind it says so rather than answering an empty list.
     ///
     /// An empty list is a server with no sources configured, and "nothing keeps them current" is a

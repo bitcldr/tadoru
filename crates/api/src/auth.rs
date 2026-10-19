@@ -194,12 +194,24 @@ pub fn reader_or_socket(
 /// token somebody meant to use, and answering as `uid:998` instead would act as the
 /// wrong identity and record the wrong actor. So a malformed credential is refused by
 /// the credential path rather than passed over. Found by review.
+///
+/// Every `Cookie` header counts, as [`cookie`] reads every one, and the name of the session
+/// cookie is matched whole, as there. A header that is not text counts too: it can hold the
+/// session, and the credential path then refuses it. Review found a session in a second `Cookie`
+/// header passed over for the kernel's word.
 fn presented(headers: &HeaderMap) -> bool {
     headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers
-            .get(axum::http::header::COOKIE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|cookies| cookies.contains(COOKIE))
+            .get_all(axum::http::header::COOKIE)
+            .iter()
+            .any(|value| match value.to_str() {
+                // The name with no `=` counts too: a session cookie with no value is a credential
+                // that arrived, and the credential path refuses it. Review found it passed over.
+                Ok(text) => text.split(';').any(|pair| {
+                    pair.split_once('=').map_or(pair, |(name, _)| name).trim() == COOKIE
+                }),
+                Err(_) => true,
+            })
 }
 
 /// Who is calling, for a request that reads.
