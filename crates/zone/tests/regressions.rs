@@ -208,6 +208,36 @@ fn a_caa_with_a_reserved_flag_is_no_update() {
     );
 }
 
+/// An update whose changes leave a zone that breaks a rule, after a change that RFC 2136 ignores:
+/// a CNAME at `nas`, which holds other data. The mode of the RFC applies every change and refuses
+/// the zone after. Strict mode stops at the CNAME and names it. The target first required the two
+/// refusals to be the same, which this input proved wrong.
+#[test]
+fn strict_mode_stops_at_an_ignored_change_before_a_broken_zone() {
+    let input = inputs("zone_update")
+        .into_iter()
+        .find(|(found, _)| found == "strict-stops-before-a-broken-zone")
+        .map(|(_, bytes)| bytes)
+        .expect("the input");
+    let (zone, message) = as_the_update_target_reads(&input).expect("an input with counts");
+    let zone = zone.expect("the zone reads");
+    let update = Update::parse(&message).expect("an update that reads");
+    let rfc = zone.update(&update, SerialScheme::Increment, SystemTime::UNIX_EPOCH);
+    assert!(matches!(rfc, Err(zone::UpdateError::Broken(_))), "{rfc:?}");
+    let strict = zone.update_strict(&update, SerialScheme::Increment, SystemTime::UNIX_EPOCH);
+    assert!(
+        matches!(
+            strict,
+            Err(zone::UpdateError::Ignored {
+                rtype: RecordType::CNAME,
+                rule: zone::Ignored::CnameBesideData,
+                ..
+            })
+        ),
+        "{strict:?}"
+    );
+}
+
 /// An update that adds `nas A 192.0.2.11`, deletes `nas A 192.0.2.10` and adds it back unchanged.
 /// The change of the update, replayed onto the zone before, gives the zone after it, set by set in
 /// order, and the record keeps its place before the new one.

@@ -128,6 +128,46 @@ pub enum UpdateError {
         name: Name<'static>,
         rtype: RecordType,
     },
+    /// A change of the update section that RFC 2136 ignores, in strict mode
+    /// ([`Zone::update_strict`]), which refuses the update rather than apply it without that change.
+    #[error("the {rtype} change at {name} does nothing: {rule}")]
+    Ignored {
+        name: Name<'static>,
+        rtype: RecordType,
+        rule: Ignored,
+    },
+}
+
+/// Why RFC 2136 ignores one change of the update section (section 3.4.2), or why the zone keeps
+/// what it deletes. An update applies without such a change, and strict mode refuses it instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Ignored {
+    /// A SOA added at another name than the apex, or with a serial that is not ahead of the SOA
+    /// it replaces and of the one the update started from.
+    #[error("a SOA replaces the SOA of the apex alone, with a serial ahead of it")]
+    Soa,
+    /// A CNAME added at a name that holds other data, an ANAME or a DNAME included.
+    #[error("a CNAME and other data never share a name")]
+    CnameBesideData,
+    /// Data added at a name that holds a CNAME.
+    #[error("a name that holds a CNAME holds no other data")]
+    DataAtCname,
+    /// A deletion of the SOA, or of the NS set or the whole name of the apex, which the zone keeps.
+    #[error("the SOA and the NS set of the apex stay")]
+    ApexKept,
+    /// A deletion of the last NS record of the apex.
+    #[error("the last NS record of the apex stays")]
+    LastApexNs,
+    /// An add of a record that the zone holds turned off, which only turning it on brings back.
+    #[error("the zone holds the record turned off, and only turning it on brings it back")]
+    TurnedOff,
+    /// A change that changes nothing: an add of a record that its set holds with the same
+    /// lifetime, or a deletion of a record, a set or a name that the zone does not hold, an
+    /// earlier change of the same update included.
+    #[error(
+        "the change changes nothing, because the zone holds what it adds or lacks what it deletes"
+    )]
+    NoEffect,
 }
 
 impl UpdateError {
@@ -146,7 +186,8 @@ impl UpdateError {
             | Self::BuiltIn { .. }
             | Self::TooManyRecords { .. }
             | Self::SignedType { .. }
-            | Self::Broken(_) => Rcode::REFUSED,
+            | Self::Broken(_)
+            | Self::Ignored { .. } => Rcode::REFUSED,
             Self::Unreplayable { .. } | Self::Stopped { .. } => Rcode::SERVFAIL,
         }
     }
@@ -177,6 +218,37 @@ impl Zone {
         update: &Update<'_>,
         scheme: SerialScheme,
         now: SystemTime,
+    ) -> Result<Applied, UpdateError> {
+        self.update_as(update, scheme, now, Mode::Rfc2136)
+    }
+
+    /// [`Zone::update`] in strict mode: a change of the update section that RFC 2136 ignores, or a
+    /// deletion of what the zone keeps, is [`UpdateError::Ignored`], and nothing applies. A change
+    /// of records through the API takes this mode, because its caller expects each change it names
+    /// to happen. Where no change is ignored, it gives what [`Zone::update`] gives.
+    ///
+    /// It judges each change in order, against the zone that the changes before it left. So a
+    /// route must not map [`Ignored::NoEffect`] or [`Ignored::LastApexNs`] straight to a refusal.
+    /// A request whose every change already holds answers that nothing changed, and a request
+    /// that removes the last NS record of the apex and then adds another leaves an apex with NS
+    /// records. The planner of a record change owns both rules, against the whole request and the
+    /// zone it leaves: the request that changes nothing, and the NS set of the apex at the end.
+    pub fn update_strict(
+        &self,
+        update: &Update<'_>,
+        scheme: SerialScheme,
+        now: SystemTime,
+    ) -> Result<Applied, UpdateError> {
+        self.update_as(update, scheme, now, Mode::Strict)
+    }
+
+    /// [`Zone::update`] in `mode`.
+    fn update_as(
+        &self,
+        update: &Update<'_>,
+        scheme: SerialScheme,
+        now: SystemTime,
+        mode: Mode,
     ) -> Result<Applied, UpdateError> {
         // The zone and its class (RFC 2136 section 3.1.1). Every zone of this server is of class IN,
         // so an update of another class names a zone it does not hold. Review found the class
@@ -236,8 +308,13 @@ impl Zone {
         // it off, and only turning it on brings it back (`07-zone-types.md`, ADR-069).
         let off = self.turned_off_among(update.updates());
         for (at, change) in update.updates().iter().enumerate() {
-            if !off.contains(&at) {
-                working.apply(change, &self.apex);
+            let ignored = match off.contains(&at) {
+                true => Some(Ignored::TurnedOff),
+                false => working.apply(change, &self.apex),
+            };
+            if let (Some(rule), Mode::Strict) = (ignored, mode) {
+                let (name, rtype) = named_by(change);
+                return Err(UpdateError::Ignored { name, rtype, rule });
             }
         }
         working.move_serial(&self.apex, scheme, now);
@@ -500,18 +577,19 @@ impl Set {
     }
 
     /// Remove every WKS record of the address and protocol of `record`, but the one of its own
-    /// data, which stays as the zone wrote it. The group is taken once, so the work is the size of
-    /// the group. Review found each removal scanning the group again, which 99,000 records of one
-    /// address made billions of steps.
-    fn remove_same_service(&mut self, record: &Record<'_>) {
+    /// data, which stays as the zone wrote it, and say whether one went. The group is taken once,
+    /// so the work is the size of the group. Review found each removal scanning the group again,
+    /// which 99,000 records of one address made billions of steps.
+    fn remove_same_service(&mut self, record: &Record<'_>) -> bool {
         let Some(head) = wks_head(record) else {
-            return;
+            return false;
         };
         let Some(mut same) = self.heads.remove(&head) else {
-            return;
+            return false;
         };
         let own = data_of(record);
         let kept = same.take(&own);
+        let removed = !same.is_empty();
         for data in same {
             if let Some(at) = self.index.remove(&data) {
                 self.records[at] = None;
@@ -520,6 +598,7 @@ impl Set {
         if let Some(own) = kept {
             self.heads.insert(head, HashSet::from([own]));
         }
+        removed
     }
 
     fn clear(&mut self) {
@@ -649,36 +728,57 @@ impl Working {
         self.owner_mut(name).entry(rtype.value()).or_default()
     }
 
-    /// One change of the update section (RFC 2136 section 3.4.2), which can be one the RFC ignores.
-    fn apply(&mut self, change: &UpdateRecord<'_>, apex: &Name<'static>) {
+    /// One change of the update section (RFC 2136 section 3.4.2), which can be one the RFC ignores,
+    /// or a deletion of what the zone keeps. It says which rule ignored it, where one did, and the
+    /// rest of the change applies as the RFC reads it.
+    fn apply(&mut self, change: &UpdateRecord<'_>, apex: &Name<'static>) -> Option<Ignored> {
         match change {
             UpdateRecord::Add(record) => self.add(record.clone().into_owned(), apex),
             UpdateRecord::DeleteName(name) => {
                 let at_apex = name == apex;
+                let held = self.owns(name);
                 // The apex keeps its SOA and its NS set (sections 3.4.2.3 and 3.4.2.4).
                 self.owner_mut(name).retain(|rtype, _| {
                     at_apex
                         && (*rtype == RecordType::SOA.value() || *rtype == RecordType::NS.value())
                 });
+                match (at_apex, held) {
+                    (true, _) => Some(Ignored::ApexKept),
+                    (false, false) => Some(Ignored::NoEffect),
+                    (false, true) => None,
+                }
             }
             UpdateRecord::DeleteSet { name, rtype } => {
-                let kept = *rtype == RecordType::SOA || (name == apex && *rtype == RecordType::NS);
-                if !kept {
-                    self.set_mut(name, *rtype).clear();
+                let at_apex = name == apex;
+                if at_apex && (*rtype == RecordType::SOA || *rtype == RecordType::NS) {
+                    return Some(Ignored::ApexKept);
                 }
+                // A SOA stands at the apex alone, so below it there is none to delete.
+                if *rtype == RecordType::SOA {
+                    return Some(Ignored::NoEffect);
+                }
+                let held = self.has(name, *rtype);
+                self.set_mut(name, *rtype).clear();
+                (!held).then_some(Ignored::NoEffect)
             }
             UpdateRecord::DeleteRecord(record) => {
                 let rtype = record.record_type();
                 if rtype == RecordType::SOA {
-                    return;
+                    return Some(match record.name == *apex {
+                        true => Ignored::ApexKept,
+                        false => Ignored::NoEffect,
+                    });
                 }
                 let data = data_of(record);
                 let set = self.set_mut(&record.name, rtype);
-                let last_apex_ns =
-                    rtype == RecordType::NS && record.name == *apex && set.index.len() <= 1;
-                if !last_apex_ns {
-                    set.remove(&data);
+                if !set.index.contains_key(&data) {
+                    return Some(Ignored::NoEffect);
                 }
+                if rtype == RecordType::NS && record.name == *apex && set.index.len() <= 1 {
+                    return Some(Ignored::LastApexNs);
+                }
+                set.remove(&data);
+                None
             }
         }
     }
@@ -708,8 +808,9 @@ impl Working {
         set.insert(soa);
     }
 
-    /// An add (section 3.4.2.2, and RFC 6672 section 5.2 for DNAME).
-    fn add(&mut self, record: Record<'static>, apex: &Name<'static>) {
+    /// An add (section 3.4.2.2, and RFC 6672 section 5.2 for DNAME), and the rule that ignored it,
+    /// where one did.
+    fn add(&mut self, record: Record<'static>, apex: &Name<'static>) -> Option<Ignored> {
         let name = record.name.clone();
         let rtype = record.record_type();
         if rtype == RecordType::SOA {
@@ -731,32 +832,46 @@ impl Working {
                 let set = self.set_mut(&name, RecordType::SOA);
                 set.clear();
                 set.insert(record);
+                return None;
             }
-            return;
+            return Some(Ignored::Soa);
         }
         let cname = RecordType::CNAME;
         // A CNAME and other data never share a name. A DNAME owner holds other data, so a CNAME
         // there is ignored, and a DNAME at a CNAME owner is other data at a CNAME owner. An ANAME is
         // data of its owner too. Review found a CNAME there refused rather than ignored.
         let other = self.has_other_than(&name, cname) || self.anames.contains(&key_of(&name));
-        if (rtype == cname && other) || (rtype != cname && self.has(&name, cname)) {
-            return;
+        if rtype == cname && other {
+            return Some(Ignored::CnameBesideData);
+        }
+        if rtype != cname && self.has(&name, cname) {
+            return Some(Ignored::DataAtCname);
         }
         let set = self.set_mut(&name, rtype);
+        // Whether the set holds the record already with the lifetime of the add. A set that no add
+        // gave a lifetime yet is read record by record once, and then by its lifetime.
+        let held = set.index.contains_key(&data_of(&record));
+        let same_ttl = held
+            && match set.ttl {
+                Some(ttl) => ttl == record.ttl,
+                None => set.records().all(|held| held.ttl == record.ttl),
+            };
         // A name holds one alias and one DNAME, so a second one replaces the first. A WKS record
         // replaces the one of the same address and protocol, its first five octets (section
         // 3.4.2.2). Review found WKS appended. An add of data that the set holds keeps the zone's
         // record, so a CNAME or a DNAME added again clears nothing.
-        if rtype == cname || rtype == RecordType::DNAME {
-            if !set.index.contains_key(&data_of(&record)) {
+        let replaced = if rtype == cname || rtype == RecordType::DNAME {
+            if !held {
                 set.clear();
             }
+            false
         } else {
-            set.remove_same_service(&record);
-        }
+            set.remove_same_service(&record)
+        };
         // One lifetime per set (RFC 2181 section 5.2): the last add gives the set its own.
         set.ttl = Some(record.ttl);
         set.insert(record);
+        (same_ttl && !replaced).then_some(Ignored::NoEffect)
     }
 
     /// The records of each owner that a change of the update section reached, put back as they were
@@ -842,6 +957,27 @@ impl Replaying {
             .flat_map(BTreeMap::into_values)
             .flat_map(Set::into_records)
             .collect()
+    }
+}
+
+/// How an update reads the changes that RFC 2136 ignores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// As the RFC reads them: the update applies without them.
+    Rfc2136,
+    /// As a refusal of the whole update ([`UpdateError::Ignored`]).
+    Strict,
+}
+
+/// The name and the type that one change of the update section names. A deletion of a whole name
+/// names the type ANY.
+fn named_by(change: &UpdateRecord<'_>) -> (Name<'static>, RecordType) {
+    match change {
+        UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => {
+            (record.name.clone().into_owned(), record.record_type())
+        }
+        UpdateRecord::DeleteName(name) => (name.clone().into_owned(), RecordType::ANY),
+        UpdateRecord::DeleteSet { name, rtype } => (name.clone().into_owned(), *rtype),
     }
 }
 
@@ -1558,6 +1694,257 @@ a.b.deep A     192.0.2.60
             other.update(&update, SerialScheme::Increment, now()),
             Err(UpdateError::OtherZone { .. })
         ));
+    }
+
+    /// The update of `zone` with these records in its update section, in `mode`.
+    fn apply_to(zone: &Zone, updates: &[Vec<u8>], mode: Mode) -> Result<Applied, UpdateError> {
+        let bytes = message(&[], updates);
+        let update = Update::parse(&bytes).expect("an update that reads");
+        match mode {
+            Mode::Rfc2136 => zone.update(&update, SerialScheme::Increment, now()),
+            Mode::Strict => zone.update_strict(&update, SerialScheme::Increment, now()),
+        }
+    }
+
+    /// The zone of these tests with a record turned off at `off`.
+    fn zone_with_off() -> Zone {
+        let text = format!("{ZONE};off off IN A 192.0.2.99\n");
+        Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap()
+    }
+
+    /// Strict mode names each change that RFC 2136 ignores, each deletion of what the zone keeps,
+    /// and each change that changes nothing, with the name, the type and the rule of the first
+    /// such change, as a REFUSED that writes nothing. The mode of the RFC applies the same update
+    /// without that change.
+    #[test]
+    fn strict_mode_names_each_change_that_rfc_2136_ignores() {
+        let cname = |target: &str| RData::Cname(at(target));
+        let ns = |target: &str| RData::Ns(at(target));
+        let (soa, any) = (RecordType::SOA, RecordType::ANY);
+        type Case = (
+            &'static str,
+            Vec<Vec<u8>>,
+            &'static str,
+            RecordType,
+            Ignored,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "cname beside data",
+                vec![data("nas", IN, 300, cname("ns"))],
+                "nas",
+                RecordType::CNAME,
+                Ignored::CnameBesideData,
+            ),
+            (
+                "cname at an aname",
+                vec![data("www", IN, 300, cname("ns"))],
+                "www",
+                RecordType::CNAME,
+                Ignored::CnameBesideData,
+            ),
+            (
+                "cname at a dname",
+                vec![data("old", IN, 300, cname("ns"))],
+                "old",
+                RecordType::CNAME,
+                Ignored::CnameBesideData,
+            ),
+            (
+                "data at a cname",
+                vec![data("files", IN, 300, a(7))],
+                "files",
+                RecordType::A,
+                Ignored::DataAtCname,
+            ),
+            (
+                "a smaller serial",
+                vec![data("@", IN, 300, soa_of(0))],
+                "@",
+                soa,
+                Ignored::Soa,
+            ),
+            (
+                "a soa below the apex",
+                vec![data("nas", IN, 300, soa_of(9))],
+                "nas",
+                soa,
+                Ignored::Soa,
+            ),
+            (
+                "the soa set",
+                vec![bare("@", soa, ANY)],
+                "@",
+                soa,
+                Ignored::ApexKept,
+            ),
+            (
+                "the apex ns set",
+                vec![bare("@", RecordType::NS, ANY)],
+                "@",
+                RecordType::NS,
+                Ignored::ApexKept,
+            ),
+            (
+                "the whole apex",
+                vec![bare("@", any, ANY)],
+                "@",
+                any,
+                Ignored::ApexKept,
+            ),
+            (
+                "the soa record",
+                vec![data("@", NONE, 0, soa_of(1))],
+                "@",
+                soa,
+                Ignored::ApexKept,
+            ),
+            (
+                "a soa record below the apex",
+                vec![data("nas", NONE, 0, soa_of(1))],
+                "nas",
+                soa,
+                Ignored::NoEffect,
+            ),
+            (
+                "a soa set below the apex",
+                vec![bare("nas", soa, ANY)],
+                "nas",
+                soa,
+                Ignored::NoEffect,
+            ),
+            (
+                "the last apex ns",
+                vec![data("@", NONE, 0, ns("ns")), data("@", NONE, 0, ns("ns2"))],
+                "@",
+                RecordType::NS,
+                Ignored::LastApexNs,
+            ),
+            (
+                "a record turned off",
+                vec![data("off", IN, 300, a(99))],
+                "off",
+                RecordType::A,
+                Ignored::TurnedOff,
+            ),
+            (
+                "an add that stands",
+                vec![data("nas", IN, 300, a(10))],
+                "nas",
+                RecordType::A,
+                Ignored::NoEffect,
+            ),
+            (
+                "an absent record",
+                vec![data("nas", NONE, 0, a(77))],
+                "nas",
+                RecordType::A,
+                Ignored::NoEffect,
+            ),
+            (
+                "an absent set",
+                vec![bare("nas", RecordType::MX, ANY)],
+                "nas",
+                RecordType::MX,
+                Ignored::NoEffect,
+            ),
+            (
+                "an absent name",
+                vec![bare("printer", any, ANY)],
+                "printer",
+                any,
+                Ignored::NoEffect,
+            ),
+            (
+                "a deletion twice",
+                vec![data("nas", NONE, 0, a(10)), data("nas", NONE, 0, a(10))],
+                "nas",
+                RecordType::A,
+                Ignored::NoEffect,
+            ),
+        ];
+        for (case, updates, owner, rtype, rule) in cases {
+            let zone = zone_with_off();
+            let refused = apply_to(&zone, &updates, Mode::Strict).expect_err(case);
+            assert_eq!(
+                refused,
+                UpdateError::Ignored {
+                    name: at(owner),
+                    rtype,
+                    rule
+                },
+                "{case}"
+            );
+            assert_eq!(refused.rcode(), Rcode::REFUSED, "{case}");
+            assert!(apply_to(&zone, &updates, Mode::Rfc2136).is_ok(), "{case}");
+        }
+        // An add that gives a held record another lifetime changes it, so it is no refusal.
+        let zone = zone_with_off();
+        assert!(apply_to(&zone, &[data("nas", IN, 60, a(10))], Mode::Strict).is_ok());
+    }
+
+    /// Strict mode agrees with the mode of RFC 2136 wherever it applies: the same zone after and
+    /// the same change, or the same refusal. It refuses otherwise only with
+    /// [`UpdateError::Ignored`], where the mode of the RFC applies the update or refuses the zone
+    /// after the changes, never with a change that does not replay. A fixed stream of
+    /// pseudo-random updates over a pool of changes, the ignored ones among them, holds it. The
+    /// fuzz target `zone_update` holds strict mode to an ordered reading of its own.
+    #[test]
+    fn strict_mode_agrees_with_rfc_2136_where_nothing_is_ignored() {
+        let cname = |target: &str| RData::Cname(at(target));
+        let txt = |text: &str| {
+            let mut bytes = vec![u8::try_from(text.len()).unwrap()];
+            bytes.extend_from_slice(text.as_bytes());
+            RData::Txt(dns_proto::TxtData::new(&bytes).unwrap().into_owned())
+        };
+        let pool: Vec<Vec<u8>> = vec![
+            data("laptop", IN, 300, a(5)),
+            data("laptop", IN, 60, a(6)),
+            data("nas", IN, 300, a(10)),
+            data("nas", IN, 120, a(11)),
+            data("nas", IN, 300, txt("more")),
+            data("nas", NONE, 0, a(10)),
+            data("laptop", NONE, 0, a(5)),
+            data("nas", IN, 300, cname("ns")),
+            data("files", IN, 300, a(7)),
+            data("files", IN, 300, cname("ns")),
+            data("@", IN, 300, soa_of(0)),
+            data("@", IN, 300, soa_of(7)),
+            data("@", NONE, 0, RData::Ns(at("ns2"))),
+            bare("nas", RecordType::TXT, ANY),
+            bare("laptop", RecordType::ANY, ANY),
+            bare("@", RecordType::NS, ANY),
+            data("off", IN, 300, a(99)),
+            data("printer", IN, 300, a(42)),
+        ];
+        let zone = zone_with_off();
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut refused = 0;
+        for _ in 0..2_000 {
+            let length = usize::try_from(next() % 5).unwrap() + 1;
+            let updates: Vec<Vec<u8>> = (0..length)
+                .map(|_| pool[usize::try_from(next()).unwrap() % pool.len()].clone())
+                .collect();
+            let rfc = apply_to(&zone, &updates, Mode::Rfc2136);
+            match (apply_to(&zone, &updates, Mode::Strict), rfc) {
+                (Ok(strict), Ok(rfc)) => {
+                    assert_eq!(strict.change, rfc.change);
+                    assert_eq!(strict.zone, rfc.zone);
+                }
+                (Err(UpdateError::Ignored { .. }), Ok(_) | Err(UpdateError::Broken(_))) => {
+                    refused += 1;
+                }
+                (Err(strict), Err(rfc)) => assert_eq!(strict, rfc),
+                (strict, rfc) => panic!("{updates:?}: strict {strict:?}, rfc {rfc:?}"),
+            }
+        }
+        assert!(refused > 0 && refused < 2_000, "{refused} refused");
     }
 
     /// An add puts the record in, a second add of it gives its new lifetime, and the set takes the
