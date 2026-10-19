@@ -1433,6 +1433,13 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // carries every kept generation, so holding them all at once was gigabytes. Review found it. So
     // the refusal an operator reads is the first fault of the earliest generation that has one, and
     // a fault of a later generation shows on the next attempt.
+    // The generation that the restore makes active gets the whole check, and each other one the
+    // check of a generation of the history, which a rollback completes against the zones served
+    // at its time (`config::check_set_of_history`).
+    let active = config::Generations::new(&staged.directory.path().join("state"))
+        .current()
+        .map_err(|error| refuse(error.to_string()))?
+        .map(|revision| Path::new("generations").join(revision.to_string()));
     for generation in generations_in(&staged.directory.path().join("state"))? {
         let files = config::command::read_set(&generation.path)
             .map_err(|error| refuse(error.to_string()))?;
@@ -1493,7 +1500,11 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
                 )));
             }
         }
-        config::check_set(&generation.name, &pairs).map_err(|error| refuse(error.to_string()))?;
+        let checked = match active.as_ref() == Some(&generation.name) {
+            true => config::check_set(&generation.name, &pairs),
+            false => config::check_set_of_history(&generation.name, &pairs),
+        };
+        checked.map_err(|error| refuse(error.to_string()))?;
     }
 
     let state_root = staged.directory.path().join("state");
@@ -7073,6 +7084,115 @@ mod tests {
             audit.iter().map(|row| row.id.as_str()).collect::<Vec<_>>()
         );
         assert!(manager.generations().current().unwrap().is_some());
+    }
+
+    /// A restore takes an archive whose history holds a stub at a cut that an update added: the
+    /// generation that added the stub reads with that cut in the journal alone, and only the
+    /// checkpoint after it wrote the cut into the files. The generation that the restore makes
+    /// active gets the whole check, and the start after it serves the stub (ST2-001).
+    #[test]
+    fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        {
+            let live = std::sync::Arc::new(config::Live::starting());
+            let manager = open(&roots).unwrap().with_live(live);
+            let file = |path: &str, content: &str| Payload::CreateFile {
+                path: PathBuf::from(path),
+                content: content.into(),
+            };
+            let generation = |id: &str, payload: Payload, now: i64| {
+                manager
+                    .submit(
+                        config::Command {
+                            id: config::CommandId::new(id).unwrap(),
+                            origin: config::ChangeOrigin::Filesystem,
+                            revision: None,
+                            payload,
+                        },
+                        now,
+                    )
+                    .unwrap();
+            };
+            generation(
+                "zone",
+                Payload::Batch(vec![
+                    file(
+                        "zones/example-test/zone.toml",
+                        "name = \"example.test\"\nkind = \"primary\"\n[[update.allow]]\n\
+                         from = [\"192.0.2.1\"]\nnames = [\"*.example.test\"]\ntypes = [\"NS\"]\n",
+                    ),
+                    file("zones/example-test/records.zone", ZONE),
+                ]),
+                100,
+            );
+            // The cut at `iot`, to a server outside the zone, by an update.
+            let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+            bytes.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
+            bytes.extend_from_slice(b"\x03iot\x07example\x04test\x00");
+            bytes.extend_from_slice(&[0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16]);
+            bytes.extend_from_slice(b"\x02ns\x07example\x03org\x00");
+            let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
+            manager
+                .submit_update(
+                    config::Command {
+                        id: config::CommandId::new("cut").unwrap(),
+                        origin: config::ChangeOrigin::DynamicUpdate {
+                            zone: "example-test".into(),
+                        },
+                        revision: None,
+                        payload: Payload::ZoneUpdate {
+                            zone: zone::ZoneId::new("example-test").unwrap(),
+                            update,
+                            sender: std::net::IpAddr::from([192, 0, 2, 1]),
+                            transport: tadoru_core::Transport::Tcp,
+                        },
+                    },
+                    200,
+                )
+                .unwrap();
+            generation(
+                "stub",
+                Payload::Batch(vec![
+                    file(
+                        "zones/iot-stub/zone.toml",
+                        "name = \"iot.example.test\"\nkind = \"stub\"\n",
+                    ),
+                    file(
+                        "zones/iot-stub/records.zone",
+                        "iot.example.test. 300 IN NS ns.iot.example.test.\n\
+                         ns.iot.example.test. 300 IN A 192.0.2.53\n",
+                    ),
+                ]),
+                300,
+            );
+            manager
+                .checkpoint(&zone::ZoneId::new("example-test").unwrap(), 400)
+                .unwrap();
+        }
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+
+        let live = std::sync::Arc::new(config::Live::starting());
+        let manager = open(&roots)
+            .unwrap()
+            .with_live(std::sync::Arc::clone(&live));
+        manager.recover(500).unwrap();
+        let revision = manager.verified_current().unwrap().unwrap();
+        let held = manager.snapshot_of(revision).unwrap();
+        manager
+            .replay_and_publish(held, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), config::CommandError>(())
+            })
+            .unwrap();
+        let www = dns_proto::Name::from_text("www.iot.example.test").unwrap();
+        assert!(
+            live.snapshot().stubs.covering(&www).is_some(),
+            "the stub is served"
+        );
     }
 
     /// A backup of a state root with secrets in it needs a passphrase, and the
