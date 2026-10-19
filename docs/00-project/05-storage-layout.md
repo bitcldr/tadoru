@@ -123,7 +123,8 @@ unencrypted.
 | `zones/<zone-id>/pending.jnl`    | The encoded transaction of a rollback, a thaw or a base, between the activation of its generation and its append | Yes, with the journal | The start cannot finish that transaction, and the zone takes the path of a lost journal | No     |
 | `zones/<zone-id>/signed.zone`    | DNSSEC-signed output                                              | No                                          | The server signs the zone again from the keys here            | No     |
 | `zones/<zone-id>/secondary.zone` | Data received by zone transfer                                    | No                                          | It comes back from the primary, and not before                | No     |
-| `zones/<zone-id>/stub.zone`      | The time and timers of the last refresh, and the NS set and the server addresses that a stub zone learned | No                                          | The stub asks its primaries again, and resolves nothing until one answers | No     |
+| `zones/<zone-id>/stub.zone`      | The time and timers of the last refresh, the primaries that the servers came from, and the NS set and the server addresses that a stub zone learned. A start loads it only for a stub with the same primaries, and deletes the file of a stub that is not in the revision. The refresh task deletes it when the stub leaves the revision or its primaries change. A stub turned off keeps it | No                                          | The stub asks its primaries again, and resolves nothing until one answers | No     |
+| `zones/<zone-id>/.stub.zone.<pid>.<n>.tmp` | A refresh cut short before its rename | No | Nothing: the server never reads it, and the last `stub.zone` stays whole | No     |
 | `blocklists/<source-id>.bin`     | One source's compiled set, and the record of the body it came from | No                                          | The source is fetched again: nothing else says what the body beside it is | No     |
 | `blocklists/<source-id>.body`    | That body, as this server read it                                 | No                                          | It is fetched again from the source URL                       | No     |
 | `blocklists/attempts.toml`       | Per source: when it was last asked, what happened, and which body a gate refused | No | Every source reads as never checked until the next pass, and the history goes: the time of the last success and the checksum an `accept` would name | No     |
@@ -250,7 +251,7 @@ One writer per file, with one exception at the end of this section:
 | ------------------ | ------------------------------------------------------------------------- |
 | Config files       | the config manager (API, CLI, watcher, and cluster all funnel through it) |
 | Zone journals      | the command applier of `config`, under its lock, with the format from `zone` (ADR-070). `tadoru zone journal cut` and `remake` write it with the server stopped, under the lock of the state root |
-| `zones/<zone-id>/stub.zone` | the refresh task of the stub zone                                |
+| `zones/<zone-id>/stub.zone` | the refresh task of the binary, through `config::learned_stubs`: a temporary file, `fsync`, a rename and a sync of the directory, each new directory and each delete synced too |
 | `leases.sqlite`    | the DHCP engine                                                           |
 | `telemetry.sqlite` | the telemetry writer task (batched)                                       |
 | `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |
