@@ -1627,7 +1627,7 @@ fn joined_verdict(
 /// Where one chain question goes ([`Policy::chain_route`]).
 #[derive(Debug)]
 enum ChainRoute<'p> {
-    /// A zone this server holds answers the name. It is unsigned until phase 11, and it takes the
+    /// A zone this server holds answers the name. It is unsigned until phase 12, and it takes the
     /// place of a signed parent, so the zone the question is about reads Insecure.
     Local,
     /// This route answers it.

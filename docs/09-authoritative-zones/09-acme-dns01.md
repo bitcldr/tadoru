@@ -360,7 +360,7 @@ memory, as the backoff does, so a restart forgets both.
 - [x] The rule of the 60-second lifetime of a TXT set at the owner, in `cross_file::acme_dns01`
       and at the add.
 - [ ] The refusal of dns-01 in the preflight of a node that is not the primary of its cluster
-      (needs cluster membership from phase 12).
+      (needs cluster membership from phase 13).
 - [x] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
       of candidate records, with `manual/backup.md`.
 - [x] The CNAME of `_acme-challenge` into another zone of this server.
