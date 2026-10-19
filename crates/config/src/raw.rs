@@ -67,8 +67,8 @@ pub struct Node {
     pub acme_contact: Option<Vec<String>>,
     /// How the authority checks that the names are yours. `"http-01"` asks on port 80 of
     /// `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT
-    /// record in a zone of this server. The default is `"http-01"`. This release refuses
-    /// `"dns-01"` as a revision is put in force, because it does not write the record yet.
+    /// record in a zone of this server, which the server writes and removes. The default is
+    /// `"http-01"`.
     pub acme_challenge: Option<String>,
     /// Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
     /// it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port

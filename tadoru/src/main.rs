@@ -1774,21 +1774,11 @@ pub(crate) fn node_refusals(
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
     }
-    // Before the refusal below, so the operator learns what the zones lack while dns-01 waits.
+    // Each name of dns-01 must have a place for its record that the authority can read, so an
+    // order never spends a limit of the authority on a record that cannot stand
+    // (`09-authoritative-zones/09-acme-dns01.md`).
     config::cross_file::acme_dns01(config_root, server, node, zones)
         .map_err(|refused| refused.to_string())?;
-    // `config` reads dns-01 and its wildcard names, and the task cannot write the record into a
-    // zone yet. So a node that asks for it is refused here, before an order spends a limit of the
-    // authority on a challenge nothing answers (`09-authoritative-zones/09-acme-dns01.md`). The
-    // setting is read whether or not `acme_names` names a name, as the manual says. Found by
-    // review.
-    if node.acme_challenge() == config::ChallengeKind::Dns01 {
-        return Err(String::from(
-            "node.toml: acme_challenge is \"dns-01\", and this build checks dns-01 and does not \
-             answer it yet. Set acme_challenge = \"http-01\" or \"tls-alpn-01\", and take any \
-             wildcard out of acme_names",
-        ));
-    }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
@@ -2477,8 +2467,8 @@ mod tests {
         );
         assert!(node_refusals(root, &server, &node, &none).is_ok());
 
-        // dns-01 is read, and this build answers no record yet, so it is refused, wildcard or not,
-        // and with no name at all, where ACME is off. Review found that last case passing.
+        // dns-01 passes where its record has a place, wildcard or not, and with no name at all,
+        // where ACME is off.
         let on = |names: &str| {
             format!(
                 "tls_listen = [\"192.168.1.2\"]\nacme_names = [{names}]\n\
@@ -2498,10 +2488,10 @@ mod tests {
             String::from("acme_challenge = \"dns-01\"\n"),
         ] {
             let (node, server) = checked(&text, "# nothing\n");
-            let refused = node_refusals(root, &server, &node, &zones).expect_err(&text);
-            assert!(refused.contains("does not answer it yet"), "{refused}");
+            let taken = node_refusals(root, &server, &node, &zones);
+            assert!(taken.is_ok(), "{text}: {taken:?}");
         }
-        // The zones are checked first, so a name outside them says so.
+        // A name outside the zones is refused, and the refusal says so.
         let (node, server) = checked(&on("\"dns.example.org\""), "# nothing\n");
         let refused = node_refusals(root, &server, &node, &zones).expect_err("no zone");
         assert!(refused.contains("in no zone of this server"), "{refused}");
@@ -2513,6 +2503,115 @@ mod tests {
             "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
         );
         assert!(node_refusals(root, &server, &node, &none).is_ok());
+    }
+
+    /// A manager whose preflight is `node_refusals`, as `tadoru config apply` opens one, with the
+    /// first revision adopted.
+    fn preflighted() -> (tempfile::TempDir, config::ConfigManager) {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| config::Decided {
+            path: dir.path().join(name),
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let root = roots.config.path.clone();
+        let manager = config::ConfigManager::open(&roots)
+            .unwrap()
+            .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
+                node_refusals(&root, &snapshot.server, &snapshot.node, &snapshot.zones)
+            }));
+        manager.adopt(100).unwrap();
+        (dir, manager)
+    }
+
+    /// A revision with `acme_challenge = "dns-01"` and a zone that holds the place of its record
+    /// is put in force through the preflight, a name and its wildcard alike. Each refusal of the
+    /// pair of `node.toml` and the zones still holds on that path: a name outside every zone, a
+    /// zone turned off, a zone that answers only some networks, and a TXT set at the owner with
+    /// another lifetime than 60 seconds.
+    #[test]
+    fn the_preflight_takes_dns01_and_keeps_its_refusals() {
+        let node = |names: &str| {
+            format!(
+                "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                 acme_challenge = \"dns-01\"\nacme_names = [{names}]\n"
+            )
+        };
+        let zone = "name = \"example.test\"\nkind = \"primary\"\n";
+        let records = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                       ns IN A 192.0.2.1\n";
+        let cases = [
+            (
+                "in-force",
+                zone.to_owned(),
+                records.to_owned(),
+                node("\"example.test\", \"*.example.test\""),
+                None,
+            ),
+            (
+                "outside",
+                zone.to_owned(),
+                records.to_owned(),
+                node("\"dns.example.org\""),
+                Some("in no zone of this server"),
+            ),
+            (
+                "turned-off",
+                format!("{zone}enabled = false\n"),
+                records.to_owned(),
+                node("\"example.test\""),
+                Some("turned off"),
+            ),
+            (
+                "query-from",
+                format!("{zone}query_from = [\"192.168.0.0/16\"]\n"),
+                records.to_owned(),
+                node("\"example.test\""),
+                Some("query_from"),
+            ),
+            (
+                "lifetime",
+                zone.to_owned(),
+                format!("{records}_acme-challenge 300 IN TXT \"held\"\n"),
+                node("\"example.test\""),
+                Some("has a lifetime of 300 seconds"),
+            ),
+        ];
+        for (case, zone, records, node, refusal) in cases {
+            let (_dir, manager) = preflighted();
+            let file = |path: &str, content: String| config::Payload::CreateFile {
+                path: std::path::PathBuf::from(path),
+                content,
+            };
+            let command = config::Command {
+                id: config::CommandId::new(case).unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::Batch(vec![
+                    file("zones/example-test/zone.toml", zone),
+                    file("zones/example-test/records.zone", records),
+                    config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("node.toml"),
+                        content: node,
+                    },
+                ]),
+            };
+            let outcome = manager.submit(command, 150);
+            match refusal {
+                None => {
+                    outcome.unwrap_or_else(|error| panic!("{case}: {error}"));
+                }
+                Some(words) => {
+                    let refused = outcome.expect_err(case).to_string();
+                    assert!(refused.contains(words), "{case}: {refused}");
+                }
+            }
+        }
     }
 
     /// The stop of the writers lets a change that holds the lock land, and refuses the next one.

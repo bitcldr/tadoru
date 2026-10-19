@@ -870,7 +870,6 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `maps every name below` ... `with a DNAME`         | Move the name out from under the DNAME                          |
 | `finds no address for it`                          | Give the name server an A or AAAA record in a zone of yours, add a `[[forward]]` for its name, or set `forwarders` |
 | `holds a CNAME at` ... `as well`                   | Point the CNAME at `_acme-challenge` at the name that takes the record |
-| `does not answer it yet`                           | Set `acme_challenge = "http-01"` or `"tls-alpn-01"`, and take each wildcard out of `acme_names`. This release reads `dns-01` and does not write its record |
 | `acme_challenge` `is "tls-alpn-01"`                | Name an address in `tls_listen` or `https_listen`. The check runs over TCP |
 | `is an IP address`                                 | Name a host name. The server orders certificates for names alone |
 | `is a wildcard`                                    | Set `acme_challenge = "dns-01"`, or name each host. An authority proves a wildcard through DNS-01 alone |
@@ -913,6 +912,16 @@ Other failures name what went wrong on the way:
 | `requires external account binding`                | The authority needs a key from you, which the server does not support. Use another authority |
 | `the order took longer than 10 minutes`            | The authority did not finish. The next attempt starts over      |
 | `the store failed`                                 | The server failed to write `pki/acme/`. Check the disk and the owner of the state root |
+| `the name servers did not all hold the record within 5 minutes` | Read the server, the address and the reason that the problem names for each. `no answer` from an address of this network is often a router without NAT loopback: list that address in `acme_dns01_skip`. `has no AA bit` means a resolver answered at that address, not the zone. `holds no TXT record` or `holds no CNAME` means that server holds an old copy of the zone |
+| `the name servers of zone` ... `are not known`     | The server found no address for a name server of the zone. Give the name server an A or AAAA record in a zone of yours, or a `[[forward]]` for its name |
+
+A second warning reads `the retry of a DNS-01 order waits the negative lifetime of its zone`. It
+comes after a failed `dns-01` order whose record the authority was told to read. A resolver of the
+authority can keep the answer "no such record" for a time. That time is the negative lifetime of
+the zone: the lower of the lifetime of its SOA record and its MINIMUM field. So the next order waits
+at least that long. The warning gives both waits in seconds. A restart forgets this wait, as it
+forgets the usual one. The resolver of the authority does not forget, so an order right after a
+restart can fail again.
 
 The health report can also stay at `waiting_for_acme` with no warning in the log. Then the server
 does not trust its clock yet, and it orders nothing until it does, because a wrong clock reads
