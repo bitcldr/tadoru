@@ -568,7 +568,7 @@ update between the two.
       The route of the freeze first waits until the queue of updates is empty, at most for the
       deadline of an update, and the command line uses the routes while the server runs. The zone
       editor of the console waits for these routes (#349).
-- [ ] `manual/zones.md` gains a section on editing a dynamic zone, and `manual/cli.md` the two
+- [x] `manual/zones.md` gains a section on editing a dynamic zone, and `manual/cli.md` the two
       commands. `manual/troubleshooting.md` gains the refusals.
 
 ## Testing
