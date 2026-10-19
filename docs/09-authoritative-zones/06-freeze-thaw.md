@@ -372,6 +372,23 @@ server stopped. While the server runs, each is refused with the way out of the j
 freeze or a thaw of a running server comes with the routes `POST /api/zones/{id}/freeze` and `POST
 /api/zones/{id}/thaw`, and the drain of the queue with them, in the task of the routes.
 
+### The refusal of a hand edit, as built
+
+`ConfigManager::check_hand_edit` (`crates/config/src/command/hand_edit.rs`) runs in the staging of
+every command, after the check of the new file set and before the replay, against the record of the
+running generation. It reads each zone that has a file in a `ReplaceFile`, `CreateFile`,
+`DeleteFile` or `Set`, alone or in a `Batch`. A zone that the running generation does not hold is
+made, and passes. A zone that the new file set does not hold is deleted whole, and passes, and its
+journal stays. For any other zone, an edit of the records is a `*.zone` file in the payload, or a new
+apex in `zone.toml`. A change of the rest of `zone.toml`, such as the update policy, passes. A
+thaw, a checkpoint and a rollback are no edit of this kind. A zone of the running generation whose
+files do not read refuses the edit, with the reason, because nothing says what it changes.
+
+An edit is refused where the zone of the running generation has an update policy, and the message
+holds `freeze the zone first: tadoru zone freeze <zone-id>`. The tests of the marks of a journal across a hand edit of a dynamic zone keep
+that path with `hand_edit::uncheck_hand_edits`, because a rollback, a restore and a static zone
+still reach it.
+
 ### The warning of a serial that stays, as built
 
 A command that changes files as a person does, a file, a setting or a batch of them, warns of each
