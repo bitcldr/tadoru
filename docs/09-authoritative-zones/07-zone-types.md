@@ -73,23 +73,28 @@ as a feature of its own, exist since ADR-056.
 ### Stub (ADR-072)
 
 **Learned.** With `primaries`, the server asks a primary for the SOA of the apex and then for the NS
-set. Then it asks for the addresses of each server inside the zone. It asks the next primary where one fails. The
-addresses of a server outside the zone come from the ordinary path. The result goes to
-`STATE_ROOT/zones/<zone-id>/stub.zone`, written by temporary file, `fsync`, rename, and a sync of the directory. Its first line
-is a comment with the time of the refresh and the timers of that SOA:
-`;refreshed=<time> refresh=<s> retry=<s> expire=<s>`. A start loads the file, so a restart does not
-wait for a primary. A file past its expire at the start is loaded as expired, and a file without the
-line is not loaded.
+set. Then it asks for the addresses of each server inside the zone. It asks the next primary where
+one fails. The addresses of a server outside the zone come from the ordinary path. The result goes
+to `STATE_ROOT/zones/<zone-id>/stub.zone` through `config::learned_stubs`: a temporary file,
+`fsync`, rename, and a sync of the directory. Each directory that the write makes is synced, and so
+is the directory after a delete. Its first line is a comment with the time of the refresh, the
+timers of that SOA and the primaries that the servers came from: `;refreshed=<time> refresh=<s>
+retry=<s> expire=<s> primaries=<address>,...`. A start loads the file, so a restart does not wait
+for a primary. A file past its expire at the start is loaded as expired, and a file without the line
+is not loaded. A file of other primaries than the stub has now is not loaded, and it is deleted. An
+edit, a restore or a zone made again while the server was stopped can leave such a file. The start
+also deletes the `stub.zone` of each zone that is no learned stub of the revision.
 
 The time is in the one form `YYYY-MM-DDTHH:MM:SSZ` of RFC 3339, in UTC and in whole seconds, with no
-leap second. The fields come in that order, each number of seconds without a leading zero, and
+leap second. The fields come in that order, each number of seconds without a leading zero. The
+primaries are one to eight addresses with their ports, sorted, each once, and joined by commas, and
 nothing follows them. The time of a refresh is kept between 1970 and 9999-12-31T23:59:59Z, the last
 moment that the line can write. The rest of the file follows the rules of the `records.zone` of a
 static stub, with every name whole and the lifetimes 0. The reader gives the body to the reader of a
 static stub with the first line blank, so a refusal names its line of `stub.zone`. A file is not
-loaded if its first line is missing, does not read, or holds a timer outside its bounds. A refresh
-never writes such a timer. `zone::LearnedStub::read` and `to_text` read and write the file, and a
-text reads back to an equal stub.
+loaded if its first line is missing, does not read, holds a timer outside its bounds, or holds its
+primaries in another form. A refresh never writes such a timer. `zone::LearnedStub::read` and
+`to_text` read and write the file, and a text reads back to an equal stub.
 
 The timers come from the SOA of the primary, held between bounds. Refresh is between 5 minutes and
 one day. Retry is between 1 minute and one hour, and at most the refresh. Expire is between the
@@ -112,10 +117,45 @@ counts once. An address question answered with NXDOMAIN and the AA bit gives no 
 referral: no AA bit, no SOA, and an NS set at a cut below the apex, at or above the server. No glue
 of a referral is taken, and any other reply without the AA bit ends the refresh. The servers then
 meet the rules of a static stub. `zone::Learning` holds the exchange, without IO. The caller checks
-the ID, the source and the transport of each reply. A stub past its expire
-answers SERVFAIL to the walk until a refresh succeeds, because its servers can be gone. The expire
-touches only the clients that take the walk. A client without recursion gets the answer of the route
-below, expired or not.
+the ID, the source and the transport of each reply. A stub past its expire answers SERVFAIL with
+extended error 22 (No Reachable Authority) to the walk until a refresh succeeds, because its servers
+can be gone. As built, the expire is part of `resolver::StubWalk` (`with_expires`). Past it, the
+walk of the stub, a lookup through it from another walk, the questions of a chain and the probe of a
+server ask nobody. The walk checks the expire before it starts and again after it ends, whatever it
+gave, so a walk under way when the expire passed answers nobody. `IterationError::StubExpired` is
+not counted as a failure of the network. A chain question whose route is a learned stub past its
+expire has nobody to ask either, so an answer that needs it is SERVFAIL with code 22, and the probe
+of a negative trust anchor there is `failed`. The expire touches only the clients that take the
+walk. A client without recursion gets the answer of the route below, expired or not.
+
+As built, the refresh task is in the binary (`tadoru/src/learned.rs`), and it follows each revision.
+Each stub that is on and has `primaries` is refreshed when its timers say. With nothing learned it
+is due at once. After a refresh it is due at the end of the refresh timer. After a failure it waits
+the retry, or the shortest retry where it holds nothing. Each start refreshes every stub at once, so
+a restart does not serve old servers for a whole refresh while a primary answers.
+
+A question with no reply is asked three times at most, each copy within `upstream_timeout_ms`,
+before the next primary. One refresh takes one minute at most, and four run at once at most, so
+stalled primaries do not hold up a new stub. With four refreshes under way, the task waits for one
+of them to end. A stub whose old file waits for its delete is due only at the retry. A revision
+rebuilds the list of what is due. A failure later than the clock counts as one now, and the task
+reads the wall clock again at least every five minutes. The client is the one of the walk, built
+again for each revision from `upstream_timeout_ms` of `server.toml`, `outbound_addresses` and
+`exclude_ports` of `node.toml`, and the socket budget and case marks of the run.
+
+With the revision held still, a refresh checks that the revision still holds the stub with the same
+apex and the same set of primaries. Only then does it write `stub.zone` and put the servers in
+force, so a refresh that a revision overtook leaves no file and changes nothing. A crash after the
+rename starts on the new servers. A failed refresh keeps what the stub held. A stub that leaves the
+revision, or whose apex or primaries change, loses its `stub.zone` and then its servers. The servers
+go only after the delete worked, and a delete that fails is tried again every minute, with no
+refresh until then. A stub with `enabled = false` keeps its file and its servers, and it is neither
+refreshed nor routed until it is on again.
+
+Each commit of the start loads the files of its revision before the pipeline reloads: a command that
+the recovery finishes, the reconcile of the files, and the publish of the replay of the journals. So
+no revision of the start is served without them. The task then takes over from the stubs of the last
+commit.
 
 **Static.** Without `primaries`, `records.zone` holds the NS set of the apex and the addresses of the
 servers, and nothing else. It needs no SOA, and it never refreshes. Every record is inside the zone.
@@ -243,7 +283,9 @@ outside it needs recursion or an upstream, and a route of its name that gives an
 whose own walk can start with no route of a private name. The walk of a stub that a server of
 another stub is named under takes no route of a private name, so two stubs named inside each other
 are refused. A stopped zone counts. A static stub, and a learned refresh, refuse an address that the
-walk never asks, by `dns_proto::ip_net::sendable`.
+walk never asks, by `dns_proto::ip_net::sendable`. The primaries of a learned stub take no such
+rule. A primary is asked as the destination of a `[[forward]]` is, so a name server on this machine,
+such as `127.0.0.1:5353`, can be one.
 
 The delegations that the walk learns below a stub stay in a store of that route. They never enter the
 public tree, because a private `corp.example` and a public one are different zones. This is the
@@ -287,6 +329,13 @@ route above its apex between a zone of this server, a route with nobody to ask a
 chain store. An answer or a span proved under an old epoch is never read under the new one, even one
 that lands after the reload. Such entries stay until their lifetime ends or the cache evicts them. A
 builder keeps the epochs, and two starts with the same servers in another order are one start.
+
+The servers of a learned stub change with no revision, through `DnsService::reload_learned_stubs`,
+one swap of the policy inside `Live::while_current`. The generation of the cache stays, so the epoch
+alone keeps the answers of the old servers unread, whether or not the stub validates. For that, the
+epoch also moves where the start of the walk changes. The epoch belongs to the route, so it keeps
+rising across a time when the stub has no servers to start at. Where the epoch of a stub moves, the
+policy gets a new table of questions in flight, so no question joins a flight to the servers before.
 
 The cache moves its generation where a forward or a stub changes `rebind_protection` or `dnssec`
 (`Policy::cache_generation_after`, through `AnswerIdentity` in `crates/pipeline/src/identity.rs`).
@@ -525,9 +574,8 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] A restore checks a `[[forward]]` of a generation of its history without the check against the
       zones at its files, as `check_set_of_history` checks a stub: a forward at a cut that only the
       journal holds still fails the restore of such an archive.
-- [ ] The refresh task of a learned stub: its timers, the durable write of `stub.zone` through
+- [x] The refresh task of a learned stub: its timers, the durable write of `stub.zone` through
       `config`, the load at a start, and SERVFAIL to the walk past the expire.
-      Until it lands, `config` refuses a stub with `primaries`, at the key `primaries`.
 - [x] The stub zones of a revision and their rules beside the zones of the operator
       (`zone::Stubs`).
 - [x] The route of a stub (`Route::Stub`).

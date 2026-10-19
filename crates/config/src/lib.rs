@@ -277,16 +277,14 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
         }
         // What a zone is called, what kind it is, and who can update it. The records beside it are
         // not read here, because a zone is the pair and this call has one file. `zones::check_one`
-        // takes the directory and reads both, which is what the command line uses. A learned
-        // stub, which this build reads and does not serve, is refused last, as the read of the pair
-        // does. A zone turned off is refused once its records read, which this call does not do.
+        // takes the directory and reads both, which is what the command line uses. A zone turned
+        // off is refused once its records read, which this call does not do.
         zones::META => {
             let raw: raw::Zone = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             let checked = zones::validate_meta(&raw, path)?;
             zones::policy_of(&raw, path, checked.apex())?;
             zones::overrides_of(&raw, &checked, path)?;
-            zones::refuse_a_learned_stub(&checked, path)?;
         }
         _ => {}
     }

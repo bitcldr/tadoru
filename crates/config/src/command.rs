@@ -4352,6 +4352,35 @@ mod tests {
         );
     }
 
+    /// The write path serves a stub that learns its servers, from `zone.toml` alone, with its
+    /// primaries. The refresh task learns the servers (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_learned_stub_is_served_by_the_write_path() {
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+        let stub = Payload::CreateFile {
+            path: PathBuf::from("zones/lab/zone.toml"),
+            content: String::from(
+                "name = \"lab.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n",
+            ),
+        };
+        manager
+            .submit(command("c1", stub), 100)
+            .expect("a learned stub");
+        let published = live.snapshot();
+        let primaries: Vec<std::net::SocketAddr> = published
+            .stubs
+            .iter()
+            .filter_map(|stub| match stub.source() {
+                zone::StubSource::Learned { primaries } => Some(primaries.clone()),
+                zone::StubSource::Static(_) => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(primaries, ["192.0.2.9:53".parse().unwrap()]);
+    }
+
     /// The write path serves a static stub, and a restart reads it the same. It refuses a forward
     /// and a zone at the name of the stub, which would be a second answer for its names
     /// (`09-authoritative-zones/07-zone-types.md`).
