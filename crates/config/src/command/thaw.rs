@@ -155,6 +155,7 @@ impl ConfigManager {
 
         // The files of the zone in the config root, as the watcher reads them, against the files
         // that the revision holds.
+        self.check_not_moved(zone, &files)?;
         let mut changes = self.zone_changes(zone, &files)?;
         let mut edited = files;
         for change in &changes {
@@ -235,6 +236,65 @@ impl ConfigManager {
             },
             _ => Thaw::Made(applied),
         })
+    }
+
+    /// Refuse the thaw of `zone` where its directory is gone from the configuration root, and
+    /// name the new zone directories there, which the revision `files` does not hold, as where it
+    /// can have moved. The watcher holds such a directory for the thaw (`Waiting`), and the thaw
+    /// does not move a zone: the operator moves it back, thaws, and renames it after the thaw.
+    fn check_not_moved(
+        &self,
+        zone: &zone::ZoneId,
+        files: &crate::generation::FileSet,
+    ) -> Result<(), CommandError> {
+        let zones = self.roots.config.path.join(crate::zones::DIR);
+        let meta = |id: &str| zones.join(id).join(crate::zones::META);
+        // Only a directory that is not there is gone. A directory without its `zone.toml` keeps the
+        // refusal of a zone that does not read, and a look that fails says why.
+        let unread = |error: std::io::Error| {
+            refused(
+                self,
+                zone,
+                &format!("its directory in the configuration root cannot be looked at: {error}"),
+            )
+        };
+        if super::freeze::directory_there(&self.roots.config.path, zone).map_err(unread)? {
+            return Ok(());
+        }
+        let mut moved: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(&zones).map_err(unread)? {
+            let Ok(id) = entry.map_err(unread)?.file_name().into_string() else {
+                continue;
+            };
+            let held = Path::new(crate::zones::DIR)
+                .join(&id)
+                .join(crate::zones::META);
+            if zone::ZoneId::new(&id).is_ok()
+                && !files.contains_key(&held)
+                && std::fs::symlink_metadata(meta(&id)).is_ok()
+            {
+                moved.push(id);
+            }
+        }
+        moved.sort();
+        let problem = match moved.as_slice() {
+            [] => format!(
+                "its directory is gone from the configuration root. Put it back in \
+                 zones/{zone}/, then thaw"
+            ),
+            [one] => format!(
+                "its directory is gone from the configuration root, and zones/{one}/ looks like \
+                 it moved there. Move it back to zones/{zone}/, run tadoru zone thaw {zone}, and \
+                 rename it after the thaw"
+            ),
+            many => format!(
+                "its directory is gone from the configuration root, and the new zones {} are \
+                 there, so it is not clear where it moved. Move it back to zones/{zone}/, then \
+                 thaw",
+                many.join(", ")
+            ),
+        };
+        Err(refused(self, zone, &problem))
     }
 
     /// The text of the `records.zone` of `zone` in `edited` with its serial moved, where its records
