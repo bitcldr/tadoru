@@ -677,6 +677,33 @@ mod tests {
             }
             answer
         };
+        // A server whose address is this machine, which the walk never asks, so the refresh fails
+        // with the refusal of the servers, as a static stub refuses it (ST1-002).
+        let loopback = |learning: &Learning| -> Message<'static> {
+            let mut answer = home(learning);
+            if learning.question().name == name("dc1.home.arpa") {
+                for record in &mut answer.answers {
+                    record.rdata = RData::A(Ipv4Addr::LOCALHOST);
+                }
+            }
+            answer
+        };
+        let mut learning = Learning::new(&name("home.arpa"));
+        let unsendable = loop {
+            let reply = loopback(&learning);
+            match learning.take(&reply, now()) {
+                Ok(Learned::Ask(next)) => learning = next,
+                Ok(Learned::Done(stub)) => panic!("a stub of this machine: {stub:?}"),
+                Err(error) => break error,
+            }
+        };
+        assert!(
+            matches!(
+                unsendable,
+                LearnError::Servers(crate::StubError::Unsendable { .. })
+            ),
+            "{unsendable}"
+        );
         // Eight servers inside the zone, each with an address: the 18 questions of the longest
         // refresh, and the input ends with the last reply.
         let eight = |learning: &Learning| -> Message<'static> {
@@ -717,6 +744,7 @@ mod tests {
             ("chaos", seed(&chaos)),
             ("localhost", seed(&local)),
             ("eight", seed(&eight)),
+            ("unsendable", seed(&loopback)),
         ] {
             if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
                 std::fs::create_dir_all(&dir).unwrap();

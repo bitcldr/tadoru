@@ -216,6 +216,7 @@ tadoru config: ./data/config/zones/corp/records.zone, line 5: the stub holds an 
 | `more than 8 servers` or `more than 8 addresses`     | Keep at most eight servers, and at most eight addresses for each     |
 | `outside the zone`                                   | Delete the record. The address of a server outside comes from DNS    |
 | `under localhost`                                    | Name the servers of the zone, not this machine                       |
+| `sends no query there`                               | Write the address of the server on its network                       |
 | `twice`                                              | Delete one of the two lines                                          |
 | `reads no $INCLUDE`                                  | Write the records of that file in `records.zone`                     |
 | `turned off` or `an ANAME record`                    | Delete the line                                                      |

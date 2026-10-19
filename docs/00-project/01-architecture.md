@@ -49,7 +49,9 @@ Dependency rules that prevent cycles (from external review):
   (`04-blocking-and-first-deploy/10-local-zone-lite.md`). It depends on `dns-proto` for the
   record types, for reading a name written as text, and for `IpNet`, which the update policy of a
   zone names (ADR-073). It depends on `blake3` for the checksums of the journal of a zone, whose
-  bytes it writes and reads while `config` owns the file (ADR-037, ADR-070).
+  bytes it writes and reads while `config` owns the file (ADR-037, ADR-070). The rule of which
+  addresses a query can go to, `dns_proto::ip_net::sendable`, lives beside `IpNet` for the same
+  reason, so a static stub refuses a server at an address that the walk never asks.
 - `pipeline` depends on `zone`, which is the `blocklist` rule again: the pure engine is what the
   query path can name. The zones arrive compiled, so a lookup there is a map read. `zone` never
   depends on `pipeline`.

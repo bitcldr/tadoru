@@ -211,11 +211,16 @@ impl Model {
             .servers
             .iter()
             .any(|(name, _)| stub_rules::under_localhost(name));
+        // An address that the walk never asks refuses the servers, as it refuses a static stub.
+        let unsendable = self
+            .servers
+            .iter()
+            .any(|(_, addresses)| !addresses.iter().all(|address| stub_rules::sendable(*address)));
         let reachable = self
             .servers
             .iter()
             .any(|(name, addresses)| !addresses.is_empty() || !name.is_subdomain_of(&self.apex));
-        match !local && reachable {
+        match !local && !unsendable && reachable {
             true => Outcome::Done,
             false => Outcome::Fail,
         }
@@ -308,7 +313,9 @@ fuzz_target!(|data: &[u8]| {
                     assert!(
                         matches!(
                             error,
-                            StubError::Unreachable { .. } | StubError::LocalServer { .. }
+                            StubError::Unreachable { .. }
+                                | StubError::LocalServer { .. }
+                                | StubError::Unsendable { .. }
                         ),
                         "the servers broke a rule of the file: {error}"
                     );
