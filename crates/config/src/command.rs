@@ -156,6 +156,14 @@ pub enum CommandError {
     #[error("{0}")]
     Invalid(#[from] ConfigError),
 
+    /// The change touches a file of a frozen zone, or deletes the zone, or rolls back over it.
+    /// The applier decides it under its lock (`command/hand_edit.rs`). A frozen zone takes its
+    /// edits in the configuration root and its thaw imports them, so the change waits for the
+    /// thaw: a conflict with the state of the zone, not a configuration that does not validate
+    /// (`09-authoritative-zones/06-freeze-thaw.md`).
+    #[error("{0}")]
+    Frozen(ConfigError),
+
     /// Submitted against a revision that is no longer current.
     ///
     /// Applying it would discard whatever the revisions in between did, without
@@ -1116,6 +1124,18 @@ impl ConfigManager {
                  of the configuration",
             )));
         }
+        // A rollback over a frozen zone meets the freeze first, even where the record of the running
+        // revision does not read and the gate below refuses for that: the blind check of
+        // `command/hand_edit.rs`. Review found such a rollback answered as a record that does not
+        // read.
+        if let Payload::Rollback { .. } = command.payload {
+            let current = self.generations.current().map_err(CommandError::Invalid)?;
+            if let Some(running) = current
+                && self.recorded_generation(running).is_err()
+            {
+                self.check_frozen_touched(&command.payload, current)?;
+            }
+        }
         // A thaw that the running generation commits and its journal does not hold holds every
         // generation back until a start appends it, from the record of that generation, whatever
         // process made the thaw (`command/thaw.rs`).
@@ -1302,7 +1322,16 @@ impl ConfigManager {
                 let built = self.checkpointed(zone, *head, current)?;
                 (built.files, Some((built.zone, built.head)))
             }
-            _ => (self.next_files(command, current)?, None),
+            // A change of a frozen zone meets the freeze first, even where its files do not build,
+            // such as a `Set` of a key that the file cannot hold (`06-freeze-thaw.md`). Review found
+            // such a change answered as a configuration that does not validate.
+            _ => match self.next_files(command, current) {
+                Ok(files) => (files, None),
+                Err(error) => {
+                    self.check_frozen_touched(&command.payload, current)?;
+                    return Err(error);
+                }
+            },
         };
         // What the older revision does not have, for a rollback. The manifest
         // needs it, because an absent file is otherwise indistinguishable from one

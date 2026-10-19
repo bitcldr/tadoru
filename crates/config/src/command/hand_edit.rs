@@ -80,7 +80,7 @@ impl ConfigManager {
             let stays = files.contains_key(&meta);
             match self.files_held(&id) {
                 Held::Frozen(_) if stays => {
-                    return Err(refusal(
+                    return Err(frozen(
                         self,
                         &id,
                         &format!(
@@ -90,7 +90,7 @@ impl ConfigManager {
                     ));
                 }
                 Held::Frozen(_) => {
-                    return Err(refusal(
+                    return Err(frozen(
                         self,
                         &id,
                         &format!(
@@ -117,6 +117,61 @@ impl ConfigManager {
             (Some(parent), Some(new)) => self.check_no_vanished(parent, new),
             _ => Ok(()),
         }
+    }
+
+    /// Refuse `payload` where it touches a file of a zone that the running revision `current`
+    /// holds and that is frozen, before its files are built. The applier calls it where the files
+    /// do not build, so a change of a frozen zone meets the freeze first, as [`check_frozen`] says.
+    /// A rollback meets the blind check where the running record does not read.
+    ///
+    /// [`check_frozen`]: ConfigManager::check_frozen
+    pub(super) fn check_frozen_touched(
+        &self,
+        payload: &Payload,
+        current: Option<u64>,
+    ) -> Result<(), CommandError> {
+        #[cfg(test)]
+        if HAND_EDITS_UNCHECKED.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        let Some(current) = current else {
+            return Ok(());
+        };
+        let parent = self.recorded_generation(current).ok().flatten();
+        // A rollback whose running record does not read, which is often why its files do not
+        // build: the blind check, from the running directory, as [`check_frozen`] makes it. Review
+        // found such a rollback over a frozen zone answered as a record that does not read.
+        if let Payload::Rollback { .. } = payload {
+            return match parent {
+                Some(_) => Ok(()),
+                None => self.check_rollback(None, current, &FileSet::new()),
+            };
+        }
+        let mut edited = Vec::new();
+        edited_paths(payload, &mut edited);
+        let ids: std::collections::BTreeSet<zone::ZoneId> =
+            edited.iter().filter_map(|path| zone_of(path)).collect();
+        for id in ids {
+            let meta = Path::new(crate::zones::DIR)
+                .join(id.as_str())
+                .join(crate::zones::META);
+            if let Some(parent) = &parent
+                && !parent.manifest.iter().any(|entry| entry.path == meta)
+            {
+                continue;
+            }
+            if let Held::Frozen(_) = self.files_held(&id) {
+                return Err(frozen(
+                    self,
+                    &id,
+                    &format!(
+                        "zone {id} is frozen: edit the files in the configuration root, then \
+                         tadoru zone thaw {id}"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Refuse the command that makes zone `new` where a frozen zone of the running generation
@@ -211,14 +266,10 @@ impl ConfigManager {
     ) -> Result<(), CommandError> {
         let Some(parent) = parent else {
             let blind = |id: &zone::ZoneId, why: &str| {
-                refusal(
-                    self,
-                    id,
-                    &format!(
-                        "zone {id} {why}, and the record of the running revision cannot be read, \
-                         so nothing proves that this rollback leaves its files: thaw it first \
-                         with tadoru zone thaw {id}, then roll back"
-                    ),
+                format!(
+                    "zone {id} {why}, and the record of the running revision cannot be read, so \
+                     nothing proves that this rollback leaves its files: thaw it first with \
+                     tadoru zone thaw {id}, then roll back"
                 )
             };
             let running = self.generations.directory(current).join(crate::zones::DIR);
@@ -253,14 +304,11 @@ impl ConfigManager {
             }
             for id in ids {
                 match self.files_held(&id) {
-                    Held::Frozen(_) => return Err(blind(&id, "is frozen")),
+                    Held::Frozen(_) => return Err(frozen(self, &id, &blind(&id, "is frozen"))),
                     Held::Unread(why) => {
-                        return Err(blind(
-                            &id,
-                            &format!(
-                                "has a journal that does not say whether it is frozen ({why})"
-                            ),
-                        ));
+                        let why =
+                            format!("has a journal that does not say whether it is frozen ({why})");
+                        return Err(refusal(self, &id, &blind(&id, &why)));
                     }
                     Held::Free => {}
                 }
@@ -311,7 +359,7 @@ impl ConfigManager {
         }
         for id in ids {
             if let Held::Frozen(_) = self.files_held(&id) {
-                return Err(refusal(
+                return Err(frozen(
                     self,
                     &id,
                     &format!(
@@ -627,7 +675,17 @@ fn zone_of(path: &Path) -> Option<zone::ZoneId> {
 
 /// The refusal of a hand edit of zone `id`, naming its directory in the configuration root.
 fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
-    CommandError::Invalid(ConfigError::invalid(
+    CommandError::Invalid(refused(manager, id, problem))
+}
+
+/// The refusal of a change of the files of zone `id`, which is frozen: [`CommandError::Frozen`].
+fn frozen(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
+    CommandError::Frozen(refused(manager, id, problem))
+}
+
+/// What a refusal of zone `id` says, naming its directory in the configuration root.
+fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> ConfigError {
+    ConfigError::invalid(
         &manager
             .roots
             .config
@@ -636,5 +694,5 @@ fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> Command
             .join(id.as_str()),
         "zones",
         problem.to_string(),
-    ))
+    )
 }
