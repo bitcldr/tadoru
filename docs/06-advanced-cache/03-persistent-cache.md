@@ -332,11 +332,17 @@ answer changes:
   learned stub, `rebind_protection` and the `dnssec` word, sorted by apex.
 - The rebinding switch, `rebind_inside` and `rebind_nat64`.
 - The DNSSEC validation switch, `dnssec_validation`.
+- The route of the DS question above each validating `[[forward]]`, and above each route it goes
+  to, up to the ordinary route (`Policy::routes_above`): a zone of this server, nobody, the ordinary
+  route, a forward by its suffix, or a stub with its servers. It comes from the routes built rather
+  than from the settings, so `Policy::identity` adds it, and `DnsService::settle_generation` moves
+  the generation for it where `cache_generation_after` does not.
 
-Phase 07 added the validation switch and the `dnssec` word, and the form number went to 3. Phase
-09 added the stub zones, and the form number went to 5. An answer
-stored under validation carries signatures and a state. An answer stored without it carries
-neither, and a suffix forwarded `insecure` is stored without it.
+Phase 07 added the validation switch and the `dnssec` word, and the form number went to 3. Phase 09
+added the stub zones, and the form number went to 5. The route above each validating forward took it
+to 6, so the first start of that build refuses a snapshot of form 5 once. An answer stored under
+validation carries signatures and a state. An answer stored without it carries neither, and a suffix
+forwarded `insecure` is stored without it.
 
 Two edits move the generation and change no answer. The identity holds the `dnssec` word while
 `dnssec_validation` is false. It also holds the word of a forward inside an `insecure` one, and that
@@ -348,6 +354,9 @@ then fails to compile until somebody decides whether it belongs in the identity.
 guard against the snapshot and the live rule drifting apart. `cache_generation_after` compares two
 identities, and keeps its two rules that the identity cannot hold. The pointer of the delegation
 store is one, and the rule that turning the rebinding check off moves nothing is the other.
+
+A move of the generation takes the next one that the cache gives (`Cache::next_generation`), above
+every generation it gave, so two services built from one over its cache never share a generation.
 
 `AnswerIdentity::to_bytes` writes a canonical form, and its first byte numbers the form. Each list
 keeps the order the live rule compares it in. The map of `[[forward]]` entries and the ECS

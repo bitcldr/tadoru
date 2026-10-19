@@ -330,9 +330,27 @@ chain store. An answer or a span proved under an old epoch is never read under t
 that lands after the reload. Such entries stay until their lifetime ends or the cache evicts them. A
 builder keeps the epochs, and two starts with the same servers in another order are one start.
 
+A forward has no trust epoch. Its answers and spans sit in the part of the cache of the ordinary
+route. So `AnswerIdentity` holds the route of the DS question above each validating `[[forward]]`,
+and above each route that question goes to, up to the ordinary route (`Policy::routes_above`). That
+route is a zone of this server, nobody, the ordinary route, a forward by its suffix, or a stub with
+its servers. The list comes from the routes built, because a learned stub has its servers from its
+last refresh. A reload, a build, a refresh of a learned stub and a publish of zones move the cache
+generation where the list changes (`DnsService::settle_generation`), in the same store as the new
+policy. A query of the new policy reads nothing that the old route proved. A resolution of the old
+policy writes under the old generation, which nothing reads. A snapshot of the old route does not
+load. Each move takes the next generation that the cache gives (`Cache::next_generation`), so two
+services built from one over its cache never share one. The cost is a cold cache on a rare reload: a
+zone or a cut that comes or goes over a validating forward. A learned stub above a validating
+forward costs one at each refresh that brings other servers, and the maintainer accepted that.
+Review found a flush after the store unsafe, because the new policy was in force before the flush
+ran.
+
 The servers of a learned stub change with no revision, through `DnsService::reload_learned_stubs`,
-one swap of the policy inside `Live::while_current`. The generation of the cache stays, so the epoch
-alone keeps the answers of the old servers unread, whether or not the stub validates. For that, the
+one swap of the policy inside `Live::while_current`. The generation of the cache stays where no
+validating forward sits inside the stub, so the epoch alone keeps the answers of the old servers
+unread, whether or not the stub validates. Where one sits inside it, the refresh moves the
+generation too, because the servers of the stub are in the routes above that forward. For that, the
 epoch also moves where the start of the walk changes. The epoch belongs to the route, so it keeps
 rising across a time when the stub has no servers to start at. Where the epoch of a stub moves, the
 policy gets a new table of questions in flight, so no question joins a flight to the servers before.
@@ -401,8 +419,10 @@ Each chain question takes the route of its own name (`Policy::chain_route`). The
 the apex goes to the servers of the stub. The DS question at the apex goes to the route of the name
 above, and the move up happens once. So the DS set of a zone one label below a stub comes from the
 stub. The DS set of a stub inside another stub comes from the outer stub. A DS question of a client
-at the apex of a stub takes the same route. A chain question whose route has nobody to ask, such as a
-stub with no servers or no ordinary upstream, leaves the chain unbuilt, so the answer is SERVFAIL.
+at the apex of a stub takes the same route. A chain question whose route has nobody to ask, such as
+a stub with no servers or no ordinary upstream, leaves the chain unbuilt, so the answer is SERVFAIL.
+Below a cut of a zone of this server, the unsigned zone that holds the cut answers instead, so the
+answer reads Insecure.
 
 A stub that is `insecure`, or that sits inside an `insecure` forward or stub, judges nothing. The
 same holds for a forward inside an `insecure` stub (`inside_insecure`). A stub at a cut of a primary
@@ -414,10 +434,16 @@ belongs to another route, which answers or denies it. The answer of the whole ch
 weakest state of its parts. So it carries AD only where every route proved its part. Aliases from a
 zone of this server leave the chain no stronger than `unchecked`.
 
-A reload keeps the chain store of a stub on three conditions. The stub starts at the same servers,
-and the rule of SHA-1 stays. The DS question at its apex also goes to the same chain store as before
-(`renew_stub_chains`). A publish through `reload_zones` keeps every store, as it keeps the stores of
-the forwards.
+A reload keeps the chain store of a stub, or of a validating forward, on three conditions. The route
+starts at the same servers or destinations, and the rule of SHA-1 stays. The DS question at its apex
+or suffix also goes to the same chain store as before (`renew_chains`, outer first, stubs and
+forwards in one pass). A name at or below a cut of a zone of this server takes the route of the
+child of the cut there, as the query path sends it (`Policy::chain_route`). Where that route has
+nobody to ask, the zone that holds the cut answers, so the route below reads Insecure. Review found
+such a name read as the zone, so a refresh of a stub at the cut left the routes below it as they
+were, and then found the route with nobody to ask answering SERVFAIL. A publish through
+`reload_zones` keeps the stores, except where an update adds or removes a cut above a validating
+route.
 
 A flush and the probe of a negative trust anchor reach the store of each stub
 (`Policy::chain_stores`). The probe under a stub asks each server of the zone for the SOA set, as the
@@ -596,10 +622,14 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       judges the alias before it clears a link, and it reads a loop, a chain over the limit or a
       target with no route as failed. Until then, an alias reply makes the probe fail, and the anchor
       stays until it ends. Review of the stub `dnssec` found the first try unsafe.
-- [ ] A validating `[[forward]]` gets a new chain store where the route above its suffix changes at a
-      reload, as a stub does (`renew_stub_chains`). Review of the stub `dnssec` found the old links
-      kept. The part of the cache and the spans of the forward then need a trust epoch too, as a
-      stub has, or old answers and spans answer after the renewal.
+- [x] A validating `[[forward]]` gets a new chain store where the route above its suffix
+      changes, as a stub does (`renew_chains`). The route above each validating forward is in
+      `AnswerIdentity`, so a change of it moves the cache generation
+      (`Policy::routes_above`, `DnsService::settle_generation`). Review of the stub `dnssec`
+      found the old links kept. Review of the first fix found a flush after the store unsafe.
+- [ ] A trust epoch of a validating forward, in its part of the cache, so a refresh that gives
+      other servers to a learned stub above it leaves the rest of the cache. Until then it
+      moves the cache generation (review FE2-003, a cost the maintainer accepted).
 - [x] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
 - [x] The route of the stub in the cache key of its answers and of its chased aliases, and the cache

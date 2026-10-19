@@ -8584,6 +8584,26 @@ mod tests {
                 start(vec![server(1, vec![53, 54]), server(2, vec![56])])
             );
             assert_ne!(one, start(vec![server(1, vec![53, 54])]));
+            // The text is the same for two equal starts, and another for another start, because
+            // the identity of a snapshot reads it.
+            let text = one.to_string();
+            assert_eq!(
+                text,
+                start(vec![server(2, vec![55]), server(1, vec![54, 53, 54])]).to_string()
+            );
+            assert_eq!(
+                text,
+                format!(
+                    "corp.example. ns1.corp.example. {},{} ns2.corp.example. {}",
+                    ip(53),
+                    ip(54),
+                    ip(55)
+                )
+            );
+            assert_ne!(
+                text,
+                start(vec![server(1, vec![53, 54]), server(2, vec![56])]).to_string()
+            );
         }
 
         /// A start of no server, of more servers than a delegation holds, of more addresses of one

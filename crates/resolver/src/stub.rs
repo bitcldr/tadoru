@@ -117,6 +117,30 @@ impl PartialEq for StubStart {
 
 impl Eq for StubStart {}
 
+/// The apex, then each server with its addresses, each sorted and each once, all lowercase, so two
+/// starts that are equal write the same text: `corp. dc1.corp. 192.0.2.61,192.0.2.62`.
+impl fmt::Display for StubStart {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut servers: Vec<(String, Vec<IpAddr>)> = self
+            .servers
+            .iter()
+            .map(|(server, addresses)| {
+                let mut addresses = addresses.clone();
+                addresses.sort();
+                addresses.dedup();
+                (server.to_string().to_ascii_lowercase(), addresses)
+            })
+            .collect();
+        servers.sort();
+        write!(out, "{}", self.apex.to_string().to_ascii_lowercase())?;
+        for (server, addresses) in servers {
+            let addresses: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+            write!(out, " {server} {}", addresses.join(","))?;
+        }
+        Ok(())
+    }
+}
+
 impl StubStart {
     /// The start of the stub at `apex` with `servers`, held to what one delegation of the store
     /// takes: one to [`Delegations::MAX_SERVERS`] servers, each named once, with

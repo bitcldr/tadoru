@@ -1215,10 +1215,14 @@ anchor flushes the tree under it, the links of that tree included.
 
 The chain stores are not keyed by a generation. So a reload that moves the cache generation builds
 new chain stores, every one. The generation moves for each input that changes what a route answers:
-the upstream list, the resolution mode and a `[[forward]]`. A link that one view of the
-tree proved then never judges an answer from another. The way a reload that turns recursion back on
-builds a new store of cuts is the model. A reload that moves no generation keeps the stores, with
-what they proved.
+the upstream list, the resolution mode and a `[[forward]]`. A link that one view of the tree proved
+then never judges an answer from another. The way a reload that turns recursion back on builds a new
+store of cuts is the model. A reload that moves no generation keeps the stores, with what they
+proved. The store of a stub or of a validating `[[forward]]` whose route above changed is the
+exception: it gets a new one (`09-authoritative-zones/07-zone-types.md`). The route above each
+validating forward is in `AnswerIdentity`, so a change of it moves the generation as well.
+`moves_cache_generation` reads the settings alone, so the binary keeps the store of the ordinary
+route then. Its links are of the public tree, and a zone of this server changes none of them.
 
 A flush of `06-advanced-cache/04-cache-api.md` removes the links at and below the name, in every
 chain store. `tadoru_core::cached::Flushed` gains a `links` count. An operator whose zone owner
