@@ -482,6 +482,9 @@ Each of these is a refused revision:
 - A target that leads to a name with an ANAME: such a name itself, or a name that a wildcard
   ANAME covers. A CNAME or a DNAME of your zones that leads to one counts as well.
 - A target, or the name where its chain leaves your zones, on a server with no route for it.
+- A target, or the name where its chain leaves your zones, that a `[[forward]]` or a stub zone
+  answers, where the `query_from` of the zone of the ANAME is not inside `allow_recursion`, or not
+  inside `encrypted_allow_recursion` where this node has an encrypted listener.
 - An ANAME in the generic form, `\#` and the data in hex, because the type has no number.
 
 [When something is refused](troubleshooting.md) has each refusal, and what to do.

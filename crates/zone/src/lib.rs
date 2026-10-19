@@ -3341,6 +3341,42 @@ impl Zones {
         }
     }
 
+    /// [`Zones::exit`] in the route order of the query path, where `routed` says whether a
+    /// `[[forward]]` or a stub covers a name: the built-in zone of `resolver.arpa` first, then a
+    /// zone of an operator, then a forward or a stub, and only then another built-in zone. So a
+    /// chain leaves at a name of a built-in zone, such as `home.arpa`, that a forward or a stub
+    /// covers, as the query path sends it there (`03-aname.md`). A cut of a zone of an operator
+    /// still ends its data, and the name below it leaves. Review found a forward over a built-in
+    /// zone read as the zone.
+    pub fn exit_by_route(
+        &self,
+        name: &Name<'_>,
+        routed: impl Fn(&Name<'_>) -> bool,
+    ) -> Option<Name<'static>> {
+        let answering = |at: &Name<'_>| {
+            if under_resolver_arpa(at)
+                && let Some(zone) = self.covering_in(at, Origin::BuiltIn)
+            {
+                return Some(zone);
+            }
+            if let Some(zone) = self.covering_in(at, Origin::Operator) {
+                return Some(zone);
+            }
+            if routed(at) {
+                return None;
+            }
+            self.covering_in(at, Origin::BuiltIn)
+        };
+        let served = |at: &Name<'_>| answering(at).filter(|zone| zone.stopped.is_none());
+        match follow(name, served) {
+            Followed::Leaves(at) if answering(&at).is_some_and(|zone| zone.stopped.is_some()) => {
+                None
+            }
+            Followed::Leaves(at) => Some(at),
+            Followed::Ends | Followed::Aname => None,
+        }
+    }
+
     /// Every zone that the chain from `name` reads, in the order the chain reaches them and each
     /// once: the zone that holds `name`, and the zone of each CNAME or DNAME target after it, as
     /// [`Zones::exit`] follows the chain. A stopped zone ends the chain and is not in the list.
