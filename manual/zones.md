@@ -690,7 +690,7 @@ freeze the zone. An edit that changes the records and keeps the serial is taken 
 Do not rename the directory of a frozen zone. While its directory is gone, every new zone directory
 waits, a command that makes a zone is refused, and the thaw names the new directory and asks you to
 move it back. With the server stopped, move it back, thaw, then rename it. Thaw a
-zone before you restore a backup, too: a restore over a frozen zone is not checked yet.
+zone before you restore a backup, too: `tadoru restore --yes` refuses while a zone is frozen.
 
 ### What a policy by address does not prove
 

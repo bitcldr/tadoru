@@ -384,7 +384,8 @@ tadoru config: ./data/config/zones/home-arpa, setting zones: zone home-arpa is f
 
 Edit the files of the zone in the configuration root with an editor, then run `tadoru zone thaw`.
 A command that deletes a frozen zone, and a rollback that changes its files, are refused with `thaw
-it first`. Where the server cannot read the record of the running revision, a rollback is refused
+it first`. So is `tadoru restore --yes`, with `zone <zone-id> is frozen ... thaw it first`, before
+it replaces any file of the installation. Where the server cannot read the record of the running revision, a rollback is refused
 while a zone of the running or the target revision is frozen, because nothing proves which files
 it changes. Where the server cannot
 read the journal of the zone, the refusal says `does not say whether the zone is frozen` and gives

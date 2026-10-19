@@ -20,6 +20,61 @@ pub mod lost;
 /// The name of the journal in the directory of its zone.
 pub const FILE: &str = "updates.jnl";
 
+/// A journal of the state root whose whole frames end in a freeze that stands ([`frozen_zones`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrozenJournal {
+    /// Every frame reads.
+    Whole(zone::journal::Frozen),
+    /// A damaged frame follows the freeze, so the start stops the zone rather than serve it
+    /// frozen.
+    Damaged(zone::journal::Frozen),
+}
+
+/// How a restore takes a frozen journal of the state root
+/// (`ConfigManager::frozen_at_restore`, `09-authoritative-zones/06-freeze-thaw.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrozenAtRestore {
+    /// The running revision holds the zone and the journal reads frozen: the restore is refused
+    /// until the zone is thawed.
+    Held(zone::journal::Frozen),
+    /// The running revision holds no such zone, so no thaw takes it.
+    Orphan(zone::journal::Frozen),
+    /// A damaged frame follows the freeze, so the start stops the zone.
+    Damaged(zone::journal::Frozen),
+    /// A thaw of the running generation waits for the start to append it.
+    Waiting(zone::journal::Frozen),
+}
+
+/// The zones under `zones/` of the state root `state_root` whose journal holds the zone and whose
+/// whole frames end in a freeze that stands, sorted by zone. A journal that does not read, holds
+/// another zone or holds its marks out of order says nothing. For a command that runs before a
+/// manager can be trusted, such as a restore.
+pub fn frozen_zones(state_root: &Path) -> Vec<(ZoneId, FrozenJournal)> {
+    let Ok(entries) = std::fs::read_dir(state_root.join(crate::zones::DIR)) else {
+        return Vec::new();
+    };
+    let mut frozen: Vec<(ZoneId, FrozenJournal)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let id = ZoneId::new(entry.file_name().to_str()?).ok()?;
+            let bytes = std::fs::read(entry.path().join(FILE)).ok()?;
+            let reading = zone::journal::read(&bytes).ok()?;
+            if reading.header.zone != id {
+                return None;
+            }
+            let Ok(zone::journal::Freezing::Frozen(freeze)) = zone::journal::state(&reading) else {
+                return None;
+            };
+            Some(match reading.end {
+                End::Damaged { .. } => (id, FrozenJournal::Damaged(freeze)),
+                _ => (id, FrozenJournal::Whole(freeze)),
+            })
+        })
+        .collect();
+    frozen.sort_by(|left, right| left.0.cmp(&right.0));
+    frozen
+}
+
 /// A new random journal id, of 128 random bits, for the caller to put in a new header
 /// (ADR-037). Two ids of one zone meet with a chance of one in 2^64 after 2^32 journals.
 pub fn new_id() -> JournalId {
