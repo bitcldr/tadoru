@@ -673,8 +673,11 @@ fn read_entry(
                 }
                 zone::StubSource::Static(read)
             }
-            // No task refreshes a learned stub yet, so its walk has no start.
-            (StubSource::Learned(_), _) => return Err(learned_stub_refusal(&meta_path)),
+            // The refresh task of the binary learns its servers from the primaries, and keeps them
+            // in `stub.zone` of the state root (`07-zone-types.md`).
+            (StubSource::Learned(primaries), _) => zone::StubSource::Learned {
+                primaries: primaries.iter().copied().collect(),
+            },
             (StubSource::Static, None) => {
                 return Err(ConfigError::invalid(
                     &records_path,
@@ -825,8 +828,7 @@ pub fn overrides_of(
 /// Everything about the zone that does not need the records: the name is a name, the name is
 /// neither the root nor `localhost`, the kind is one this build reads, and each key belongs to
 /// that kind and holds a value it takes. [`crate::check_file`] calls it for a path called
-/// `zone.toml`, and [`one`] calls it before it reads the records. Both then refuse a stub that
-/// learns its servers ([`refuse_a_learned_stub`]), which this build reads and does not serve.
+/// `zone.toml`, and [`one`] calls it before it reads the records.
 pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigError> {
     let Some(name) = raw.name.as_deref() else {
         return Err(ConfigError::invalid(
@@ -1017,37 +1019,6 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
         // On unless the file says otherwise, as for a `[[forward]]`.
         rebind_protection: raw.rebind_protection.unwrap_or(true),
     })
-}
-
-/// Refuse a stub zone that learns its servers from `primaries`, which this build reads and does not
-/// serve yet: no task refreshes it, so its walk has no start. A static stub, whose servers are in
-/// `records.zone`, is served (`09-authoritative-zones/07-zone-types.md`).
-///
-/// After every key and the pair of the files of the zone, so a file that is refused here holds
-/// nothing else to fix that this build reads. [`crate::check_file`] calls it after the keys of
-/// `zone.toml`.
-pub fn refuse_a_learned_stub(checked: &ZoneMeta, meta: &Path) -> Result<(), ConfigError> {
-    if let ZoneKind::Stub(Stub {
-        source: StubSource::Learned(_),
-        ..
-    }) = checked.kind
-    {
-        return Err(learned_stub_refusal(meta));
-    }
-    Ok(())
-}
-
-/// The refusal of a stub zone that learns its servers, which this build does not serve yet.
-fn learned_stub_refusal(meta: &Path) -> ConfigError {
-    ConfigError::invalid(
-        meta,
-        "primaries",
-        format!(
-            "makes a stub that learns its servers. This build serves a stub whose servers are in \
-             {RECORDS}, and it does not refresh a learned one yet. Write the servers in {RECORDS}, \
-             and delete primaries"
-        ),
-    )
 }
 
 /// The refusal of a command that reads the records of a zone, for a stub zone, which holds none.
@@ -1662,8 +1633,8 @@ mod tests {
     }
 
     /// The stub zones of a set are read with the rules of their routes, a static stub from its
-    /// `records.zone`, and the primaries of the set are left to the zones. A stub that learns its
-    /// servers is refused (`09-authoritative-zones/07-zone-types.md`).
+    /// `records.zone` and one that learns its servers with its primaries, and the primaries of the
+    /// set are left to the zones (`09-authoritative-zones/07-zone-types.md`).
     #[test]
     fn the_stubs_of_a_set_are_read_with_their_rules() {
         let files = [
@@ -1706,8 +1677,12 @@ mod tests {
         let mut parts = BTreeMap::new();
         let text = "name = \"lab.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
         collect(Path::new(&learned), text, &mut parts).expect("a file of a zone");
-        let refused = stubs_in(Path::new(""), &parts).expect_err("a learned stub");
-        assert_eq!(refused.setting.as_deref(), Some("primaries"));
+        let (stubs, _) = stubs_in(Path::new(""), &parts).expect("a learned stub");
+        let primaries: &[std::net::SocketAddr] = match stubs[0].source() {
+            zone::StubSource::Learned { primaries } => primaries,
+            zone::StubSource::Static(_) => panic!("a static stub"),
+        };
+        assert_eq!(primaries, ["192.0.2.9:53".parse().unwrap()]);
     }
 
     /// A refusal of the set of stubs names the `zone.toml` of the stub it is about.
@@ -1873,31 +1848,20 @@ mod tests {
         }
     }
 
-    /// `enabled` is read, on unless set, and a stub that learns its servers is refused by
-    /// [`refuse_a_learned_stub`]. A static stub is not.
+    /// `enabled` is read, on unless set.
     #[test]
-    fn enabled_reads_and_a_learned_stub_is_refused() {
+    fn enabled_reads() {
         let checked = |lines: &str| {
             validate_meta(&meta_of(lines), Path::new(META)).expect("a zone.toml that reads")
         };
         assert!(checked("").enabled());
         assert!(checked("enabled = true\n").enabled());
         assert!(!checked("enabled = false\n").enabled());
-        let learned = checked("kind = \"stub\"\nprimaries = [\"10.0.0.53\"]\n");
-        let refused = refuse_a_learned_stub(&learned, Path::new(META)).expect_err("a learned stub");
-        assert_eq!(refused.setting.as_deref(), Some("primaries"));
-        assert!(
-            refused
-                .to_string()
-                .contains("does not refresh a learned one yet")
-        );
-        assert!(refuse_a_learned_stub(&checked("kind = \"stub\"\n"), Path::new(META)).is_ok());
-        assert!(refuse_a_learned_stub(&checked("enabled = false\n"), Path::new(META)).is_ok());
     }
 
     /// The kind decides the files of a zone. A stub that learns its servers holds no `records.zone`
-    /// and no other master file, and a primary or a static stub holds a `records.zone`. Past the
-    /// files, a learned stub is refused, the same from the set as from `check_file`.
+    /// and no other master file, and a primary or a static stub holds a `records.zone`. A learned
+    /// stub with `zone.toml` alone reads, from the set as from `check_file`.
     #[test]
     fn the_kind_decides_the_files_of_a_zone() {
         let meta = format!("{DIR}/corp/{META}");
@@ -1917,12 +1881,7 @@ mod tests {
             with_another.to_string().contains("is a master file"),
             "{with_another}"
         );
-        let alone = refused(&[(&meta, learned)]);
-        assert_eq!(
-            (alone.file.as_path(), alone.setting.as_deref()),
-            (Path::new(&meta), Some("primaries")),
-            "{alone}"
-        );
+        set(&[(&meta, learned)]).expect("a learned stub with zone.toml alone");
         let missing = refused(&[(&meta, "name = \"corp.example\"\nkind = \"stub\"\n")]);
         assert_eq!(missing.file, Path::new(&records), "{missing}");
         assert!(
@@ -1938,8 +1897,7 @@ mod tests {
                 .contains("a zone is zone.toml with records.zone"),
             "{missing}"
         );
-        let stub_file = crate::check_file(Path::new(&meta), learned).expect_err("a refusal");
-        assert_eq!(stub_file.to_string(), alone.to_string());
+        crate::check_file(Path::new(&meta), learned).expect("a learned stub");
     }
 
     /// A static stub reads and checks its `records.zone`, and a mistake in it is refused with its

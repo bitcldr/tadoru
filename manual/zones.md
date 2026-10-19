@@ -745,12 +745,39 @@ The commands of `tadoru zone` act on primary zones alone: at the id of a stub, `
 a stub holds no records of this server, and the other commands refuse it as a zone that the
 revision does not hold. [When something is refused](troubleshooting.md) has the messages.
 
+## A stub zone that learns its servers
+
+A stub with `primaries` in `zone.toml`, and no `records.zone`, learns its servers. This server asks
+the first primary, with recursion off, for the SOA of the zone, then its NS set, then the addresses
+of each server inside the zone. A question with no reply is asked three times at most, and where a
+primary fails a step, the next one is asked from the start. A refresh takes one minute at most, and
+four refreshes run at once at most. The servers go to `STATE_ROOT/zones/<zone-id>/stub.zone`, with
+the primaries they came from, and then into service.
+
+The SOA of the primary sets the timers, held between bounds. The refresh is between 5 minutes and
+one day, the retry between one minute and one hour, and the expire between the refresh and four
+weeks. A stub asks again at its refresh, and after a failure at its retry. It keeps the servers it
+learned while no primary answers.
+
+Past its expire, a stub answers SERVFAIL, with extended error 22, to a question that needs its
+servers, because they can be gone. An answer already in the cache under the stub still answers until
+its lifetime ends. A refresh that succeeds brings the stub back.
+
+A start serves the servers in `stub.zone` at once, so it does not wait for a primary, and a stub
+past its expire stays expired. Each start also asks the primaries at once. A file that does not
+read, or that holds the servers of other primaries, is logged with the warning `the stub zone did
+not load its stub.zone, and asks its primaries`, and the stub asks a primary. A file of other
+primaries is deleted, and so is the file of a stub that is no longer in the configuration. When a
+stub leaves the configuration, or its name or its primaries change, its `stub.zone` is deleted.
+
+A stub with `enabled = false` keeps its `stub.zone` and its servers. It is not refreshed, and it
+answers no name, until it is turned on again. Then it serves those servers at once, and asks its
+primaries.
+
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
 - No secondary zones. `kind` takes `primary` or `stub`.
-- No stub that learns its servers. A stub with `primaries` is read and checked, and then refused,
-  until a later version refreshes it. See [Configuration](configuration.md).
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No aging of records. A record that an update added stays until another update removes it.
