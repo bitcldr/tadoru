@@ -361,6 +361,26 @@ the transport itself: a proxy can name the address of its sender. Over UDP the a
 code out, because the source address of a datagram can be forged. An update with no OPT record
 gets no code either, because the code lives in that record.
 
+## A hand edit of a zone that takes updates
+
+A zone with an `[[update.allow]]` rule keeps its newest records in its journal, and `records.zone`
+can lack them. So the server refuses an edit of its records by hand: a save of a `*.zone` file of
+the zone, a new or a deleted `*.zone` file, and a new `name` in `zone.toml`. The watcher,
+`tadoru config edit`, `tadoru config apply`, `tadoru zone import --replace` and the API all meet
+the same refusal:
+
+```
+tadoru config: ./data/config/zones/home-arpa, setting zones: zone home-arpa takes dynamic updates, and an edit of its records by hand could repeat or undo them, so freeze the zone first: tadoru zone freeze home-arpa. Then edit its files, and run tadoru zone thaw home-arpa
+```
+
+| The refusal says                        | What to do                                                       |
+| --------------------------------------- | ---------------------------------------------------------------- |
+| `takes dynamic updates`                 | Run `tadoru zone freeze <zone-id>`, which writes the updates into `records.zone`. Edit the files, then run `tadoru zone thaw <zone-id>` |
+
+A change of `zone.toml` that keeps `name`, such as a new update rule, passes. So does a command that
+deletes the whole zone, which keeps its journal, and one that makes a zone where none of that id
+was.
+
 ## A change that the updates of a zone refuse
 
 A change of the configuration is checked against each zone as it answers: its file, with the

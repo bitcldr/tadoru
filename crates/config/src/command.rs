@@ -240,6 +240,7 @@ pub mod acme;
 mod checkpoint;
 mod cut;
 mod freeze;
+pub(crate) mod hand_edit;
 mod remake;
 mod thaw;
 mod updates;
@@ -1379,6 +1380,8 @@ impl ConfigManager {
             }
             None => None,
         };
+        // A hand edit of a dynamic zone is refused (`09-authoritative-zones/06-freeze-thaw.md`).
+        self.check_hand_edit(&command.payload, parent.as_ref(), &files)?;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
@@ -5233,6 +5236,8 @@ mod tests {
     /// rollback over a running record that cannot be read lists even an empty journal.
     #[test]
     fn a_generation_records_the_marks_of_each_journal() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         use crate::journal::{Journal, new_id};
         use zone::journal::{Header, Kind, Transaction};
         let zone_files = || {

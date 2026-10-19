@@ -634,8 +634,8 @@ past a limit, or five minutes after the last change of a zone without an update 
 zone into `records.zone` as a new revision. [When something is refused](troubleshooting.md) has the
 numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it
 cannot, it writes the zone whole, and the log says that the layout was not kept. An update that
-arrives while the checkpoint runs waits for it. A hand edit of `records.zone` that does not fit the
-updates in the journal is refused.
+arrives while the checkpoint runs waits for it. A hand edit of the records of a zone with an update
+rule is refused. Freeze the zone first with `tadoru zone freeze`, edit its files, then thaw it ([The command line](cli.md)).
 
 ### What a policy by address does not prove
 
