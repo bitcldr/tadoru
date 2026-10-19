@@ -72,8 +72,9 @@ While a zone is frozen:
 | A save of any file of the zone  | Not imported until the thaw                                    |
 | `PATCH /api/zones/{id}`         | `409 Conflict`, with a problem that names the freeze           |
 | `DELETE /api/zones/{id}`        | `409 Conflict`. Thaw first, then delete                        |
-| `tadoru config edit` and `config apply` on a file of the zone | The file goes into the configuration root and makes no generation. The thaw imports it |
-| `tadoru zone import --replace`  | The same: the files go into the configuration root, and the thaw imports them |
+| `tadoru config edit` and `config apply` on a file of the zone | Refused: edit the files in the configuration root, then thaw |
+| `tadoru zone import --replace`  | Refused the same way                                           |
+| A rollback that changes a file of the zone | Refused. Thaw first, then roll back                 |
 
 The watcher leaves every file of a frozen zone alone, `zone.toml` included, and it logs once that
 the file waits for the thaw. The projection of each new generation into the configuration root leaves
@@ -123,10 +124,11 @@ command writes the new serial into the file through `Document::apply`, which kee
 
 ### A new apex
 
-A change of `name` in `zone.toml` of a dynamic zone is refused unless the zone is frozen. The
+A change of `name` in `zone.toml` of a dynamic zone is refused, as an edit of its records is. The
 transactions after the base belong to the old apex, and replay onto a new apex fails. A frozen zone
-has no such transactions. The thaw reads `zone.toml` with the record files, so the new name and the
-new records go live together.
+has no such transactions, so the operator writes the new name into `zone.toml` in the configuration
+root, as any edit of a frozen zone. A command that changes it is refused. The thaw reads `zone.toml`
+with the record files, so the new name and the new records go live together.
 
 ### A hand edit without a freeze
 
@@ -134,8 +136,11 @@ The command applier refuses a `ReplaceFile`, `CreateFile` or `DeleteFile` of a `
 dynamic zone that is not frozen. Every writer of a file sends one of those, so the watcher,
 `tadoru config edit`, `tadoru config apply` and `tadoru zone import --replace` all meet the refusal
 in one place. The message names the command: `freeze the zone first: tadoru zone freeze <zone-id>`.
-`tadoru zone import --replace` follows the same rule. On a frozen zone, all three write the
-configuration root and make no generation, as the table of the freeze says.
+`tadoru zone import --replace` follows the same rule. On a frozen zone, a command that changes any
+file of the zone is refused, and the message says to edit the files in the configuration root and
+then thaw, as the table of the freeze says. The maintainer chose the refusal on 2026-10-18, in place
+of a write of the configuration root that makes no generation: a command then always makes a
+generation or nothing, and the editor of the configuration root is the one way to the thaw.
 
 The rule is about editing the records of a zone that stays. A command that deletes a whole zone, all
 its files in one `Batch`, and leaves no zone of that id, is not an edit. A command that creates a
@@ -263,8 +268,8 @@ asks who wrote the file. A file of a frozen zone, or of a frozen zone moved to a
 gets nothing: no write, no removal, no copy in the runtime root, and no change to the record. It is
 listed in `Projected::frozen`. That holds for an edit, a deletion by hand, a file that the
 generation lacks and the unfinished write of this server alike. It holds for a file that a new
-generation changes too, such as a rollback past an edit of the zone, and the refusal of such a
-rollback is the task of the hand edit. So every projection leaves the file: after a generation, at
+generation changes too, such as a restore past an edit of the zone. A rollback that changes a file
+of a frozen zone is refused (`hand_edit.rs`). So every projection leaves the file: after a generation, at
 the start, and the put-back of a reconcile (`reproject`). `restore_missing` asks again under its own
 lock, because the zone can be frozen after the pass that refused a deletion and before the put-back.
 The record of a file of a frozen zone stays too, where the generation lacks the file and the file is
@@ -402,6 +407,21 @@ backup, and a task below lets a cut keep that freeze. The tests of the marks of 
 that path with `hand_edit::uncheck_hand_edits`, because a rollback, a restore and a static zone
 still reach it.
 
+`ConfigManager::check_frozen` runs before all of that, before the check of the new file set, so a
+broken edit of a frozen zone meets the freeze rather than a parse error. A zone of the running
+generation that has a file in the payload and is frozen is refused, whatever the file: `zone
+<zone-id> is frozen: edit the files in the configuration root, then tadoru zone thaw <zone-id>`. A
+command that deletes a frozen zone whole is refused with `thaw it first`. The frozen state comes
+from `ConfigManager::files_held`, so before the first replay of a process the journal says. A
+journal that does not say there refuses a command that keeps the zone, with the reason and the
+journal commands. A rollback that changes a file of a frozen zone is refused too, because the
+projection would leave the file and the zone would serve files that its directory does not show.
+Where the record of the running revision cannot be read, or names another revision, nothing proves
+which files a rollback changes, so any frozen zone refuses it. Review found such a rollback passing
+every check. The tests of a generation
+that changes a frozen zone, which a restore still makes, keep that path with the same switch. A
+restore over a frozen zone is not checked yet.
+
 ### The warning of a serial that stays, as built
 
 A command that changes files as a person does, a file, a setting or a batch of them, warns of each
@@ -490,8 +510,8 @@ update between the two.
 - **A zone with an update policy can be deleted** through `DELETE /api/zones/{id}`, and created again
   over its kept journal.
 - **No writer gets past the freeze.** On a frozen zone, `tadoru config edit` of `records.zone`,
-  `config apply`, and `zone import --replace` each leave the old records serving until the thaw, and
-  the thaw serves the edit. `DELETE /api/zones/{id}` is a `409`.
+  `config apply`, and `zone import --replace` are each refused, and the old records serve until the
+  thaw. An edit in the configuration root goes live at the thaw. `DELETE /api/zones/{id}` is a `409`.
 - **A static zone with `$INCLUDE` freezes and thaws**, and stays static, and unrelated commands during
   the freeze pass.
 - **A new apex of a dynamic zone is refused** without a freeze, and goes live at the thaw with the

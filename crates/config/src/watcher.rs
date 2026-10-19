@@ -1438,6 +1438,8 @@ mod tests {
     /// config root, and a zone added by hand over an old journal that ends in a freeze is added.
     #[test]
     fn a_zone_added_over_a_frozen_journal_is_added() {
+        // A generation that changes the files of a frozen zone, which a restore still makes.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, reconciler, home) = frozen_beside_thawed();
         std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
         let file = |name: &str| PathBuf::from(format!("zones/home-arpa/{name}"));
@@ -1647,6 +1649,8 @@ mod tests {
     /// The refusal of such a rollback is the task of the hand edit.
     #[test]
     fn a_rollback_leaves_the_files_of_a_frozen_zone() {
+        // A generation that changes the files of a frozen zone, which a restore still makes.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, reconciler) = setup();
         first_revision(&manager);
         let home = write_zone(&dir, "home-arpa", "home.arpa");
@@ -1688,6 +1692,8 @@ mod tests {
     /// record of what this server wrote there, as it keeps every file of the zone, until the thaw.
     #[test]
     fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
+        // A generation that changes the files of a frozen zone, which a restore still makes.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, reconciler) = setup();
         first_revision(&manager);
         let home = write_zone(&dir, "home-arpa", "home.arpa");

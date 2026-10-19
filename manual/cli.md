@@ -444,7 +444,9 @@ until its thaw. A zone with no journal gets one that holds the freeze alone. A s
 frozen zone writes nothing and says so. The command refuses a zone that the server stops, whose last
 update did not settle, that the configuration does not hold, or that its configuration turns off. It
 refuses a zone that serves its files, because nothing says which updates its files hold. It also
-refuses while a command waits that the next start settles. It needs the server stopped.
+refuses while a command waits that the next start settles. It needs the server stopped. While the
+zone is frozen, `config edit`, `config apply` and `zone import --replace` refuse to change its
+files: edit them in the configuration root with an editor instead.
 
 ```bash
 tadoru zone freeze home-arpa

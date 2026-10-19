@@ -7179,6 +7179,8 @@ mod tests {
     /// generation that deletes the zone forgets its freeze.
     #[test]
     fn a_generation_keeps_a_frozen_zone_frozen() {
+        // A generation that changes the files of a frozen zone, which a restore still makes.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (_dir, manager, live, _replayed, serial) = frozen_start();
         generation(&manager, "note", note(), 300);
         assert_eq!(example_served(&live).frozen(), Some(freeze_at(serial)));
@@ -7227,6 +7229,8 @@ mod tests {
     /// generation is frozen again, as its journal says, in this process and after a restart alike.
     #[test]
     fn a_zone_made_again_over_a_frozen_journal_is_frozen_alike() {
+        // A generation that changes the files of a frozen zone, which a restore still makes.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, live, _replayed, serial) = frozen_start();
         let files = |name: &str, content: &str| Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
@@ -7551,6 +7555,8 @@ mod tests {
     /// notes it not, where the same zone with no freeze is noted quiet.
     #[test]
     fn a_frozen_zone_takes_no_quiet_checkpoint() {
+        // A generation that changes the files of a frozen zone, which a restore still makes.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (_dir, manager, _live, _replayed, _serial) = frozen_start();
         without_policy(&manager, 1_200);
         assert!(!due(&manager), "frozen");
@@ -8625,6 +8631,167 @@ mod tests {
         );
     }
 
+    /// A zone with no update policy, `static-test`, made by revision 1 of its own and edited once
+    /// by hand, and the revision that made it.
+    fn static_zone(manager: &ConfigManager) -> u64 {
+        let file = |name: &str, content: &str| Payload::CreateFile {
+            path: zone_file("static-test", name),
+            content: content.into(),
+        };
+        let records = ZONE_RECORDS.replace("example.test", "static.test");
+        generation(
+            manager,
+            "static",
+            Payload::Batch(vec![
+                file("zone.toml", "name = \"static.test\"\nkind = \"primary\"\n"),
+                file("records.zone", &records),
+            ]),
+            300,
+        );
+        let made = manager.generations.current().unwrap().unwrap();
+        generation(
+            manager,
+            "static-edit",
+            super::super::tests::replace(
+                "zones/static-test/records.zone",
+                &format!("{records}host IN A 192.0.2.85\n"),
+            ),
+            310,
+        );
+        made
+    }
+
+    /// A command that changes a file of a frozen zone is refused, whatever the file and whatever
+    /// the zone: its edits wait in the configuration root for the thaw. A command that deletes the
+    /// frozen zone whole is refused too, and a change of another file passes.
+    #[test]
+    fn a_command_that_changes_a_file_of_a_frozen_zone_is_refused() {
+        let (_dir, manager, live) = serving();
+        static_zone(&manager);
+        let id = zone::ZoneId::new("static-test").unwrap();
+        manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-static"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        let frozen = "zone static-test is frozen: edit the files in the configuration root, then \
+                      tadoru zone thaw static-test";
+        let records = super::super::tests::replace(
+            "zones/static-test/records.zone",
+            &format!(
+                "{}other IN A 192.0.2.86\n",
+                ZONE_RECORDS.replace("example.test", "static.test")
+            ),
+        );
+        let text = refused_edit(&manager, "records", records);
+        assert!(text.contains(frozen), "{text}");
+        // The freeze comes before the check of the files: a text that does not read, and a
+        // deletion that leaves the zone without its records, are refused for the freeze.
+        let broken =
+            super::super::tests::replace("zones/static-test/records.zone", "@ IN SOA (((\n");
+        assert!(refused_edit(&manager, "broken", broken).contains(frozen));
+        let records_gone = Payload::DeleteFile {
+            path: zone_file("static-test", "records.zone"),
+        };
+        assert!(refused_edit(&manager, "gone", records_gone).contains(frozen));
+        let meta = super::super::tests::replace(
+            "zones/static-test/zone.toml",
+            "name = \"static.test\"\nkind = \"primary\"\n# a note\n",
+        );
+        assert!(refused_edit(&manager, "meta", meta.clone()).contains(frozen));
+        let batch = Payload::Batch(vec![note(), meta]);
+        assert!(refused_edit(&manager, "batch", batch).contains(frozen));
+        let delete = Payload::Batch(vec![
+            Payload::DeleteFile {
+                path: zone_file("static-test", "zone.toml"),
+            },
+            Payload::DeleteFile {
+                path: zone_file("static-test", "records.zone"),
+            },
+        ]);
+        let text = refused_edit(&manager, "delete", delete);
+        assert!(text.contains("thaw it first"), "{text}");
+        generation(&manager, "note", note(), 330);
+        let served = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &id)
+            .unwrap()
+            .clone();
+        assert!(served.frozen().is_some());
+    }
+
+    /// A rollback that changes the files of a frozen zone is refused, because the projection leaves
+    /// them alone and the zone would serve files that its directory does not show. A rollback that
+    /// leaves them passes.
+    #[test]
+    fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
+        let (_dir, manager, _live) = serving();
+        let made = static_zone(&manager);
+        generation(&manager, "note", note(), 315);
+        let edited = manager.generations.current().unwrap().unwrap();
+        let id = zone::ZoneId::new("static-test").unwrap();
+        manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-static"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        let text = refused_edit(&manager, "back", Payload::Rollback { to: made });
+        assert!(
+            text.contains("zone static-test is frozen, and this rollback changes its files"),
+            "{text}"
+        );
+        generation(
+            &manager,
+            "back-note",
+            Payload::Rollback { to: edited - 1 },
+            330,
+        );
+
+        // A record of the running revision that names another revision proves nothing about the
+        // files that run, so a rollback over a frozen zone is refused.
+        let running = manager.generations.current().unwrap().unwrap();
+        let mut broken = manager.recorded_generation(running).unwrap().unwrap();
+        broken.revision = 99;
+        manager
+            .control
+            .stage(
+                &super::super::tests::id("back-note"),
+                &broken.to_bytes().unwrap(),
+            )
+            .unwrap();
+        let text = refused_edit(&manager, "blind", Payload::Rollback { to: made });
+        assert!(text.contains("nothing proves"), "{text}");
+    }
+
+    /// Before a replay, a journal that does not read says nothing of a freeze, so a command that
+    /// changes a file of its zone is refused with the reason.
+    #[test]
+    fn a_journal_that_does_not_say_whether_its_zone_is_frozen_refuses_an_edit() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        drop(manager);
+        std::fs::write(journal(&dir), b"not a journal").unwrap();
+        let manager = ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
+        let policy = ZONE_META.replace("types = [\"*\"]", "types = [\"A\"]");
+        let text = refused_edit(
+            &manager,
+            "policy",
+            super::super::tests::replace("zones/example-test/zone.toml", &policy),
+        );
+        assert!(
+            text.contains("does not say whether the zone is frozen"),
+            "{text}"
+        );
+    }
+
     /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
     /// not frozen, an edit that does not read, which names its line, an edit that turns the zone
     /// off, a directory with no `records.zone`, and an id that the ledger holds already.
@@ -9573,6 +9740,8 @@ mod tests {
     /// that is not the serial of the zone are refused.
     #[test]
     fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
+        // A generation that changes the files of a frozen zone, which a restore still makes.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         update_n(&manager, 0, 200);
         let serial = last_serial(&dir);
