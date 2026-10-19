@@ -258,7 +258,14 @@ leaves it unclear which moved where, so all of them wait, and the log names the 
 a new zone and a vanished zone is logged once in the process. A copy beside a frozen zone whose
 directory stays is no move, so an edited copy is added, and an exact copy waits until the thaw by
 its bytes. A new zone added while a frozen directory is gone waits too, which is the cautious side.
-The maintainer kept the limit of an unpaired rename on 2026-10-17 for
+The command applier holds every writer to the same rule (`ConfigManager::check_frozen`): a command
+that makes a zone, a batch of `zone import` or a rollback, while the directory of a frozen zone of
+the running revision is gone, is refused, and the message names that zone. Review found the write
+path letting such a zone in. A rollback that makes a zone again takes it from a revision that ran,
+so it is no zone moved: it passes where the directory of that zone is not in the configuration
+root, or holds only files that this server wrote, and only a directory that a person made there
+refuses it (`ConfigManager::owned_or_absent`). Review found the first version blocking such a
+rollback, the way back from a bad revision. The maintainer kept the limit of an unpaired rename on 2026-10-17 for
 one round, and this pair replaced it.
 
 `ConfigManager::files_held` says whether the files of a zone wait. After a replay, the start's or a

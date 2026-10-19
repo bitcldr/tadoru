@@ -2054,6 +2054,73 @@ mod tests {
         (dir, manager, reconciler, alone, home)
     }
 
+    /// A command that makes a zone while the directory of a frozen zone is gone is refused and
+    /// names the frozen zone: here a batch of files, as `zone import` sends it.
+    #[test]
+    fn a_command_that_makes_a_zone_while_a_frozen_directory_is_gone_is_refused() {
+        let (dir, manager, _reconciler, _alone, home) = frozen_with_history();
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let file = |name: &str, content: String| Payload::CreateFile {
+            path: PathBuf::from(format!("zones/import-arpa/{name}")),
+            content,
+        };
+        let import = Command {
+            id: CommandId::new("import").unwrap(),
+            origin: ChangeOrigin::Api {
+                user: "test".into(),
+            },
+            revision: None,
+            payload: Payload::Batch(vec![
+                file("zone.toml", "name = \"import.arpa\"\n".into()),
+                file("records.zone", zone_records("import.arpa", 1)),
+            ]),
+        };
+        let error = manager
+            .submit(import, 300)
+            .expect_err("a zone can have moved");
+        assert!(
+            error
+                .to_string()
+                .contains("the directory of frozen zone home-arpa is gone"),
+            "{error}"
+        );
+    }
+
+    /// A rollback that makes a zone again, from a revision that ran, passes while the directory of
+    /// a frozen zone is gone, where nothing of that zone is in the configuration root. A directory
+    /// of it that this server did not write can be the frozen zone moved there, and refuses it.
+    #[test]
+    fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_person() {
+        let (dir, manager, reconciler, _alone, home) = frozen_with_history();
+        let with_lab = manager.generations().current().unwrap().unwrap();
+        let lab = config(&dir).join("zones/lab-arpa");
+        std::fs::remove_dir_all(&lab).unwrap();
+        assert_eq!(reconciler.reconcile(260).unwrap().applied.len(), 1);
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let back = |name: &str| Command {
+            id: CommandId::new(name).unwrap(),
+            origin: ChangeOrigin::Api {
+                user: "test".into(),
+            },
+            revision: None,
+            payload: Payload::Rollback { to: with_lab },
+        };
+        std::fs::create_dir_all(&lab).unwrap();
+        std::fs::write(lab.join("zone.toml"), "name = \"lab.arpa\"\n# by hand\n").unwrap();
+        let error = manager
+            .submit(back("back-1"), 300)
+            .expect_err("a zone can have moved");
+        assert!(
+            error
+                .to_string()
+                .contains("the directory of frozen zone home-arpa is gone"),
+            "{error}"
+        );
+        std::fs::remove_dir_all(&lab).unwrap();
+        manager.submit(back("back-2"), 310).unwrap();
+        assert!(lab.join("records.zone").exists());
+    }
+
     /// A rollback that deletes a zone while the directory of a frozen zone is gone removes the
     /// files that the projection wrote for it: they are the generation's, not a zone moved.
     #[test]

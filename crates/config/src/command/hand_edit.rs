@@ -62,6 +62,7 @@ impl ConfigManager {
         edited_paths(payload, &mut edited);
         let ids: std::collections::BTreeSet<zone::ZoneId> =
             edited.iter().filter_map(|path| zone_of(path)).collect();
+        let mut created = Vec::new();
         for id in ids {
             let meta = Path::new(crate::zones::DIR)
                 .join(id.as_str())
@@ -69,6 +70,9 @@ impl ConfigManager {
             if let Some(parent) = &parent
                 && !parent.manifest.iter().any(|entry| entry.path == meta)
             {
+                if files.contains_key(&meta) {
+                    created.push(id);
+                }
                 continue;
             }
             let stays = files.contains_key(&meta);
@@ -107,7 +111,87 @@ impl ConfigManager {
                 Held::Unread(_) | Held::Free => {}
             }
         }
+        match (&parent, created.first()) {
+            (Some(parent), Some(new)) => self.check_no_vanished(parent, new),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuse the command that makes zone `new` where a frozen zone of the running generation
+    /// `parent` has no directory in the configuration root: the new zone can be that zone moved
+    /// and edited, which the watcher holds for the thaw (`Waiting`). A directory that cannot be
+    /// looked at refuses it too.
+    fn check_no_vanished(
+        &self,
+        parent: &ConfigGeneration,
+        new: &zone::ZoneId,
+    ) -> Result<(), CommandError> {
+        let root = &self.roots.config.path;
+        let frozen = parent
+            .manifest
+            .iter()
+            .filter(|entry| entry.path.ends_with(crate::zones::META))
+            .filter_map(|entry| zone_of(&entry.path));
+        for id in frozen {
+            if !matches!(self.files_held(&id), Held::Frozen(_)) {
+                continue;
+            }
+            let there = super::freeze::directory_there(root, &id).map_err(|error| {
+                refusal(
+                    self,
+                    &id,
+                    &format!(
+                        "zone {id} is frozen and its directory cannot be looked at ({error}), so \
+                         zone {new} can be that zone moved. Make the directory readable, then \
+                         make the zone"
+                    ),
+                )
+            })?;
+            if !there {
+                return Err(refusal(
+                    self,
+                    &id,
+                    &format!(
+                        "zone {new} is new while the directory of frozen zone {id} is gone from \
+                         the configuration root, so it can be that zone moved. Move the directory \
+                         back to zones/{id}/ and thaw it first with tadoru zone thaw {id}"
+                    ),
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the directory of zone `id` in the configuration root is not there, or holds only
+    /// files that the record of the projection names as this server's, so that no person moved a
+    /// zone there. A directory that cannot be looked at, or a record that cannot be read, says no.
+    fn owned_or_absent(&self, id: &zone::ZoneId) -> Result<bool, CommandError> {
+        let root = &self.roots.config.path;
+        let unread = |error: std::io::Error| {
+            refusal(
+                self,
+                id,
+                &format!("the directory of zone {id} cannot be looked at ({error})"),
+            )
+        };
+        if !super::freeze::directory_there(root, id).map_err(unread)? {
+            return Ok(true);
+        }
+        let Some(record) = crate::projected::Record::read(&self.roots.state.path).usable() else {
+            return Ok(false);
+        };
+        let inside = Path::new(crate::zones::DIR).join(id.as_str());
+        for entry in std::fs::read_dir(root.join(&inside)).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let path = inside.join(entry.file_name());
+            let Ok(bytes) = std::fs::read(root.join(&path)) else {
+                return Ok(false);
+            };
+            if !record.matches(&path, Some(&bytes)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Refuse a rollback to the file set `files` that changes a file of a frozen zone of the
@@ -181,6 +265,25 @@ impl ConfigManager {
             }
             return Ok(());
         };
+        // A zone that the rollback makes again comes from a revision that ran, so it is no zone
+        // moved. Only a directory of it in the configuration root that this server did not write
+        // can be a frozen zone moved there, and only that refuses the rollback.
+        let made: Vec<zone::ZoneId> = files
+            .keys()
+            .filter(|path| path.ends_with(crate::zones::META))
+            .filter_map(|path| zone_of(path))
+            .filter(|id| {
+                let meta = Path::new(crate::zones::DIR)
+                    .join(id.as_str())
+                    .join(crate::zones::META);
+                !parent.manifest.iter().any(|entry| entry.path == meta)
+            })
+            .collect();
+        for new in made {
+            if !self.owned_or_absent(&new)? {
+                self.check_no_vanished(parent, &new)?;
+            }
+        }
         let mut ids: Vec<zone::ZoneId> = Vec::new();
         let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
             .manifest
