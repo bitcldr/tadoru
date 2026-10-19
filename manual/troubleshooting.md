@@ -379,6 +379,20 @@ tadoru config: ./data/config/zones/home-arpa, setting zones: zone home-arpa take
 | `five minutes after the last change`    | A zone without an update rule took a change through the API or an ACME challenge. The server writes it into `records.zone` five minutes after the last one. Edit the file after that, or freeze the zone first |
 | `its journal does not read`, or `is stopped` | The server cannot read the journal of the zone, or it stops the zone, so it cannot say which changes the file lacks, and the zone takes no freeze. [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) has the way out, such as `tadoru zone journal cut` and `tadoru zone journal remake`. A stopped zone whose journal ends in a freeze says `known dead end`: the thaw, the freeze and those commands all refuse it in this release, so restore it from a backup |
 
+A frozen zone takes no command that changes one of its files, whatever the file:
+
+```
+tadoru config: ./data/config/zones/home-arpa, setting zones: zone home-arpa is frozen: edit the files in the configuration root, then tadoru zone thaw home-arpa
+```
+
+Edit the files of the zone in the configuration root with an editor, then run `tadoru zone thaw`.
+A command that deletes a frozen zone, and a rollback that changes its files, are refused with `thaw
+it first`. Where the server cannot read the record of the running revision, a rollback is refused
+while any zone is frozen, because nothing proves which files it changes. Where the server cannot
+read the journal of the zone, the refusal says `does not say whether the zone is frozen` and gives
+the reason. The frozen refusal comes before the check of the files, so an edit that does not read
+gets it too.
+
 A change of `zone.toml` that keeps `name`, such as a new update rule, passes. So does a command that
 deletes the whole zone, which keeps its journal, and one that makes a zone where none of that id
 was. A zone in the state `at_files` serves its files and takes no update, so it takes a hand edit,
