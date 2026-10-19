@@ -547,22 +547,25 @@ pub(crate) mod tests {
 
     /// A primary of `corp.example` on loopback that holds `dc1.corp.example` at `address`. It
     /// drops the first `drops` copies of each question, and a silent one answers nothing. It
-    /// counts the questions.
+    /// counts the questions and keeps the source address of the last one.
     struct Primary {
         socket: SocketAddr,
         asked: Arc<AtomicUsize>,
+        from: Arc<Mutex<Option<std::net::IpAddr>>>,
     }
 
     async fn primary_with(silent: bool, drops: usize, address: [u8; 4]) -> Primary {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
         let local = socket.local_addr().unwrap();
         let asked = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&asked);
+        let from = Arc::new(Mutex::new(None));
+        let (counted, seen) = (Arc::clone(&asked), Arc::clone(&from));
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             let mut copies: HashMap<(Name<'static>, RecordType), usize> = HashMap::new();
             while let Ok((len, sender)) = socket.recv_from(&mut buffer).await {
                 counted.fetch_add(1, Ordering::SeqCst);
+                *seen.lock().unwrap() = Some(sender.ip());
                 if silent {
                     continue;
                 }
@@ -603,6 +606,7 @@ pub(crate) mod tests {
         Primary {
             socket: local,
             asked,
+            from,
         }
     }
 
@@ -681,6 +685,33 @@ pub(crate) mod tests {
             zone::StubTimers::of_soa(&soa()),
             primaries,
         )
+    }
+
+    /// A start over `dir`, in the order of the binary: the load, the publish, then the task, with
+    /// `client_of`.
+    fn started(
+        dir: &Path,
+        live: &Arc<config::Live>,
+        client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+    ) -> (Arc<pipeline::LearnedStubs>, Arc<AtomicUsize>) {
+        let held = Arc::new(pipeline::LearnedStubs::default());
+        let start = Start::new(dir.to_path_buf(), Arc::clone(&held));
+        let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
+        let snapshot = config::Snapshot::clone(&live.snapshot());
+        live.publish_after(snapshot, |snapshot| {
+            start.commit(&snapshot.stubs);
+            service.reload_learned_stubs();
+        });
+        let ended = watch(service, Arc::clone(live), &start, client_of);
+        (held, ended)
+    }
+
+    /// Wait up to five seconds for `done`.
+    async fn until_done(done: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !done() && std::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// A refresh learns the servers, the timers of the SOA of its primary, and its primaries.
@@ -767,6 +798,130 @@ pub(crate) mod tests {
             next_refresh(Some(&held), Some(noon + 30 * hour), noon + 2 * hour),
             noon + 2 * hour + retry
         );
+    }
+
+    /// A refresh settles only where the revision in force still holds the stub with the apex and
+    /// the primaries it was asked for: a revision that changed them while it ran gets nothing, and
+    /// the `stub.zone` there stays as it was (LS1-002).
+    #[tokio::test]
+    async fn a_refresh_settles_only_for_the_stub_as_it_is() {
+        let ours: SocketAddr = "192.0.2.53:53".parse().unwrap();
+        let theirs: SocketAddr = "192.0.2.99:53".parse().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(config::Live::starting());
+        live.publish(revision(1, &[("corp", "corp.example", &[ours], true)]));
+        let held = pipeline::LearnedStubs::default();
+        let service = pipeline::DnsService::new();
+        let before = learned_at(SystemTime::now() - Duration::from_secs(3600), &[ours]);
+        config::learned_stubs::write(dir.path(), &corp(), &before).unwrap();
+        let stale = Identity {
+            apex: name("corp.example"),
+            primaries: vec![theirs],
+        };
+        let kept = settle(
+            dir.path(),
+            &corp(),
+            &stale,
+            learned_at(SystemTime::now(), &[theirs]),
+            &held,
+            &service,
+            &live,
+        );
+        assert_eq!(kept, Ok(false));
+        assert!(
+            held.get(&corp()).is_none(),
+            "the servers of other primaries"
+        );
+        let apex = name("corp.example");
+        let read = config::learned_stubs::read(dir.path(), &corp(), &apex, &[ours]);
+        assert_eq!(
+            read.unwrap(),
+            Some(before),
+            "the overtaken refresh wrote its file"
+        );
+        let current = Identity {
+            apex: apex.clone(),
+            primaries: vec![ours],
+        };
+        let learned = learned_at(SystemTime::now(), &[ours]);
+        let kept = settle(
+            dir.path(),
+            &corp(),
+            &current,
+            learned.clone(),
+            &held,
+            &service,
+            &live,
+        );
+        assert_eq!(kept, Ok(true));
+        assert_eq!(held.get(&corp()).as_deref(), Some(&learned));
+        let read = config::learned_stubs::read(dir.path(), &corp(), &apex, &[ours]);
+        assert_eq!(read.unwrap(), Some(learned));
+    }
+
+    /// The task refreshes each stub of the revision in force that learns its servers, at once,
+    /// with the client that `client_of` gives for the revision, and keeps what it learned in
+    /// `stub.zone` and for the query path. A start refreshes at once even where its `stub.zone` is
+    /// fresh. The client goes out from the source address it was given, and a new revision gets
+    /// a new client (LS1-003).
+    #[tokio::test]
+    async fn the_task_refreshes_a_learned_stub_of_the_revision() {
+        let answering = primary(false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let primaries = [answering.socket];
+        let fresh = learned_at(SystemTime::now(), &primaries);
+        config::learned_stubs::write(dir.path(), &corp(), &fresh).unwrap();
+        let live = Arc::new(config::Live::starting());
+        live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
+        let built = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&built);
+        let source: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+        let (held, _) = started(dir.path(), &live, move |snapshot| {
+            record.lock().unwrap().push(snapshot.revision);
+            client().with_sources(&[source])
+        });
+        let dc1 = std::net::IpAddr::from([10, 0, 0, 53]);
+        let learned_dc1 = || {
+            held.get(&corp())
+                .is_some_and(|stub| stub.servers().servers()[0].addresses() == [dc1])
+        };
+        until_done(learned_dc1).await;
+        assert!(learned_dc1(), "the start waited");
+        assert_eq!(*answering.from.lock().unwrap(), Some(source));
+        let apex = name("corp.example");
+        let read = config::learned_stubs::read(dir.path(), &corp(), &apex, &primaries).unwrap();
+        assert_eq!(read.as_ref(), held.get(&corp()).as_deref());
+        live.publish(revision(2, &[("corp", "corp.example", &primaries, true)]));
+        until_done(|| built.lock().unwrap().contains(&2)).await;
+        assert_eq!(*built.lock().unwrap(), [1, 2], "a client per revision");
+    }
+
+    /// A stub survives a restart without its primary: the start serves the servers of its
+    /// `stub.zone`, and a failed refresh keeps them, which the test reads after the refresh ended.
+    /// A file past its expire stays expired (LS1-012).
+    #[tokio::test]
+    async fn a_start_keeps_the_servers_of_its_own_file() {
+        let silent = primary(true).await;
+        let primaries = [silent.socket];
+        for refreshed in [
+            SystemTime::now(),
+            SystemTime::now() - Duration::from_secs(2 * 86_400),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = learned_at(refreshed, &primaries);
+            config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+            let live = Arc::new(config::Live::starting());
+            live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
+            let (held, ended) = started(dir.path(), &live, |_| client());
+            let loaded = held.get(&corp()).expect("the start loaded the file");
+            until_done(|| ended.load(Ordering::SeqCst) >= 1).await;
+            assert!(ended.load(Ordering::SeqCst) >= 1, "the refresh did not end");
+            assert_eq!(
+                held.get(&corp()),
+                Some(loaded),
+                "the failed refresh kept the servers"
+            );
+        }
     }
 
     /// A start loads a `stub.zone` only for the primaries that wrote it. A file of other
@@ -872,6 +1027,36 @@ pub(crate) mod tests {
         );
     }
 
+    /// The task follows on from the last commit of the start: a revision that lands before its
+    /// first turn, and that changes the primaries of a stub, makes it forget the servers that the
+    /// start loaded, although its new primaries never answer (LS1-004).
+    #[tokio::test]
+    async fn the_task_follows_on_from_the_last_commit_of_the_start() {
+        let silent = primary(true).await;
+        let ours: SocketAddr = "192.0.2.53:53".parse().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = learned_at(SystemTime::now(), &[ours]);
+        config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+        let held = Arc::new(pipeline::LearnedStubs::default());
+        let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
+        let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
+        let live = Arc::new(config::Live::starting());
+        live.publish_after(
+            revision(1, &[("corp", "corp.example", &[ours], true)]),
+            |s| {
+                start.commit(&s.stubs);
+                service.reload_learned_stubs();
+            },
+        );
+        assert!(held.get(&corp()).is_some());
+        let primaries = [silent.socket];
+        live.publish(revision(2, &[("corp", "corp.example", &primaries, true)]));
+        let ended = watch(service, Arc::clone(&live), &start, |_| client());
+        until_done(|| ended.load(Ordering::SeqCst) >= 1).await;
+        assert!(held.get(&corp()).is_none(), "the start's servers stayed");
+        assert!(!config::learned_stubs::path(dir.path(), &corp()).exists());
+    }
+
     /// A start from a `stub.zone` past its expire answers SERVFAIL with code 22 under the stub, at
     /// once and asking no server, through the settings that the binary builds for the revision
     /// (LS1-012).
@@ -938,6 +1123,124 @@ pub(crate) mod tests {
         assert!(
             asked.elapsed() < Duration::from_millis(500),
             "a server was asked"
+        );
+    }
+
+    /// A stub that leaves the revision, whose primaries change, or whose apex changes, loses its
+    /// `stub.zone` and its servers on the query path (LS1-005).
+    #[tokio::test]
+    async fn a_stub_that_changes_forgets_its_servers() {
+        let answering = primary(false).await;
+        let silent = primary(true).await;
+        let ours = [answering.socket];
+        let theirs = [silent.socket];
+        let nexts: [&[Wanted<'_>]; 3] = [
+            &[],
+            &[("corp", "corp.example", &theirs, true)],
+            &[("corp", "lab.example", &ours, true)],
+        ];
+        for next in nexts {
+            let dir = tempfile::tempdir().unwrap();
+            let live = Arc::new(config::Live::starting());
+            live.publish(revision(1, &[("corp", "corp.example", &ours, true)]));
+            let (held, _) = started(dir.path(), &live, |_| client());
+            until_done(|| held.get(&corp()).is_some()).await;
+            let file = config::learned_stubs::path(dir.path(), &corp());
+            assert!(file.exists());
+            let first = held.get(&corp());
+            live.publish(revision(2, next));
+            until_done(|| held.get(&corp()) != first).await;
+            assert_ne!(held.get(&corp()), first, "{next:?}");
+            match next.first() {
+                Some((_, apex, _, _)) if *apex == "lab.example" => {}
+                _ => assert!(!file.exists(), "{next:?}"),
+            }
+        }
+    }
+
+    /// A stub turned off keeps its `stub.zone` and its servers, and is not refreshed. Turned on
+    /// again, it is refreshed at once, and holds its servers meanwhile (LS1-009).
+    #[tokio::test]
+    async fn a_stub_turned_off_keeps_its_servers() {
+        let answering = primary(false).await;
+        let ours = [answering.socket];
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(config::Live::starting());
+        live.publish(revision(1, &[("corp", "corp.example", &ours, true)]));
+        let (held, ended) = started(dir.path(), &live, |_| client());
+        until_done(|| held.get(&corp()).is_some()).await;
+        let learned = held.get(&corp()).expect("the servers");
+        live.publish(revision(2, &[("corp", "corp.example", &ours, false)]));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(held.get(&corp()), Some(Arc::clone(&learned)));
+        assert!(config::learned_stubs::path(dir.path(), &corp()).exists());
+        let asked = answering.asked.load(Ordering::SeqCst);
+        let before = ended.load(Ordering::SeqCst);
+        live.publish(revision(3, &[("corp", "corp.example", &ours, true)]));
+        until_done(|| ended.load(Ordering::SeqCst) > before).await;
+        assert!(
+            answering.asked.load(Ordering::SeqCst) > asked,
+            "on again refreshes at once"
+        );
+        assert!(held.get(&corp()).is_some());
+    }
+
+    /// A `stub.zone` that cannot be deleted keeps the servers, and the delete is tried again at the
+    /// next turn of the task, which then forgets them (LS1-008).
+    #[tokio::test]
+    async fn a_delete_that_fails_is_tried_again() {
+        let answering = primary(false).await;
+        let ours = [answering.socket];
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(config::Live::starting());
+        live.publish(revision(1, &[("corp", "corp.example", &ours, true)]));
+        let (held, _) = started(dir.path(), &live, |_| client());
+        until_done(|| held.get(&corp()).is_some()).await;
+        // A directory in the place of the file, with something in it, which no delete of a file
+        // takes.
+        let file = config::learned_stubs::path(dir.path(), &corp());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("held")).unwrap();
+        live.publish(revision(2, &[]));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            held.get(&corp()).is_some(),
+            "the servers went before the file"
+        );
+        std::fs::remove_dir_all(&file).unwrap();
+        live.publish(revision(3, &[]));
+        until_done(|| held.get(&corp()).is_none()).await;
+        assert!(
+            held.get(&corp()).is_none(),
+            "the delete was not tried again"
+        );
+    }
+
+    /// A stub added while refreshes of others stall is refreshed at once, because a revision wakes
+    /// the task, which starts each stub that is due beside those under way (LS1-010).
+    #[tokio::test]
+    async fn a_new_stub_does_not_wait_behind_stalled_refreshes() {
+        let silent = primary(true).await;
+        let answering = primary(false).await;
+        let (stalled, ours) = ([silent.socket], [answering.socket]);
+        let dir = tempfile::tempdir().unwrap();
+        let live = Arc::new(config::Live::starting());
+        let both: [Wanted<'_>; 2] = [
+            ("a", "a.example", &stalled, true),
+            ("b", "b.example", &stalled, true),
+        ];
+        live.publish(revision(1, &both));
+        let (held, ended) = started(dir.path(), &live, |_| client());
+        until_done(|| silent.asked.load(Ordering::SeqCst) >= 2).await;
+        let mut three = both.to_vec();
+        three.push(("corp", "corp.example", &ours, true));
+        live.publish(revision(2, &three));
+        until_done(|| held.get(&corp()).is_some()).await;
+        assert!(held.get(&corp()).is_some());
+        assert_eq!(
+            ended.load(Ordering::SeqCst),
+            1,
+            "the new stub waited for the others"
         );
     }
 }
