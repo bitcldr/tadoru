@@ -1,9 +1,10 @@
-//! The routes of the zones of an operator (`09-authoritative-zones/07-zone-types.md`): the list,
-//! and one zone. Both read the revision that the server runs, with the zones that its updates
-//! published since, and write nothing.
+//! The routes that read the zones of an operator (`09-authoritative-zones/07-zone-types.md`): the
+//! list, one zone, the records of a zone in pages, and its export. Each reads the revision that the
+//! server runs, with the zones that its updates published since, and writes nothing.
 //!
-//! A credential is the one way in. The socket alone admits no caller here, because ADR-025 admits
-//! the peer credential only for the routes that it names.
+//! A credential of any role reads them. The kernel's word on the socket proves a caller here too,
+//! for the server's own uid and root, and a credential that arrives wins over it (ADR-087,
+//! extending ADR-025).
 
 use std::sync::Arc;
 
@@ -81,7 +82,7 @@ pub enum ZoneEdits {
 
 /// The zones of an operator, by id.
 ///
-/// Role: any role.
+/// Role: any role, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones",
@@ -94,13 +95,17 @@ pub enum ZoneEdits {
             headers(("etag" = String, description = "The revision this answer is from")),
             example = json!([{"id": "example-net", "name": "example.net.", "kind": "primary", "enabled": true, "state": "dynamic", "serial": 2026101801, "records": 12, "records_off": 1}, {"id": "lab-test", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "frozen", "frozen_since": 1789137404, "serial": 7, "records": 3, "records_off": 0}]),
         ),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The read of the zones did not finish"),
     ),
 )]
-pub async fn list(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+pub async fn list(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
         return problem.into_response();
     }
     match rows(&state, None) {
@@ -111,7 +116,7 @@ pub async fn list(State(state): State<ApiState>, headers: HeaderMap) -> axum::re
 
 /// One zone of an operator.
 ///
-/// Role: any role.
+/// Role: any role, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}",
@@ -126,7 +131,7 @@ pub async fn list(State(state): State<ApiState>, headers: HeaderMap) -> axum::re
             example = json!({"id": "example-net", "name": "example.net.", "kind": "primary", "enabled": true, "state": "static", "serial": 2026101801, "records": 12, "records_off": 0}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The read of the zones did not finish"),
@@ -135,9 +140,10 @@ pub async fn list(State(state): State<ApiState>, headers: HeaderMap) -> axum::re
 pub async fn one(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -277,7 +283,7 @@ pub struct RecordLine {
 
 /// The records of a zone at its head, in pages.
 ///
-/// Role: any role.
+/// Role: any role, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}/records",
@@ -296,7 +302,7 @@ pub struct RecordLine {
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
@@ -305,10 +311,11 @@ pub struct RecordLine {
 pub async fn records(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     path: Result<Path<String>, PathRejection>,
     asked: Result<axum::extract::Query<RecordsAt>, QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -373,7 +380,7 @@ pub async fn records(
 /// The text is the one that BIND and Knot read, with every record turned off as its `;off` line.
 /// ANAME lines are the exception: only this server reads them, and another server refuses them.
 ///
-/// Role: any role.
+/// Role: any role, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}/export",
@@ -388,7 +395,7 @@ pub async fn records(
             headers(("etag" = String, description = "The version of the records the text holds, opaque, which only the cursor of the pages reads")),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
@@ -397,9 +404,10 @@ pub async fn records(
 pub async fn export(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -713,24 +721,30 @@ pub(crate) mod tests {
         }
     }
 
-    /// The socket alone admits no caller: a request from a peer of the socket with no credential
-    /// is a 401 on both routes.
+    /// The kernel's word on the socket proves a reader of the four read routes, with no
+    /// credential, and `HEAD` of a read follows its `GET` (ADR-087). A caller off the socket with
+    /// no credential stays a 401, as the test above says.
     #[tokio::test]
-    async fn a_caller_on_the_socket_needs_a_credential() {
+    async fn a_caller_on_the_socket_reads_the_zones() {
         let (_dir, router) = four_zones();
-        for path in [
-            "/api/zones",
-            "/api/zones/static-zone",
-            "/api/zones/static-zone/records",
-            "/api/zones/static-zone/export",
+        for (method, path) in [
+            ("GET", "/api/zones"),
+            ("GET", "/api/zones/static-zone"),
+            ("GET", "/api/zones/static-zone/records"),
+            ("GET", "/api/zones/static-zone/export"),
+            ("HEAD", "/api/zones/static-zone"),
         ] {
-            let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
             request.extensions_mut().insert(crate::Local {
                 uid: 998,
                 pid: None,
             });
             let (status, _, body) = call(&router, request).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+            assert_eq!(status, StatusCode::OK, "{method} {path}: {body}");
         }
     }
 

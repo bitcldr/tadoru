@@ -146,13 +146,17 @@ not change the answer.
 
 ### A caller on the socket can be the kernel's word
 
-Every route wants a credential, and the configuration and revisions routes take one more
-thing: the peer credential of the connection. `SO_PEERCRED` says which uid connected, the
-server accepts its own uid and root, and that caller acts as an operator. It is for
-`tadoru config apply` against a running server, which cannot take the state root's lock
-while the server holds it.
+Every route wants a credential, and some take one more thing: the peer credential of the
+connection. `SO_PEERCRED` says which uid connected, the server accepts its own uid and
+root, and that caller acts as an operator. The configuration and revisions routes take it
+(ADR-025), for `tadoru config apply` against a running server, which cannot take the state
+root's lock while the server holds it. So do the blocklist routes and the switch of
+blocking (ADR-031, ADR-032), the cache routes (ADR-041), and the seven zone routes: `GET
+/api/zones`, `GET /api/zones/{id}`, its records and its export, `POST /api/zones`, and
+`DELETE` and `PATCH` of `/api/zones/{id}` (ADR-087). `HEAD` of a read follows its `GET`.
 
-A credential wins over the kernel's word. Somebody who sends a token means to act as that
+A credential wins over the kernel's word. A credential counts in any `Authorization` header and
+in any `Cookie` header of the request. Somebody who sends a token means to act as that
 account, and answering as `uid:998` puts the wrong name in the audit row. A credential
 that is there and unreadable is refused rather than passed over, for the same reason.
 ADR-025 says what this path refuses and what it does not carry.
@@ -406,6 +410,10 @@ history must not delay a configuration change.
       type, and a `PUT` body that is not text each answer with a problem document naming
       the part that is wrong. The size limit and the timeout are still the framework's
       bare statuses, because no extractor of ours sees them, and the manual says so.
+- [ ] No route reads its body or its path before the credential. Every write route takes its body
+      as `Bytes` and its path as `Path`, so axum reads both before the handler checks the caller,
+      up to the limit of a body. A layer of the router that checks the credential first would do it
+      for every route at once (review ZW1-06 of the zone routes, 2026-10-19).
 - [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
       the TCP listener, and ADR-018 holds that until phase 10 gives it TLS
       (ADR-086). Nothing reaches the socket through a proxy.
