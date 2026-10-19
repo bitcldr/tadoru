@@ -7168,8 +7168,8 @@ impl Forwarder {
                             .chase(validator, chase, request, policy, seen, deadline)
                             .await
                         {
-                            Some(verdict) => Some(verdict),
-                            None => return unvalidated(),
+                            Ok(verdict) => Some(verdict),
+                            Err(why) => return why.answer(),
                         }
                     }
                     _ => None,
@@ -7300,7 +7300,7 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
-    ) -> Option<resolver::Verdict> {
+    ) -> Result<resolver::Verdict, Unjudged> {
         use resolver::{Chased, Joined};
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&request.question.name, system_time, Instant::now());
@@ -7337,7 +7337,7 @@ impl Forwarder {
         let mut taken: Option<Chased> = None;
         loop {
             if tokio::time::Instant::now() >= deadline {
-                return None;
+                return Err(Unjudged::Unknown);
             }
             let next = match taken.take() {
                 Some(next) => next,
@@ -7347,13 +7347,13 @@ impl Forwarder {
                         chase = back;
                         next
                     }
-                    Err(_) => return None,
+                    Err(_) => return Err(Unjudged::Unknown),
                 },
             };
             let question = match next {
                 Chased::Ask(question) => question,
-                Chased::Done(verdict) => return Some(verdict),
-                Chased::Unresolvable => return None,
+                Chased::Done(verdict) => return Ok(verdict),
+                Chased::Unresolvable => return Err(Unjudged::Unknown),
             };
             // A zone this server holds answers no chain question. It is unsigned until phase 12,
             // and it takes the place of a signed parent, so the zone the question is about reads
@@ -7365,13 +7365,12 @@ impl Forwarder {
                     chase.hear_local(&question);
                     continue;
                 }
-                ChainRoute::Unreachable => return None,
+                ChainRoute::Unreachable => return Err(Unjudged::Unknown),
             };
             let asked = || async {
                 tokio::time::timeout_at(deadline, route.ask_chain(&question))
                     .await
-                    .ok()
-                    .flatten()
+                    .unwrap_or(Err(Unjudged::Unknown))
                     .map(Arc::new)
             };
             let store = route
@@ -7380,7 +7379,7 @@ impl Forwarder {
                 .map_or(&validator.chain, |validator| &validator.chain);
             // A waiter whose flight ended with nothing joins again, twice at most, and then asks
             // on its own. So one failed leader does not send every waiter to the upstream.
-            let mut heard = None;
+            let mut heard = Err(Unjudged::Unknown);
             let mut led = None;
             for _ in 0..3 {
                 match store.ask(&question) {
@@ -7392,26 +7391,36 @@ impl Forwarder {
                     Joined::Waiter(mut waiting) => {
                         match tokio::time::timeout_at(deadline, waiting.recv()).await {
                             Ok(Ok(Some(reply))) => {
-                                heard = Some(reply);
+                                heard = Ok(reply);
                                 break;
                             }
                             Ok(Ok(None) | Err(_)) => {}
-                            Err(_) => return None,
+                            Err(_) => return Err(Unjudged::Unknown),
                         }
                     }
                     // The flights are full. The question goes out on this resolution alone.
                     Joined::Refused => break,
                 }
             }
-            if heard.is_none() && led.is_none() {
+            if heard.is_err() && led.is_none() {
                 heard = asked().await;
             }
+            // A chain question to a learned stub past its expire has nobody to ask, as a route with
+            // nobody to ask has, and it says so: the answer is SERVFAIL with code 22. Review found
+            // it read as any reply that did not come.
+            if matches!(heard, Err(Unjudged::StubExpired)) {
+                if let Some(leader) = led {
+                    leader.finish(None);
+                }
+                return Err(Unjudged::StubExpired);
+            }
+            let heard = heard.ok();
             chase.hear(&question, heard.as_deref());
             if let Some(leader) = led {
                 // A late step stored nothing yet, and the waiters judge the reply themselves.
                 let Ok((back, next)) = step(chase).await else {
                     leader.finish(heard);
-                    return None;
+                    return Err(Unjudged::Unknown);
                 };
                 chase = back;
                 taken = Some(next);
@@ -7423,7 +7432,7 @@ impl Forwarder {
     /// The reply to one chain question from this route, with DO and CD set: from the upstreams,
     /// or from the walk. `None` where no usable reply came. Nothing here judges it, because the
     /// chase checks the sets it asked for itself. It reads no cache and writes none.
-    async fn ask_chain(&self, question: &Question<'static>) -> Option<Message<'static>> {
+    async fn ask_chain(&self, question: &Question<'static>) -> Result<Message<'static>, Unjudged> {
         let kind = match question.qtype {
             RecordType::DS => "ds",
             RecordType::DNSKEY => "dnskey",
@@ -7434,7 +7443,7 @@ impl Forwarder {
             None => "ordinary",
         };
         counter!(telemetry::DNSSEC_CHAIN_QUESTIONS, "type" => kind, "route" => route).increment(1);
-        self.ask_with_dnssec(question).await
+        self.ask_unjudged(question).await
     }
 
     /// Ask this route one question with DO and CD set, and give back the reply nobody judged.
@@ -7443,6 +7452,15 @@ impl Forwarder {
     /// the routes asks the same way and is not a chain question, and counting it would make every
     /// reload look like validation work (`07-dnssec-validation/01-chain-of-trust.md`).
     async fn ask_with_dnssec(&self, question: &Question<'static>) -> Option<Message<'static>> {
+        self.ask_unjudged(question).await.ok()
+    }
+
+    /// The reply of [`Self::ask_with_dnssec`], or why none came: [`Unjudged::StubExpired`] where
+    /// this is the walk of a learned stub past its expire.
+    async fn ask_unjudged(
+        &self,
+        question: &Question<'static>,
+    ) -> Result<Message<'static>, Unjudged> {
         let request = Request {
             dnssec_ok: true,
             checking_disabled: true,
@@ -7451,21 +7469,25 @@ impl Forwarder {
         match &self.walk {
             Some(RouteWalk::Root(walk)) => {
                 let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-                walk.resolve_unjudged(&request, deadline).await.ok()
+                walk.resolve_unjudged(&request, deadline)
+                    .await
+                    .map_err(|_| Unjudged::Unknown)
             }
             Some(RouteWalk::Stub(walk)) => {
                 let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-                walk.resolve(&request, deadline)
-                    .await
-                    .ok()
-                    .map(|walked| walked.reply)
+                match walk.resolve(&request, deadline).await {
+                    Ok(walked) => Ok(walked.reply),
+                    Err(resolver::IterationError::StubExpired { .. }) => Err(Unjudged::StubExpired),
+                    Err(_) => Err(Unjudged::Unknown),
+                }
             }
             None => self
                 .resolution
                 .resolve(&request, &self.upstreams, &self.health)
                 .await
                 .ok()
-                .filter(|reply| !resolver::is_failure_code(reply.rcode())),
+                .filter(|reply| !resolver::is_failure_code(reply.rcode()))
+                .ok_or(Unjudged::Unknown),
         }
     }
 }
@@ -7479,7 +7501,8 @@ impl Forwarder {
     ///
     /// `None` where a reply of the walk of a stub holds an alias. The probe follows no alias, so it
     /// cannot decide, and the entry stays until it ends. Such a reply is not a silent server, which
-    /// a Secure reply beside it would outweigh.
+    /// a Secure reply beside it would outweigh. `None` too where the stub is past its expire, or a
+    /// chain question of a reply found a stub past its expire.
     async fn probe(
         &self,
         validator: &resolver::Validator,
@@ -7503,11 +7526,17 @@ impl Forwarder {
                         ..validator
                     },
                 };
-                let replies = walk
+                // Past the expire the servers can be gone, so the probe asks none, and it decides
+                // nothing: `Failed`, as a probe with no reply. Review found it read as one with
+                // nothing to ask.
+                let Ok(replies) = walk
                     .clone()
                     .with_dnssec(true)
                     .probe(&question.name, deadline)
-                    .await;
+                    .await
+                else {
+                    return None;
+                };
                 (replies, validator)
             }
             None => {
@@ -7534,10 +7563,14 @@ impl Forwarder {
                 resolver::ProbeReply::Alias => return None,
             };
             let chase = resolver::Chase::new(&reply, question, resolver::Speaker::Resolver);
-            let verdict = self
+            match self
                 .chase(&validator, chase, &request, policy, None, deadline)
-                .await;
-            states.push(verdict.map(|verdict| verdict.validation));
+                .await
+            {
+                Ok(verdict) => states.push(Some(verdict.validation)),
+                Err(Unjudged::StubExpired) => return None,
+                Err(Unjudged::Unknown) => states.push(None),
+            }
         }
         Some(states)
     }
@@ -7597,8 +7630,8 @@ impl Forwarder {
                             .chase(validator, chase, request, policy, seen, deadline)
                             .await
                         {
-                            Some(verdict) => Some(verdict),
-                            None => return unvalidated(),
+                            Ok(verdict) => Some(verdict),
+                            Err(why) => return why.answer(),
                         }
                     }
                     _ => walked.verdict,
@@ -7653,9 +7686,7 @@ impl Forwarder {
             // of them, a walk under way when the expire passed included. SERVFAIL with code 22, and
             // no failure for the failure cache, so the answer of the next refresh is not held off
             // (`09-authoritative-zones/07-zone-types.md`).
-            Err(resolver::IterationError::StubExpired { .. }) => {
-                Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY)
-            }
+            Err(resolver::IterationError::StubExpired { .. }) => Unjudged::StubExpired.answer(),
             Err(error) => {
                 tracing::debug!(%error, "recursion failed");
                 counter!(telemetry::RECURSION_FAILURES, "reason" => error.label()).increment(1);
@@ -8337,6 +8368,31 @@ fn aged(mut records: Vec<Record<'static>>, seconds: u32) -> Vec<Record<'static>>
         }
     }
     records
+}
+
+/// Why the chase of a reply gave no verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unjudged {
+    /// No reply to a chain question, a route with nobody to ask, a deadline, or a chain that could
+    /// not be built.
+    Unknown,
+    /// The route of a chain question is the walk of a learned stub past its expire, whose servers
+    /// can be gone (`09-authoritative-zones/07-zone-types.md`).
+    StubExpired,
+}
+
+impl Unjudged {
+    /// The answer of a question whose reply was not judged. A learned stub past its expire
+    /// answers SERVFAIL with code 22, and no failure for the failure cache, so the answer of the
+    /// next refresh is not held off.
+    fn answer(self) -> Answer<'static> {
+        match self {
+            Self::Unknown => unvalidated(),
+            Self::StubExpired => {
+                Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY)
+            }
+        }
+    }
 }
 
 fn unvalidated() -> Answer<'static> {
@@ -34333,6 +34389,33 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 2);
         }
 
+        /// The probe of a negative trust anchor under a learned stub past its expire asks nobody
+        /// and decides nothing: `Failed`, as a probe with no reply, and not `Skipped`, which says
+        /// that nothing was there to ask (LS2-003).
+        #[tokio::test]
+        async fn a_probe_under_an_expired_stub_fails() {
+            let (server, asked) = dc1().await;
+            let learned = Arc::new(LearnedStubs::default());
+            let two_days = std::time::Duration::from_secs(2 * 86_400);
+            learned.put(
+                corp(),
+                learned_at(DC1, std::time::SystemTime::now() - two_days),
+            );
+            let root = resolver::testing::Signed::around_now(".");
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(Settings {
+                    dnssec: Some(validating(root.anchor())),
+                    ..with_stubs(server, vec![learning_stub(server)], Arc::default())
+                });
+            assert_eq!(service.probe(&name("corp.example")).await, Probed::Failed);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                0,
+                "an expired server was asked"
+            );
+        }
+
         /// A refresh that learns the same servers keeps the store and the trust epoch of the stub,
         /// and one that learns other servers gives a new store at the next epoch, with no
         /// validation and with the generation of the cache where it was: the servers are no part
@@ -35061,6 +35144,76 @@ mod tests {
                 let query = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
                 let message = answer_from(&service, &query).await;
                 assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            }
+
+            /// A chain question to a learned stub past its expire has nobody to ask. A stub inside
+            /// it, whose DS question goes to it, answers SERVFAIL with code 22, as the walk of the
+            /// expired stub itself does, and no server of the expired stub is asked (LS2-002).
+            #[tokio::test]
+            async fn a_chain_question_to_an_expired_stub_answers_code_22() {
+                let root = Signed::around_now(".");
+                let (public, inner) = (Served::at(60), Served::at(62));
+                let corp = Signed::around_now("corp");
+                let lab = delegated(&corp, &inner, "lab.corp", &[&inner]);
+                inner.put(lab.sign(vec![host_in("www", &lab.apex)]));
+                let mut nested = signed_settings(
+                    &root,
+                    &public,
+                    &[("lab.corp", &[&inner])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let primary: SocketAddr = "127.0.0.1:9".parse().unwrap();
+                let id = zone::ZoneId::new("corp").expect("an id");
+                let learned = zone::StubZone::new(
+                    id.clone(),
+                    name("corp"),
+                    true,
+                    zone::StubSource::Learned {
+                        primaries: vec![primary],
+                    },
+                )
+                .expect("a stub zone");
+                let mut all: Vec<zone::StubZone> = nested.stubs.iter().cloned().collect();
+                all.push(learned);
+                nested.stubs = Arc::new(zone::Stubs::new(all, &nested.zones).expect("stubs"));
+                let servers = zone::StubServers::read(
+                    &name("corp"),
+                    "corp. 300 IN NS dc1.corp.\ndc1.corp. 300 IN A 192.0.2.61\n",
+                )
+                .expect("servers");
+                let soa = dns_proto::Soa {
+                    mname: name("dc1.corp"),
+                    rname: name("admin.corp"),
+                    serial: 1,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86_400,
+                    minimum: 300,
+                };
+                let held = Arc::new(LearnedStubs::default());
+                let two_days = std::time::Duration::from_secs(2 * 86_400);
+                held.put(
+                    id,
+                    zone::LearnedStub::new(
+                        servers,
+                        std::time::SystemTime::now() - two_days,
+                        zone::StubTimers::of_soa(&soa),
+                        &[primary],
+                    ),
+                );
+                let service = DnsService::new()
+                    .with_learned_stubs(held)
+                    .built_with(nested);
+                let query = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                assert_eq!(message.rcode(), Rcode::SERVFAIL);
+                assert_eq!(codes(&message), [22]);
+                assert!(
+                    inner.heard("www.lab.corp", RecordType::A) >= 1,
+                    "the inner stub"
+                );
             }
 
             /// A forward on a server with no ordinary upstream has nobody to ask the DS question
