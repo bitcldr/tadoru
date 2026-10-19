@@ -53,8 +53,8 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
 
 Three requests of the console wait for the engine of another phase, so they stay with it (ADR-086):
 
-- The zone routes (#349) are tasks of `09-authoritative-zones/07-zone-types.md`. Phase 09 comes
-  first in the work order, so the zone editor of the console has its routes before this phase ends.
+- The zone routes (#349) are tasks of `09-authoritative-zones/07-zone-types.md`. The routes of a
+  freeze and a thaw are a task of `09-authoritative-zones/06-freeze-thaw.md`. Phase 09 comes first in the work order, so the zone editor of the console has its routes before this phase ends.
 - The routes that forward a request to another node (#342) belong to `13-clustering/`.
 - The DHCP scope and lease routes (#351) belong to `14-dhcp/`.
 
