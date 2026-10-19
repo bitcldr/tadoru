@@ -43,6 +43,25 @@ impl Zone {
     }
 }
 
+impl Zone {
+    /// `record` as one line of a master file with its owner absolute: the owner, the lifetime,
+    /// the class, the type and the data. The data is in the text form where the reader of a zone
+    /// file takes it, and in the generic form of RFC 3597 section 5 otherwise, as the export
+    /// writes it. So the line reads back into the same record.
+    pub fn master_line(record: &Record<'_>) -> String {
+        let mut out = format!(
+            "{} {} {} {} ",
+            record.name,
+            record.ttl.seconds(),
+            record.class,
+            record.record_type()
+        );
+        // Writing to a `String` does not fail.
+        let _ = write_data(&mut out, record);
+        out
+    }
+}
+
 /// One line of the export before it is laid out: an owner and the rest of its record.
 struct Line<'z> {
     /// Whether the line is the record of an `;off` line.

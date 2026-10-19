@@ -475,6 +475,12 @@ the zones before, while the query path already serves the zones after. A writer 
 the lock leaves a view whose states do not read. The routes then answer `503` until the next writer
 builds the view again. A later task adds the stub state of a stub zone and the ANAME states of a zone.
 
+`GET /api/zones/{id}/records` gives the records in pages, with a version of the records. The version
+is opaque to a client, and only the cursor of the pages reads it: a page after the first names the
+version of the page before, and a version that moved is a `409`. It promises nothing else. A new
+revision moves it, though the records stay. The entity tag carries the same value, and no route
+takes it as a condition.
+
 What a zone directory holds depends on the kind. A primary and a static stub hold `zone.toml` and
 `records.zone`. A learned stub holds `zone.toml` alone. `config` reads the pair by kind, and refuses a
 learned stub with a `records.zone` and a primary or a static stub without one.
@@ -583,7 +589,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       `08-zone-defaults.md`.
 - [ ] `PATCH /api/zones/{id}`: a `Set` of `zone.toml` with `If-Match`, and `409 Conflict` on a
       frozen zone under the lock of the applier.
-- [ ] `GET /api/zones/{id}/records` in pages, with an opaque version of the records that the cursor
+- [x] `GET /api/zones/{id}/records` in pages, with an opaque version of the records that the cursor
       of the pages reads, and `GET /api/zones/{id}/export` as a master file.
 - [x] A strict mode of the apply of an update in `zone`, which names each record that an update
       ignores and its rule, with a property test against the mode of RFC 2136.
