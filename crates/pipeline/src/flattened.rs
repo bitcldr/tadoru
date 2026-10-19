@@ -35,6 +35,11 @@ impl OwnerKey {
     pub fn new(zone: ZoneId, owner: Name<'static>) -> Self {
         Self { zone, owner }
     }
+
+    /// The zone that holds the owner.
+    pub fn zone(&self) -> &ZoneId {
+        &self.zone
+    }
 }
 
 /// The owner, then the zone that holds it, as a log line names an owner.

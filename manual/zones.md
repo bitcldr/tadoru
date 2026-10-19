@@ -454,6 +454,15 @@ An answer from outside goes through the rebinding check, as the answer to a clie
 `rebind_allow` excuses a target that it names. A `[[forward]]` with `rebind_protection = false`
 excuses the answers it gives.
 
+Each lookup also checks who may read what it found, on every name on the way to the target. A name
+in one of your zones must be in a zone whose `query_from` covers the `query_from` of the zone of the
+ANAME. A name that a `[[forward]]` or a stub zone answers needs the `query_from` of the zone of the
+ANAME inside `allow_recursion`, and also inside `encrypted_allow_recursion` where this node has an
+encrypted listener. A name at or below a delegation of your zones counts by the `[[forward]]` or
+the stub zone that answers it. Otherwise the lookup fails, and the name keeps answering its last
+addresses, stale, for up to a day after the last lookup that succeeded. So an outside alias that
+changes to point into a narrower zone hands nothing new on.
+
 A wildcard ANAME, such as `*.cdn IN ANAME lb.provider.net.`, gives every name it covers the same
 addresses. The owner of each answer is the name that was asked for.
 

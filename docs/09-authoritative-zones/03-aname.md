@@ -238,8 +238,8 @@ the only route, and a target with no route is refused. `query_from` is read from
 from each `zone.toml` (`08-zone-defaults.md`). The first of the two rules above, a target in a
 narrower zone, is checked with the set: `cross_file::no_aname_target_is_narrower_than_its_owner`
 reads every zone of an operator that the local chain of the target reaches. The check again at each
-lookup (step 3 below), for an outside alias that turns into a narrower zone, and the second rule, a
-target behind a forward for a public owner, wait for their task below.
+lookup holds both rules, step 3 below. The second rule at the check of the set, a target behind a
+forward for a public owner, waits for its task below.
 
 ### The flattening task
 
@@ -251,10 +251,11 @@ The binary runs one task, in `tadoru/src/aname.rs`. It holds a timer per owner:
 2. The question is not a client's question. It has no client group, so no blocklist applies, and no
    recursion list applies. The operator wrote the target, and the task is the only thing that can ask
    for it.
-3. The task checks the `query_from` rule again at each lookup, for every zone of this server that the
-   chain of that lookup reached. An outside alias can change after the configuration was checked,
-   and point into a narrower zone. A lookup that reached such a zone fails, and the set keeps its last
-   good value.
+3. The task checks the `query_from` rule again at each lookup, for every zone of this server
+   that the chain of that lookup reached, and the rule of a target behind a forward for every
+   name of that chain that a `[[forward]]` or a stub answers. An outside alias can change after
+   the configuration was checked, and point into a narrower zone or out to such a route. A lookup
+   that breaks either rule fails, and the set keeps its last good value.
 4. An answer from outside goes through the rebinding check, with the setting of the route that
    answered it (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). A target in a local zone
    is local data, and the check does not apply to it.
@@ -269,6 +270,24 @@ The binary runs one task, in `tadoru/src/aname.rs`. It holds a timer per owner:
    of the lifetime. The background budget bounds what a target with a short lifetime costs. A failed
    lookup tries again after 30 seconds, then after a time that doubles up to five minutes.
 7. The stale limit is one day after the last success. A set past it answers nothing.
+
+The check of step 3, as built. `DnsService::flatten_lookup_of` takes the zone of the owner, and
+`Policy::may_flatten` reads the chain that the lookup read, the target first, through
+`flattened::chain`. Each name takes the route of the query path. A name in a zone of an operator
+needs a zone whose `query_from` covers that of the owner's zone, which is the rule of the check of
+the set. A name at or below a cut keeps that rule for the zone of the cut, and then takes the
+route of a name that no zone holds (`Policy::elsewhere`), as the query path answers it. A stopped
+zone on the chain ends it, as the query path answers SERVFAIL there. A name that a `[[forward]]`
+or a stub answers needs the `query_from` of the owner's zone inside `allow_recursion`, and inside
+`encrypted_allow_recursion` where `Settings::encrypted_listener` says a listener reads that list.
+`Node::encrypted_listener` gives it: DNS over TLS, HTTPS, QUIC or HTTP/3, or plain HTTP from a
+reverse proxy, on an address or on `doh.sock`. The ordinary upstream and the zones that this build
+serves itself need no rule. A zone of the owner that the running revision lacks fails the lookup
+too. A broken rule is `pipeline::Forbidden`, which names it. The task keeps the last good value of
+the set, and the warning of the streak names the rule. `flatten_lookup`, which the wait of DNS-01
+calls, keeps no owner and checks neither rule. The plan had one method with the owner as an
+argument. A second method leaves the DNS-01 wait as it was. Review found a name below a cut read
+as its zone alone, and a refusal that only a debug line named.
 
 A set is failed where any target fails, rather than where all of them fail. A partial set answers
 with the addresses of some targets and hides the failure of the rest, which an operator cannot see
@@ -405,9 +424,11 @@ its refusal with a design of its own. `11-zone-replication/00-phase.md` and
       ANAME owner, a target with no route is refused, and the generic form of the type is refused.
 - [x] The refusal of a target in a narrower zone, at the check of the set, for every zone of an
       operator that the local chain of the target reaches through a CNAME or a DNAME.
-- [ ] The refusal of a target behind a forward for a public owner. The task checks both rules again
-      at each lookup, for every zone that the chain of the lookup reached (step 3 of "The flattening
-      task" above).
+- [x] The check of both rules again at each lookup, for every zone and route that the chain of the
+      lookup reached (step 3 of "The flattening task" above), a name below a cut by the route of
+      a name that no zone holds: `DnsService::flatten_lookup_of`.
+- [ ] The refusal of a target behind a forward or a stub for a public owner, at the check of the
+      set. It reads `node.toml`, so `cross_file::check_zones` takes the node.
 - [x] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
 - [x] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
       Extended DNS Error 14.

@@ -1666,6 +1666,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // The list of the encrypted transports, from `node.toml` for the same reason
         // (`08-encrypted-transports/01-dot.md`).
         encrypted_recursion: snapshot.node.encrypted_recursion().clone(),
+        // Whether a listener reads that list, which the lookup of an ANAME behind a forward
+        // checks (`09-authoritative-zones/03-aname.md`).
+        encrypted_listener: snapshot.node.encrypted_listener(),
         // From `server.toml`, unlike the list above it, because it is about answers rather than
         // about the networks this machine is plugged into. A cluster shares it
         // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
@@ -3134,6 +3137,28 @@ mod tests {
         assert!(!kids.patterns.is_empty(), "the group's rule went missing");
         assert!(default.patterns.is_empty(), "a rule reached another group");
         assert!(guest.patterns.is_empty(), "a rule reached another group");
+    }
+
+    /// The query path learns whether a listener of `node.toml` reads `encrypted_allow_recursion`,
+    /// which the lookup of an ANAME behind a forward checks (`09-authoritative-zones/03-aname.md`).
+    #[test]
+    fn the_query_path_learns_whether_an_encrypted_listener_answers() {
+        let settings = |text: &str| {
+            let raw: config::raw::Node = toml::from_str(text).unwrap();
+            let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                1,
+                node,
+                config::Server::default(),
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            );
+            build_settings(&snapshot, &Walking::default())
+        };
+        assert!(!settings("").encrypted_listener);
+        assert!(settings("http_socket = true\n").encrypted_listener);
     }
 
     /// `dnssec_validation` gives the query path a validator, with the gate this process built,

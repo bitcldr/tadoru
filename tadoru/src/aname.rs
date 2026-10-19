@@ -199,9 +199,10 @@ impl Task {
             };
             let service = service.clone();
             let aname = owner.aname.clone();
+            let lookup = key.clone();
             let handle = self
                 .running
-                .spawn(async move { flatten(&service, &aname).await });
+                .spawn(async move { flatten(&service, &lookup, &aname).await });
             self.lookups
                 .insert(handle.id(), (Started { key, revision }, handle));
         }
@@ -415,6 +416,14 @@ enum Failure {
         qtype: RecordType,
         rcode: Rcode,
     },
+    /// The chain of a target broke a rule of the zone of its owner
+    /// ([`DnsService::flatten_lookup_of`]): it reached a narrower zone, or a `[[forward]]` or a stub
+    /// that not every client of the owner's zone may resolve.
+    Forbidden {
+        target: Name<'static>,
+        qtype: RecordType,
+        rule: pipeline::Forbidden,
+    },
     /// The lookup panicked, which is a bug. The task logs each panic as an error with its owner
     /// when the lookup ends, so the warning of a streak adds nothing.
     Panicked,
@@ -438,13 +447,29 @@ impl Failure {
                 );
                 true
             }
+            Self::Forbidden {
+                target,
+                qtype,
+                rule,
+            } => {
+                tracing::warn!(
+                    %owner,
+                    %target,
+                    %qtype,
+                    reason = %rule,
+                    "the lookup of an ANAME target broke a rule of the zone of its owner"
+                );
+                true
+            }
             Self::Panicked => false,
         }
     }
 }
 
-/// Look up A and AAAA of every target of `aname`, one after another, and join the answers into one
-/// set.
+/// Look up A and AAAA of every target of `aname`, the owner `key`, one after another, and join the
+/// answers into one set. Each lookup holds the chain it read to the two rules of an ANAME of the
+/// zone of `key` ([`DnsService::flatten_lookup_of`]), so a chain that broke one fails the lookup and
+/// the set keeps its last good value.
 ///
 /// In turn rather than at once, so the lookups of one owner never take more than one place of the
 /// background budget. Owners run beside one another, so a slow owner holds up no other one. A
@@ -456,14 +481,24 @@ impl Failure {
 /// arrived plus that lifetime, and the ANAME records run out at the read plus theirs. The set is
 /// fresh until the first of these. An answer other than NOERROR fails the lookup: a target that
 /// does not exist, or one that failed to resolve.
-async fn flatten(service: &DnsService, aname: &AnameOwner) -> Outcome {
+async fn flatten(service: &DnsService, key: &OwnerKey, aname: &AnameOwner) -> Outcome {
     let mut four = Vec::new();
     let mut six = Vec::new();
     let mut least = aname.ttl();
     let mut runs_out: Option<Instant> = None;
     for target in aname.targets() {
         for qtype in [RecordType::A, RecordType::AAAA] {
-            let (answers, authorities) = match service.flatten_lookup(target, qtype).await {
+            let looked = match service.flatten_lookup_of(key.zone(), target, qtype).await {
+                Ok(looked) => looked,
+                Err(rule) => {
+                    return Outcome::Failed(Failure::Forbidden {
+                        target: target.clone(),
+                        qtype,
+                        rule,
+                    });
+                }
+            };
+            let (answers, authorities) = match looked {
                 Lookup::Skipped => return Outcome::Skipped,
                 Lookup::Answered { rcode, .. } if rcode != Rcode::NOERROR => {
                     return Outcome::Failed(Failure::Answered {
@@ -586,7 +621,7 @@ mod tests {
         let keys: Vec<OwnerKey> = task.owners.keys().cloned().collect();
         for key in keys {
             let aname = task.owners[&key].aname.clone();
-            let outcome = flatten(service, &aname).await;
+            let outcome = flatten(service, &key, &aname).await;
             task.finish(service, &Started { key, revision }, outcome, Instant::now());
         }
     }
@@ -911,6 +946,71 @@ mod tests {
         assert_eq!(owner.due, now + Duration::from_secs(1));
     }
 
+    /// A lookup of the task holds the chain it read to the rules of the zone of its owner
+    /// (`09-authoritative-zones/03-aname.md`, step 3 of the flattening task). A target in a zone
+    /// narrower than the owner's fails the lookup, so the set keeps its last good value, and the
+    /// warning names the rule. The same target for an owner of that zone reads a set.
+    #[tokio::test]
+    async fn a_target_in_a_narrower_zone_fails_the_lookup() {
+        let zone = |id: &str, apex: &str, lines: &str, list: Option<&[&str]>| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( 1 3600 600 604800 30 )\n\
+                 @ IN NS ns.{apex}.\nns IN A 192.0.2.53\n{lines}"
+            );
+            let ranges = list.map(|list| {
+                list.iter()
+                    .map(|text| dns_proto::IpNet::parse(text).unwrap())
+                    .collect()
+            });
+            zone::Zone::read(
+                zone::ZoneId::new(id).unwrap(),
+                Name::from_text(apex).unwrap(),
+                &text,
+            )
+            .expect("a zone this test wrote")
+            .with_overrides(zone::Overrides::new(None, None, ranges))
+        };
+        let open = zone(
+            "example-test",
+            "example.test",
+            "@ IN ANAME nas.home.test.\n",
+            None,
+        );
+        let narrow = zone(
+            "home-test",
+            "home.test",
+            "@ IN ANAME nas.home.test.\nnas IN A 192.168.1.10\n",
+            Some(&["192.168.1.0/24"]),
+        );
+        let wide = open.anames()[0].clone();
+        let inside = narrow.anames()[0].clone();
+        let zones = zone::Zones::new(vec![open, narrow], zone::Served::Upstream).unwrap();
+        let service = DnsService::new().with_zones(Arc::new(zones));
+        let outcome = flatten(&service, &key("example.test"), &wide).await;
+        let Outcome::Failed(failure) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(matches!(failure, Failure::Forbidden { .. }), "{failure:?}");
+        // The warning of the streak names the rule and the zone, so an operator reads why a lookup
+        // that a client of this server can make fails here.
+        let kept = Kept::default();
+        let subscriber = kept.subscriber(tracing::Level::INFO);
+        let owner = Name::from_text("example.test").unwrap();
+        assert!(tracing::subscriber::with_default(subscriber, || failure.warn(&owner)));
+        let text = kept.text();
+        assert!(
+            text.contains("broke a rule")
+                && text.contains("nas.home.test. is in zone home-test, whose query_from does not cover that of zone example-test"),
+            "{text}"
+        );
+        let home = OwnerKey::new(
+            zone::ZoneId::new("home-test").unwrap(),
+            Name::from_text("home.test").unwrap(),
+        );
+        let outcome = flatten(&service, &home, &inside).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+    }
+
     /// A revision ends every running lookup, and their owners are due again at once. A lookup of
     /// the older revision that ends anyway writes nothing.
     #[tokio::test]
@@ -947,7 +1047,7 @@ mod tests {
         assert_eq!(task.owners[&key("www.example.test")].due, now);
 
         let aname = task.owners[&key("example.test")].aname.clone();
-        let outcome = flatten(&service, &aname).await;
+        let outcome = flatten(&service, &key("example.test"), &aname).await;
         let started = Started {
             key: key("example.test"),
             revision: first,
@@ -1241,7 +1341,7 @@ other IN A 192.0.2.20
         let revision = service.revision();
         tracing::subscriber::with_default(subscriber, || {
             for _ in 0..3 {
-                let outcome = runtime.block_on(flatten(&service, &aname));
+                let outcome = runtime.block_on(flatten(&service, &key, &aname));
                 assert!(matches!(outcome, Outcome::Failed(_)));
                 owner.settle(&service, &key, revision, outcome, Instant::now());
             }
