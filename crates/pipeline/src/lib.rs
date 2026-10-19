@@ -1338,7 +1338,10 @@ impl Policy {
                 .to_vec()
         };
         // A network covers another where it holds the other whole, as the check of the set reads
-        // it (`config::cross_file`).
+        // it for a narrower zone (`config::cross_file`), which errs on the side of the narrowed
+        // zone. A recursion list holds the owner's list where its networks together hold every
+        // address of it ([`dns_proto::IpNet::union_covers`]), as the check of the set reads it for
+        // a route. Review found a list of two halves refused.
         let covers = |outer: &[dns_proto::IpNet], inner: &[dns_proto::IpNet]| {
             inner.iter().all(|net| {
                 outer
@@ -1364,15 +1367,17 @@ impl Policy {
                 self.settings.encrypted_recursion.allowed(),
             ));
         }
-        let private =
-            |name: &Name<'static>| match lists.iter().find(|(_, list)| !covers(list, &open)) {
-                Some((list, _)) => Err(Forbidden::Private {
-                    name: name.clone(),
-                    list: *list,
-                    owner: owner.clone(),
-                }),
-                None => Ok(()),
-            };
+        let private = |name: &Name<'static>| match lists
+            .iter()
+            .find(|(_, list)| !dns_proto::IpNet::union_covers(list, &open))
+        {
+            Some((list, _)) => Err(Forbidden::Private {
+                name: name.clone(),
+                list: *list,
+                owner: owner.clone(),
+            }),
+            None => Ok(()),
+        };
         for name in names {
             let step = Question {
                 name: name.clone(),
@@ -33521,6 +33526,47 @@ mod tests {
                     verdict(lookup.await),
                     expected,
                     "{list:?} {encrypted:?} {listener}"
+                );
+            }
+        }
+
+        /// A recursion list holds the owner's list where its networks together hold it: two halves
+        /// of `192.168.1.0/24` pass an owner of that network behind a forward, and one half does
+        /// not, as the check of the set reads it. Two adjacent halves of an IPv6 network hold it
+        /// too. An owner of IPv4 and IPv6 networks is refused where the list holds the IPv4 one
+        /// alone. Review found the halves refused, and then asked for the last two.
+        #[tokio::test]
+        async fn a_recursion_list_of_two_halves_holds_their_network() {
+            let (upstream, _) =
+                answering_at(vec![address_of("www.corp.example", [10, 1, 2, 3])]).await;
+            let target = Name::from_text("www.corp.example").expect("a name");
+            let open = zone::ZoneId::new("open-test").expect("an id");
+            let four = &["192.168.1.0/24"][..];
+            for (query_from, lists, passes) in [
+                (four, &["192.168.1.0/25", "192.168.1.128/25"][..], true),
+                (four, &["192.168.1.0/25"][..], false),
+                (&["fd00::/8"][..], &["fd00::/9", "fd80::/9"][..], true),
+                (&["192.168.1.0/24", "fd00::/8"][..], four, false),
+            ] {
+                let zones = zone::Zones::new(
+                    vec![listed("open-test", "open.test.", OPEN, Some(query_from))],
+                    zone::Served::Upstream,
+                )
+                .expect("the zones this test wrote");
+                let service = DnsService::new().built_with(Settings {
+                    zones: Arc::new(zones),
+                    recursion: tadoru_core::Recursion::of(ranges(lists)),
+                    forwards: tadoru_core::Forwards::of(vec![forward_to_router(
+                        "corp.example",
+                        upstream,
+                    )]),
+                    ..settings()
+                });
+                let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
+                assert_eq!(
+                    verdict(lookup.await).is_ok(),
+                    passes,
+                    "{query_from:?} {lists:?}"
                 );
             }
         }

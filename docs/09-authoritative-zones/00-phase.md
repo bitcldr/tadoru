@@ -9,7 +9,7 @@ authoritative engine.
 
 ## Exit criteria
 
-- [ ] Wildcards and DNAME behave per spec, verified against BIND with the same zone data. ANAME
+- [x] Wildcards and DNAME behave per spec, verified against BIND with the same zone data. ANAME
       answers as `03-aname.md` defines it, because BIND has no ANAME to compare with.
 - [x] Zone files import and export in RFC 1035 master file format.
 - [x] Dynamic updates (RFC 2136) work with security policies.
