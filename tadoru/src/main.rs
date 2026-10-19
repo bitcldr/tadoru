@@ -13,6 +13,7 @@ mod cli;
 mod clock;
 mod designation;
 mod dns01_wait;
+mod learned;
 mod listeners;
 mod logging;
 mod negative;
