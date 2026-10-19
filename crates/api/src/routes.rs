@@ -85,6 +85,8 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/zones/{id}/records", get(crate::zones::records))
         .route("/zones/{id}/export", get(crate::zones::export))
+        .route("/zones/{id}/freeze", post(crate::zone_freeze::freeze))
+        .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -118,6 +120,8 @@ pub const PATHS: &[&str] = &[
     "/api/zones/{id}",
     "/api/zones/{id}/records",
     "/api/zones/{id}/export",
+    "/api/zones/{id}/freeze",
+    "/api/zones/{id}/thaw",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -4819,6 +4823,20 @@ pub(crate) async fn refuse_keyed(
     problem: Problem,
     base: u64,
 ) -> Step {
+    refuse_keyed_as(state, headers, identity, None, caller, problem, base).await
+}
+
+/// [`refuse_keyed`], with `summary` as the words of the audit row of a recorded refusal, for a
+/// change whose identity is no payload that says what it was, such as a freeze.
+pub(crate) async fn refuse_keyed_as(
+    state: &ApiState,
+    headers: &HeaderMap,
+    identity: &Payload,
+    summary: Option<String>,
+    caller: &auth::Caller,
+    problem: Problem,
+    base: u64,
+) -> Step {
     let against = match revision_from(headers) {
         Ok(revision) => revision,
         Err(refused) => return Step::Answer(refused.into_response()),
@@ -4838,7 +4856,14 @@ pub(crate) async fn refuse_keyed(
     let detail = problem.detail.clone();
     let now = now_seconds();
     let recorded = tokio::task::spawn_blocking(move || {
-        config.refuse_on(keyed.as_ref(), against, &detail, base, now)
+        config.refuse_on(
+            keyed.as_ref(),
+            summary.as_deref(),
+            against,
+            &detail,
+            base,
+            now,
+        )
     })
     .await;
     match recorded {
@@ -5166,6 +5191,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_changes::delete,
         crate::zones::records,
         crate::zones::export,
+        crate::zone_freeze::freeze,
+        crate::zone_freeze::thaw,
     ),
     components(schemas(
         config::raw::Server,
@@ -5215,6 +5242,9 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::FlushCounts,
         crate::zones::ZoneRow,
         crate::zone_changes::NewZone,
+        crate::zone_freeze::Frozen,
+        crate::zone_freeze::Thawed,
+        crate::zone_freeze::ThawAsked,
         crate::zones::ZoneKind,
         crate::zones::ZoneEdits,
         crate::zones::RecordsPage,

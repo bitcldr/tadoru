@@ -49,7 +49,133 @@ impl ConfigManager {
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<Freeze, CommandError> {
+        self.freeze_as(zone, id, origin, now, false)
+    }
+
+    /// [`ConfigManager::freeze`] of a request that carries a key, so `id` names every try of it.
+    /// A refusal, and a freeze that stands, are recorded under `id` as a failed command, under the
+    /// lock that decided them, so a retry of the key gets that answer and never freezes later.
+    pub fn freeze_keyed(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<Freeze, CommandError> {
+        self.freeze_as(zone, id, origin, now, true)
+    }
+
+    /// [`ConfigManager::freeze`], keeping its refusal under `id` where `keyed`.
+    fn freeze_as(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+        keyed: bool,
+    ) -> Result<Freeze, CommandError> {
+        let summary = format!("zone freeze {zone}, refused");
+        // The refusals that need no journal come before the queue of the zone closes: a freeze that
+        // is refused at once holds no update back and waits for nothing. A freeze that stands is
+        // answered only as the journal reads, below. Its zone takes no update in the query path,
+        // so its queue is empty and the wait returns at once.
+        {
+            let _applying = self.hold_applying()?;
+            if let Err(error) = self.refused_at_once(zone) {
+                return Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now));
+            }
+        }
+        let _closed = self.close_updates(zone);
+        self.wait_for_updates(zone);
         let _applying = self.hold_applying()?;
+        let answer = self.refused_at_once(zone).and_then(|revision| {
+            self.freeze_locked(zone, id.clone(), origin.clone(), now, revision)
+        });
+        match answer {
+            Ok(Freeze::Already(frozen)) if keyed => {
+                let problem = format!("zone {zone} is frozen already, at serial {}", frozen.serial);
+                self.keep_refused(&id, &origin, &summary, &problem, now)?;
+                Ok(Freeze::Already(frozen))
+            }
+            Err(error) => Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now)),
+            made => made,
+        }
+    }
+
+    /// `error`, recorded under `id` as a failed command where `keyed` and it is a refusal, under
+    /// the lock of the applier that the caller holds. An id that the ledger holds already, as a
+    /// command that came this far, keeps its row. Where the row cannot be written, the error of
+    /// the ledger is the answer, so no retry meets a key that holds nothing.
+    pub(super) fn kept_refusal(
+        &self,
+        keyed: bool,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        summary: &str,
+        error: CommandError,
+        now: i64,
+    ) -> CommandError {
+        if !keyed || !matches!(error, CommandError::Invalid(_)) {
+            return error;
+        }
+        match self.keep_refused(id, origin, summary, &error.to_string(), now) {
+            Ok(()) => error,
+            Err(kept) => kept,
+        }
+    }
+
+    /// Record command `id` as failed with `problem`, where the ledger holds no row of it yet.
+    pub(super) fn keep_refused(
+        &self,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        summary: &str,
+        problem: &str,
+        now: i64,
+    ) -> Result<(), CommandError> {
+        // As `refuse_on` records a refused key: a row with no revision and no zone, failed at once.
+        if let Outcome::Recorded(_) = self.control.record(id, origin, summary, now)? {
+            self.control
+                .set_state(id, CommandState::Failed, Some(problem), now)?;
+        }
+        Ok(())
+    }
+
+    /// Close the queue of updates of zone `zone` until the guard drops ([`super::UpdatesWaiting`]).
+    /// Without the hook there is no queue to close.
+    fn close_updates<'m>(&'m self, zone: &zone::ZoneId) -> Option<ClosedQueue<'m>> {
+        let updates = self.updates_waiting.as_ref()?;
+        (updates.close)(zone);
+        Some(ClosedQueue {
+            updates,
+            zone: zone.clone(),
+        })
+    }
+
+    /// Wait, outside the lock of the applier, until no update of zone `zone` waits in the queue of
+    /// the query path, at most for the deadline of an update ([`super::UpdatesWaiting`]). The
+    /// updates take the lock in the meantime and apply. The queue is closed while this waits, so
+    /// the count only falls. Where it is still not empty at the deadline, the freeze goes on, and
+    /// an update that comes to the applier after it is refused with the code 18 of a frozen zone.
+    /// A count of none returns at once. Without the hook, as for the command line offline, there
+    /// is no queue and nothing to wait for.
+    fn wait_for_updates(&self, zone: &zone::ZoneId) {
+        let Some(updates) = &self.updates_waiting else {
+            return;
+        };
+        if (updates.waiting)(zone) == 0 {
+            return;
+        }
+        let until = std::time::Instant::now() + (updates.longest)(zone);
+        while (updates.waiting)(zone) > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(UPDATES_POLL);
+        }
+    }
+
+    /// The refusals of a freeze that read no journal, under the lock of the applier, and the
+    /// revision that runs: a thaw that waits for the start, a stopped or unsettled zone, an
+    /// unfinished command, and a live snapshot of another revision.
+    fn refused_at_once(&self, zone: &zone::ZoneId) -> Result<u64, CommandError> {
         // A freeze after a thaw that waits for the start would follow the freeze before it.
         if let Some((waiting, _)) = self.waiting_thaw()?
             && waiting == *zone
@@ -97,6 +223,18 @@ impl ConfigManager {
                 ));
             }
         }
+        Ok(revision)
+    }
+
+    /// The rest of [`ConfigManager::freeze`], under the lock of the applier, on `revision`.
+    fn freeze_locked(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+        revision: u64,
+    ) -> Result<Freeze, CommandError> {
         let served = self.served_at_files(zone, revision)?;
         self.finish_journal(zone, revision)
             .map_err(|failure| match failure {
@@ -492,6 +630,21 @@ impl ConfigManager {
             .collect()
     }
 }
+
+/// The queue of updates of a zone, closed for a freeze until this drops.
+struct ClosedQueue<'m> {
+    updates: &'m super::UpdatesWaiting,
+    zone: zone::ZoneId,
+}
+
+impl Drop for ClosedQueue<'_> {
+    fn drop(&mut self) {
+        (self.updates.open)(&self.zone);
+    }
+}
+
+/// How often a freeze looks at the queue of updates of its zone while it waits.
+const UPDATES_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The refusal of a freeze of `zone`, naming its `zone.toml` in the config root.
 fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {

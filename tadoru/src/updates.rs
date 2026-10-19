@@ -202,6 +202,25 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
     Some(answer)
 }
 
+/// The queue of the query path, as the config manager asks it before a freeze
+/// ([`config::UpdatesWaiting`]): its count per zone, its close and its open, and the longest wait,
+/// which is until the latest deadline of an update of the zone in the queue, and `allowance` more
+/// for the applier to answer it. A reload that moves the deadline does not move the deadline of an
+/// update that came before it.
+pub fn waiting_on(queue: UpdateQueue, allowance: std::time::Duration) -> config::UpdatesWaiting {
+    let (counting, timing, closing) = (queue.clone(), queue.clone(), queue.clone());
+    config::UpdatesWaiting {
+        waiting: Box::new(move |zone: &zone::ZoneId| counting.waiting(zone)),
+        longest: Box::new(move |zone: &zone::ZoneId| {
+            timing.latest_deadline(zone).map_or(allowance, |deadline| {
+                deadline.saturating_duration_since(tokio::time::Instant::now()) + allowance
+            })
+        }),
+        close: Box::new(move |zone: &zone::ZoneId| closing.close(zone)),
+        open: Box::new(move |zone: &zone::ZoneId| queue.open(zone)),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -226,6 +245,16 @@ mod tests {
         hook: Option<config::command::ZonesCommitted>,
         preflight: Option<config::command::Preflight>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
+        served_queued(hook, preflight, None)
+    }
+
+    /// [`served_with`], with the queue of the query path that a freeze waits for, as the binary
+    /// hands it in.
+    fn served_queued(
+        hook: Option<config::command::ZonesCommitted>,
+        preflight: Option<config::command::Preflight>,
+        queue: Option<UpdateQueue>,
+    ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| Decided {
             path: dir.path().join(name),
@@ -246,6 +275,10 @@ mod tests {
         }
         if let Some(preflight) = preflight {
             manager = manager.with_preflight(preflight);
+        }
+        if let Some(queue) = queue {
+            manager = manager
+                .with_updates_waiting(waiting_on(queue, std::time::Duration::from_millis(500)));
         }
         manager.adopt(100).unwrap();
         let files = |file: &str, content: &str| config::Payload::CreateFile {
@@ -412,6 +445,114 @@ mod tests {
         );
         assert!(!holds(&live, "a"));
         assert_eq!(transactions(&dir), before);
+    }
+
+    /// The freeze waits for the queue until the latest deadline of an update in it, as its query
+    /// took it, and the allowance of the applier: a reload that shortens the deadline after the
+    /// update came does not cut the wait. With no update in the queue, the allowance alone. Review
+    /// found the wait read from the live configuration.
+    #[tokio::test]
+    async fn a_freeze_waits_by_the_deadline_of_the_updates_in_the_queue() {
+        let queue = UpdateQueue::default();
+        let hook = waiting_on(queue.clone(), std::time::Duration::from_millis(500));
+        let zone = zone::ZoneId::new("home-arpa").unwrap();
+        assert_eq!((hook.longest)(&zone), std::time::Duration::from_millis(500));
+        let held = queue
+            .request(
+                zone.clone(),
+                update(&[], &[("a", &address(1))]),
+                "192.0.2.1".parse().unwrap(),
+                pipeline::Transport::Tcp,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(20),
+            )
+            .expect("a place in the queue");
+        let longest = (hook.longest)(&zone);
+        assert!(
+            longest > std::time::Duration::from_secs(20)
+                && longest <= std::time::Duration::from_millis(20_500),
+            "{longest:?}"
+        );
+        assert_eq!((hook.waiting)(&zone), 1);
+        drop(held);
+        assert_eq!((hook.waiting)(&zone), 0);
+    }
+
+    /// With the queue of the query path as the binary hands it in, a freeze waits for an update
+    /// that holds a place, outside the lock of the applier, so the update applies before the
+    /// freeze: it answers NOERROR, and its transaction is in the journal before the freeze. Review
+    /// found no test that the wait runs outside the lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_freeze_waits_for_an_update_in_the_queue_and_it_applies_first() {
+        let queue = UpdateQueue::default();
+        let (dir, manager, _live) = served_queued(None, None, Some(queue.clone()));
+        let (waiting, answered) = queue
+            .request(
+                zone::ZoneId::new("home-arpa").unwrap(),
+                update(&[], &[("a", &address(1))]),
+                "192.0.2.1".parse().unwrap(),
+                pipeline::Transport::Tcp,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            )
+            .expect("a place in the queue");
+        let freezing = tokio::task::spawn_blocking({
+            let manager = Arc::clone(&manager);
+            move || {
+                manager.freeze(
+                    &zone::ZoneId::new("home-arpa").unwrap(),
+                    config::CommandId::new("freeze").unwrap(),
+                    config::ChangeOrigin::Filesystem,
+                    300,
+                )
+            }
+        });
+        // The freeze waits on the queue now, and holds no lock: the applier takes the update.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!freezing.is_finished(), "the freeze waits for the queue");
+        // The queue is closed while it waits: a later update of the zone takes no place, and the
+        // query path refuses it as frozen, while the one before goes on.
+        let later = || {
+            queue.request(
+                zone::ZoneId::new("home-arpa").unwrap(),
+                update(&[], &[("b", &address(2))]),
+                "192.0.2.1".parse().unwrap(),
+                pipeline::Transport::Tcp,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            )
+        };
+        assert!(later().is_none(), "the closed queue takes no update");
+        assert_eq!(queue.waiting(&zone::ZoneId::new("home-arpa").unwrap()), 1);
+        let (channel, receiver) = mpsc::unbounded_channel();
+        channel.send(waiting).unwrap();
+        drop(channel);
+        tokio::spawn(answer(Arc::clone(&manager), receiver))
+            .await
+            .unwrap();
+        assert_eq!(
+            answered.await.ok(),
+            Some(replied(Rcode::NOERROR, UpdateResult::Applied))
+        );
+        let frozen = freezing.await.unwrap().unwrap();
+        assert!(matches!(frozen, config::Freeze::Made(_)), "{frozen:?}");
+        // The freeze opened the queue again: the zone itself is frozen now, which the query path
+        // reads before the queue.
+        assert!(later().is_some(), "the queue is open after the freeze");
+        let path = dir.path().join("state/zones/home-arpa/updates.jnl");
+        let bytes = std::fs::read(path).unwrap();
+        let kinds: Vec<zone::journal::Kind> = zone::journal::read(&bytes)
+            .unwrap()
+            .transactions
+            .iter()
+            .map(|(transaction, _)| transaction.kind)
+            .collect();
+        let change = kinds
+            .iter()
+            .position(|kind| *kind == zone::journal::Kind::Change)
+            .expect("the change");
+        let freeze = kinds
+            .iter()
+            .position(|kind| *kind == zone::journal::Kind::Freeze)
+            .expect("the freeze");
+        assert!(change < freeze, "{kinds:?}");
     }
 
     /// Two identical requests are two commands: the first applies and the second changes nothing.
@@ -761,6 +902,10 @@ mod tests {
         let (_dir, manager, live, before, _held, _release, _entered) = due_zone().await;
         let queue = UpdateQueue::default();
         let (abandoned, _) = queued(&queue, std::time::Duration::ZERO);
+        // The count of the zone that a freeze waits for, and none for another zone.
+        let home = zone::ZoneId::new("home-arpa").unwrap();
+        assert_eq!(queue.waiting(&home), 1);
+        assert_eq!(queue.waiting(&zone::ZoneId::new("other").unwrap()), 0);
         let (channel, receiver) = mpsc::unbounded_channel();
         channel.send(abandoned).unwrap();
         let (timer, stop, seen) = timer_of(&manager, &queue);
@@ -774,6 +919,7 @@ mod tests {
         let answering = tokio::spawn(answer(Arc::clone(&manager), receiver));
         past(&live, before).await;
         assert!(queue.is_empty());
+        assert_eq!(queue.waiting(&home), 0);
         assert_eq!(live.revision(), before + 1);
         stop.send(true).unwrap();
         timer.await.unwrap();

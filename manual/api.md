@@ -943,6 +943,46 @@ curl -s --unix-socket $S -H "$A" \
   http://localhost/api/zones/{id}/export
 ```
 
+### POST /api/zones/{id}/freeze
+
+Freeze a zone: write the updates of its journal into `records.zone`, and take no change that
+does not come from its files until the thaw. Edit the files in the configuration root, then
+thaw.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this freeze, so sending it again answers with the first outcome, a refusal included, rather than freezing again |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Frozen`](#schema-frozen) as `application/json` | Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the freeze failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/zones/{id}/freeze
+```
+
+```json
+{
+  "serial": 2026101901,
+  "since": 1789137404,
+  "zone": "home-arpa"
+}
+```
+
 ### GET /api/zones/{id}/records
 
 The records of a zone at its head, in pages.
@@ -986,6 +1026,50 @@ curl -s --unix-socket $S -H "$A" \
   ],
   "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d",
   "zone": "example-net"
+}
+```
+
+### POST /api/zones/{id}/thaw
+
+Thaw a zone: read its files from the configuration root, check them, and serve them as a new
+revision. Where the records changed, the serial of the file must pass the serial of the freeze,
+or the body asks for `serial_bump`.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this thaw, so sending it again answers with the first outcome, a refusal included, rather than thawing again |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `application/json` | [`ThawAsked`](#schema-thawasked) | no | Optional. `serial_bump` moves the serial of the edited file by the scheme of the zone first |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Thawed`](#schema-thawed) as `application/json` | Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"serial_bump":true}' \
+  http://localhost/api/zones/{id}/thaw
+```
+
+```json
+{
+  "command": "api:thaw:home-arpa:1789137404.000000001",
+  "revision": 12,
+  "zone": "home-arpa"
 }
 ```
 
@@ -2308,6 +2392,18 @@ itself.
 | `suffix` | string | no | The name this entry is about, and every name under it, such as `home.lan` or `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because that is what `forwarders` already means, and so are `localhost` and `invalid`. |
 | `to` | array of string | no | Where to send a query for a name inside the suffix. Each destination takes a form of `forwarders`. A plain address takes a port after it, or defaults to 53. A `tls://`, `https://` or `quic://` entry holds its addresses in parentheses. One destination is required, and 8 addresses in all. One forward holds plain destinations or encrypted ones, not both. A wildcard address and a port of zero are refused. So is one of this machine's own listeners, because a query to it comes back here and waits for itself. |
 
+<a id="schema-frozen"></a>
+
+### Frozen
+
+What a freeze answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `serial` | integer | yes | The serial of the zone at the freeze, which the edited file must pass where its records change. |
+| `since` | integer | yes | When the freeze was made, in seconds since 1970. |
+| `zone` | string | yes | The id of the zone. |
+
 <a id="schema-health"></a>
 
 ### Health
@@ -2926,6 +3022,28 @@ How much the store of tailored answers holds.
 | --- | --- | --- | --- |
 | `answers` | integer | yes |  |
 | `bytes` | integer | yes | The records and the names, not the tables that hold them. |
+
+<a id="schema-thawasked"></a>
+
+### ThawAsked
+
+What a thaw asks. The body is optional: no body is a thaw at the serial of the files.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `serial_bump` | boolean | no | Move the serial of the edited file by the scheme of the zone first, where the records changed and the serial did not pass the serial of the freeze. |
+
+<a id="schema-thawed"></a>
+
+### Thawed
+
+What a thaw answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | yes | The command of the thaw. |
+| `revision` | integer | yes | The revision that the thaw made, with the files of the zone in it. |
+| `zone` | string | yes | The id of the zone. |
 
 <a id="schema-tokenrow"></a>
 

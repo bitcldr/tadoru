@@ -844,6 +844,9 @@ fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), String> {
             );
             Ok(())
         }
+        config::Thaw::NotFrozen => Err(format!(
+            "zone {id} is not frozen, so there is nothing to thaw, and this run wrote nothing"
+        )),
         config::Thaw::Unfinished { applied, why } => Err(format!(
             "revision {} thaws zone {id}, and the thaw could not be written to its journal \
              ({why}). The zone does not serve, and no other change of the configuration comes \
