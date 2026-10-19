@@ -49,8 +49,8 @@ one command's own.
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
 | `zone export`       | Works. It asks the server for the zone at its head              |
 | `zone import`       | Refused. Nothing serves a zone over the socket yet              |
-| `zone freeze`       | Refused. Nothing freezes a zone over the socket yet             |
-| `zone thaw`         | Refused. Nothing thaws a zone over the socket yet               |
+| `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
+| `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
@@ -60,13 +60,13 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Eight commands need the server stopped. `restore` replaces the files the server is reading, so it
+Six commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `blocklist import` and `zone import` write configuration files, and the
 socket serves `server.toml` and `node.toml` and no others yet, so they take the lock as well. `acme
 rotate-account-key` writes the account key, which the running server writes too. `zone journal
 remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
-holds. `zone freeze` and `zone thaw` write them too, and a freeze or a thaw of a running server
-comes with a route of the management API that a later version adds.
+holds. `zone freeze` and `zone thaw` write them too, and while the server runs they go to it over
+the socket, which does the freeze or the thaw itself.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -475,9 +475,13 @@ until its thaw. A zone with no journal gets one that holds the freeze alone. A s
 frozen zone writes nothing and says so. The command refuses a zone that the server stops, whose last
 update did not settle, that the configuration does not hold, or that its configuration turns off. It
 refuses a zone that serves its files, because nothing says which updates its files hold. It also
-refuses while a command waits that the next start settles. It needs the server stopped. While the
-zone is frozen, `config edit`, `config apply` and `zone import --replace` refuse to change its
-files: edit them in the configuration root with an editor instead.
+refuses while a command waits that the next start settles. While the server runs, the command goes
+to it over the socket, and the server first waits for the updates of the zone that it already took,
+at most for the deadline of a query, so they apply before the freeze. There a second run on a
+frozen zone is refused, because a freeze whose answer was lost can have landed. With the server
+stopped, the command takes the state root itself. While the zone is frozen, `config edit`, `config
+apply` and `zone import --replace` refuse to change its files: edit them in the configuration root
+with an editor instead.
 
 ```bash
 tadoru zone freeze home-arpa
@@ -497,7 +501,9 @@ directory without a `zone.toml` or a `records.zone`. It refuses what the freeze 
 refused thaw leaves the zone frozen and its edit in the configuration root, so you can correct the
 edit and run it again. Where the new revision is made and the thaw cannot be written to the journal,
 the command says so and fails: the zone does not serve, and no other change of the configuration is
-taken until the next start, which writes the thaw. It needs the server stopped.
+taken until the next start, which writes the thaw. While the server runs, the command goes to it over
+the socket, and a thaw of a zone that is not frozen is refused there, because a thaw whose answer was
+lost can have landed. With the server stopped, the command takes the state root itself.
 
 ```bash
 # Edit the records and raise the serial, then:

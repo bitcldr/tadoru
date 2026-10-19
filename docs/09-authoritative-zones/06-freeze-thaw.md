@@ -570,6 +570,9 @@ that the query path let in before the close applies before the freeze. The queue
 whatever the freeze came to. With no server, as for the command line offline, there is no queue and
 nothing to wait for.
 
+`tadoru zone freeze` and `tadoru zone thaw` use the routes over the socket while the server runs,
+and take the roots themselves while it is stopped.
+
 ### A cluster
 
 Phase 13 replicates the journal through the command log (ADR-007), so every node sees the freeze. The
