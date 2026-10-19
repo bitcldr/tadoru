@@ -360,7 +360,7 @@ This is the whole list. A code that is not in this table is not sent.
 | 12   | A bogus answer, because a denial has no proof                                                                      | none                                                           |
 | 14   | The SERVFAIL the clock gate gives a name outside the grace names                                                   | The refusal text of `05-clock-sanity-gate.md`                  |
 | 15   | A blocked answer that holds no record: `nxdomain`, `nodata`, and the two built-in answers                          | The block report, where `block_report` is on                   |
-| 18   | The REFUSED for a client outside `allow_recursion`, over a connection only                                         | none                                                           |
+| 18   | The REFUSED for a client outside `allow_recursion`, and the REFUSED of an update that a rule names, refused by its policy or its transport or by a frozen zone (`09-authoritative-zones/05-dynamic-updates.md`, `06-freeze-thaw.md`), over a connection only | `zone frozen` for a frozen zone, and else none |
 | 19   | A stale NXDOMAIN                                                                                                   | none                                                           |
 | 20   | The REFUSED for RD clear, and the NXDOMAIN of a server with no upstream                                            | none                                                           |
 | 27   | An answer that is Insecure because of an NSEC3 iteration count (`Unsigned::Iterations`)                            | none                                                           |

@@ -1726,6 +1726,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "zone"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "dns-proto",
  "thiserror",
 ]

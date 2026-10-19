@@ -65,7 +65,7 @@ While a zone is frozen:
 
 | Change                          | Answer                                                         |
 | ------------------------------- | -------------------------------------------------------------- |
-| An update                       | REFUSED, with Extended DNS Error 18 and the text `zone frozen` |
+| An update                       | REFUSED, with Extended DNS Error 18 and the text `zone frozen` over a connection. Over UDP, REFUSED with no code |
 | A record change through the API | `409 Conflict`, with a problem that names the freeze           |
 | An ACME challenge record        | The order fails and names the freeze (`09-acme-dns01.md`)      |
 | The aging sweep                 | Skipped until the thaw                                         |
@@ -234,8 +234,23 @@ usual. A cut at any other point of such a journal is refused. A cut that would k
 thaw of the running generation follows is refused too, because it would end the wait for that thaw
 with no thaw: the wait stays, and the start appends the thaw. A freeze whose own frame is damaged,
 or whose journal is gone, no longer reads as a freeze, and nothing here stops a journal command over
-it; a task below records the typed witness of each freeze that would. The answer to an update carries no Extended DNS Error yet: code 18 and the text
-`zone frozen` need the query path, which answers before the queue.
+it; a task below records the typed witness of each freeze that would.
+
+### The answer to an update, as built
+
+The query path answers an update of a frozen zone before the queue (`pipeline::update::judge`,
+`Verdict::Frozen`), because the channel back from the command applier carries the code alone. It
+reads the freeze that the manager publishes with the zone (`Zone::frozen`). The check comes after
+the zone section, the transport and the policy, and after the stop, in the order of the applier. So
+a stranger still gets the REFUSED of a name outside every zone, and a refusal by the policy keeps
+its code 18 with no text. An update that the policy lets in gets REFUSED, with code 18
+(Prohibited, RFC 8914 section 4.19) and the text `zone frozen`. It never reaches the channel, so the
+applier writes no command row, and `dns_updates_total` counts it as `refused`. The code goes over a
+connection only, and only in an OPT record, as every other code 18 on this path does, because the
+source of a datagram can be forged. Over UDP the answer is REFUSED with no code.
+
+A freeze that lands while an update waits in the queue still reaches the applier, which refuses the
+update with REFUSED and no code. A task below records the code for that case.
 
 ### The watcher as built
 
@@ -528,7 +543,13 @@ update between the two.
       ends in a freeze.
 - [x] `tadoru zone freeze` and `tadoru zone thaw` on the command line, with the server stopped. It
       lands after the start finishes a thaw, so no operator can freeze a zone with no way back.
-- [ ] The query path answers an update of a frozen zone with REFUSED and Extended DNS Error 18.
+- [x] The query path answers an update of a frozen zone with REFUSED and Extended DNS Error 18.
+- [ ] An update that waits in the queue while its zone is frozen gets REFUSED from the command
+      applier with no code, because `UpdateAnswer` carries the answer code alone. Carry an optional
+      Extended DNS Error in `UpdateAnswer`, which `tadoru/src/updates.rs` sets from
+      `CommandError::Frozen`, so that this refusal also gets code 18 and the text `zone frozen` over
+      a connection. Test: an update that the query path lets in, then a freeze before the applier
+      takes it (needs `CommandError::Frozen` of the zone write routes).
 - [x] The watcher leaves every file of a frozen zone alone, and logs it once.
 - [x] The projection and the start check leave every file of a frozen zone alone.
 - [x] A frozen zone whose directory is renamed, with a new apex and every file edited, is paired
