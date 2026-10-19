@@ -5,8 +5,14 @@
 //! in order: the SOA of the apex, the NS set, then the addresses of each server inside the zone.
 //! A question that times out is asked again, twice at most. A failure at any step ends the refresh
 //! with that primary, and the next one is asked from the start.
+//!
+//! Each commit of the start loads what the stubs of its revision kept in `stub.zone`, before the
+//! pipeline reloads ([`Start`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// The most questions one refresh asks one primary: the SOA, the NS set, and A and AAAA for each of
@@ -15,6 +21,34 @@ const MOST_QUESTIONS: usize = 2 + 2 * zone::MAX_STUB_SERVERS;
 
 /// How often one question is asked of one primary where it gets no reply.
 const QUESTION_TRIES: usize = 3;
+
+/// What makes the servers of a stub its own: its apex and its primaries, sorted, each once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    apex: dns_proto::Name<'static>,
+    primaries: Vec<SocketAddr>,
+}
+
+/// The stub zones of `stubs` that learn their servers, on or off, by the id of their zone, with
+/// what makes their servers their own and whether they are on.
+fn learning_in(stubs: &zone::Stubs) -> BTreeMap<zone::ZoneId, (Identity, bool)> {
+    stubs
+        .iter()
+        .filter_map(|stub| match stub.source() {
+            zone::StubSource::Learned { primaries } => {
+                let mut primaries = primaries.clone();
+                primaries.sort_unstable();
+                primaries.dedup();
+                let identity = Identity {
+                    apex: stub.apex().clone(),
+                    primaries,
+                };
+                Some((stub.id().clone(), (identity, stub.enabled())))
+            }
+            zone::StubSource::Static(_) => None,
+        })
+        .collect()
+}
 
 /// What one refresh of the stub at `apex` learned, from the first of `primaries` that answers
 /// every question before `until`, or why each one failed.
@@ -113,13 +147,119 @@ pub(crate) fn next_refresh(
     }
 }
 
+/// The stubs of a revision that learn their servers, on or off, by the id of their zone, with
+/// what makes their servers their own and whether they are on.
+type Known = BTreeMap<zone::ZoneId, (Identity, bool)>;
+
+/// Hold what each stub zone of `stubs` that learns its servers kept in its `stub.zone`, on or off,
+/// so a start serves those servers without waiting for a primary, and delete the file of each
+/// zone that is no such stub of the revision. A file that does not load is logged and left out,
+/// and one from other primaries is deleted, because the primaries of the stub changed while the
+/// server was stopped. Gives the stubs and the ids of those whose file loaded.
+fn load(
+    state_root: &Path,
+    stubs: &zone::Stubs,
+    held: &pipeline::LearnedStubs,
+) -> (Known, BTreeSet<zone::ZoneId>) {
+    let learning = learning_in(stubs);
+    let mut loaded = BTreeSet::new();
+    for (id, (identity, _)) in &learning {
+        match config::learned_stubs::read(state_root, id, &identity.apex, &identity.primaries) {
+            Ok(Some(learned)) => {
+                held.put(id.clone(), learned);
+                loaded.insert(id.clone());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    zone = %id,
+                    %error,
+                    "the stub zone did not load its stub.zone, and asks its primaries"
+                );
+                if error.setting.as_deref() == Some("primaries")
+                    && let Err(error) = config::learned_stubs::remove(state_root, id)
+                {
+                    tracing::warn!(zone = %id, %error, "the stub.zone of other primaries stays");
+                }
+            }
+        }
+    }
+    let kept: BTreeSet<zone::ZoneId> = learning.keys().cloned().collect();
+    if let Err(error) = config::learned_stubs::remove_all_but(state_root, &kept) {
+        tracing::warn!(%error, "the stub.zone of a stub zone that left the configuration stays");
+    }
+    (learning, loaded)
+}
+
+/// The load of what the stubs learned at a start, from the first commit of the start until the
+/// refresh task takes over. A commit of the start can come before the binary reaches the task: a
+/// command that the recovery finishes, the reconcile of the files edited while the server was
+/// stopped, and the publish of the replay of the journals. Each loads the files for its revision
+/// before the pipeline reloads, so no revision of the start is served without the servers that
+/// its stubs kept. Review found the load after the reconcile, which can start the listeners.
+pub(crate) struct Start {
+    state_root: PathBuf,
+    held: Arc<pipeline::LearnedStubs>,
+    state: Mutex<Loading>,
+}
+
+/// Where the load of a start stands.
+#[derive(Debug)]
+enum Loading {
+    /// The stubs and the loaded ids of the last commit, or `None` before the first commit.
+    Commits(Option<(Known, BTreeSet<zone::ZoneId>)>),
+    /// The task follows the revisions, and a commit loads nothing.
+    Taken,
+}
+
+impl Start {
+    /// The load of the files under `state_root` into `held`, which the pipeline routes from.
+    pub(crate) fn new(state_root: PathBuf, held: Arc<pipeline::LearnedStubs>) -> Self {
+        Self {
+            state_root,
+            held,
+            state: Mutex::new(Loading::Commits(None)),
+        }
+    }
+
+    /// Load the files for the stubs of a revision that a commit of the start puts in force,
+    /// inside the publishing lock and before the pipeline reloads. A stub whose file an earlier
+    /// commit loaded, and that this revision does not load, forgets its servers.
+    pub(crate) fn commit(&self, stubs: &zone::Stubs) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Loading::Commits(before) = &*state else {
+            return;
+        };
+        let (known, loaded) = load(&self.state_root, stubs, &self.held);
+        if let Some((_, earlier)) = before {
+            for id in earlier.difference(&loaded) {
+                self.held.remove(id);
+            }
+        }
+        *state = Loading::Commits(Some((known, loaded)));
+    }
+
+    /// The stubs of the last commit, for the task, which follows every revision after them. The
+    /// caller holds the publishing lock, so no commit lands between the two.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the refresh task of a later commit calls it")
+    )]
+    fn take(&self) -> Known {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::replace(&mut *state, Loading::Taken) {
+            Loading::Commits(last) => last.map(|(known, _)| known).unwrap_or_default(),
+            Loading::Taken => Known::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
     use super::*;
     use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Ttl};
     use std::collections::HashMap;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -210,6 +350,44 @@ pub(crate) mod tests {
 
     fn until() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(10)
+    }
+
+    pub(crate) fn corp() -> zone::ZoneId {
+        zone::ZoneId::new("corp").unwrap()
+    }
+
+    /// One stub of a revision: its id, its apex, its primaries, and whether it is on.
+    pub(crate) type Wanted<'a> = (&'a str, &'a str, &'a [SocketAddr], bool);
+
+    /// The revision `revision` with the stubs of `stubs`.
+    pub(crate) fn revision(revision: u64, stubs: &[Wanted<'_>]) -> config::Snapshot {
+        let stubs = stubs
+            .iter()
+            .map(|(id, apex, primaries, on)| {
+                zone::StubZone::new(
+                    zone::ZoneId::new(id).unwrap(),
+                    name(apex),
+                    *on,
+                    zone::StubSource::Learned {
+                        primaries: primaries.to_vec(),
+                    },
+                )
+                .unwrap()
+            })
+            .collect();
+        config::Snapshot::new(
+            revision,
+            config::Node::default(),
+            config::Server::default(),
+            config::Blocking::default(),
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            Arc::default(),
+        )
+        .with_stubs(
+            Arc::new(zone::Stubs::without_zones(stubs).unwrap()),
+            Vec::new(),
+        )
     }
 
     /// What `corp.example` learned at `refreshed` from `primaries`: `dc1` at 10.0.0.54.
@@ -310,6 +488,141 @@ pub(crate) mod tests {
         assert_eq!(
             next_refresh(Some(&held), Some(noon + 30 * hour), noon + 2 * hour),
             noon + 2 * hour + retry
+        );
+    }
+
+    /// A start loads a `stub.zone` only for the primaries that wrote it. A file of other
+    /// primaries is not loaded, and is deleted, and the file of a zone that is no learned stub of
+    /// the revision goes too (LS1-001).
+    #[test]
+    fn a_start_loads_only_the_file_of_its_primaries() {
+        let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
+        let dir = tempfile::tempdir().unwrap();
+        let other: SocketAddr = "192.0.2.99:53".parse().unwrap();
+        let gone = zone::ZoneId::new("gone").unwrap();
+        let snapshot = revision(1, &[("corp", "corp.example", &primaries, true)]);
+        let own = learned_at(SystemTime::now(), &primaries);
+        config::learned_stubs::write(dir.path(), &corp(), &own).unwrap();
+        let held = pipeline::LearnedStubs::default();
+        load(dir.path(), &snapshot.stubs, &held);
+        assert!(
+            held.get(&corp()).is_some(),
+            "the file of its primaries did not load"
+        );
+        let theirs = learned_at(SystemTime::now(), &[other]);
+        config::learned_stubs::write(dir.path(), &corp(), &theirs).unwrap();
+        let left = learned_at(SystemTime::now(), &primaries);
+        config::learned_stubs::write(dir.path(), &gone, &left).unwrap();
+        let held = pipeline::LearnedStubs::default();
+        load(dir.path(), &snapshot.stubs, &held);
+        assert!(
+            held.get(&corp()).is_none(),
+            "the file of other primaries loaded"
+        );
+        assert!(!config::learned_stubs::path(dir.path(), &corp()).exists());
+        assert!(!config::learned_stubs::path(dir.path(), &gone).exists());
+    }
+
+    /// Each commit of the start loads the files for its revision. A stub whose file an earlier
+    /// commit loaded, and whose primaries the next revision changed, forgets its servers, and the
+    /// task takes over with the stubs of the last commit, after which a commit loads nothing
+    /// (LS1-004).
+    #[test]
+    fn each_commit_of_the_start_loads_its_revision() {
+        let ours: SocketAddr = "192.0.2.53:53".parse().unwrap();
+        let theirs: SocketAddr = "192.0.2.99:53".parse().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let held = Arc::new(pipeline::LearnedStubs::default());
+        let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
+        let file = learned_at(SystemTime::now(), &[ours]);
+        config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+        start.commit(&revision(1, &[("corp", "corp.example", &[ours], true)]).stubs);
+        assert!(
+            held.get(&corp()).is_some(),
+            "the first commit loaded nothing"
+        );
+        let moved = revision(2, &[("corp", "corp.example", &[theirs], true)]);
+        start.commit(&moved.stubs);
+        assert!(
+            held.get(&corp()).is_none(),
+            "the servers of other primaries"
+        );
+        let known = start.take();
+        assert_eq!(known, learning_in(&moved.stubs));
+        config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+        start.commit(&revision(3, &[("corp", "corp.example", &[ours], true)]).stubs);
+        assert!(
+            held.get(&corp()).is_none(),
+            "a commit after the take loaded"
+        );
+    }
+
+    /// A start from a `stub.zone` past its expire answers SERVFAIL with code 22 under the stub, at
+    /// once and asking no server, through the settings that the binary builds for the revision
+    /// (LS1-012).
+    #[tokio::test]
+    async fn a_start_from_an_expired_file_answers_servfail_22() {
+        let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
+        let dir = tempfile::tempdir().unwrap();
+        let expired = learned_at(
+            SystemTime::now() - Duration::from_secs(2 * 86_400),
+            &primaries,
+        );
+        config::learned_stubs::write(dir.path(), &corp(), &expired).unwrap();
+        let held = Arc::new(pipeline::LearnedStubs::default());
+        let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
+        let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
+        let live = config::Live::starting();
+        let snapshot = revision(1, &[("corp", "corp.example", &primaries, true)]);
+        live.publish_after(snapshot, |snapshot| {
+            start.commit(&snapshot.stubs);
+            service.reload(
+                1,
+                crate::build_settings(snapshot, &crate::Walking::default()),
+            );
+        });
+        let question = dns_proto::Question {
+            name: name("www.corp.example"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let mut query = Message::query(0x1234, dns_proto::Opcode::QUERY, question);
+        query.edns = Some(dns_proto::Edns::new(1232));
+        query.flags = query.flags.with_recursion_desired(true);
+        let mut bytes = Vec::new();
+        query.write(&mut bytes).unwrap();
+        let context = pipeline::QueryContext {
+            client: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 5353)),
+            arrived_on: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
+            transport: pipeline::Transport::Udp,
+            max_udp_payload: 1232,
+            received_at: std::time::Instant::now(),
+            client_address: None,
+            relays: pipeline::Relays::Ip {
+                proxy_header: false,
+                http: None,
+            },
+            gate: None,
+        };
+        let asked = std::time::Instant::now();
+        let mut out = Vec::new();
+        service.handle(&bytes, context, &mut out).await;
+        let answer = Message::parse(&out).unwrap();
+        assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+        let codes: Vec<dns_proto::InfoCode> = answer
+            .edns
+            .as_ref()
+            .map(|edns| {
+                edns.extended_errors()
+                    .filter_map(Result::ok)
+                    .map(|error| error.code())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(codes, [dns_proto::InfoCode::NO_REACHABLE_AUTHORITY]);
+        assert!(
+            asked.elapsed() < Duration::from_millis(500),
+            "a server was asked"
         );
     }
 }
