@@ -9369,6 +9369,78 @@ pub(super) mod tests {
         assert!(!error.to_string().contains("frozen"), "{error}");
     }
 
+    /// How a restore takes each frozen journal: a zone that the running revision holds, whose
+    /// journal reads whole, is held; a damaged frame after the freeze, a thaw that waits, and a
+    /// zone that the running revision does not hold are not.
+    #[test]
+    fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
+        use crate::journal::FrozenAtRestore;
+        let (dir, manager, _live, frozen) = frozen_serving();
+        assert_eq!(
+            manager.frozen_at_restore().unwrap(),
+            [(example_test(), FrozenAtRestore::Held(frozen))]
+        );
+        drop(manager);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let mut damaged = bytes.clone();
+        damaged.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(&dir), &damaged).unwrap();
+        assert_eq!(
+            stopped(&dir).frozen_at_restore().unwrap(),
+            [(example_test(), FrozenAtRestore::Damaged(frozen))]
+        );
+        std::fs::write(journal(&dir), &bytes).unwrap();
+
+        // A thaw whose append failed waits for the start.
+        let (dir, manager, _live, frozen) = frozen_serving();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap();
+        drop(manager);
+        assert_eq!(
+            stopped(&dir).frozen_at_restore().unwrap(),
+            [(example_test(), FrozenAtRestore::Waiting(frozen))]
+        );
+
+        // A frozen zone that a generation deleted, by a path that the check refuses, leaves an
+        // orphan journal.
+        let (_dir, manager, _live, frozen) = frozen_serving();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                crate::command::hand_edit::uncheck_hand_edits();
+                generation(
+                    &manager,
+                    "gone",
+                    Payload::Batch(vec![
+                        Payload::DeleteFile {
+                            path: zone_file("example-test", "zone.toml"),
+                        },
+                        Payload::DeleteFile {
+                            path: zone_file("example-test", "records.zone"),
+                        },
+                    ]),
+                    450,
+                );
+            });
+        });
+        assert_eq!(
+            manager.frozen_at_restore().unwrap(),
+            [(example_test(), FrozenAtRestore::Orphan(frozen))]
+        );
+    }
+
     /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
     /// not frozen, an edit that does not read, which names its line, an edit that turns the zone
     /// off, a directory with no `records.zone`, and an id that the ledger holds already.

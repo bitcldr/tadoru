@@ -105,6 +105,15 @@ the archive's generations with the server's own reader, and it opens the control
 the credentials database. So a configuration or a schema this build cannot read is refused
 before anything is replaced.
 
+A zone frozen on this machine refuses the restore with the name of the zone and
+`tadoru zone thaw`. The archive carries no journal, so the freeze would stay over the restore while
+the restored revision serves other files. Thaw the zone, then restore. The preview shows its plan,
+then names each frozen zone and when `--yes` refuses the restore for it. The preview reads only the
+journal files, so it writes nothing to the state root but its lock. With `--yes`, a frozen journal
+that no thaw can take gives a warning, and the restore goes on. That is a journal of a zone that the running configuration does not hold, a
+journal with a damaged frame after the freeze, or a thaw that waits for the next start. The
+restore leaves such a journal as it is.
+
 It also compares the files of one generation against each other. A group that names a source
 `blocking.toml` does not define is refused here too, and nothing in your state root is
 touched. [When something is refused](troubleshooting.md) has that refusal and the way out.

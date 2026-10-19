@@ -467,8 +467,26 @@ it, and so does one whose journal does not say. The zones of the running revisio
 directory, and a directory that does not list refuses the rollback. A frozen journal of a zone that
 neither revision holds refuses nothing. Review found such a rollback passing
 every check. The tests of a generation
-that changes a frozen zone, which a restore still makes, keep that path with the same switch. A
-restore over a frozen zone is not checked yet.
+that changes a frozen zone, which a restore still makes, keep that path with the same switch.
+
+A restore carries no journal, so a zone frozen on the machine stays frozen over it: the projection
+of the adopted revision would leave its files in the configuration root while the revision serves
+the files of the archive, and a zone that the archive lacks would come back frozen, with no files in
+the configuration root, at the next command that makes it. So `tadoru restore --yes` refuses
+before it replaces any file of the installation, where the running revision holds the zone, the
+manager opens and the whole frames of its journal end in a freeze that stands, with no thaw
+waiting (`ConfigManager::frozen_at_restore`). The refusal names the zone and the thaw. That check
+opens the state root beside its owner (`ConfigManager::open_beside`), so it sweeps no staging
+directory and records no first boot. The dry run shows its plan, then names each frozen journal from
+the journal files alone. It opens no database, so it writes nothing past the roots and the lock.
+Review found the preview opening the state root as its owner, which can sweep a staging directory,
+migrate `control.sqlite` and record a first boot. Which journal refuses the run with `--yes` takes
+the ledger, so the dry run says the condition rather than the verdict. With `--yes`, every other
+frozen journal gives a warning that names its state, and the restore goes on: a journal of a zone that the running revision does not
+hold, a journal with a damaged frame after the freeze, a thaw that waits for the start, and a state
+root whose manager does not open. No thaw takes such a zone, so a refusal would leave the operator
+no way forward. A restore does not repair a damaged journal: the journal stays as it is, and the
+start stops the zone as before. A journal that does not read or holds another zone says nothing.
 
 ### The warning of a serial that stays, as built
 
@@ -558,7 +576,7 @@ update between the two.
       restore is named and kept as a freeze (CRN1-003). Until then, a frozen zone whose freeze frame
       is damaged or whose journal is gone is a known dead end that only a backup ends. It changes a
       durable format of `control.sqlite`, so it needs an ADR addition.
-- [ ] A restore (`Payload::Adopt`) over a frozen zone: refuse it, or record the thaw it needs, so
+- [x] A restore (`Payload::Adopt`) over a frozen zone: refuse it, or record the thaw it needs, so
       the files that it puts back do not differ from a configuration root that the projection
       leaves alone. A restore that deletes a frozen zone, with its journal kept, also lets a later
       command make the zone again, which then publishes frozen with no files in the configuration
