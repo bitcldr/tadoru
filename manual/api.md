@@ -917,7 +917,7 @@ Role: `operator` or `admin`.
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the new revision it became |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such revision to restore |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |

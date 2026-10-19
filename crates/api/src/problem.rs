@@ -178,6 +178,17 @@ impl From<&CommandError> for Problem {
     fn from(error: &CommandError) -> Self {
         match error {
             CommandError::Invalid(inner) => Self::invalid(inner),
+            // The zone waits for its thaw, so the same change can go through after it. A 409 rather
+            // than a 422: the change is not wrong, the state of the zone is in its way.
+            CommandError::Frozen(inner) => Self {
+                file: Some(inner.file.display().to_string()),
+                ..Self::new(
+                    StatusCode::CONFLICT,
+                    "zone-frozen",
+                    "The zone is frozen",
+                    inner.problem.clone(),
+                )
+            },
             CommandError::Stale { submitted, current } => Self::conflict(
                 current.parse().ok(),
                 format!(
@@ -414,6 +425,28 @@ impl IntoResponse for Problem {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A change of a frozen zone is a 409 that names the freeze and the directory of the zone,
+    /// and a configuration that does not validate stays a 422.
+    #[test]
+    fn a_frozen_zone_is_a_conflict_and_an_invalid_change_is_not() {
+        let refused = || {
+            ConfigError::invalid(
+                std::path::Path::new("zones/home-arpa"),
+                "zones",
+                String::from(
+                    "zone home-arpa is frozen: thaw it first with tadoru zone thaw home-arpa",
+                ),
+            )
+        };
+        let frozen = Problem::from(&CommandError::Frozen(refused()));
+        assert_eq!(frozen.status, 409);
+        assert_eq!(frozen.kind, "/problems/zone-frozen");
+        assert_eq!(frozen.file.as_deref(), Some("zones/home-arpa"));
+        assert!(frozen.detail.contains("is frozen"), "{}", frozen.detail);
+        let invalid = Problem::from(&CommandError::Invalid(refused()));
+        assert_eq!(invalid.status, 422);
+    }
 
     /// A media type is case-insensitive, and a parameter after it changes nothing.
     #[test]

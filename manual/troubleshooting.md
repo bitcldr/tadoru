@@ -389,7 +389,10 @@ while a zone of the running or the target revision is frozen, because nothing pr
 it changes. Where the server cannot
 read the journal of the zone, the refusal says `does not say whether the zone is frozen` and gives
 the reason. The frozen refusal comes before the check of the files, so an edit that does not read
-gets it too.
+gets it too. Through the API, a change of the files of a frozen zone, its deletion and a rollback
+that changes its files are a `409` with the type `/problems/zone-frozen`. The same change goes
+through after the thaw. The server records a refused request that carried an `Idempotency-Key`
+under that key, so after the thaw, send it again with a new key, or with none.
 
 A change of `zone.toml` that keeps `name`, such as a new update rule, passes. So does a command that
 deletes the whole zone, which keeps its journal, and one that makes a zone where none of that id
