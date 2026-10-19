@@ -1714,10 +1714,11 @@ and this server knows their names. A stub takes its name servers from `primaries
 `primaries`, `dnssec` and `rebind_protection` are keys of a stub alone, and `[[update.allow]]`
 is a key of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
 
-This build reads and checks a stub, and it does not serve one yet. So a stub is refused after
-every key is checked, and for a static stub after its `records.zone` is read and checked
-([Local Zones](zones.md)). `kind = "secondary"` is refused too: zone replication brings it in a later
-release.
+This build serves a static stub, whose servers are in its `records.zone` ([Local
+Zones](zones.md)). A stub that learns its servers from `primaries` is read and checked, and then
+refused, because this build does not refresh one yet. A stub and a `[[forward]]` for one name are
+refused, and so is a stub at the name of a primary zone. `kind = "secondary"` is refused too: zone
+replication brings it in a later release.
 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
 read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,

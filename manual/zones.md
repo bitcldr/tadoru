@@ -724,17 +724,24 @@ or outside it. Each further server inside the zone without an address gives a wa
 A stub reads no `$INCLUDE` line and no `;off` line. It reads no other `*.zone` file beside
 `records.zone`. The lines and the lifetimes read as in any zone file, and a stub keeps no lifetime.
 
-This build reads and checks the file, and then refuses the stub, until a later version serves it.
-So `tadoru config validate zones/corp` reports a mistake in `records.zone` first, with its line,
-and then the refusal of the kind. [When something is refused](troubleshooting.md) has the
-messages.
+This build serves a static stub. A client that may recurse and sets RD gets its answer from a walk
+that starts at the servers in the file, and never at the root. Every other client gets REFUSED, or
+the referral of the cut where a zone of yours delegates the name. `dnssec` and `rebind_protection`
+in `zone.toml` decide whether the answers are validated and whether they may hold a private
+address. `tadoru config validate zones/corp` reports a mistake in `records.zone` with its line.
+
+A stub and a `[[forward]]` for one name are refused, and so is a stub at the name of a zone of
+yours, or inside one at a name that is no cut. A stub at a cut of your zone, or below it, is served.
+The commands of `tadoru zone` act on primary zones alone: at the id of a stub, `export` answers that
+a stub holds no records of this server, and the other commands refuse it as a zone that the
+revision does not hold. [When something is refused](troubleshooting.md) has the messages.
 
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
-- No secondary zones. `kind` takes `primary` or `stub`, and this build serves a primary alone.
-  A stub zone is read and checked, and then refused, until a later version serves it. See
-  [Configuration](configuration.md).
+- No secondary zones. `kind` takes `primary` or `stub`.
+- No stub that learns its servers. A stub with `primaries` is read and checked, and then refused,
+  until a later version refreshes it. See [Configuration](configuration.md).
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
 - No aging of records. A record that an update added stays until another update removes it.
