@@ -436,7 +436,8 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       `10-dynamic-updates-later.md`).
 - [x] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
 - [ ] `tadoru zone import` against a running server, through the zone routes of `07-zone-types.md`
-      (needs `POST /api/zones` and the export route).
+      (needs a route that takes a master file and replaces the records of a zone that exists. No
+      route of ADR-087 does, so that route decides on the socket in an ADR of its own).
 - [ ] `tadoru zone export` writes the zone at its head, with the journal applied (needs the journal
       of `05-dynamic-updates.md`).
 - [x] The differential test serves BIND the export of each zone, so `named` reads the export and

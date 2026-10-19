@@ -641,8 +641,8 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       of the pages reads, and `GET /api/zones/{id}/export` as a master file.
 - [x] A strict mode of the apply of an update in `zone`, which names each record that an update
       ignores and its rule, with a property test against the mode of RFC 2136.
-- [ ] The record change of `POST /api/zones/{id}/records`, under its own ADR. ADR-087 is parked
-      (2026-10-19). Drafts 1 to 4 are in `/tmp/tadoru-review/routes/adr-draft.md` and
+- [ ] The record change of `POST /api/zones/{id}/records`, under its own ADR. Its ADR is parked
+      (2026-10-19), and takes a new number when it comes back. Drafts 1 to 4 are in `/tmp/tadoru-review/routes/adr-draft.md` and
       `adr-draft2.md` to `adr-draft4.md`, and their reviews in `/tmp/tadoru-review/routes/adrr/`.
       A record change moves the serial by the scheme of the zone (`08-zone-defaults.md`), and it
       answers `409 Conflict` on a frozen zone (`06-freeze-thaw.md`). Turning a record off and on

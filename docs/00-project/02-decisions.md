@@ -2959,3 +2959,81 @@ repository. It reached the end of its own phase 04, and its pages wait for the s
   - The GitHub milestones keep their numbers in the URL and change their titles. The issue of each
     moved phase changes its `NN.00` the same way.
   - Phase 08 stays the current phase. Phase 10 starts after phase 09, as the work order says.
+
+## ADR-087: The kernel's word on the socket also proves an operator for the zone routes (extends ADR-025)
+
+Decided 2026-10-19, with the zone routes of `09-authoritative-zones/07-zone-types.md`.
+
+- **Context:** ADR-025 admits the kernel's peer credential on the socket for the configuration
+  routes and the revisions routes. ADR-031, ADR-032 and ADR-041 extend it to the blocklist routes,
+  the switch of blocking and the cache routes, and each names the routes it covers. The zone routes
+  of phase 09 are none of these. The commands `tadoru zone list`, `create`, `delete`, `enable`,
+  `disable` and `export` against a running server need them (`07-zone-types.md`,
+  `04-zone-files.md`). Without the socket, each of these needs an account. The question is what
+  each route gives the uid that the socket admits, which already owns the configuration root and
+  the state root.
+  - The reads give nothing new to read. `tadoru zone export` reads the active generation with no
+    server and no account, and the journal of a dynamic zone is a file of the state root. The
+    routes give the head with the journal applied in one consistent read.
+  - `POST /api/zones` makes a zone whole: `zone.toml` and `records.zone` in one revision. The uid can
+    write the same directory into the configuration root, and the watcher applies it as one
+    revision.
+  - `DELETE /api/zones/{id}` deletes a zone whole. The uid can delete the directory, and the
+    refusal of a hand edit lets a whole zone go (`06-freeze-thaw.md`).
+  - `PATCH /api/zones/{id}` changes `zone.toml` alone, and never `name` or `kind`. The watcher takes
+    the same edit of `zone.toml`.
+  - The freeze and the thaw are refused offline while a server runs (`06-freeze-thaw.md`), so the
+    routes are their only way against a running server. The uid can stop the server and run
+    `tadoru zone freeze` and `thaw`.
+  So each route does what the uid can do with the files of its roots or with the server stopped,
+  and each refuses what the watcher and the command applier refuse, such as a hand edit of a
+  dynamic zone or a change of a frozen one. The route is the narrower form of each power.
+- **Decision:**
+  1. The peer credential proves a caller for these routes, and for no other route:
+     `GET /api/zones`, `GET /api/zones/{id}`, `GET /api/zones/{id}/records`,
+     `GET /api/zones/{id}/export`, `POST /api/zones`, `DELETE /api/zones/{id}`,
+     `PATCH /api/zones/{id}`, `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw`. The
+     reads take `reader_or_socket`, and the writes take `writer_or_socket`. `HEAD` of a read route
+     follows its `GET`. The record change of `POST /api/zones/{id}/records` is not in the list. It
+     changes records rather than files, and its own ADR decides. A route of this list that later
+     takes a kind of zone that it does not take today, such as a secondary, decides again too.
+  2. The rest of ADR-025 applies unchanged. Two uids count: the uid that the server runs as, and
+     root. The role is `operator`. A credential that arrives wins over the kernel's word, in any
+     `Authorization` header and in any `Cookie` header of the request. A write that becomes a recorded
+     command records the actor as `uid:<n>` of the peer, such as `uid:998` or `uid:0`, as ADR-025
+     says for the configuration routes. A refusal of a check before the change, such as a key of
+     `zone.toml` that the route does not take, records no row where the request has no key, and one
+     failed row under its identifier where it has one, so a retry with that key gets the same
+     refusal. A write that changes nothing records no row.
+  3. The command line follows points 5 and 6 of ADR-025. It sends no `Idempotency-Key`, and the
+     server derives the identifier from the change and the running revision. So a bare retry is one
+     command while the revision has not moved, and a change that landed moves it. `tadoru zone
+     enable` and `disable` send the revision that they read as `If-Match`, so a retry after a change
+     that landed gets `409` with the current revision. `create`, `delete`, `freeze` and `thaw` send
+     none: a create refuses a zone that exists, a delete refuses a zone that is gone, a freeze
+     refuses a frozen zone and a thaw refuses a zone that is not frozen. So a retry after a lost
+     answer gets that refusal, and the command line says that the change can have landed. The routes
+     keep every other rule of a write: the command write path (ADR-005) and the refusal of a frozen
+     zone.
+- **Why not a token for these:** ADR-031 gave the reason. A token is right for a program and wrong
+  for a person at a shell. The workflow is "I am on the machine, and I want this zone listed, made,
+  changed or out". An account for that only moves the operator to the files of the roots, which do
+  the same with fewer checks.
+- **Consequences:**
+  - The commands that the Context names work against a running server with no account.
+    `tadoru zone change` is not among them, because it uses the record route of point 1.
+    `tadoru zone import` against a running server is not among them either: no route of this list
+    takes an imported master file or replaces the records of a zone that exists, so the import waits
+    for one (`04-zone-files.md`).
+  - Any program that runs as one of the two uids can use these routes with no credential. That is
+    ADR-025's premise: such a program owns the roots already.
+  - A container that reaches the socket without the state root would gain durable zone changes that
+    converge on every node, the wider form of this power. ADR-036 keeps the runtime directory on
+    the image's own layer, so no second container mounts it.
+  - Clustering (phase 13) decides how a write that a secondary takes reaches the primary. A peer
+    credential is the word of the secondary's kernel alone, so it does not travel to the primary
+    as proof. That decision covers every socket route, the configuration routes of ADR-025 too.
+  - When a TCP listener arrives with TLS (ADR-018), this does not travel with it, for ADR-025's
+    reason. The kernel has nothing to say about a caller on a network address.
+  - `crates/api/src/zones.rs`, `zone_changes.rs`, `03-config-store-and-api/09-http-api.md` and the
+    test that a socket caller needs a credential change with this decision.

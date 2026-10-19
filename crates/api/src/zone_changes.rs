@@ -16,8 +16,9 @@
 //! request without a key records nothing. A refusal of a request with a key records one failed row
 //! under its command, so a retry of the key gets the same refusal.
 //!
-//! A credential is the one way in, with the role `operator` or `admin`. The socket alone admits no
-//! caller here, as for the reads of `zones.rs`.
+//! The caller needs the role `operator` or `admin`. The kernel's word on the socket proves an
+//! operator here too, for the server's own uid and root, and a credential that arrives wins over
+//! it (ADR-087, extending ADR-025).
 
 use std::path::{Path as FilePath, PathBuf};
 
@@ -57,7 +58,7 @@ pub struct NewZone {
 /// NS set of one name server and the addresses of that server where it is inside the zone, in one
 /// revision.
 ///
-/// Role: `operator` or `admin`.
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones",
@@ -75,7 +76,7 @@ pub struct NewZone {
     responses(
         (status = 200, body = crate::routes::Applied, description = "Made, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON, or a header this cannot read"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
@@ -88,9 +89,10 @@ pub struct NewZone {
 pub async fn create(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -291,7 +293,7 @@ async fn repeated(
 /// Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
 /// one revision. Its journal stays in the state root, as for a zone deleted by hand.
 ///
-/// Role: `operator` or `admin`.
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
     delete,
     path = "/api/zones/{id}",
@@ -305,7 +307,7 @@ async fn repeated(
     responses(
         (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or a header this cannot read"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
@@ -318,9 +320,10 @@ async fn repeated(
 pub async fn delete(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -420,7 +423,7 @@ fn unlisted(why: &str) -> axum::response::Response {
 
 /// Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.
 ///
-/// Role: `operator` or `admin`.
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
     patch,
     path = "/api/zones/{id}",
@@ -439,7 +442,7 @@ fn unlisted(why: &str) -> axum::response::Response {
     responses(
         (status = 200, body = crate::routes::Applied, description = "Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
@@ -453,10 +456,11 @@ fn unlisted(why: &str) -> axum::response::Response {
 pub async fn patch(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     path: Result<Path<String>, PathRejection>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1020,6 +1024,25 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
 
+    /// A request from the socket with no credential, with these headers.
+    fn from_socket(
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Request<Body> {
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::from(body.to_owned())).unwrap();
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        request
+    }
+
     /// A static stub `lab` of `lab.example`, which holds `zone.toml` and `records.zone` as a
     /// primary does.
     fn with_stub(manager: &config::ConfigManager) {
@@ -1268,6 +1291,106 @@ mod tests {
 
     const GOLDEN: &str = "api:e70c088e16c7f5f9ef31c24f";
 
+    /// The kernel's word on the socket proves an operator on the three write routes: each writes
+    /// with no credential, and the audit records the actor as the uid of the peer (ADR-087). The
+    /// reads are in `zones.rs`.
+    #[tokio::test]
+    async fn the_socket_proves_an_operator_on_the_zone_writes() {
+        let (_dir, router, manager) = four_zones_as(Role::Viewer);
+        with_defaults(&manager, "increment");
+        let json = [("content-type", "application/json")];
+        for (method, path, body) in [
+            (
+                "POST",
+                "/api/zones",
+                r#"{"id": "home-arpa", "name": "home.arpa"}"#,
+            ),
+            ("PATCH", "/api/zones/home-arpa", r#"{"enabled": false}"#),
+            ("DELETE", "/api/zones/static-zone", ""),
+        ] {
+            let (status, _, answer) = call(&router, from_socket(method, path, &json, body)).await;
+            assert_eq!(status, StatusCode::OK, "{method} {path}: {answer}");
+        }
+        let actors: Vec<String> = manager
+            .audit(0, 3)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.origin.to_string())
+            .collect();
+        assert!(
+            actors.iter().all(|actor| actor.contains("uid:998")),
+            "{actors:?}"
+        );
+    }
+
+    /// A credential that arrives wins over the kernel's word: a viewer's token on the socket is a
+    /// viewer, so a write is a 403. A session in a second `Cookie` header counts as the session.
+    /// Off the socket, no credential is a 401.
+    #[tokio::test]
+    async fn a_credential_wins_over_the_socket() {
+        let (_dir, router, manager) = four_zones_as(Role::Viewer);
+        let bearer = format!("Bearer {}", crate::testing::TOKEN);
+        let json = ("content-type", "application/json");
+        let request = from_socket(
+            "PATCH",
+            "/api/zones/static-zone",
+            &[json, ("authorization", &bearer)],
+            r#"{"enabled": false}"#,
+        );
+        let (status, _, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let login = Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"user": "tester", "password": "a long enough passphrase"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(router.clone(), login)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let jar = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let identity: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let csrf = identity["csrf"].as_str().unwrap().to_owned();
+        let request = from_socket(
+            "PATCH",
+            "/api/zones/static-zone",
+            &[
+                json,
+                ("cookie", "theme=dark"),
+                ("cookie", &jar),
+                ("x-csrf-token", &csrf),
+            ],
+            r#"{"enabled": false}"#,
+        );
+        let (status, _, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let off = Request::builder()
+            .method("DELETE")
+            .uri("/api/zones/static-zone")
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = call(&router, off).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert!(ids(&router).await.contains(&String::from("static-zone")));
+        assert_eq!(row(&router, "static-zone").await["enabled"], true);
+        drop(manager);
+    }
+
     /// A key keeps the refusal of what its route checked, so the same key after the state changed
     /// is the 409 `already-refused` and never applies: a deletion of a missing zone after the zone
     /// is made, a change of a missing zone after it is made, and a creation over an existing id
@@ -1512,5 +1635,27 @@ mod tests {
         assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
         assert_eq!(manager.generations().current().unwrap(), revision);
         assert!(ids(&router).await.contains(&String::from("static-zone")));
+    }
+
+    /// A session cookie with no value is a credential that arrived, so a peer of the socket that
+    /// sends it is refused with 401 rather than taken for the local operator, and nothing changes.
+    #[tokio::test]
+    async fn a_bare_session_cookie_is_a_credential_on_the_socket() {
+        let (_dir, router, manager) = four_zones_as(Role::Viewer);
+        let rows = manager.audit(0, 1000).unwrap().len();
+        let revision = manager.generations().current().unwrap();
+        let request = from_socket(
+            "PATCH",
+            "/api/zones/static-zone",
+            &[
+                ("content-type", "application/json"),
+                ("cookie", "tadoru_session"),
+            ],
+            r#"{"enabled": false}"#,
+        );
+        let (status, _, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+        assert_eq!(manager.generations().current().unwrap(), revision);
     }
 }
