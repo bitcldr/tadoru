@@ -92,6 +92,45 @@ pub fn check_zones(root: &Path, server: &Server, zones: &Zones) -> Result<(), Co
     no_aname_target_is_narrower_than_its_owner(root, server, zones)
 }
 
+/// Check `server.toml` against the stub zones of the set
+/// (`09-authoritative-zones/07-zone-types.md`).
+///
+/// Apart from [`check_zones`], because the stubs are checked against the zones as they are written,
+/// where the set is read, and the zones as they are served take no stub.
+pub fn check_stubs(root: &Path, server: &Server, stubs: &zone::Stubs) -> Result<(), ConfigError> {
+    no_forward_at_the_apex_of_a_stub(root, server, stubs)
+}
+
+/// A `[[forward]]` whose suffix is the apex of a stub zone that is on is refused: the two would
+/// both answer one name. A forward inside a stub, or a stub inside a forward, is not, because the
+/// longest apex wins (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). A stub that is off
+/// hides no name, so it does not count. The refusal names `server.toml`, as the refusal of a
+/// forward at a zone does, and the text names the stub.
+fn no_forward_at_the_apex_of_a_stub(
+    root: &Path,
+    server: &Server,
+    stubs: &zone::Stubs,
+) -> Result<(), ConfigError> {
+    for (at, forward) in server.forwards().iter().enumerate() {
+        let Some(stub) = stubs
+            .iter()
+            .find(|stub| stub.enabled() && stub.apex() == forward.suffix())
+        else {
+            continue;
+        };
+        return Err(ConfigError::invalid(
+            &root.join(crate::server::FILE),
+            &format!("forward[{at}].suffix"),
+            format!(
+                "is the name of the stub zone {}. A forward and a stub cannot both answer one \
+                 name. Delete the forward, or turn the stub off",
+                stub.id()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// A `[[forward]]` that points at one of this node's own listeners is refused.
 ///
 /// Not from [`check`], and that is the whole point of a separate function. `server.toml` is shared
@@ -1872,6 +1911,51 @@ mod tests {
     /// The checks of the zones alone, on a server that `text` writes.
     fn zones_with(text: &str, zones: &Zones) -> Result<(), ConfigError> {
         check_zones(root(), &server(text), zones)
+    }
+
+    /// A `[[forward]]` at the apex of a stub zone that is on is refused, naming the suffix and the
+    /// stub. A forward inside the stub, a stub inside a forward, and a stub that is off are
+    /// accepted (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_forward_at_the_apex_of_a_stub_is_refused() {
+        let stub = |apex: &str, enabled: bool| {
+            let text = format!("{apex}. 300 IN NS ns.{apex}.\nns.{apex}. 300 IN A 192.0.2.53\n");
+            let servers =
+                zone::StubServers::read(&dns_proto::Name::from_text(apex).unwrap(), &text)
+                    .expect("a stub this test wrote");
+            zone::StubZone::new(
+                zone::ZoneId::new(&apex.replace('.', "-")).expect("an id"),
+                dns_proto::Name::from_text(apex).unwrap(),
+                enabled,
+                zone::StubSource::Static(servers),
+            )
+            .expect("a stub zone")
+        };
+        let stubs = |stub: zone::StubZone| {
+            let zones = Zones::new(Vec::new(), zone::Served::Upstream).expect("no zone");
+            zone::Stubs::new(vec![stub], &zones).expect("a set of stubs")
+        };
+        let forward = |suffix: &str| {
+            server(&format!(
+                "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
+            ))
+        };
+        let error = check_stubs(
+            root(),
+            &forward("corp.example"),
+            &stubs(stub("corp.example", true)),
+        )
+        .expect_err("a forward and a stub at one name");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+        assert!(error.to_string().contains("corp-example"), "{error}");
+        for (suffix, apex, enabled) in [
+            ("lab.corp.example", "corp.example", true),
+            ("example", "corp.example", true),
+            ("corp.example", "corp.example", false),
+        ] {
+            let checked = check_stubs(root(), &forward(suffix), &stubs(stub(apex, enabled)));
+            assert!(checked.is_ok(), "{suffix} {apex} {enabled}: {checked:?}");
+        }
     }
 
     /// A forward inside a stopped zone is accepted, because its files can lack a cut that its

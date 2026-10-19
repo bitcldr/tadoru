@@ -496,7 +496,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       (`zone::Stubs`).
 - [x] The route of a stub (`Route::Stub`).
 - [x] An alias that leaves a stub is chased on the route of its target.
-- [ ] The refusal of a stub and a `[[forward]]` at one apex, in the cross-file check of `config`.
+- [x] The refusal of a stub and a `[[forward]]` at one apex, in the cross-file check of `config`.
 - [x] The walk from a stub, with its start pinned, and the delegation store per route
       (`resolver::StubWalk`).
 - [x] The address of a server outside a stub through the ordinary route

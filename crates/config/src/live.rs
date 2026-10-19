@@ -67,6 +67,11 @@ pub struct Snapshot {
     /// change a zone. Equality stays what the records are, so a revision that edited one is
     /// not equal to the revision before it.
     pub zones: Arc<zone::Zones>,
+    /// The stub zones of the revision, checked against its zones, and the rule of the route of
+    /// each, matched by apex (`09-authoritative-zones/07-zone-types.md`). Empty unless
+    /// [`Snapshot::with_stubs`] gives them.
+    pub stubs: Arc<zone::Stubs>,
+    pub stub_rules: Vec<tadoru_core::StubRule>,
 }
 
 impl Snapshot {
@@ -89,6 +94,22 @@ impl Snapshot {
             clients,
             patterns,
             zones,
+            stubs: Arc::default(),
+            stub_rules: Vec::new(),
+        }
+    }
+
+    /// The same snapshot with the stub zones `stubs` and the rules of their routes.
+    #[must_use]
+    pub fn with_stubs(
+        self,
+        stubs: Arc<zone::Stubs>,
+        stub_rules: Vec<tadoru_core::StubRule>,
+    ) -> Self {
+        Self {
+            stubs,
+            stub_rules,
+            ..self
         }
     }
 }
@@ -109,6 +130,9 @@ pub struct Unserved {
     pub clients: Checked,
     pub patterns: BTreeMap<GroupName, blocklist::GroupPatterns>,
     pub zones: zone::UncheckedZones,
+    /// The stub zones, checked against the zones at their files, and the rules of their routes.
+    pub stubs: Arc<zone::Stubs>,
+    pub stub_rules: Vec<tadoru_core::StubRule>,
 }
 
 impl Unserved {
@@ -125,6 +149,7 @@ impl Unserved {
             self.patterns,
             zones,
         )
+        .with_stubs(self.stubs, self.stub_rules)
     }
 }
 

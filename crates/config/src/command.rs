@@ -2385,8 +2385,15 @@ fn validate(
     // whether the reverse zones this server answers itself are in the set, so the settings are
     // read first. The four special names are in it whatever that setting says. The rules of the
     // names run here, and those of the records on the set that the caller serves.
+    let (stubs, stub_rules) = crate::zones::stubs_in(&roots.config.path, &zone_parts)?;
     let zones =
         crate::zones::assemble_unchecked(&roots.config.path, zone_parts, server.local_zones())?;
+    // The stub zones against the zones as they are written, and against `server.toml`
+    // (`09-authoritative-zones/07-zone-types.md`).
+    let stubs = zones
+        .check_stubs(stubs)
+        .map_err(|error| crate::zones::stub_set_refused(&roots.config.path, &error))?;
+    crate::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     let mut config = crate::Unserved {
         revision,
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
@@ -2395,6 +2402,8 @@ fn validate(
         clients,
         patterns: std::collections::BTreeMap::new(),
         zones,
+        stubs: std::sync::Arc::new(stubs),
+        stub_rules,
     };
 
     // The files against each other, last, because each one has to be a file before it can

@@ -187,6 +187,21 @@ impl fmt::Display for StubSetError {
 
 impl std::error::Error for StubSetError {}
 
+impl StubSetError {
+    /// The stub zone the refusal is about, or `None` where it is about the whole set.
+    pub fn id(&self) -> Option<&ZoneId> {
+        match self {
+            Self::Root { id }
+            | Self::Reserved { id, .. }
+            | Self::OtherApex { id, .. }
+            | Self::TwoStubs { id, .. }
+            | Self::AtZone { id, .. }
+            | Self::InZone { id, .. } => Some(id),
+            Self::TooManyStubs { .. } => None,
+        }
+    }
+}
+
 /// The stub zones of one revision, matched longest apex first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stubs {
