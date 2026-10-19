@@ -241,8 +241,7 @@ impl Run<'_> {
     ///
     /// The DNS-01 records that the order submitted are removed after it, whatever its result and
     /// after a timeout too, within [`DNS01_REMOVAL_LIMIT`] (step 5 of
-    /// `09-authoritative-zones/09-acme-dns01.md`). The binary still refuses dns-01 in its
-    /// preflight, so only a test runs such an order yet.
+    /// `09-authoritative-zones/09-acme-dns01.md`).
     pub async fn order(&self, generation: u64, plan: Plan) -> Result<Outcome, RunError> {
         self.order_limited(
             generation,

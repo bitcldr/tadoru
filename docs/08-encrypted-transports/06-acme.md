@@ -214,8 +214,8 @@ The refusals:
 
 - A name in `acme_names` that is not a valid host name of two labels or more, an IP address, or a
   duplicate. A wildcard is refused unless `acme_challenge = "dns-01"`
-  (`09-authoritative-zones/09-acme-dns01.md`). This build reads `dns-01` and its wildcard names,
-  and the preflight refuses `dns-01` until the server writes its record.
+  (`09-authoritative-zones/09-acme-dns01.md`). The preflight checks that each name of `dns-01`
+  has a place for its record.
   More than 100 names is refused too. The check stores each name in lower case, without a final
   dot, and compares duplicates in that form.
 - A non-empty `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One
@@ -708,10 +708,9 @@ The RFC index marks these `partial` or `done`, and this section is what each mar
 
 - RFC 8555, `partial`. Built: the directory, the nonce, the account with `onlyReturnExisting`, the
   order, the authorizations, HTTP-01, finalize with the poll, the download of the default chain, and
-  `keyChange` through `tadoru acme rotate-account-key`. Built in phase 09, and not in force: DNS-01
-  (section 8.4) and wildcard names (sections 7.1.3 and 7.1.4), with the record, the wait for the
-  name servers and the removal of `09-authoritative-zones/09-acme-dns01.md`. The preflight of this
-  build still refuses `acme_challenge = "dns-01"`, so no order uses them yet. Not built: external account
+  `keyChange` through `tadoru acme rotate-account-key`. Built in phase 09: DNS-01 (section 8.4)
+  and wildcard names (sections 7.1.3 and 7.1.4), with the record, the wait for the name servers and
+  the removal of `09-authoritative-zones/09-acme-dns01.md`. Not built: external account
   binding (an order to an authority that requires it fails with a problem that says so),
   `revokeCert`, the deactivation of an account or of an authorization, alternate chains in `Link`
   fields, and pre-authorization through `newAuthz`. One deviation: a `Retry-After` of more
