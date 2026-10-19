@@ -69,6 +69,8 @@ DNS automatically - the main payoff of running DNS and DHCP together.
 7. `07-client-identity.md` - MAC address and lease data feed the asserted-identity
    field of the client model from phase 04 (ADR-015), so groups can select devices by
    MAC. A DHCP scope change must explicitly reject or grandfather conflicting leases.
+8. `08-dhcp-api.md` - routes that list the scopes and their leases, and that change a scope, through
+   the command write path. The DHCP page of the web console needs them. Issue #351.
 
 ## Key design notes
 

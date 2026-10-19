@@ -410,7 +410,8 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       serial by the scheme of the zone (`08-zone-defaults.md`). This closes the three open tasks of
       `03-config-store-and-api/09-http-api.md`. On a frozen zone, `POST /api/zones/{id}/records`,
       `PATCH /api/zones/{id}` and `DELETE /api/zones/{id}` answer `409 Conflict`, with a problem
-      that names the freeze (`06-freeze-thaw.md`).
+      that names the freeze (`06-freeze-thaw.md`). The zone editor of the console waits for these
+      routes (#349).
 - [ ] The commands, with `manual/cli.md`.
 - [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
 - [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.

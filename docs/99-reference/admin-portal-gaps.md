@@ -10,6 +10,10 @@ This file is an analysis, not a plan, and no phase file points to it. It reads t
 of 2026-09-27. That tree is commit 8043713 and some cache work that is not committed yet. Later
 work can move the line numbers.
 
+A later decision changes what this file says about access. ADR-086 put the TLS listener of the
+API in phase 10, the web console, so A2 is planned there now and not in phase 08. Phase 10 also
+plans the other gaps that the console waits for, and its `00-phase.md` names them by issue.
+
 ## How to read this file
 
 The portal here is a SPA ([single-page application](https://en.wikipedia.org/wiki/Single-page_application))
