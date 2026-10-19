@@ -99,8 +99,8 @@ impl ConfigManager {
                         &id,
                         &format!(
                             "zone {id} takes no hand edit: its journal does not say whether the \
-                             zone is frozen ({why}). Bring its journal back first, for example with tadoru zone journal cut or tadoru \
-                         zone journal remake"
+                             zone is frozen ({why}). Bring its journal back first, for example \
+                             with tadoru zone journal cut or tadoru zone journal remake"
                         ),
                     ));
                 }

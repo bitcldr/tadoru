@@ -236,6 +236,55 @@ impl Reconciler {
                 Held::Free => {}
             }
         }
+        // A frozen zone renamed and edited: its new directory waits, said once in the process for
+        // each new zone and each vanished zone.
+        let first = self.manager.first_moves(&pass.moves);
+        if !first.is_empty() {
+            let zones: std::collections::BTreeSet<&ZoneId> =
+                first.iter().map(|(zone, _)| zone).collect();
+            let from: std::collections::BTreeSet<&ZoneId> =
+                first.iter().map(|(_, from)| from).collect();
+            let list = |set: &std::collections::BTreeSet<&ZoneId>| {
+                set.iter()
+                    .map(|zone| zone.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let gone_count = pass
+                .moves
+                .values()
+                .flatten()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let new_count = pass.moves.len();
+            if gone_count == 1 && new_count == 1 {
+                tracing::warn!(
+                    zone = list(&zones),
+                    from = list(&from),
+                    "the directory of a frozen zone is gone and a new zone is there, so the new \
+                     zone waits as the frozen zone moved there, until its thaw"
+                );
+            } else {
+                let gone = match gone_count {
+                    1 => "the directory of a frozen zone is gone",
+                    _ => "the directories of frozen zones are gone",
+                };
+                let new = match new_count {
+                    1 => "a new zone is there",
+                    _ => "new zones are there",
+                };
+                let thawed = match gone_count {
+                    1 => "that zone is thawed",
+                    _ => "those zones are thawed",
+                };
+                tracing::warn!(
+                    zones = list(&zones),
+                    from = list(&from),
+                    "{gone} and {new}, and it is not clear which moved where, so every new zone \
+                     waits until {thawed}"
+                );
+            }
+        }
         let mut reconciled = Reconciled {
             unjudged: pass.unjudged,
             waiting: pass.waiting.into_keys().collect(),
@@ -363,6 +412,9 @@ struct Pass {
     /// The frozen zones whose changed files make no command, and how each is held
     /// ([`Waiting`]).
     waiting: std::collections::BTreeMap<ZoneId, Held>,
+    /// The new zones that wait because the directory of a frozen zone vanished, with those zones
+    /// ([`Waiting::moves`]).
+    moves: std::collections::BTreeMap<ZoneId, Vec<ZoneId>>,
     /// Why nothing was judged, when nothing was.
     unjudged: Option<Unjudged>,
 }
@@ -398,6 +450,7 @@ fn decide(
 
     let mut waiting = Waiting::new(manager, &running, revision);
     let changes = changes(root, &running, &record, &mut waiting)?;
+    let moves = std::mem::take(&mut waiting.moves);
     let waiting = waiting.zones;
     let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
@@ -428,6 +481,7 @@ fn decide(
             deleted,
             paths,
             waiting,
+            moves,
             unjudged: None,
         },
     ))
@@ -525,9 +579,14 @@ fn changes(
     let mut seen = std::collections::BTreeSet::new();
     // The files that are not text, with whether they are edited, said once the walk is done.
     let mut not_text: Vec<(PathBuf, bool)> = Vec::new();
+    // The directories of zones, an empty one too, for the rule of a frozen zone moved away.
+    waiting.saw_directories(root);
     // One file of the config root at a time. The bytes of a file that is what is running go as soon
     // as its digest says so, and only the text of a file a person changed stays.
     crate::command::walk_set(root, |path, contents, _| {
+        // The walk says which directories of zones are there, for the rule of a frozen zone moved
+        // away (`Waiting::saw`).
+        waiting.saw(&path);
         if ignored(&path) {
             return Ok(());
         }
@@ -538,12 +597,12 @@ fn changes(
         }
         // A file of a frozen zone waits for its thaw, whoever wrote it and whatever it holds, so it
         // is no edit, no unfinished write of this server and no file that is not text. A file of a
-        // zone that the revision does not hold is noted, so a frozen zone moved there waits with
-        // its files once the walk is done.
+        // zone that the revision does not hold is noted first, every one, so a frozen zone moved
+        // there waits with its files once the walk is done, decided on all of them.
+        waiting.note_new([(path.as_path(), contents.as_slice())]);
         if waiting.waits(&path).is_some() {
             return Ok(());
         }
-        waiting.note_new([(path.as_path(), contents.as_slice())]);
         // It differs. Whether it is a person's or this server's unfinished work
         // is the question `03-generations.md` answers, and the answer is the
         // record of what this server last wrote. A record that cannot answer it
@@ -567,6 +626,7 @@ fn changes(
         Ok(())
     })
     .map_err(CommandError::Invalid)?;
+    waiting.walked();
     // A zone that came from a frozen one waits as a whole, whichever of its files said so.
     found.retain(|path, _| waiting.waits(path).is_none());
     stale.retain(|path| waiting.waits(path).is_none());
@@ -1839,6 +1899,332 @@ mod tests {
         assert!(done.refused.is_empty(), "{done:?}");
         assert_eq!(done.applied.len(), 1, "{done:?}");
         assert!(done.waiting.is_empty(), "{done:?}");
+    }
+
+    /// Rename the directory of the frozen zone `home` to `zones/<to>/` and edit every file of it
+    /// for the apex `apex`, and give the new directory.
+    fn renamed(dir: &tempfile::TempDir, home: &Path, to: &str, apex: &str) -> PathBuf {
+        let moved = config(dir).join("zones").join(to);
+        std::fs::rename(home, &moved).unwrap();
+        std::fs::write(moved.join("zone.toml"), format!("name = \"{apex}\"\n")).unwrap();
+        std::fs::write(moved.join("records.zone"), zone_records(apex, 2)).unwrap();
+        moved
+    }
+
+    /// A frozen zone whose directory is renamed, with a new apex and every file edited, is paired
+    /// with its new directory, because its own directory is gone: a pass makes no zone of it, the
+    /// log says so once in the process, and a projection keeps its files.
+    #[test]
+    fn a_frozen_zone_renamed_and_edited_waits_with_its_new_directory() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        let moved = renamed(&dir, &home, "new-arpa", "new.arpa");
+        let revision = manager.generations().current().unwrap();
+        let said = logged(|| {
+            let done = reconciler.reconcile(300).unwrap();
+            assert!(done.is_empty(), "{done:?}");
+            assert_eq!(done.waiting, [home_arpa()]);
+        });
+        assert!(
+            said.contains("the directory of a frozen zone is gone") && said.contains("new-arpa"),
+            "{said}"
+        );
+        assert_eq!(manager.generations().current().unwrap(), revision);
+        let again = logged(|| assert!(reconciler.reconcile(310).unwrap().is_empty()));
+        assert!(!again.contains("is gone"), "logged once: {again}");
+        api_edit(&manager, "api-1", 400);
+        assert_eq!(
+            std::fs::read_to_string(moved.join("records.zone")).unwrap(),
+            zone_records("new.arpa", 2)
+        );
+        assert_eq!(rescued(&dir), 0);
+    }
+
+    /// A projection that comes before any pass keeps the directory of a frozen zone renamed and
+    /// edited too: it removes nothing and keeps no copy.
+    #[test]
+    fn a_projection_first_keeps_a_frozen_zone_renamed_and_edited() {
+        let (dir, manager, _reconciler, home) = frozen_beside_thawed();
+        let moved = renamed(&dir, &home, "new-arpa", "new.arpa");
+        api_edit(&manager, "api-1", 300);
+        assert!(moved.join("records.zone").exists());
+        assert!(moved.join("zone.toml").exists());
+        assert_eq!(rescued(&dir), 0);
+    }
+
+    /// The pass of a start that finds a frozen zone renamed and edited while the server was stopped
+    /// makes no zone of it either.
+    #[test]
+    fn a_start_keeps_a_frozen_zone_renamed_while_stopped() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        drop(reconciler);
+        drop(manager);
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let roots = Roots {
+            config: Decided {
+                path: config(&dir),
+                source: Source::Flag,
+            },
+            state: Decided {
+                path: dir.path().join("state"),
+                source: Source::Flag,
+            },
+            runtime: Decided {
+                path: dir.path().join("run"),
+                source: Source::Flag,
+            },
+        };
+        let manager = Arc::new(ConfigManager::open(&roots).unwrap());
+        manager.recover(300).unwrap();
+        let revision = manager.generations().current().unwrap();
+        let done = Reconciler::new(Arc::clone(&manager))
+            .reconcile(310)
+            .unwrap();
+        assert!(done.applied.is_empty(), "{done:?}");
+        assert_eq!(manager.generations().current().unwrap(), revision);
+    }
+
+    /// A copy beside a frozen zone, with a new apex and every file edited, is added: the directory
+    /// of the frozen zone is still there, so nothing moved.
+    #[test]
+    fn an_edited_copy_beside_a_frozen_zone_is_added() {
+        let (dir, _manager, reconciler, _home) = frozen_beside_thawed();
+        let copy = config(&dir).join("zones/home-copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join("zone.toml"), "name = \"copy.arpa\"\n").unwrap();
+        std::fs::write(copy.join("records.zone"), zone_records("copy.arpa", 1)).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert!(done.waiting.is_empty(), "{done:?}");
+    }
+
+    /// Where the directory of a frozen zone is gone and two new zones are there, it is not clear
+    /// which moved, so both wait, and the log names the doubt once.
+    #[test]
+    fn two_new_zones_beside_a_vanished_frozen_zone_both_wait() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let other = config(&dir).join("zones/other-arpa");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
+        std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
+        let revision = manager.generations().current().unwrap();
+        let said = logged(|| {
+            let done = reconciler.reconcile(300).unwrap();
+            assert!(done.applied.is_empty(), "{done:?}");
+            assert_eq!(done.waiting, [home_arpa()]);
+        });
+        assert!(
+            said.contains("not clear which moved where")
+                && said.contains("new-arpa")
+                && said.contains("other-arpa"),
+            "{said}"
+        );
+        assert_eq!(said.matches("not clear which moved where").count(), 1);
+        assert!(said.contains("until that zone is thawed"), "{said}");
+        assert_eq!(manager.generations().current().unwrap(), revision);
+    }
+
+    /// Zones `home-arpa` alone in a revision, then with `lab-arpa` in the next, and `home-arpa`
+    /// frozen: the manager, its reconciler, the revision of `home-arpa` alone, and the directory
+    /// of `home-arpa`.
+    fn frozen_with_history() -> (
+        tempfile::TempDir,
+        Arc<ConfigManager>,
+        Reconciler,
+        u64,
+        PathBuf,
+    ) {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let home = write_zone(&dir, "home-arpa", "home.arpa");
+        assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+        let alone = manager.generations().current().unwrap().unwrap();
+        write_zone(&dir, "lab-arpa", "lab.arpa");
+        assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
+        manager
+            .freeze(
+                &home_arpa(),
+                CommandId::new("freeze-home").unwrap(),
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                250,
+            )
+            .unwrap();
+        (dir, manager, reconciler, alone, home)
+    }
+
+    /// A rollback that deletes a zone while the directory of a frozen zone is gone removes the
+    /// files that the projection wrote for it: they are the generation's, not a zone moved.
+    #[test]
+    fn a_rollback_that_deletes_a_zone_removes_its_files_while_a_frozen_directory_is_gone() {
+        let (dir, manager, _reconciler, alone, home) = frozen_with_history();
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let back = Command {
+            id: CommandId::new("back").unwrap(),
+            origin: ChangeOrigin::Api {
+                user: "test".into(),
+            },
+            revision: None,
+            payload: Payload::Rollback { to: alone },
+        };
+        manager.submit(back, 300).unwrap();
+        let lab = config(&dir).join("zones/lab-arpa");
+        assert!(!lab.join("records.zone").exists());
+        assert!(!lab.join("zone.toml").exists());
+        assert!(config(&dir).join("zones/new-arpa/records.zone").exists());
+    }
+
+    /// A pass decides the rule of a vanished directory from what its walk saw: a frozen zone moved
+    /// back after the walk passed its old place still holds the new directory of that walk.
+    #[test]
+    fn a_pass_decides_a_vanished_directory_from_its_walk() {
+        let (dir, manager, _reconciler, home) = frozen_beside_thawed();
+        let moved = renamed(&dir, &home, "new-arpa", "new.arpa");
+        let revision = manager.generations().current().unwrap().unwrap();
+        let running = manager.recorded_digests(revision).unwrap();
+        let mut waiting = Waiting::new(&manager, &running, revision);
+        crate::command::walk_set(&config(&dir), |path, contents, _| {
+            waiting.saw(&path);
+            waiting.note_new([(path.as_path(), contents.as_slice())]);
+            Ok(())
+        })
+        .unwrap();
+        // Moved back after the walk.
+        std::fs::rename(&moved, &home).unwrap();
+        waiting.walked();
+        assert_eq!(
+            waiting.waits(Path::new("zones/new-arpa/records.zone")),
+            Some(home_arpa())
+        );
+    }
+
+    /// A `zone.toml` of a frozen zone that an editor saves by a rename leaves its directory, so a
+    /// new zone beside it is added rather than held.
+    #[test]
+    fn a_frozen_zone_toml_saved_by_a_rename_moves_nothing() {
+        let (dir, _manager, reconciler, home) = frozen_beside_thawed();
+        std::fs::remove_file(home.join("zone.toml")).unwrap();
+        let other = config(&dir).join("zones/other-arpa");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
+        std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+    }
+
+    /// The log names each new zone once: a second zone in a later pass is named alone.
+    #[test]
+    fn a_later_new_zone_beside_a_vanished_directory_is_logged_alone() {
+        let (dir, _manager, reconciler, home) = frozen_beside_thawed();
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let first = logged(|| assert!(reconciler.reconcile(300).unwrap().applied.is_empty()));
+        assert!(first.contains("new-arpa"), "{first}");
+        let other = config(&dir).join("zones/other-arpa");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
+        std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
+        let second = logged(|| assert!(reconciler.reconcile(310).unwrap().applied.is_empty()));
+        assert!(
+            second.contains("other-arpa")
+                && !second.contains("new-arpa")
+                && second
+                    .contains("the directory of a frozen zone is gone and new zones are there"),
+            "{second}"
+        );
+    }
+
+    /// A new zone whose `zone.toml` names the apex of a frozen zone that is still there waits for
+    /// that zone, though another frozen directory is gone, and the log names no move of it.
+    #[test]
+    fn a_new_zone_with_the_apex_of_a_frozen_zone_waits_for_that_zone() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        manager
+            .freeze(
+                &ZoneId::new("lab-arpa").unwrap(),
+                CommandId::new("freeze-lab").unwrap(),
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                260,
+            )
+            .unwrap();
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let copy = config(&dir).join("zones/lab-copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join("zone.toml"), "name = \"lab.arpa\"\n").unwrap();
+        std::fs::write(copy.join("records.zone"), zone_records("lab.arpa", 2)).unwrap();
+        let said = logged(|| {
+            let done = reconciler.reconcile(300).unwrap();
+            assert!(done.applied.is_empty(), "{done:?}");
+            assert_eq!(
+                done.waiting,
+                [home_arpa(), ZoneId::new("lab-arpa").unwrap()]
+            );
+        });
+        assert!(!said.contains("lab-copy"), "{said}");
+    }
+
+    /// An empty directory of a frozen zone is still there, so a new zone beside it is added.
+    #[test]
+    fn an_empty_frozen_directory_moves_nothing() {
+        let (dir, _manager, reconciler, home) = frozen_beside_thawed();
+        std::fs::remove_file(home.join("zone.toml")).unwrap();
+        std::fs::remove_file(home.join("records.zone")).unwrap();
+        assert!(home.is_dir());
+        let other = config(&dir).join("zones/other-arpa");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
+        std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert_eq!(done.waiting, [home_arpa()]);
+    }
+
+    /// A projection says why it cannot look at the directory of a frozen zone, rather than count
+    /// it as gone and hold every new zone: here `zones` of the configuration root is a file.
+    #[test]
+    fn a_projection_that_cannot_look_at_a_frozen_directory_says_why() {
+        let (dir, manager, _reconciler, _home) = frozen_beside_thawed();
+        let zones = config(&dir).join("zones");
+        std::fs::remove_dir_all(&zones).unwrap();
+        std::fs::write(&zones, "not a directory\n").unwrap();
+        let revision = manager.generations().current().unwrap().unwrap();
+        let running = manager.recorded_digests(revision).unwrap();
+        let mut waiting = Waiting::new(&manager, &running, revision);
+        let error = waiting.look_at_directories().expect_err("zones is a file");
+        assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
+
+    /// A new zone that waits for one vanished directory is named again when a second frozen
+    /// directory vanishes: each pair of a new zone and a vanished zone is logged once.
+    #[test]
+    fn a_new_zone_is_named_again_for_a_second_vanished_directory() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        manager
+            .freeze(
+                &ZoneId::new("lab-arpa").unwrap(),
+                CommandId::new("freeze-lab").unwrap(),
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                260,
+            )
+            .unwrap();
+        renamed(&dir, &home, "new-arpa", "new.arpa");
+        let first = logged(|| assert!(reconciler.reconcile(300).unwrap().applied.is_empty()));
+        assert!(first.contains("new-arpa"), "{first}");
+        std::fs::remove_dir_all(config(&dir).join("zones/lab-arpa")).unwrap();
+        let second = logged(|| assert!(reconciler.reconcile(310).unwrap().applied.is_empty()));
+        assert!(
+            second.contains("new-arpa")
+                && second.contains("lab-arpa")
+                && second
+                    .contains("the directories of frozen zones are gone and a new zone is there")
+                && second.contains("until those zones are thawed"),
+            "{second}"
+        );
     }
 
     /// The text of the log under `f`, at the info level and above.

@@ -294,6 +294,27 @@ impl ConfigManager {
         }
     }
 
+    /// Note that each new zone of `moves` waits because the directories of frozen zones vanished,
+    /// and give the pairs of a new zone and a vanished zone that this process did not note before.
+    pub(crate) fn first_moves(
+        &self,
+        moves: &std::collections::BTreeMap<zone::ZoneId, Vec<zone::ZoneId>>,
+    ) -> Vec<(zone::ZoneId, zone::ZoneId)> {
+        let mut logged = self
+            .logged_moves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut first = Vec::new();
+        for (zone, from) in moves {
+            for vanished in from {
+                if logged.insert((zone.clone(), vanished.clone())) {
+                    first.push((zone.clone(), vanished.clone()));
+                }
+            }
+        }
+        first
+    }
+
     /// Note that the files of `zone`, held as `held`, wait, and say whether this is the first time
     /// for this freeze in this process. A freeze is its zone and its sequence, so a later freeze of
     /// the zone is noted again.
@@ -478,7 +499,12 @@ pub(crate) fn zone_of_path(path: &std::path::Path) -> Option<zone::ZoneId> {
 /// every file of a zone that the revision does not hold where that zone came from a frozen one: its
 /// `zone.toml` names the apex of the frozen zone, or it holds the same files with the same bytes,
 /// every one. That is a frozen zone moved to another directory, and its files wait together. A file
-/// that two zones share, such as a common include, says nothing alone.
+/// that two zones share, such as a common include, says nothing alone. Where the directory of a
+/// frozen zone is gone from the configuration root, every other zone that the revision does not
+/// hold waits too, as the frozen zone renamed and edited, whatever it holds: one such zone is that
+/// zone moved, and more than one leaves it unclear which moved where, so all of them wait. A pass
+/// of the watcher says which directories are gone from what its walk saw ([`Waiting::saw`]), and
+/// decides that rule once the walk is done ([`Waiting::walked`]), so one snapshot decides it.
 pub(crate) struct Waiting<'m> {
     manager: &'m ConfigManager,
     /// Each file of the revision, with its digest.
@@ -492,6 +518,14 @@ pub(crate) struct Waiting<'m> {
     new: std::collections::BTreeMap<zone::ZoneId, Directory>,
     /// Each zone of `new`, and the frozen zone that it came from, decided once.
     moved: std::collections::BTreeMap<zone::ZoneId, Option<zone::ZoneId>>,
+    /// The frozen zones of the revision whose directory is gone from the configuration root,
+    /// decided at the first need.
+    vanished: Option<Vec<zone::ZoneId>>,
+    /// The zones whose directory the walk of a pass saw a path in, where a pass walks, and whether
+    /// the walk is done.
+    walk: Option<(std::collections::BTreeSet<zone::ZoneId>, bool)>,
+    /// Each zone of `new` that waits only because frozen directories vanished, with those zones.
+    pub(crate) moves: std::collections::BTreeMap<zone::ZoneId, Vec<zone::ZoneId>>,
     /// The frozen zones that a file waited for, and how each is held.
     pub(crate) zones: std::collections::BTreeMap<zone::ZoneId, Held>,
 }
@@ -531,6 +565,9 @@ impl<'m> Waiting<'m> {
             sources: None,
             new: std::collections::BTreeMap::new(),
             moved: std::collections::BTreeMap::new(),
+            vanished: None,
+            walk: None,
+            moves: std::collections::BTreeMap::new(),
             zones: std::collections::BTreeMap::new(),
         }
     }
@@ -551,6 +588,74 @@ impl<'m> Waiting<'m> {
             .entry(zone.clone())
             .or_insert_with(|| manager.files_held(zone))
             .clone()
+    }
+
+    /// Note that the walk of a pass saw `path` in the configuration root, so the directory of its
+    /// zone is there. Call it with every path of the walk, then [`Waiting::walked`].
+    pub(crate) fn saw(&mut self, path: &std::path::Path) {
+        let (seen, _) = self.walk.get_or_insert_with(Default::default);
+        if let Some(zone) = zone_of_path(path) {
+            seen.insert(zone);
+        }
+    }
+
+    /// Note each directory under `zones/` of the configuration root `root` as seen by the walk of
+    /// the pass, an empty one too, which the walk of the files does not meet. A listing that fails
+    /// notes nothing, so the frozen zones count as gone and their new zones wait.
+    pub(crate) fn saw_directories(&mut self, root: &std::path::Path) {
+        let (seen, _) = self.walk.get_or_insert_with(Default::default);
+        let Ok(entries) = std::fs::read_dir(root.join(crate::zones::DIR)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if let Some(zone) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| zone::ZoneId::new(name).ok())
+                .filter(|_| directory)
+            {
+                seen.insert(zone);
+            }
+        }
+    }
+
+    /// Whether a file of a zone that the revision does not hold is noted ([`Waiting::note_new`]).
+    pub(crate) fn has_new(&self) -> bool {
+        !self.new.is_empty()
+    }
+
+    /// Look at the directory of each frozen zone of the revision in the configuration root, for a
+    /// projection, which walks nothing. Only a directory that is not there is gone, and any other
+    /// failure of the look is the error, so the projection says why rather than hold every new zone.
+    pub(crate) fn look_at_directories(&mut self) -> std::io::Result<()> {
+        let root = self.manager.roots.config.path.clone();
+        let frozen: Vec<zone::ZoneId> = self
+            .sources()
+            .iter()
+            .filter_map(|source| source.zone.clone())
+            .collect();
+        let mut gone = Vec::new();
+        for zone in frozen {
+            if !directory_there(&root, &zone)? {
+                gone.push(zone);
+            }
+        }
+        self.vanished = Some(gone);
+        Ok(())
+    }
+
+    /// Note that the walk of the pass is done, so the directories it did not see are gone.
+    pub(crate) fn walked(&mut self) {
+        self.walk.get_or_insert_with(Default::default).1 = true;
+        self.vanished = None;
+        self.moved.clear();
+        self.moves.clear();
+    }
+
+    /// Whether zone `zone` of `path` is one that the revision holds.
+    pub(crate) fn holds_path(&self, path: &std::path::Path) -> bool {
+        zone_of_path(path).is_some_and(|zone| self.holds(&zone))
     }
 
     /// Note the files of a zone that the revision does not hold, each a path and its bytes, so a
@@ -604,13 +709,53 @@ impl<'m> Waiting<'m> {
             return from.clone();
         }
         let noted = self.new.get(zone)?.clone();
-        let from = self
+        self.moves.remove(zone);
+        let mut from = self
             .sources()
             .iter()
             .find(|frozen| noted.came_from(frozen))
             .and_then(|frozen| frozen.zone.clone());
+        if from.is_none() {
+            // The rule of a vanished directory waits for the end of the walk, and decides nothing
+            // for good before it.
+            if matches!(self.walk, Some((_, false))) {
+                return None;
+            }
+            let vanished = self.vanished();
+            if let Some(first) = vanished.first() {
+                from = Some(first.clone());
+                self.moves.insert(zone.clone(), vanished);
+            }
+        }
         self.moved.insert(zone.clone(), from.clone());
         from
+    }
+
+    /// The frozen zones of the revision whose directory is gone from the configuration root: the
+    /// directories that the walk of the pass did not see, or else those that are not there. A
+    /// directory that cannot be looked at counts as gone, so its new zones wait. A `zone.toml`
+    /// that an editor saves by a rename leaves the directory, so it moves nothing.
+    fn vanished(&mut self) -> Vec<zone::ZoneId> {
+        if self.vanished.is_none() {
+            let root = self.manager.roots.config.path.clone();
+            let frozen: Vec<zone::ZoneId> = self
+                .sources()
+                .iter()
+                .filter_map(|source| source.zone.clone())
+                .collect();
+            let gone = match &self.walk {
+                Some((seen, _)) => frozen
+                    .into_iter()
+                    .filter(|zone| !seen.contains(zone))
+                    .collect(),
+                None => frozen
+                    .into_iter()
+                    .filter(|zone| !matches!(directory_there(&root, zone), Ok(true)))
+                    .collect(),
+            };
+            self.vanished = Some(gone);
+        }
+        self.vanished.clone().unwrap_or_default()
     }
 
     /// The directory of each frozen zone of the revision, built at the first need.
@@ -650,6 +795,19 @@ impl<'m> Waiting<'m> {
             self.sources = Some(sources);
         }
         self.sources.get_or_insert_with(Vec::new)
+    }
+}
+
+/// Whether the directory of zone `zone` is in the configuration root `root`, or the error of a
+/// look at it that is not "not found".
+pub(crate) fn directory_there(
+    root: &std::path::Path,
+    zone: &zone::ZoneId,
+) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(root.join(crate::zones::DIR).join(zone.as_str())) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
