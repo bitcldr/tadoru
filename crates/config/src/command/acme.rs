@@ -488,9 +488,13 @@ fn outcome_of(result: Result<UpdateDone, UpdateFailed>, removal: bool) -> AcmeOu
         Ok(UpdateDone::Unchanged) if removal => AcmeOutcome::Gone,
         Ok(UpdateDone::Unchanged) => AcmeOutcome::Applied,
         Err(UpdateFailed::Refused { reason, .. }) => AcmeOutcome::RefusedFinal(reason),
-        Err(UpdateFailed::Waits { reason } | UpdateFailed::Failed { reason }) => {
-            AcmeOutcome::RefusedRetry(reason)
-        }
+        // A record of a challenge meets a frozen zone as `Waits`. A frozen zone thaws, so a retry
+        // can apply, as for `Waits`.
+        Err(
+            UpdateFailed::Waits { reason }
+            | UpdateFailed::Frozen { reason }
+            | UpdateFailed::Failed { reason },
+        ) => AcmeOutcome::RefusedRetry(reason),
         Err(
             unsettled @ (UpdateFailed::Unsettled { .. }
             | UpdateFailed::Command(_)

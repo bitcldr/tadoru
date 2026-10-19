@@ -39,6 +39,13 @@ pub enum UpdateFailed {
     /// the client gets the code alone.
     #[error("{reason}")]
     Refused { rcode: Rcode, reason: String },
+    /// The update is refused because its zone is frozen, and it wrote nothing: REFUSED, as
+    /// [`UpdateFailed::Refused`] is, and counted as refused. Its own case so that the answer can
+    /// carry code 18 and the text `zone frozen` over a connection, as the query path answers an
+    /// update of a frozen zone before the queue (`06-freeze-thaw.md`). The row says `failed` with
+    /// REFUSED and that it was frozen, so a retry reads the same case back.
+    #[error("{reason}")]
+    Frozen { reason: String },
     /// The server cannot apply it, and wrote nothing: no zone published, a journal it cannot
     /// trust, a clock before 1970. The row says `failed`, and the answer is SERVFAIL.
     #[error("{reason}")]
@@ -99,7 +106,7 @@ impl UpdateFailed {
     pub fn rcode(&self) -> Rcode {
         match self {
             Self::Refused { rcode, .. } => *rcode,
-            Self::Waits { .. } => Rcode::REFUSED,
+            Self::Waits { .. } | Self::Frozen { .. } => Rcode::REFUSED,
             Self::Failed { .. } | Self::Unsettled { .. } | Self::Command(_) | Self::Abandoned => {
                 Rcode::SERVFAIL
             }
@@ -111,6 +118,7 @@ impl UpdateFailed {
     fn problem(&self) -> String {
         let kind = match self {
             Self::Waits { .. } => " for now",
+            Self::Frozen { .. } => " frozen",
             _ => "",
         };
         format!("rcode {}{kind}: {self}", self.rcode().value())
@@ -122,6 +130,11 @@ impl UpdateFailed {
         let (code, reason) = rest.split_once(": ")?;
         if let Some(code) = code.strip_suffix(" for now") {
             return (code == Rcode::REFUSED.value().to_string()).then(|| Self::Waits {
+                reason: reason.to_owned(),
+            });
+        }
+        if let Some(code) = code.strip_suffix(" frozen") {
+            return (code == Rcode::REFUSED.value().to_string()).then(|| Self::Frozen {
                 reason: reason.to_owned(),
             });
         }
@@ -1098,6 +1111,7 @@ impl ConfigManager {
         let outcome = self.apply_update(&applying, &command, id, writer, held, (now, serial_now));
         if let Err(
             failure @ (UpdateFailed::Refused { .. }
+            | UpdateFailed::Frozen { .. }
             | UpdateFailed::Failed { .. }
             | UpdateFailed::Waits { .. }),
         ) = &outcome
@@ -1228,7 +1242,7 @@ impl ConfigManager {
                 frozen.serial
             );
             return Err(match writer {
-                Writer::Client(..) => UpdateFailed::refused(Rcode::REFUSED, reason),
+                Writer::Client(..) => UpdateFailed::Frozen { reason },
                 Writer::Acme(_) => UpdateFailed::Waits { reason },
             });
         }
@@ -11609,6 +11623,16 @@ pub(super) mod tests {
                 rcode: Rcode::NOTZONE,
                 ..
             })
+        ));
+        // The refusal of a frozen zone is REFUSED, and reads back as itself, so a retry of the
+        // same command carries the code 18 of a frozen zone too.
+        let frozen = UpdateFailed::Frozen {
+            reason: String::from("zone example-test is frozen"),
+        };
+        assert_eq!(frozen.rcode(), Rcode::REFUSED);
+        assert!(matches!(
+            UpdateFailed::from_problem(&frozen.problem()),
+            Some(UpdateFailed::Frozen { .. })
         ));
     }
 
