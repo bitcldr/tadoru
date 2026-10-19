@@ -554,13 +554,34 @@ pub(crate) fn document_of(
     Ok((zone, document))
 }
 
-/// [`one`], and the document of `records.zone` where `document` asks for it.
+/// [`one`], and the document of `records.zone` where `document` asks for it. A stub zone is
+/// refused, because it holds no records of its own to read ([`refuse_a_stub`]).
 fn one_read(
     root: &Path,
     id: &ZoneId,
     parts: &Parts<'_>,
     document: bool,
 ) -> Result<(Zone, Option<zone::Document>), ConfigError> {
+    match read_entry(root, id, parts, document)? {
+        Entry::Zone(read) => Ok(*read),
+        Entry::Stub(..) => Err(stub_refusal(&root.join(DIR).join(id.as_str()).join(META))),
+    }
+}
+
+/// One entry of the zones directory, read and checked: a zone with its records, or a stub zone
+/// with the rule of its route (`09-authoritative-zones/07-zone-types.md`).
+enum Entry {
+    Zone(Box<(Zone, Option<zone::Document>)>),
+    Stub(zone::StubZone, tadoru_core::StubRule),
+}
+
+/// Read one entry of the zones directory from the text of its files, with every check of its kind.
+fn read_entry(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+    document: bool,
+) -> Result<Entry, ConfigError> {
     let directory = root.join(DIR).join(id.as_str());
     let meta_path = directory.join(META);
     let records_path = directory.join(RECORDS);
@@ -637,17 +658,34 @@ fn one_read(
     }
     // The records of a static stub are read and checked first, so a mistake in them shows before
     // the refusal of a kind that this build reads and does not serve.
-    if let ZoneKind::Stub(stub) = checked.kind()
-        && let StubSource::Static = stub.source()
-        && let Some(records) = records
-    {
-        let read = zone::StubServers::read(checked.apex(), records)
-            .map_err(|error| stub_refused(&records_path, &error))?;
-        for warning in read.warnings() {
-            tracing::warn!(path = %records_path.display(), "{warning}");
-        }
+    if let ZoneKind::Stub(stub) = checked.kind() {
+        let source = match (stub.source(), records) {
+            (StubSource::Static, Some(records)) => {
+                let read = zone::StubServers::read(checked.apex(), records)
+                    .map_err(|error| stub_refused(&records_path, &error))?;
+                for warning in read.warnings() {
+                    tracing::warn!(path = %records_path.display(), "{warning}");
+                }
+                zone::StubSource::Static(read)
+            }
+            (StubSource::Learned(primaries), _) => zone::StubSource::Learned {
+                primaries: primaries.iter().copied().collect(),
+            },
+            (StubSource::Static, None) => {
+                return Err(ConfigError::invalid(
+                    &records_path,
+                    "zones",
+                    "is not read for a static stub, which the check above refuses",
+                ));
+            }
+        };
+        let apex = checked.apex().clone();
+        let zone = zone::StubZone::new(id.clone(), apex.clone(), checked.enabled(), source)
+            .map_err(|error| ConfigError::invalid(&meta_path, "name", error.to_string()))?;
+        let rule =
+            tadoru_core::StubRule::new(apex, stub.dnssec().clone(), stub.rebind_protection());
+        return Ok(Entry::Stub(zone, rule));
     }
-    refuse_a_stub(&checked, &meta_path)?;
     let Some(records) = records else {
         return Err(ConfigError::invalid(
             &records_path,
@@ -676,7 +714,55 @@ fn one_read(
     for warning in zone.warnings() {
         tracing::warn!(path = %records_path.display(), "{warning}");
     }
-    Ok((zone, document))
+    Ok(Entry::Zone(Box::new((zone, document))))
+}
+
+/// The stub zones of a set, each with the rule of its route, read from the files that [`collect`]
+/// gathered, in the order of the ids: each entry whose `zone.toml` says `kind = "stub"`, with every
+/// check of its files (`09-authoritative-zones/07-zone-types.md`). A primary is left to
+/// [`assemble`], and a refusal of one shows there.
+pub fn stubs_in(
+    root: &Path,
+    parts: &BTreeMap<ZoneId, Parts<'_>>,
+) -> Result<(Vec<zone::StubZone>, Vec<tadoru_core::StubRule>), ConfigError> {
+    let mut stubs = Vec::new();
+    let mut rules = Vec::new();
+    for (id, parts) in parts {
+        if !is_a_stub(root, id, parts)? {
+            continue;
+        }
+        if let Entry::Stub(stub, rule) = read_entry(root, id, parts, false)? {
+            stubs.push(stub);
+            rules.push(rule);
+        }
+    }
+    Ok((stubs, rules))
+}
+
+/// Whether the `zone.toml` of `parts` says `kind = "stub"`. A file that does not read is not
+/// judged here: the read of the entry refuses it.
+fn is_a_stub(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<bool, ConfigError> {
+    let Some(meta) = parts.meta.as_deref() else {
+        return Ok(false);
+    };
+    let meta_path = root.join(DIR).join(id.as_str()).join(META);
+    let Ok(raw) = toml::from_str::<raw::Zone>(meta) else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        validate_meta(&raw, &meta_path).map(|checked| checked.kind().clone()),
+        Ok(ZoneKind::Stub(_))
+    ))
+}
+
+/// The refusal of a set of stubs, `error`, naming the `zone.toml` of the stub it is about, or the
+/// zones directory where it is about the set.
+pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError {
+    let path = match error.id() {
+        Some(id) => root.join(DIR).join(id.as_str()).join(META),
+        None => root.join(DIR),
+    };
+    ConfigError::invalid(&path, "name", error.to_string())
 }
 
 /// The values of `zone.toml` that win over `[zones]` of `server.toml`, each checked as the table
@@ -936,16 +1022,20 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
 /// `zone.toml`. The task that serves a stub takes it out (`09-authoritative-zones/07-zone-types.md`).
 pub fn refuse_a_stub(checked: &ZoneMeta, meta: &Path) -> Result<(), ConfigError> {
     if let ZoneKind::Stub(_) = checked.kind {
-        return Err(ConfigError::invalid(
-            meta,
-            "kind",
-            format!(
-                "is {STUB:?}. This build reads the keys of a stub zone, and it does not serve one \
-                 yet"
-            ),
-        ));
+        return Err(stub_refusal(meta));
     }
     Ok(())
+}
+
+/// The refusal of a stub zone, which this build reads and does not serve yet.
+fn stub_refusal(meta: &Path) -> ConfigError {
+    ConfigError::invalid(
+        meta,
+        "kind",
+        format!(
+            "is {STUB:?}. This build reads the keys of a stub zone, and it does not serve one yet"
+        ),
+    )
 }
 
 /// The update policy that `[[update.allow]]` of `zone.toml` writes, checked, or `None` where the
@@ -1149,6 +1239,11 @@ fn stub_refused(file: &Path, error: &zone::StubError) -> ConfigError {
 /// first version of this read the two files by name and looked at nothing else, which accepted
 /// on the start what the write path refuses. Review found that.
 pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
+    assemble(root, parts_under(root)?, served)
+}
+
+/// The files of every zone under a config root, by zone, as [`read`] reads them.
+pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, ConfigError> {
     // The name has to be `zones` letter for letter. `root.join(DIR)` opens `Zones/` on a
     // case-insensitive filesystem, which macOS has by default, while the write path keeps the
     // name it read and calls `Zones/home-arpa/zone.toml` an ordinary file. So one path served a
@@ -1159,7 +1254,7 @@ pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
         // No config root here is no zones. `crate::load` reads the files it needs by name and
         // says what is missing, so this is not the place to refuse it.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return assemble(root, BTreeMap::new(), served);
+            return Ok(BTreeMap::new());
         }
         Err(error) => return Err(ConfigError::unreadable(root, &error)),
         Ok(entries) => entries,
@@ -1182,7 +1277,7 @@ pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
     // No zones directory is no zones. A config root written before this build has none, and a
     // server with no local zone is the ordinary case.
     if !named {
-        return assemble(root, BTreeMap::new(), served);
+        return Ok(BTreeMap::new());
     }
     // The zones directory itself, before anything in it is read. `read_dir` follows a link, so
     // without this a `zones` symbolic link read a tree from anywhere on the machine while the
@@ -1237,7 +1332,7 @@ pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
         }
         parts.insert(id, found);
     }
-    assemble(root, parts, served)
+    Ok(parts)
 }
 
 /// The zone id a directory's name is, or a refusal naming the directory.
@@ -1534,6 +1629,75 @@ mod tests {
     fn refusal_of(lines: &str) -> (Option<String>, String) {
         let refused = validate_meta(&meta_of(lines), Path::new(META)).expect_err("a refusal");
         (refused.setting.clone(), refused.to_string())
+    }
+
+    /// The stub zones of a set are read with the rules of their routes, a static stub from its
+    /// `records.zone` and a learned one from its primaries, and the primaries of the set are left
+    /// to the zones (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn the_stubs_of_a_set_are_read_with_their_rules() {
+        let files = [
+            (
+                format!("{DIR}/corp-example/{META}"),
+                "name = \"corp.example\"\nkind = \"stub\"\ndnssec = \"insecure\"\n",
+            ),
+            (
+                format!("{DIR}/corp-example/{RECORDS}"),
+                "corp.example. 300 IN NS ns.corp.example.\nns.corp.example. 300 IN A 192.0.2.53\n",
+            ),
+            (
+                format!("{DIR}/lab-example/{META}"),
+                "name = \"lab.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n\
+                 rebind_protection = false\n",
+            ),
+            (format!("{DIR}/home-arpa/{META}"), META_TEXT),
+            (format!("{DIR}/home-arpa/{RECORDS}"), RECORDS_TEXT),
+        ];
+        let mut parts = BTreeMap::new();
+        for (path, text) in &files {
+            collect(Path::new(path), text, &mut parts).expect("a file of a zone");
+        }
+        let (stubs, rules) = stubs_in(Path::new(""), &parts).expect("two stubs");
+        let apexes: Vec<String> = stubs.iter().map(|stub| stub.apex().to_string()).collect();
+        assert_eq!(apexes, ["corp.example.", "lab.example."]);
+        assert!(matches!(stubs[0].source(), zone::StubSource::Static(_)));
+        assert!(matches!(
+            stubs[1].source(),
+            zone::StubSource::Learned { .. }
+        ));
+        assert_eq!(
+            rules[0].dnssec(),
+            &tadoru_core::Dnssec::Insecure { note: None }
+        );
+        assert!(rules[0].rebind_protection());
+        assert_eq!(rules[1].dnssec(), &tadoru_core::Dnssec::Validate);
+        assert!(!rules[1].rebind_protection());
+    }
+
+    /// A refusal of the set of stubs names the `zone.toml` of the stub it is about.
+    #[test]
+    fn a_refusal_of_the_stubs_names_the_stub() {
+        let zones = set(&[
+            (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
+            (&format!("{DIR}/home-arpa/{RECORDS}"), RECORDS_TEXT),
+        ])
+        .expect("a zone");
+        let text = "home.arpa. 300 IN NS ns.home.arpa.\nns.home.arpa. 300 IN A 192.0.2.53\n";
+        let servers =
+            zone::StubServers::read(&Name::from_text("home.arpa").unwrap(), text).expect("a stub");
+        let stub = zone::StubZone::new(
+            ZoneId::new("home-stub").expect("an id"),
+            Name::from_text("home.arpa").unwrap(),
+            true,
+            zone::StubSource::Static(servers),
+        )
+        .expect("a stub zone");
+        let error = zone::Stubs::new(vec![stub], &zones).expect_err("a stub at a zone");
+        let refused = stub_set_refused(Path::new("/config"), &error);
+        assert_eq!(
+            refused.file,
+            Path::new("/config").join(DIR).join("home-stub").join(META)
+        );
     }
 
     /// `kind` reads as a primary where it is left out or says so, and as a stub where it says so.

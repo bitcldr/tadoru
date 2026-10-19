@@ -3813,6 +3813,12 @@ impl UncheckedZones {
         self.0.iter()
     }
 
+    /// The stub zones `stubs`, checked against the names and the cuts of these zones at their files
+    /// ([`Stubs::new`]). No lookup of a record runs.
+    pub fn check_stubs(&self, stubs: Vec<StubZone>) -> Result<Stubs, StubSetError> {
+        Stubs::new(stubs, &self.0)
+    }
+
     /// This set with each operator's zone that `stops` names stopped with its reason, as
     /// [`Zones::with_stopped`] does, and still unchecked. A stop keeps the name of a zone, so no
     /// rule of the names runs again, and it drops its records, which [`UncheckedZones::check`]
