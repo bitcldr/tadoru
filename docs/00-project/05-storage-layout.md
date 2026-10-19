@@ -31,13 +31,13 @@ with something else that answers differently.
 | The projection record                 | Node, derived from the generation      | No. The restore's own revision writes it   |
 | Zone data and its journal             | Cluster                                | Yes                                        |
 | Signed zone output                    | Node, derived from the keys here       | No                                         |
-| Secondary zone data                   | Node, from the primary                 | No, and phase 10 revisits that             |
+| Secondary zone data                   | Node, from the primary                 | No, and phase 11 revisits that             |
 | Compiled blocklists                   | Node, from the source URL              | No                                         |
 | The cache snapshot                    | Node, derived                          | No                                         |
 | Telemetry                             | Node                                   | On request                                 |
 | Zone signing keys                     | Cluster, by secret command             | Yes, encrypted                             |
 | ACME material and the node key        | Node                                   | Yes, encrypted                             |
-| DHCP leases (phase 13)                | Node                                   | Yes, once they exist                       |
+| DHCP leases (phase 14)                | Node                                   | Yes, once they exist                       |
 
 Scope is about the content, not about the file: every path in both trees is a local file
 on the machine you are looking at. **Cluster** means the nodes of a cluster converge on
@@ -111,7 +111,7 @@ unencrypted.
 | `auth.sqlite`                    | The accounts: name, role, verifier, API tokens, and the sessions  | The accounts, not the sessions              | Nobody can log in, and a start writes a setup token           | Yes    |
 | `setup-token`                    | The one-time token that makes the first administrator (ADR-008)   | No                                          | A start writes another while nobody can log in                | Yes    |
 | `restore-unfinished`             | The mark a restore leaves while it replaces files                 | No                                          | A half-restored root starts, so leave this one alone          | No     |
-| `leases.sqlite`                  | DHCP offers, leases, declines, DNS registration outbox (phase 13) | No                                          | The server can hand out an address a client already has       | No     |
+| `leases.sqlite`                  | DHCP offers, leases, declines, DNS registration outbox (phase 14) | No                                          | The server can hand out an address a client already has       | No     |
 | `telemetry.sqlite`               | The query log and the statistics                                  | No                                          | The log and the statistics go, and nothing else               | No     |
 | `generations/<revision>/`        | One staged configuration generation (ADR-013)                     | The shared files in it, not this node's own | That revision cannot be served or rolled back to              | No     |
 | `generations/current`            | Which generation is active                                        | No                                          | A start refuses: the marker is gone (ADR-022 rule 1)          | No     |
@@ -184,7 +184,7 @@ Rules:
   identity.
 - The accounts in `auth.sqlite` are the cluster's and the file is this node's (ADR-023).
   One person has one name, one role and one password on every node. A node serves no
-  management request until it holds them, and phase 12 says how they arrive.
+  management request until it holds them, and phase 13 says how they arrive.
 - The sessions in the same database are this node's own. A session is a cookie one node
   issued, so a failover asks for the password again. They are in this database because
   removing an account has to take them in the same transaction (ADR-021), and a restore
@@ -295,7 +295,7 @@ from before a revocation holds the revoked key as trusted.
 Two of those are excluded on a promise that has to hold. A compiled blocklist comes back
 from its source URL, and secondary zone data from its primary. A restore onto a machine
 whose primary is gone therefore restores a zone this server cannot answer for until the
-primary is back. Phase 10 decides whether the archive carries the secondary data for
+primary is back. Phase 11 decides whether the archive carries the secondary data for
 that reason, and this is the note that asks the question (ADR-022).
 
 Restore unpacks into a staging directory, validates everything against the manifest,

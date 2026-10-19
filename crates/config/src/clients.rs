@@ -3,7 +3,7 @@
 //! Shared. In a cluster every node runs the same copy, because a client is policy
 //! rather than a fact about one machine. One selector is about a machine anyway,
 //! which is `arrived_on`: it names an address this server listens on, and a rule
-//! about that address applies on whichever node holds it. Phase 12 is where a
+//! about that address applies on whichever node holds it. Phase 13 is where a
 //! per-node override belongs.
 //!
 //! Entries rather than settings. Each `[[client]]` is a name and the selectors that

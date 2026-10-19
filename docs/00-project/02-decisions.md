@@ -338,6 +338,8 @@ the API was written to prevent.
   identifier rather than per address, for the same reason. Phase 08 lifts the
   refusal by giving the listener TLS, and the message names this decision so that
   whoever reads it knows what is missing rather than guessing.
+- **Superseded in part by ADR-086:** the phase. Phase 10, the web console, gives the listener
+  TLS, not phase 08.
 
 ## ADR-019: A rollback is a new generation, not the pointer moved backwards
 
@@ -2918,3 +2920,42 @@ from the environment alone. The rest of ADR-084 stands.
   - Holding the early lines back until the first revision was rejected. It needs a buffer for lines
     that a failed start never writes, and a start that stops early is when those lines matter most.
 
+## ADR-086: The web console is phase 10, and the phases after 09 move up by one (supersedes part of ADR-018)
+
+Decided 2026-10-18, at the maintainer's call. The web console, `tadoru-console`, is a separate
+repository. It reached the end of its own phase 04, and its pages wait for the server. Issue
+#323 lists 28 changes to the API that it waits for. This replaces the point of ADR-018 that phase
+08 gives the management API its TLS listener. The rest of ADR-018 stands.
+
+- **Context:** The work order is the order of the directory names. Zone replication was phase 10,
+  and the five phases after it come before the console in that order. In that order, the console
+  waits for clustering, DHCP and plugins, which it does not need. ADR-018 gave the TLS listener to phase
+  08, but no feature, task or exit criterion of phase 08 builds it (gap A2 of
+  `docs/99-reference/admin-portal-gaps.md`). The console is the first user of that listener.
+- **Decision:**
+  - A new phase 10, `10-web-console/`, holds the server side of the console: the listener with
+    TLS, the console files in the binary, and the changes to the API that the console waits for.
+  - The phases after 09 move up by one, directories and milestones with them:
+
+    | Phase                               | Before | After |
+    | ----------------------------------- | ------ | ----- |
+    | Zone replication                    | 10     | 11    |
+    | DNSSEC signing                      | 11     | 12    |
+    | Clustering                          | 12     | 13    |
+    | DHCP                                | 13     | 14    |
+    | Authentication and authorization    | 14     | 15    |
+    | WASM plugins                        | 15     | 16    |
+    | Ops polish and stretch goals        | 16     | 17    |
+
+  - Phase 10 builds the TLS listener of the API, not phase 08.
+  - A change that the console waits for, and that needs an engine of a later phase, stays with
+    that phase: the routes between nodes with clustering, and the DHCP routes with DHCP. The zone
+    routes stay with phase 09, which already designs them.
+- **Consequences:**
+  - The entries above this one keep the old numbers, because this log is append-only. In an entry
+    before ADR-086, a phase from 10 to 16 means the phase one higher in the table. A directory
+    such as `12-clustering/` moves the same way. A "Superseded" line added to an older entry uses
+    the new numbers. Every other page of `docs/` and the code comments use the new numbers.
+  - The GitHub milestones keep their numbers in the URL and change their titles. The issue of each
+    moved phase changes its `NN.00` the same way.
+  - Phase 08 stays the current phase. Phase 10 starts after phase 09, as the work order says.

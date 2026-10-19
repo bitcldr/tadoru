@@ -1,6 +1,6 @@
-# Phase 15: WASM Plugin System
+# Phase 16: WASM Plugin System
 
-Milestone: [15 WASM plugin system](https://github.com/bitcldr/tadoru/milestone/15). Its checklist is tracked in [#144](https://github.com/bitcldr/tadoru/issues/144).
+Milestone: [16 WASM plugin system](https://github.com/bitcldr/tadoru/milestone/15). Its checklist is tracked in [#144](https://github.com/bitcldr/tadoru/issues/144).
 
 ## Goal
 

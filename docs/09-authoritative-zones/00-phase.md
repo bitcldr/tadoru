@@ -37,8 +37,8 @@ authoritative engine.
    record aging. Each change is a transaction of the zone's journal, `updates.jnl`, with a checksum.
    An incomplete tail is discarded, never half-applied. The journal is the store of the dynamic
    changes, and a change makes no generation (ADR-070). A policy by address is trust in a network.
-   It takes updates over a connection, and over UDP only where a rule says so (ADR-071). TSIG arrives in phase 10, and the
-   policies by key name follow it (`10-zone-replication/00-phase.md`).
+   It takes updates over a connection, and over UDP only where a rule says so (ADR-071). TSIG arrives in phase 11, and the
+   policies by key name follow it (`11-zone-replication/00-phase.md`).
 6. `06-freeze-thaw.md` - `tadoru zone freeze <zone>` writes the journal into the master file and
    stops the dynamic changes. `thaw` checks the edited file, requires the SOA serial to move forward,
    and starts them again. A hand edit of a dynamic zone without a freeze is refused.

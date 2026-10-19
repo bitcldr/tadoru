@@ -70,7 +70,7 @@ zones in the preflight of each revision, against the zones of the snapshot it is
 - An owner whose TXT set has another lifetime than 60 seconds is refused. A set has one lifetime,
   so the record of the challenge cannot join it without changing the others (ADR-082). A set of 60
   seconds takes the record.
-- A node that is not the primary of its cluster refuses dns-01 in its preflight, until phase 12
+- A node that is not the primary of its cluster refuses dns-01 in its preflight, until phase 13
   decides how a cluster answers it (ADR-082).
 - A wildcard name with `http-01` or `tls-alpn-01` is refused.
 - `dns-01` on a server with no forwarders and no recursion is refused where the server finds no
@@ -239,7 +239,7 @@ The step asks each name server of the NS set at the apex of the zone:
 4. Ask again every 10 seconds until every address passes, for at most 5 minutes. Past that, the
    authorization fails, the record goes, and the warning names the servers that never answered.
 
-In phase 09 the server is the only name server of most zones, and the wait ends at once. Phase 10
+In phase 09 the server is the only name server of most zones, and the wait ends at once. Phase 11
 brings secondaries, and the wait then covers NOTIFY and the transfer.
 
 The step does not check the NS set of the parent zone. A parent that names other servers than the zone

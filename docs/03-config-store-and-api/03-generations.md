@@ -93,7 +93,7 @@ that failed to copy.
 ### A file set names paths, and a path is not allowed to leave
 
 Every path in a file set is relative and goes nowhere but down. A `FileSet`
-arrives from a command, and in phase 12 from another node, so it is data rather
+arrives from a command, and in phase 13 from another node, so it is data rather
 than something this server wrote. An entry called `../current` would write over
 the pointer that decides what is running, and `../1/node.toml` would rewrite a
 generation that is meant to be immutable. Both would then **verify**, because
@@ -111,7 +111,7 @@ carry `node.toml` to another node and tell it to listen on this node's
 addresses.
 
 So a generation holds both and every file carries its scope. What is running
-here is the whole directory. What phase 12 replicates is the shared subset, and
+here is the whole directory. What phase 13 replicates is the shared subset, and
 the receiving node combines it with its own local files to make a generation of
 its own.
 

@@ -468,7 +468,7 @@ The RFC index carries the status alone. This part records what stands behind it.
   answer, and only a parsed message whose OPT record is not last reaches them. A query outside
   the bound of `Message::refusal_to` gets an unpadded REFUSED of 12 octets. A malformed option
   in a refused query gets a padded REFUSED, not FORMERR.
-- RFC 9250 stays `partial` for zone transfers over DoQ, which wait for phase 10. Its padding of
+- RFC 9250 stays `partial` for zone transfers over DoQ, which wait for phase 11. Its padding of
   section 5.4 landed here: the EDNS option, and the padding of every datagram (ADR-064).
 
 ## Tasks
