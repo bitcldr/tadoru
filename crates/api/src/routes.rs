@@ -4474,7 +4474,7 @@ async fn revisions(
         (status = 200, body = Applied, description = "Applied, with the new revision it became", example = json!({"revision": 5, "command": "api:6c11a254b8879d46b4680d06"})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "There is no such revision to restore"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),

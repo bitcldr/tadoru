@@ -8947,6 +8947,67 @@ pub(super) mod tests {
         assert!(served.frozen().is_some());
     }
 
+    /// A change of a frozen zone is [`CommandError::Frozen`], a conflict with the state of the zone
+    /// that its thaw ends: an edit of a file, a `Set` of `zone.toml`, a deletion of the zone and a
+    /// rollback over it. A hand edit that the zone cannot take for another reason stays
+    /// [`CommandError::Invalid`]. The API answers the first with a 409 and the second with a 422.
+    #[test]
+    fn a_change_of_a_frozen_zone_is_a_conflict_and_other_refusals_stay_invalid() {
+        let (_dir, manager, _live) = serving();
+        let made = static_zone(&manager);
+        // A zone with an update policy takes no hand edit of its records, and is not frozen.
+        let dynamic = super::super::tests::replace(
+            "zones/example-test/records.zone",
+            &format!("{ZONE_RECORDS}other IN A 192.0.2.86\n"),
+        );
+        let error = manager
+            .submit(super::super::tests::command("dynamic", dynamic), 315)
+            .expect_err("a hand edit of a dynamic zone");
+        assert!(matches!(error, CommandError::Invalid(_)), "{error}");
+        let id = zone::ZoneId::new("static-test").unwrap();
+        manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-static"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        let set = Payload::Set {
+            path: zone_file("static-test", "zone.toml"),
+            setting: String::from("enabled"),
+            value: String::from("false"),
+        };
+        let delete = Payload::Batch(vec![
+            Payload::DeleteFile {
+                path: zone_file("static-test", "zone.toml"),
+            },
+            Payload::DeleteFile {
+                path: zone_file("static-test", "records.zone"),
+            },
+        ]);
+        let back = Payload::Rollback { to: made };
+        // A key that the file cannot hold: its files do not build, and the freeze still comes
+        // first.
+        let unwritable = Payload::Set {
+            path: zone_file("static-test", "zone.toml"),
+            setting: String::from("nosuch.key"),
+            value: String::from("1"),
+        };
+        for (name, payload) in [
+            ("set", set),
+            ("delete", delete),
+            ("back", back),
+            ("unwritable", unwritable),
+        ] {
+            let error = manager
+                .submit(super::super::tests::command(name, payload), 330)
+                .expect_err("a change of a frozen zone");
+            assert!(matches!(error, CommandError::Frozen(_)), "{name}: {error}");
+            assert!(error.to_string().contains("frozen"), "{name}: {error}");
+        }
+    }
+
     /// A rollback that changes the files of a frozen zone is refused, because the projection leaves
     /// them alone and the zone would serve files that its directory does not show. A rollback that
     /// leaves them passes.
@@ -8989,8 +9050,35 @@ pub(super) mod tests {
                 &broken.to_bytes().unwrap(),
             )
             .unwrap();
-        let text = refused_edit(&manager, "blind", Payload::Rollback { to: made });
-        assert!(text.contains("nothing proves"), "{text}");
+        let error = manager
+            .submit(
+                super::super::tests::command("blind", Payload::Rollback { to: made }),
+                400,
+            )
+            .expect_err("a blind rollback over a frozen zone");
+        assert!(error.to_string().contains("nothing proves"), "{error}");
+        assert!(matches!(error, CommandError::Frozen(_)), "{error}");
+
+        // A record whose bytes do not read at all proves nothing either, and the freeze comes
+        // first rather than the error of the record.
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE commands SET generation = ?1 WHERE revision = ?2",
+                (
+                    b"not a generation".to_vec(),
+                    i64::try_from(running).unwrap(),
+                ),
+            )
+            .unwrap();
+        let error = manager
+            .submit(
+                super::super::tests::command("blind-bytes", Payload::Rollback { to: made }),
+                410,
+            )
+            .expect_err("a rollback over a frozen zone with a record that does not read");
+        assert!(matches!(error, CommandError::Frozen(_)), "{error}");
     }
 
     /// Before a replay, a journal that does not read says nothing of a freeze, so a command that
