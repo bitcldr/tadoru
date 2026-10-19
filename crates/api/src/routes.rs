@@ -74,7 +74,10 @@ pub fn router() -> Router<ApiState> {
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
         .route("/zones", get(crate::zones::list))
-        .route("/zones/{id}", get(crate::zones::one))
+        .route(
+            "/zones/{id}",
+            get(crate::zones::one).delete(crate::zone_changes::delete),
+        )
         .route("/zones/{id}/records", get(crate::zones::records))
         .route("/zones/{id}/export", get(crate::zones::export))
 }
@@ -4645,7 +4648,16 @@ async fn patch_file(
     } else {
         Payload::Batch(members)
     };
-    apply_and_say(state, headers, payload, caller, turned_off).await
+    apply_and_say(
+        state,
+        headers,
+        payload,
+        None,
+        caller,
+        turned_off,
+        no_refinement,
+    )
+    .await
 }
 
 /// One JSON value as the TOML text a configuration file holds.
@@ -4689,13 +4701,164 @@ fn json_as_value(value: &serde_json::Value) -> Option<toml_edit::Value> {
 }
 
 /// Submit one payload as a command, and answer the way HTTP spells the outcome.
-async fn apply(
+pub(crate) async fn apply(
     state: &ApiState,
     headers: &HeaderMap,
     payload: Payload,
     caller: &auth::Caller,
 ) -> axum::response::Response {
-    apply_and_say(state, headers, payload, caller, Vec::new()).await
+    apply_and_say(
+        state,
+        headers,
+        payload,
+        None,
+        caller,
+        Vec::new(),
+        no_refinement,
+    )
+    .await
+}
+
+/// How a route answers a refusal of the applier in its own words, where the shared answer is not
+/// the one it means: `None` keeps the shared answer.
+pub(crate) type Refinement = fn(&CommandError) -> Option<Problem>;
+
+/// The shared answer of every refusal.
+fn no_refinement(_: &CommandError) -> Option<Problem> {
+    None
+}
+
+/// The identifier that [`apply_as`] gives the command of `identity`, where the request carries an
+/// `Idempotency-Key`, and `None` where it carries none.
+///
+/// The caller is part of the key, so two people using one key by chance are two commands rather
+/// than one answered for the other. By identifier and not by name: a rename would otherwise turn a
+/// retry into a second command, and a name that comes back would collide with the account that
+/// used to hold it. Found by review, twice.
+pub(crate) fn keyed_id(
+    headers: &HeaderMap,
+    identity: &Payload,
+    caller: &auth::Caller,
+) -> Result<Option<config::CommandId>, Problem> {
+    match headers.get("idempotency-key").map(|value| value.to_str()) {
+        None => Ok(None),
+        Some(Ok(key)) if key.trim().is_empty() => {
+            Err(Problem::bad_request("the idempotency key is empty"))
+        }
+        Some(Ok(key)) => Ok(Some(config::command_id_for_key(
+            "api",
+            &format!("{}:{key}", caller.id),
+            identity,
+        ))),
+        Some(Err(_)) => Err(Problem::bad_request("the idempotency key is not text")),
+    }
+}
+
+/// The first answer of command `id`, where the ledger holds it, as a repeat through [`apply`]
+/// gets it. `None` where the ledger holds no command of that id. For a route that checks the
+/// state of the server before it submits: a repeat of a command that landed gets its first
+/// answer, whatever the state is now. Review found a retry of a creation refused because the
+/// defaults moved after it.
+pub(crate) async fn repeat_answer(
+    state: &ApiState,
+    id: config::CommandId,
+) -> Option<axum::response::Response> {
+    let config = std::sync::Arc::clone(&state.config);
+    let read = tokio::task::spawn_blocking(move || config.repeat_of(&id)).await;
+    match read {
+        Ok(Ok(found)) => settled(found).map(|error| refused(&error, no_refinement)),
+        Ok(Err(error)) => Some(Problem::from(&error).into_response()),
+        Err(error) => Some(
+            Problem::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "The change could not be read",
+                error.to_string(),
+            )
+            .into_response(),
+        ),
+    }
+}
+
+/// The answer of a repeat that the ledger gives before the applier, or `None` where the route goes
+/// on. A command that has not settled is decided under the lock of the applier, where a request
+/// that races it gets its final answer. Review found the racer answered 409.
+fn settled(found: Option<CommandError>) -> Option<CommandError> {
+    found.filter(|error| !matches!(error, CommandError::Unfinished { .. }))
+}
+
+/// Answer `problem`, a refusal of a route by what it checked against revision `base`, under the
+/// lock of the applier ([`config::ConfigManager::refuse_on`]). A malformed `If-Match` is its own
+/// refusal first, and a stale one is the conflict that it always is. Without a key nothing is
+/// recorded. With a key the refusal is recorded under the command of `identity`, so a retry of the
+/// key gets the same refusal rather than applying: a deletion of a zone that is not there stays
+/// refused after the zone is made. A repeat of a command that the ledger holds gets its first
+/// answer instead, and where `base` no longer runs, the route checks again.
+pub(crate) async fn refuse_keyed(
+    state: &ApiState,
+    headers: &HeaderMap,
+    identity: &Payload,
+    caller: &auth::Caller,
+    problem: Problem,
+    base: u64,
+) -> Step {
+    let against = match revision_from(headers) {
+        Ok(revision) => revision,
+        Err(refused) => return Step::Answer(refused.into_response()),
+    };
+    let keyed = match keyed_id(headers, identity, caller) {
+        Ok(id) => id.map(|id| Command {
+            id,
+            origin: config::ChangeOrigin::Api {
+                user: caller.name.clone(),
+            },
+            revision: against,
+            payload: identity.clone(),
+        }),
+        Err(refused) => return Step::Answer(refused.into_response()),
+    };
+    let config = std::sync::Arc::clone(&state.config);
+    let detail = problem.detail.clone();
+    let now = now_seconds();
+    let recorded = tokio::task::spawn_blocking(move || {
+        config.refuse_on(keyed.as_ref(), against, &detail, base, now)
+    })
+    .await;
+    match recorded {
+        Ok(Ok(())) => Step::Answer(problem.into_response()),
+        Ok(Err(CommandError::Moved { .. })) => Step::Again,
+        Ok(Err(error)) => Step::Answer(refused(&error, no_refinement)),
+        Err(error) => Step::Answer(
+            Problem::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "The refusal could not be recorded",
+                error.to_string(),
+            )
+            .into_response(),
+        ),
+    }
+}
+
+/// The answer of a refusal of the applier. A repeat of a command that was applied is the answer
+/// that the first attempt got.
+fn refused(error: &CommandError, refine: Refinement) -> axum::response::Response {
+    match error {
+        CommandError::AlreadyApplied(applied) => (
+            StatusCode::OK,
+            Json(Applied {
+                revision: applied.revision,
+                command: applied.id.to_string(),
+                // A retry is answered with what the first attempt got, and what the
+                // log still carries is a fact about now rather than about then.
+                still_stored: Vec::new(),
+            }),
+        )
+            .into_response(),
+        error => refine(error)
+            .unwrap_or_else(|| Problem::from(error))
+            .into_response(),
+    }
 }
 
 /// The same, with something extra to say in the answer.
@@ -4703,12 +4866,73 @@ async fn apply_and_say(
     state: &ApiState,
     headers: &HeaderMap,
     payload: Payload,
+    identity: Option<&Payload>,
     caller: &auth::Caller,
     turned_off: Vec<state::telemetry::Column>,
+    refine: Refinement,
 ) -> axum::response::Response {
+    let change = Change {
+        payload,
+        identity,
+        caller,
+        turned_off,
+        refine,
+        base: None,
+    };
+    match change_on(state, headers, change).await {
+        Step::Answer(answer) => answer,
+        // Without a base nothing moves under the change.
+        Step::Again => moving().into_response(),
+    }
+}
+
+/// One change for [`change_on`].
+pub(crate) struct Change<'a> {
+    pub(crate) payload: Payload,
+    /// What names the command, where it is not `payload`.
+    pub(crate) identity: Option<&'a Payload>,
+    pub(crate) caller: &'a auth::Caller,
+    pub(crate) turned_off: Vec<state::telemetry::Column>,
+    pub(crate) refine: Refinement,
+    /// The revision that the route checked the change against, where the request names none in
+    /// `If-Match`: the change is applied only where it still runs ([`config::ConfigManager::submit_on`]).
+    pub(crate) base: Option<u64>,
+}
+
+/// What a route does next with a change.
+pub(crate) enum Step {
+    /// The answer of the request.
+    Answer(axum::response::Response),
+    /// The revision that the route checked against moved, and nothing was recorded: the route reads
+    /// the configuration again and checks again.
+    Again,
+}
+
+/// The answer of a route whose checks met another revision each time it tried.
+pub(crate) fn moving() -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "configuration-moving",
+        "The configuration kept changing",
+        "other changes landed each time this change was checked, so it was not applied. Send it \
+         again in a moment",
+    )
+}
+
+/// Submit `change` as a command, and say what the route does next.
+pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Change<'_>) -> Step {
+    let Change {
+        payload,
+        identity,
+        caller,
+        turned_off,
+        refine,
+        base,
+    } = change;
+    let identity = identity.unwrap_or(&payload);
     let against = match revision_from(headers) {
         Ok(revision) => revision,
-        Err(problem) => return problem.into_response(),
+        Err(problem) => return Step::Answer(problem.into_response()),
     };
 
     // The client's key, or one derived from what is being applied. A client that
@@ -4726,22 +4950,14 @@ async fn apply_and_say(
     // what is already there is not a change and spends no revision number
     // (`04-command-write-path.md`). Found by review.
     let keyed = headers.contains_key("idempotency-key");
-    let id = match headers.get("idempotency-key").map(|value| value.to_str()) {
-        Some(Ok(key)) if key.trim().is_empty() => {
-            return Problem::bad_request("the idempotency key is empty").into_response();
-        }
-        // The caller is part of the key, so two people using one key by chance are
-        // two commands rather than one answered for the other. By identifier and not by
-        // name: a rename would otherwise turn a retry into a second command, and a name
-        // that comes back would collide with the account that used to hold it. Found by
-        // review, twice.
-        Some(Ok(key)) => {
-            config::command_id_for_key("api", &format!("{}:{key}", caller.id), &payload)
-        }
-        Some(Err(_)) => {
-            return Problem::bad_request("the idempotency key is not text").into_response();
-        }
-        None => config::command_id("api", &payload, against.unwrap_or(state.live.revision())),
+    let id = match keyed_id(headers, identity, caller) {
+        Ok(Some(id)) => id,
+        Ok(None) => config::command_id(
+            "api",
+            identity,
+            against.or(base).unwrap_or(state.live.revision()),
+        ),
+        Err(problem) => return Step::Answer(problem.into_response()),
     };
 
     let command = Command {
@@ -4760,28 +4976,34 @@ async fn apply_and_say(
     // leaves its task waiting for the write lock, and without this a caller can fill
     // the blocking pool with work nobody is waiting for. Found by review.
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
-        return Problem::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too-many-changes",
-            "Too many changes are waiting",
-            format!(
-                "{} changes are already waiting for the write path. Try again in a \
+        return Step::Answer(
+            Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too-many-changes",
+                "Too many changes are waiting",
+                format!(
+                    "{} changes are already waiting for the write path. Try again in a \
                  moment",
-                crate::WRITING_AT_ONCE
-            ),
-        )
-        .into_response();
+                    crate::WRITING_AT_ONCE
+                ),
+            )
+            .into_response(),
+        );
     };
 
     let config = std::sync::Arc::clone(&state.config);
     let now = now_seconds();
     let id_for_answer = command.id.to_string();
+    // A base of the route counts beside the revision that the request names in `If-Match`: the
+    // applier checks both under its lock. The base moved is a check again, and a stale `If-Match`
+    // is the conflict that it always was. Review found `If-Match` dropping the base, so a request
+    // that named the newest revision acted on a view of an older one.
     let writing = tokio::task::spawn_blocking(move || {
         let _place = place;
-        if keyed {
-            config.submit(command, now)
-        } else {
-            config.submit_if_changed(command, now)
+        match base {
+            Some(base) => config.submit_on(command, base, !keyed, now),
+            None if keyed => config.submit(command, now),
+            None => config.submit_if_changed(command, now),
         }
     });
 
@@ -4799,25 +5021,28 @@ async fn apply_and_say(
     let submitted = match tokio::time::timeout(WRITE_TIMEOUT, writing).await {
         Ok(submitted) => submitted,
         Err(_) => {
-            return Problem::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "still-writing",
-                "The change has not settled",
-                format!(
-                    "the write path has held this for {} seconds, so this change \
+            return Step::Answer(
+                Problem::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "still-writing",
+                    "The change has not settled",
+                    format!(
+                        "the write path has held this for {} seconds, so this change \
                      is neither applied nor refused yet. It is command {name}. \
                      Send it again with the same Idempotency-Key to get its \
                      outcome, or read /api/revisions and look for that \
                      identifier",
-                    WRITE_TIMEOUT.as_secs(),
-                    name = id_for_answer,
-                ),
-            )
-            .into_response();
+                        WRITE_TIMEOUT.as_secs(),
+                        name = id_for_answer,
+                    ),
+                )
+                .into_response(),
+            );
         }
     };
 
-    match submitted {
+    Step::Answer(match submitted {
+        Ok(Err(CommandError::Moved { .. })) => return Step::Again,
         Ok(Ok(applied)) => (
             StatusCode::OK,
             Json(Applied {
@@ -4831,18 +5056,7 @@ async fn apply_and_say(
             .into_response(),
         // Already applied is the answer the first attempt got, which is what a
         // retry is asking for.
-        Ok(Err(CommandError::AlreadyApplied(applied))) => (
-            StatusCode::OK,
-            Json(Applied {
-                revision: applied.revision,
-                command: applied.id.to_string(),
-                // A retry is answered with what the first attempt got, and what the
-                // log still carries is a fact about now rather than about then.
-                still_stored: Vec::new(),
-            }),
-        )
-            .into_response(),
-        Ok(Err(error)) => Problem::from(&error).into_response(),
+        Ok(Err(error)) => refused(&error, refine),
         Err(error) => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -4850,7 +5064,7 @@ async fn apply_and_say(
             error.to_string(),
         )
         .into_response(),
-    }
+    })
 }
 
 /// The revision a change was written against, from `If-Match`.
@@ -4930,6 +5144,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::flush,
         crate::zones::list,
         crate::zones::one,
+        crate::zone_changes::delete,
         crate::zones::records,
         crate::zones::export,
     ),
@@ -6251,6 +6466,21 @@ mod tests {
         let (status, body) = call(&router, request).await;
         assert_eq!(status, StatusCode::OK, "the socket caller turns it off");
         assert_eq!(body, r#"{"state":"off"}"#);
+    }
+
+    /// A repeat that the ledger holds unsettled goes on to the applier, which decides it under its
+    /// lock, and a settled one is answered at once.
+    #[test]
+    fn an_unsettled_repeat_goes_on_to_the_applier() {
+        let id = config::CommandId::new("api:race").unwrap();
+        let unfinished = CommandError::Unfinished {
+            id: id.clone(),
+            state: tadoru_core::CommandState::Received,
+        };
+        assert!(super::settled(Some(unfinished)).is_none());
+        assert!(super::settled(None).is_none());
+        let applied = CommandError::AlreadyApplied(config::Applied { id, revision: 7 });
+        assert!(super::settled(Some(applied)).is_some());
     }
 
     /// A build with no refresh task behind it says so rather than answering an empty list.

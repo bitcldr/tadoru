@@ -189,6 +189,34 @@ impl From<&CommandError> for Problem {
                     inner.problem.clone(),
                 )
             },
+            // A file that a change creates is there already, or one that it deletes is not. A route
+            // that makes or deletes a whole zone says so in its own words.
+            // A route that checked against a revision that moved checks again; this is its answer
+            // where it gives up.
+            CommandError::Moved { .. } => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "configuration-moving",
+                "The configuration kept changing",
+                error.to_string(),
+            ),
+            CommandError::Exists(inner) => Self {
+                file: Some(inner.file.display().to_string()),
+                ..Self::new(
+                    StatusCode::CONFLICT,
+                    "file-exists",
+                    "The file exists",
+                    inner.problem.clone(),
+                )
+            },
+            CommandError::Missing(inner) => Self {
+                file: Some(inner.file.display().to_string()),
+                ..Self::new(
+                    StatusCode::NOT_FOUND,
+                    "file-missing",
+                    "The file is not there",
+                    inner.problem.clone(),
+                )
+            },
             CommandError::Stale { submitted, current } => Self::conflict(
                 current.parse().ok(),
                 format!(
