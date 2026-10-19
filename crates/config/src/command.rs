@@ -164,6 +164,25 @@ pub enum CommandError {
     #[error("{0}")]
     Frozen(ConfigError),
 
+    /// The revision that runs is not the one that the caller checked the change against, and
+    /// nothing was recorded ([`ConfigManager::submit_on`], [`ConfigManager::refuse_on`]). The caller
+    /// reads the configuration again and checks again.
+    #[error(
+        "the configuration moved past revision {base} while the change was checked, and nothing \
+         was recorded. Send it again"
+    )]
+    Moved { base: u64 },
+
+    /// The change creates a file that the configuration holds already. A route that makes a whole
+    /// zone answers it as a zone that exists.
+    #[error("{0}")]
+    Exists(ConfigError),
+
+    /// The change deletes a file that the configuration does not hold. A route that deletes a
+    /// whole zone answers it as a zone that is not there.
+    #[error("{0}")]
+    Missing(ConfigError),
+
     /// Submitted against a revision that is no longer current.
     ///
     /// Applying it would discard whatever the revisions in between did, without
@@ -760,6 +779,105 @@ impl ConfigManager {
         read_set(directory).map_err(CommandError::Invalid)
     }
 
+    /// The answer that a repeat of command `id` gets, where the ledger holds it, as
+    /// [`ConfigManager::submit`] gives it: [`CommandError::AlreadyApplied`] and the other repeats.
+    /// `None` where the ledger holds no command of that id.
+    ///
+    /// For a route that checks the state of the server before it submits. A repeat of a command
+    /// that landed must get its first answer, whatever the state is now, so the route reads this
+    /// first. Review found a retry of a creation refused because the defaults moved after it.
+    pub fn repeat_of(&self, id: &CommandId) -> Result<Option<CommandError>, CommandError> {
+        Ok(self.control.get(id)?.map(repeat_answer))
+    }
+
+    /// Apply `command` where revision `base` still runs: the revision that the caller checked
+    /// the state of the zones against. For a route that checks before it submits, such as that a
+    /// zone of this id is a primary. Under the lock of the applier, a repeat of an id that the
+    /// ledger holds gets its first answer, whatever runs. Where another revision runs, nothing is
+    /// recorded, and the answer is [`CommandError::Moved`], so the caller checks again and a retry
+    /// of its key is not refused for a revision it never wrote against. With `if_changed`, as
+    /// [`ConfigManager::submit_if_changed`].
+    pub fn submit_on(
+        &self,
+        command: Command,
+        base: u64,
+        if_changed: bool,
+        now: i64,
+    ) -> Result<Applied, CommandError> {
+        let _applying = self.hold_applying()?;
+        if let Some(recorded) = self.control.get(&command.id)? {
+            return Err(repeat_answer(recorded));
+        }
+        if self.generations.current().map_err(CommandError::Invalid)? != Some(base) {
+            return Err(CommandError::Moved { base });
+        }
+        if if_changed && let Some(applied) = self.already_running(&command)? {
+            return Err(CommandError::AlreadyApplied(applied));
+        }
+        self.apply_locked(command, now)
+    }
+
+    /// Refuse a request with `problem`, where revision `base` still runs, without applying anything.
+    /// For a route that refuses a request by what it checked against `base`, such as a zone that is
+    /// not there. Under the lock of the applier, in this order:
+    ///
+    /// - A repeat of an id that the ledger holds gets its first answer.
+    /// - Where another revision than `base` runs, nothing is recorded ([`CommandError::Moved`]),
+    ///   and the route checks again.
+    /// - Where `against`, the revision that the request names in `If-Match`, is not the one that
+    ///   runs, the answer is [`CommandError::Stale`], as for any change written against an older
+    ///   revision, and a `keyed` command records it as its refusal.
+    /// - Otherwise a `keyed` command is recorded as refused with `problem`, so a retry of the key
+    ///   after the zone changed is refused rather than applied. A request without a key records
+    ///   nothing.
+    ///
+    /// `Ok` means that `problem` is the answer. Review found a keyed deletion of a missing zone
+    /// applied by its retry once the zone was made, and a refusal that passed over a stale
+    /// `If-Match`.
+    pub fn refuse_on(
+        &self,
+        keyed: Option<&Command>,
+        against: Option<u64>,
+        problem: &str,
+        base: u64,
+        now: i64,
+    ) -> Result<(), CommandError> {
+        let _applying = self.hold_applying()?;
+        if let Some(command) = keyed
+            && let Some(recorded) = self.control.get(&command.id)?
+        {
+            return Err(repeat_answer(recorded));
+        }
+        let current = self.generations.current().map_err(CommandError::Invalid)?;
+        if current != Some(base) {
+            return Err(CommandError::Moved { base });
+        }
+        let stale = against
+            .filter(|submitted| Some(*submitted) != current)
+            .map(|submitted| CommandError::Stale {
+                submitted,
+                current: base.to_string(),
+            });
+        let Some(command) = keyed else {
+            return stale.map_or(Ok(()), Err);
+        };
+        let problem = stale
+            .as_ref()
+            .map_or_else(|| problem.to_owned(), ToString::to_string);
+        let summary = summarize(&command.payload);
+        match self
+            .control
+            .record(&command.id, &command.origin, &summary, now)?
+        {
+            state::Outcome::Recorded(_) => {
+                self.control
+                    .set_state(&command.id, CommandState::Failed, Some(&problem), now)?;
+                stale.map_or(Ok(()), Err)
+            }
+            state::Outcome::AlreadyRecorded(recorded) => Err(repeat_answer(recorded)),
+        }
+    }
+
     /// The audit trail, newest first.
     ///
     /// A read, not the store. Handing out `&ControlStore` would hand out its
@@ -1149,30 +1267,7 @@ impl ConfigManager {
         {
             state::Outcome::Recorded(revision) => revision,
             // The answer the first attempt got, which is not always yes.
-            state::Outcome::AlreadyRecorded(recorded) => {
-                // An identifier of a command that made no revision names another kind of
-                // command, whatever its state. Review found a failed update answering a change of
-                // the configuration with the reason the update failed.
-                let Some(revision) = recorded.revision else {
-                    return Err(CommandError::NotARevision { id: recorded.id });
-                };
-                return Err(match recorded.state {
-                    CommandState::Activated => CommandError::AlreadyApplied(Applied {
-                        id: recorded.id,
-                        revision,
-                    }),
-                    CommandState::Failed => CommandError::AlreadyFailed {
-                        id: recorded.id,
-                        problem: recorded
-                            .problem
-                            .unwrap_or_else(|| "no reason was recorded".to_string()),
-                    },
-                    state => CommandError::Unfinished {
-                        id: recorded.id,
-                        state,
-                    },
-                });
-            }
+            state::Outcome::AlreadyRecorded(recorded) => return Err(repeat_answer(recorded)),
         };
 
         // Everything up to the flip can fail, and a failure has to be written
@@ -2563,7 +2658,7 @@ fn apply_payload(
         }
         Payload::CreateFile { path, content } => {
             if files.contains_key(path) {
-                return Err(CommandError::Invalid(ConfigError::invalid(
+                return Err(CommandError::Exists(ConfigError::invalid(
                     &roots.config.path.join(path),
                     "payload",
                     "already exists, and creating it would replace it silently",
@@ -2573,7 +2668,10 @@ fn apply_payload(
         }
         Payload::DeleteFile { path } => {
             if files.remove(path).is_none() {
-                return Err(missing(roots, path, "deleted"));
+                return Err(match missing(roots, path, "deleted") {
+                    CommandError::Invalid(error) => CommandError::Missing(error),
+                    other => other,
+                });
             }
         }
         // Nothing to change. The file set is already what the config root
@@ -2867,6 +2965,33 @@ fn set_in_text(
     }
 
     Ok(document.to_string())
+}
+
+/// What a repeat of the command of `recorded` answers.
+///
+/// An identifier of a command that made no revision names another kind of command, whatever its
+/// state. Review found a failed update answering a change of the configuration with the reason the
+/// update failed.
+fn repeat_answer(recorded: Recorded) -> CommandError {
+    let Some(revision) = recorded.revision else {
+        return CommandError::NotARevision { id: recorded.id };
+    };
+    match recorded.state {
+        CommandState::Activated => CommandError::AlreadyApplied(Applied {
+            id: recorded.id,
+            revision,
+        }),
+        CommandState::Failed => CommandError::AlreadyFailed {
+            id: recorded.id,
+            problem: recorded
+                .problem
+                .unwrap_or_else(|| "no reason was recorded".to_string()),
+        },
+        state => CommandError::Unfinished {
+            id: recorded.id,
+            state,
+        },
+    }
 }
 
 fn missing(roots: &Roots, path: &std::path::Path, verb: &str) -> CommandError {

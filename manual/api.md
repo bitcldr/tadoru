@@ -753,6 +753,45 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### DELETE /api/zones/{id}
+
+Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
+one revision. Its journal stays in the state root, as for a zone deleted by hand.
+
+Role: `operator` or `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Applied`](#schema-applied) as `application/json` | Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or a header this cannot read |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The configuration without the zone would not be valid |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  http://localhost/api/zones/{id}
+```
+
+```json
+{
+  "command": "api:9f31c0a7de54b18e2b7ac641",
+  "revision": 7
+}
+```
+
 ### GET /api/zones/{id}
 
 One zone of an operator.

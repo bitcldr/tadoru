@@ -425,7 +425,7 @@ pub async fn export(
 /// The id of the zone that `path` names, or the problem that says why it names none. The id names
 /// a directory, so nothing uses it before this. A caller asks for the credential first, so a path
 /// that does not read tells a stranger nothing.
-fn zone_id(path: Result<Path<String>, PathRejection>) -> Result<zone::ZoneId, Problem> {
+pub(crate) fn zone_id(path: Result<Path<String>, PathRejection>) -> Result<zone::ZoneId, Problem> {
     let Ok(Path(text)) = path else {
         return Err(Problem::bad_request(
             "the path does not read as the id of a zone",
@@ -517,7 +517,7 @@ fn lines_of(zone: &zone::Zone) -> Vec<RecordLine> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use axum::Router;
@@ -527,7 +527,10 @@ mod tests {
     use tower::ServiceExt as _;
 
     /// The status, the entity tag and the body of one request.
-    async fn call(router: &Router, request: Request<Body>) -> (StatusCode, Option<String>, String) {
+    pub(crate) async fn call(
+        router: &Router,
+        request: Request<Body>,
+    ) -> (StatusCode, Option<String>, String) {
         let response = router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let tag = response
@@ -541,7 +544,7 @@ mod tests {
     }
 
     /// A read with the token of the test server.
-    fn get(path: &str) -> Request<Body> {
+    pub(crate) fn get(path: &str) -> Request<Body> {
         Request::builder()
             .uri(path)
             .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
@@ -559,7 +562,14 @@ mod tests {
 
     /// [`four_zones`], with the manager.
     fn four_zones_with_manager() -> (tempfile::TempDir, Router, Arc<config::ConfigManager>) {
-        let (dir, state, manager, _token) = crate::testing::served_as(Role::Viewer);
+        four_zones_as(Role::Viewer)
+    }
+
+    /// [`four_zones`], with the manager, for a caller of `role`.
+    pub(crate) fn four_zones_as(
+        role: Role,
+    ) -> (tempfile::TempDir, Router, Arc<config::ConfigManager>) {
+        let (dir, state, manager, _token) = crate::testing::served_as(role);
         let records = |extra: &str| {
             format!(
                 "$TTL 300\n@ IN SOA ns admin ( 7 3600 600 604800 300 )\n@ IN NS ns\n\
