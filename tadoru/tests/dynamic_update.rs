@@ -1,6 +1,7 @@
 //! An RFC 2136 update through the built binary: it is answered over TCP, the query path serves it
 //! at once, and the next start serves it again from the journal
-//! (`09-authoritative-zones/05-dynamic-updates.md`).
+//! (`09-authoritative-zones/05-dynamic-updates.md`). A frozen zone refuses one
+//! (`09-authoritative-zones/06-freeze-thaw.md`).
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -104,12 +105,22 @@ fn stop(mut server: Server) {
 /// Send an update that adds `a.lab.test A 192.0.2.<last>` over TCP, and give the code of the
 /// answer.
 fn update(listen: &str, last: u8) -> u8 {
-    let mut message = vec![0x51, 0x52, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+    update_answer(listen, last, false)[3] & 0x0f
+}
+
+/// Send the update of [`update`] over TCP, with an OPT record where `edns` says so, and give the
+/// answer.
+fn update_answer(listen: &str, last: u8, edns: bool) -> Vec<u8> {
+    let mut message = vec![0x51, 0x52, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, u8::from(edns)];
     message.extend_from_slice(APEX);
     message.extend_from_slice(&[0, 6, 0, 1]);
     message.extend_from_slice(b"\x01a");
     message.extend_from_slice(APEX);
     message.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
+    if edns {
+        // The root, type OPT, a payload of 1232 bytes, and no option.
+        message.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+    }
     let mut stream = TcpStream::connect(listen).expect("the server takes a connection");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -126,7 +137,36 @@ fn update(listen: &str, last: u8) -> u8 {
     let mut answer = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
     stream.read_exact(&mut answer).expect("the whole answer");
     assert_eq!(answer[..2], [0x51, 0x52], "the answer of the update");
-    answer[3] & 0x0f
+    answer
+}
+
+/// The code and the text of each Extended DNS Error of `answer`, an answer to an update: the
+/// header, the zone section where it has one, and the OPT record where it has one.
+fn extended_errors(answer: &[u8]) -> Vec<(u16, String)> {
+    let word = |at: usize| u16::from_be_bytes([answer[at], answer[at + 1]]);
+    if word(10) == 0 {
+        return Vec::new();
+    }
+    let mut at = 12;
+    if word(4) == 1 {
+        at = past_name(answer, at) + 4;
+    }
+    // The name of the OPT record, then its type, class and lifetime, then the length of its data.
+    at = past_name(answer, at);
+    assert_eq!(word(at), 41, "the additional record is the OPT record");
+    let end = at + 10 + usize::from(word(at + 8));
+    at += 10;
+    let mut errors = Vec::new();
+    while at + 4 <= end {
+        let (code, length) = (word(at), usize::from(word(at + 2)));
+        let data = &answer[at + 4..at + 4 + length];
+        if code == 15 {
+            let text = String::from_utf8(data[2..].to_vec()).expect("the text is UTF-8");
+            errors.push((u16::from_be_bytes([data[0], data[1]]), text));
+        }
+        at += 4 + length;
+    }
+    errors
 }
 
 /// Whether the server answers `a.lab.test A` with 192.0.2.9.
@@ -294,6 +334,44 @@ fn an_update_on_the_wire_is_served_and_survives_a_restart() {
 
     let server = start(&dir, &runtime).expect("the next start on the same port");
     assert!(serves(&listen, 3), "the next start serves the update");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A frozen zone answers an update over TCP with REFUSED, Extended DNS Error 18 and the text
+/// `zone frozen`, and still serves its records. The freeze is made with the server stopped, so the
+/// next start publishes it to the query path.
+#[test]
+fn a_frozen_zone_refuses_an_update_with_code_18() {
+    let dir = std::env::temp_dir().join(format!("tadoru-frozen-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = lab_zone(&dir);
+
+    let (server, listen) = started(&dir, &runtime);
+    assert_eq!(update(&listen, 9), 0, "the update answers NOERROR");
+    stop(server);
+    let frozen = Command::new(BINARY)
+        .args(["zone", "freeze", "lab-test", "--data-dir"])
+        .arg(&dir)
+        .arg("--runtime-dir")
+        .arg(&runtime)
+        .output()
+        .expect("the freeze runs");
+    assert!(
+        frozen.status.success(),
+        "the freeze: {}",
+        String::from_utf8_lossy(&frozen.stderr)
+    );
+
+    let server = start(&dir, &runtime).expect("the next start on the same port");
+    let answer = update_answer(&listen, 10, true);
+    assert_eq!(answer[3] & 0x0f, 5, "REFUSED");
+    assert_eq!(
+        extended_errors(&answer),
+        [(18, String::from("zone frozen"))],
+        "code 18 with its text"
+    );
+    assert!(serves(&listen, 4), "the frozen zone serves its records");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
