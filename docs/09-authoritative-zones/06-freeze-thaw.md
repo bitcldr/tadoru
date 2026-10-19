@@ -503,6 +503,14 @@ root whose manager does not open. No thaw takes such a zone, so a refusal would 
 no way forward. A restore does not repair a damaged journal: the journal stays as it is, and the
 start stops the zone as before. A journal that does not read or holds another zone says nothing.
 
+A known limit, which the maintainer accepted on 2026-10-19. A build from before the refusal of hand
+edits can stage a hand edit of a dynamic or a frozen zone, and then crash before the flip. The start
+of a newer build finishes that generation, because the staged row holds no payload to check. Only a
+crash in the upgrade from such a build leaves such a row, and no release holds such a build. A rule
+that failed each such staged row was built and dropped (reviews SR1 and SRN1). It also failed the
+checkpoints and rollbacks of the current build after any crash, and a failed row blocked its own
+resend under the same command id.
+
 ### The warning of a serial that stays, as built
 
 A command that changes files as a person does, a file, a setting or a batch of them, warns of each
@@ -571,15 +579,6 @@ update between the two.
       too, because `journal::marks` moves the marks of the journal forward over them. On a frozen
       zone, a command that changes a file of the zone is refused, and so is a rollback that changes
       one. The operator edits the configuration root, and the thaw imports it.
-- [ ] Recovery checks a staged hand edit too. A binary from before the hand-edit refusal can
-      stage a forbidden edit of a dynamic or a frozen zone and crash before the flip, and the
-      start of a newer binary then activates it, because the staged row holds no payload. Store
-      an optional kind of the command, or the result of `check_frozen` and `check_hand_edit`, with
-      the staged row, so that `finish` can refuse such an edit and fail its row with a log line.
-      A legacy staged generation without a kind that changes the files of an operator zone
-      fails closed, and its command must be sent again. The optional kind covers new rows. Test a
-      legacy staged row across a restart. It changes a durable format of `control.sqlite`, so it
-      needs an ADR or an addition to ADR-079 (review HE1-001).
 - [x] A journal cut whose kept journal still ends in the same freeze, so a frozen zone stopped
       for a damaged tail after its freeze has a way back. Test: freeze, a damaged tail, a
       restart that stops the zone, a cut at the freeze, a restart that finds the zone frozen,

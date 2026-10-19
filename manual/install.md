@@ -123,7 +123,10 @@ names the other two roots. It belongs to root, and only you change it.
 Running the script twice is safe, and it is not a no-op. It makes the account and the two roots
 only where they are absent, and an existing root keeps its own owner and mode. It always replaces
 the binary and the unit, which is what makes it the upgrade path. After an upgrade, run `sudo
-systemctl restart tadoru`. A running service keeps the old binary until it stops.
+systemctl restart tadoru`. A running service keeps the old binary until it stops. If you upgrade from a
+build that lets a command change the files of a dynamic zone, stop that server cleanly before you
+start the new binary. A crash of the old build can leave a change staged, and the new build then
+finishes it at its start.
 
 `journalctl -u tadoru` is the log. `systemctl status tadoru` says whether it is running, and
 `tadoru health` says whether it is serving. The two answer different questions: a process that
