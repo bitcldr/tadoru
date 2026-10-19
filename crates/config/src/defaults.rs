@@ -150,8 +150,7 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: How the authority checks that the names are yours. "http-01" asks on port 80
 #: of acme_http_listen. "tls-alpn-01" asks on port 443 over TLS, which
 #: tls_listen or https_listen answers. "dns-01" asks for a TXT record in a zone
-#: of this server. This release reads "dns-01" and refuses it as the revision
-#: is put in force, because it does not write the record yet.
+#: of this server, which the server writes and removes.
 
 # acme_challenge = "http-01"
 

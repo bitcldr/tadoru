@@ -188,9 +188,6 @@ The server refuses these values:
   for the record before it tells the authority. It finds an address as an A or AAAA record in the
   zone of yours that answers the name, or through a `[[forward]]` for the name where no zone of
   yours answers it first. Glue below a delegation does not count.
-- `acme_challenge = "dns-01"` on this release. The server reads it and checks the names, and it
-  does not write the record into a zone yet. So a revision that names it is refused as it is put
-  in force.
 - More than 100 names. One certificate holds 100 at most.
 - An entry of `acme_dns01_skip` that is not an IP address, or that has a port, or is `0.0.0.0` or
   `::`, or is written twice. More than 16 entries, and a list with another `acme_challenge` than

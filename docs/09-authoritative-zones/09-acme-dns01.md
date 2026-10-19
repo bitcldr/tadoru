@@ -94,14 +94,14 @@ fails at step 2.
 
 As built, the first step reads `dns-01` and the wildcard names, and `acme::order::dns01_record`
 gives the owner and the value of the record. The base name of a name for dns-01, without `*.`, holds
-237 characters at most, because its owner `_acme-challenge.<base>` is a name of 253 at most. Until the task of the five steps lands,
-the preflight refuses `dns-01` with "this build checks dns-01 and does not answer it yet". It reads
-the setting whether or not `acme_names` names a name. So no order spends a limit of the authority on
-a challenge that nothing answers. If a plan carries dns-01 anyway, `Run::order` ends it before the
-account key and before any request.
+237 characters at most, because its owner `_acme-challenge.<base>` is a name of 253 at most. Until
+the five steps landed, the preflight refused `dns-01` with "this build checks dns-01 and does not
+answer it yet". So no order spent a limit of the authority on a challenge that nothing answered.
+The preflight no longer refuses it. It keeps the checks of the list above, so a name whose record
+has no place is still refused before any order.
 
 As built, `config::cross_file::acme_dns01` holds the rules of the list above, and `node_refusals`
-calls it with the zones of the snapshot, before the refusal of dns-01 itself. The zone of a name is
+calls it with the zones of the snapshot. The zone of a name is
 the zone that the query path answers it from, `Zones::covering_query`, and it must be a zone of an
 operator. A built-in zone does not count, because the server writes no record into it. So a zone
 of yours at `arpa` does not take a record under `resolver.arpa`, which the built-in zone answers
@@ -151,8 +151,7 @@ As built, the machine gives `Step::Publish { challenges, then }` once every auth
 Each challenge keeps the name of the plan, `*.` included, and `dns01_record` gives its owner and its
 value. An authorization that is valid already adds no record. After the answer to the first check,
 the machine asks for each other check in turn, and then polls the authorizations from the first
-that was pending. Until the five steps land, `Run::order` ends a dns-01 plan before its first
-request, so no run publishes.
+that was pending. `Run::order` then runs the five steps below for each record.
 
 The task of `acme` cannot write a zone, because the command applier of `config` owns the journal. It
 hands the challenge to the binary through a closure of `Sinks`. The binary asks `config` for a
@@ -372,8 +371,11 @@ memory, as the backoff does, so a restart forgets both.
 - [x] The wait for the name servers, with its interval, its limit, and the warning that names NAT
       loopback.
 - [x] `manual/configuration.md`: the third value of `acme_challenge`, the wildcard names, and the
-      refusal of this build.
+      refusals of the preflight.
 - [x] `manual/encrypted-dns.md`: DNS-01, wildcard names, and the zone that must answer the internet.
+- [x] `dns-01` in force: the preflight no longer refuses it and keeps the checks of the zones, with a
+      test on the path that puts a revision in force, and the manual and troubleshooting pages that
+      say so.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 8555 stays `partial`, and `06-acme.md` moves DNS-01 and
       wildcard names from "not built" to "built".
       `manual/rfcs.md` gets the same change for the operator.

@@ -345,7 +345,7 @@ Role: `operator` or `admin`.
 | header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `acme_challenge` | string | no | How the authority checks that the names are yours. `"http-01"` asks on port 80 of `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT record in a zone of this server. The default is `"http-01"`. This release refuses `"dns-01"` as a revision is put in force, because it does not write the record yet. |
+| body | `acme_challenge` | string | no | How the authority checks that the names are yours. `"http-01"` asks on port 80 of `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT record in a zone of this server, which the server writes and removes. The default is `"http-01"`. |
 | body | `acme_contact` | array of string | no | The `mailto:` addresses of the account at the authority. Empty by default. |
 | body | `acme_directory` | string | no | The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a directory. The default is `"letsencrypt"`. |
 | body | `acme_dns01_skip` | array of string | no | The addresses that the wait of dns-01 does not ask, such as the public address of a router with no NAT loopback, which drops a query from inside to its own public address. IP addresses with no port, up to 16. Empty by default, and a non-empty list needs `acme_challenge` to be `"dns-01"`. |
@@ -2186,7 +2186,7 @@ What a new token is asked for.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `acme_challenge` | string | no | How the authority checks that the names are yours. `"http-01"` asks on port 80 of `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT record in a zone of this server. The default is `"http-01"`. This release refuses `"dns-01"` as a revision is put in force, because it does not write the record yet. |
+| `acme_challenge` | string | no | How the authority checks that the names are yours. `"http-01"` asks on port 80 of `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT record in a zone of this server, which the server writes and removes. The default is `"http-01"`. |
 | `acme_contact` | array of string | no | The `mailto:` addresses of the account at the authority. Empty by default. |
 | `acme_directory` | string | no | The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a directory. The default is `"letsencrypt"`. |
 | `acme_dns01_skip` | array of string | no | The addresses that the wait of dns-01 does not ask, such as the public address of a router with no NAT loopback, which drops a query from inside to its own public address. IP addresses with no port, up to 16. Empty by default, and a non-empty list needs `acme_challenge` to be `"dns-01"`. |

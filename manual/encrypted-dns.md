@@ -150,8 +150,8 @@ order after a change of `acme_names` or `acme_directory`, starts at once.
 ### The challenge
 
 Let's Encrypt checks that the name is yours before it issues. It connects to the name from several
-networks of the Internet, so the port it checks must answer from the whole Internet. Two
-challenges are built:
+networks of the Internet, so the port it checks must answer from the whole Internet. Three
+challenges are built. Two of them ask a port of this server:
 
 - `http-01`, the default, on port 80. Forward TCP port 80 from your router to an address in
   `acme_http_listen`. The server answers one path there, the token of an order, and only while the
@@ -160,14 +160,10 @@ challenges are built:
   your router to an address in `tls_listen` or `https_listen`. Choose this one where port 80 is
   taken or closed.
 
-A wildcard name, such as `*.example.net`, needs the third challenge, `dns-01`. "The challenge over
-DNS" below sets it up.
+The third, `dns-01`, asks the DNS instead. A wildcard name, such as `*.example.net`, needs it.
+"The challenge over DNS" below sets it up.
 
 ### The challenge over DNS
-
-This release does not turn `dns-01` on yet. The server reads the settings and the zones and refuses
-what they lack, as this part describes. Then it refuses the revision with `does not answer it yet`.
-The rest of this part says how the challenge works once a release turns it on.
 
 With `dns-01`, the authority reads a TXT record at `_acme-challenge.` and the name. The server
 writes that record into a zone that it holds. It waits until the name servers of the zone hold it,
