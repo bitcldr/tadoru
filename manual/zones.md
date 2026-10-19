@@ -720,7 +720,12 @@ query to: loopback, an unspecified address, link-local or multicast.
 A server inside the zone is reached by its address in the file alone, because its name resolves
 through the stub itself. A server outside the zone has no address here, because a zone file holds
 no name outside its zone. One server at least must be reachable: inside the zone with an address,
-or outside it. Each further server inside the zone without an address gives a warning in the log.
+or outside it. An address counts in a family that this server uses: with `ipv6 = "disabled"`, a
+server with AAAA records alone is no way in. A server outside the zone is reachable where this
+server can look up its address: it recurses, or it forwards to an upstream, and where a zone of
+yours holds the name of the server, that zone holds an address for it. A stub with no server to
+ask is refused. Each further server inside the zone without an address gives a warning in the
+log.
 
 A stub reads no `$INCLUDE` line and no `;off` line. It reads no other `*.zone` file beside
 `records.zone`. The lines and the lifetimes read as in any zone file, and a stub keeps no lifetime.
