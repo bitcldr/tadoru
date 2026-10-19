@@ -59,6 +59,10 @@ Dependency rules that prevent cycles (from external review):
 - `api` depends on `dns-proto`, the pure leaf, for the cache routes: a name read from a request and
   a record written as text (`06-advanced-cache/04-cache-api.md`). It still never depends on
   `pipeline`. A request for the query path travels over a channel the binary answers.
+- `api` depends on `zone` for the zone routes: the id of a zone read from a path, and the records,
+  the state and the freeze of each zone of the running revision (`09-authoritative-zones/07-zone-types.md`).
+  `zone` has no IO, and `config` already depends on it, so the edge adds no IO and no cycle. A
+  change of records still goes to the config manager as a command.
 - `dhcpd` requests DNS record changes through an application-level coordinator in the
   binary crate, not by depending on `zone`.
 - The request pipeline lives in its own crate; `server` only adapts bytes from a

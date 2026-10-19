@@ -370,7 +370,7 @@ history must not delay a configuration change.
       refused setting, its value and the listen addresses move behind a credential. On an
       address the caller is no longer somebody an operator let near a socket. Review found the
       open route naming a setting, and the trade is written above.
-- [ ] `GET /api/zones`, which **phase 09** brings with the authoritative zones. A route for a
+- [x] `GET /api/zones`, which **phase 09** brings with the authoritative zones. A route for a
       file that does not exist answers about nothing. Every other group is served: `server`,
       `node`, `accounts`, `revisions`, `queries` and `health` here, `setup`, `session` and `tokens`
       from `10-auth-tokens.md`, and `blocking` and `clients` from phase 04.

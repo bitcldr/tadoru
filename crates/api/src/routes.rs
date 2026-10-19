@@ -73,6 +73,8 @@ pub fn router() -> Router<ApiState> {
         .route("/stats/top", get(top))
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
+        .route("/zones", get(crate::zones::list))
+        .route("/zones/{id}", get(crate::zones::one))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -102,6 +104,8 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/state",
     "/api/cache",
     "/api/cache/flush",
+    "/api/zones",
+    "/api/zones/{id}",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -1562,7 +1566,7 @@ fn unusable_switch(detail: impl Into<String>) -> Problem {
 /// This is where a client gets the value it sends back in `If-Match`. Reading it
 /// from somewhere else, such as a second call to `/health`, races with whatever
 /// else is changing the configuration. Found by review.
-fn tagged(revision: u64, body: impl IntoResponse) -> axum::response::Response {
+pub(crate) fn tagged(revision: u64, body: impl IntoResponse) -> axum::response::Response {
     ([(header::ETAG, format!("\"{revision}\""))], body).into_response()
 }
 
@@ -4920,6 +4924,8 @@ pub(crate) fn now_seconds() -> i64 {
         top,
         crate::cache::browse,
         crate::cache::flush,
+        crate::zones::list,
+        crate::zones::one,
     ),
     components(schemas(
         config::raw::Server,
@@ -4967,6 +4973,10 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::FlushCache,
         crate::cache::CacheFlushed,
         crate::cache::FlushCounts,
+        crate::zones::ZoneRow,
+        crate::zones::ZoneKind,
+        crate::zones::ZoneEdits,
+        ZoneState,
     )),
     info(
         title = "Tadoru",
