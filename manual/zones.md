@@ -650,8 +650,47 @@ zone into `records.zone` as a new revision. [When something is refused](troubles
 numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it
 cannot, it writes the zone whole, and the log says that the layout was not kept. An update that
 arrives while the checkpoint runs waits for it. A hand edit of the records of a zone with an update
-rule is refused, and so is one of a zone whose changes wait for the checkpoint. Freeze the zone
-first with `tadoru zone freeze`, edit its files, then thaw it ([The command line](cli.md)).
+rule is refused, and so is one of a zone whose changes wait for the checkpoint. The next section
+says how to edit such a zone.
+
+### Editing a zone that takes updates
+
+A zone with an update rule keeps its newest records in its journal, so `records.zone` can lack
+them. An edit of the file by hand would start from old records, and the updates replayed over it
+could come twice or bring back a record that you deleted. So the server refuses a hand edit of the
+records of such a zone: a save of a `*.zone` file, a new or a deleted `*.zone` file, and a new
+`name` in `zone.toml`. It refuses it from an editor, `tadoru config edit`, `tadoru config apply`
+and `tadoru zone import --replace` alike. A change of the rest of `zone.toml`, such as an
+update rule, is taken. Edit such a zone in three steps, with the server stopped:
+
+```bash
+tadoru zone freeze home-arpa
+# Edit the files under zones/home-arpa/ in the configuration root, and raise the serial.
+tadoru zone thaw home-arpa
+```
+
+The freeze writes the updates of the journal into `records.zone`, so the file holds the whole zone.
+From then on the zone answers queries as before. It answers REFUSED to an update, takes no
+checkpoint, and takes no change of its files from a command. A command that changes one of its
+files, deletes the zone or rolls back over its files is refused, and the message says to edit the
+files in the configuration root and thaw. A save of a file of the zone waits, and the zone keeps
+serving its old records.
+
+The thaw reads the files, checks them, and makes them the zone in one new revision. Where the records
+changed, the serial in the SOA record must be ahead of the serial of the freeze, so that a
+secondary takes the change. `tadoru zone thaw --serial-bump` raises it for you and keeps the rest of
+the file as you wrote it. A file that does not read is refused with its line, and the zone stays
+frozen until a thaw goes through. [The command line](cli.md) has both commands, and
+[When something is refused](troubleshooting.md) has each refusal.
+
+A zone without an update rule takes a hand edit at once. Where a change through the API or an ACME
+challenge waits for its checkpoint, the hand edit is refused for those five minutes, or until you
+freeze the zone. An edit that changes the records and keeps the serial is taken with a warning.
+
+Do not rename the directory of a frozen zone. While its directory is gone, every new zone directory
+waits, a command that makes a zone is refused, and the thaw names the new directory and asks you to
+move it back. With the server stopped, move it back, thaw, then rename it. Thaw a
+zone before you restore a backup, too: a restore over a frozen zone is not checked yet.
 
 ### What a policy by address does not prove
 
