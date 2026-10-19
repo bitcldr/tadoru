@@ -4,10 +4,12 @@
 //! of its records by hand starts from a file that can lack those transactions, and the replay of
 //! the journal onto the edited file can apply an update twice or bring back a record that the edit
 //! removed. So the command applier refuses such an edit, and names the freeze, which writes the
-//! journal into the file first.
+//! journal into the file first. A frozen zone takes its edits in the configuration root, and its
+//! thaw imports them, so a command that changes a file of a frozen zone is refused too.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use super::freeze::Held;
 use super::{CommandError, ConfigManager, Payload};
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet};
@@ -28,6 +30,160 @@ pub(crate) fn uncheck_hand_edits() {
 }
 
 impl ConfigManager {
+    /// Refuse `payload` where it changes a file of a frozen zone, against the running revision
+    /// `current` and the file set `files` that the command makes. It runs before the files are
+    /// checked, so a broken edit of a frozen zone meets the freeze rather than a parse error.
+    ///
+    /// A zone that the running generation does not hold is made, and passes: a zone made over a
+    /// journal that ends in a freeze is published frozen. Any other zone with a file in the payload
+    /// is refused where it is frozen, and a command that deletes it whole says to thaw it first.
+    /// Before the first replay of a process, a journal that does not say whether its zone is frozen
+    /// refuses a command that keeps the zone. A rollback is refused where it changes a file of a
+    /// frozen zone, and where the record of the running revision cannot be read or names another
+    /// revision, so that nothing proves that it leaves the files of a frozen zone.
+    pub(super) fn check_frozen(
+        &self,
+        payload: &Payload,
+        current: Option<u64>,
+        files: &FileSet,
+    ) -> Result<(), CommandError> {
+        #[cfg(test)]
+        if HAND_EDITS_UNCHECKED.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        let Some(current) = current else {
+            return Ok(());
+        };
+        let parent = self.recorded_generation(current).ok().flatten();
+        if let Payload::Rollback { .. } = payload {
+            return self.check_rollback(parent.as_ref(), files);
+        }
+        let mut edited = Vec::new();
+        edited_paths(payload, &mut edited);
+        let ids: std::collections::BTreeSet<zone::ZoneId> =
+            edited.iter().filter_map(|path| zone_of(path)).collect();
+        for id in ids {
+            let meta = Path::new(crate::zones::DIR)
+                .join(id.as_str())
+                .join(crate::zones::META);
+            if let Some(parent) = &parent
+                && !parent.manifest.iter().any(|entry| entry.path == meta)
+            {
+                continue;
+            }
+            let stays = files.contains_key(&meta);
+            match self.files_held(&id) {
+                Held::Frozen(_) if stays => {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &format!(
+                            "zone {id} is frozen: edit the files in the configuration root, then \
+                             tadoru zone thaw {id}"
+                        ),
+                    ));
+                }
+                Held::Frozen(_) => {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &format!(
+                            "zone {id} is frozen: thaw it first with tadoru zone thaw {id}, then \
+                             delete it"
+                        ),
+                    ));
+                }
+                Held::Unread(why) if stays => {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &format!(
+                            "zone {id} takes no hand edit: its journal does not say whether the \
+                             zone is frozen ({why}). Bring its journal back first, for example with tadoru zone journal cut or tadoru \
+                         zone journal remake"
+                        ),
+                    ));
+                }
+                Held::Unread(_) | Held::Free => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse a rollback to the file set `files` that changes a file of a frozen zone of the
+    /// running generation `parent`: the projection leaves such a file alone, so the zone would
+    /// serve files that its directory in the configuration root does not show. With no `parent`,
+    /// nothing proves which files the rollback changes, so any frozen zone refuses it.
+    fn check_rollback(
+        &self,
+        parent: Option<&ConfigGeneration>,
+        files: &FileSet,
+    ) -> Result<(), CommandError> {
+        let Some(parent) = parent else {
+            let zones = self.roots.state.path.join(crate::zones::DIR);
+            let Ok(entries) = std::fs::read_dir(&zones) else {
+                return Ok(());
+            };
+            for entry in entries.flatten() {
+                let Some(id) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| zone::ZoneId::new(name).ok())
+                else {
+                    continue;
+                };
+                if let Held::Frozen(_) = self.files_held(&id) {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &format!(
+                            "zone {id} is frozen, and the record of the running revision cannot \
+                             be read, so nothing proves that this rollback leaves its files: thaw \
+                             it first with tadoru zone thaw {id}, then roll back"
+                        ),
+                    ));
+                }
+            }
+            return Ok(());
+        };
+        let mut ids: Vec<zone::ZoneId> = Vec::new();
+        let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
+            .manifest
+            .iter()
+            .map(|entry| (entry.path.as_path(), entry.digest))
+            .collect();
+        let paths = before
+            .keys()
+            .copied()
+            .chain(files.keys().map(PathBuf::as_path));
+        for path in paths {
+            let after = files
+                .get(path)
+                .map(|(bytes, _)| crate::generation::digest_of(bytes));
+            if before.get(path).copied() == after {
+                continue;
+            }
+            if let Some(id) = zone_of(path)
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        for id in ids {
+            if let Held::Frozen(_) = self.files_held(&id) {
+                return Err(refusal(
+                    self,
+                    &id,
+                    &format!(
+                        "zone {id} is frozen, and this rollback changes its files: thaw it first \
+                         with tadoru zone thaw {id}, then roll back"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Refuse `payload` where it edits by hand a zone that cannot take the edit, against the
     /// running generation `parent` and the file set `files` that the command makes.
     ///

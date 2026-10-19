@@ -1327,6 +1327,10 @@ impl ConfigManager {
         // already made here. Building it after activation instead left the
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
+        // A command that changes a file of a frozen zone, and a rollback over one, are refused
+        // before the files are checked, so a broken edit of a frozen zone meets the freeze first
+        // (`09-authoritative-zones/06-freeze-thaw.md`).
+        self.check_frozen(&command.payload, current, &files)?;
         let checked = validate(&files, &self.roots, revision)?;
         // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
         // takes what a start or a restore finds, and a start that refused it takes DNS down. A
