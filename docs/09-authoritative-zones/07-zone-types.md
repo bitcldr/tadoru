@@ -635,7 +635,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       This closes the tasks of `POST`, `DELETE` and the `Batch` in
       `03-config-store-and-api/09-http-api.md`, and the task of `POST /api/zones` in
       `08-zone-defaults.md`.
-- [ ] `PATCH /api/zones/{id}`: a `Set` of `zone.toml` with `If-Match`, and `409 Conflict` on a
+- [x] `PATCH /api/zones/{id}`: a `Set` of `zone.toml` with `If-Match`, and `409 Conflict` on a
       frozen zone under the lock of the applier.
 - [x] `GET /api/zones/{id}/records` in pages, with an opaque version of the records that the cursor
       of the pages reads, and `GET /api/zones/{id}/export` as a master file.
