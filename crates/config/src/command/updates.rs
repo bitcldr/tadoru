@@ -14,7 +14,7 @@ use tadoru_core::CommandState;
 use zone::Origin;
 use zone::journal::{Added, Addition, Header, Kind, Removal, Removed, Transaction};
 
-use super::{Command, ConfigManager, Payload};
+use super::{Command, CommandError, ConfigManager, Payload};
 use crate::journal::chain::{Chain, Standing, chain, named_by, recorded};
 use crate::journal::lost::{FileReading, Known, Lost, lost, lost_without_ledger};
 use crate::journal::{FILE, Journal, Tail, new_id};
@@ -259,7 +259,22 @@ pub fn update_command(
 /// manager. So the compiler holds the check of the policy under the lock. Review found a test that
 /// could not tell a check under the lock from one just before it.
 pub(super) struct Applying<'a> {
+    manager: &'a ConfigManager,
     _guard: std::sync::MutexGuard<'a, super::Gate>,
+}
+
+impl Drop for Applying<'_> {
+    /// Publish the view of the zones before the lock goes, so the next reader sees what this
+    /// writer left, and no reader sees half of it (`command/view.rs`). A writer that panics
+    /// leaves a view whose states do not read, because what it changed is not known, and the next
+    /// writer builds the view again.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.manager.lose_view();
+        } else {
+            self.manager.publish_view();
+        }
+    }
 }
 
 impl ConfigManager {
@@ -276,7 +291,10 @@ impl ConfigManager {
         if *guard == super::Gate::Closed || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(super::Closed);
         }
-        Ok(Applying { _guard: guard })
+        Ok(Applying {
+            manager: self,
+            _guard: guard,
+        })
     }
 
     /// Close the command applier, for a stop of the server.
@@ -1228,11 +1246,16 @@ impl ConfigManager {
         // `remake_missing` finished what an earlier writer left, before the row (ADR-079).
         let bound = self.bound(id, published.revision)?;
         // The zone serves its journal now, so the reason of the start or of a remake to keep it at
-        // its files is over, whether or not the update changes anything.
-        self.at_files
+        // its files is over, whether or not the update changes anything. Taken to change only
+        // where it names the zone, so an update refused below builds no view (`command/view.rs`).
+        let mut at_files = self
+            .at_files
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if at_files.contains_key(id) {
+            at_files.remove(id);
+        }
+        drop(at_files);
 
         // The serial moves by the scheme of the zone's `zone.toml`, and else by `[zones]` of the
         // active generation (`08-zone-defaults.md`), read per update, so a generation that changes
@@ -1996,14 +2019,87 @@ impl ConfigManager {
         &self,
         snapshot: &crate::live::Snapshot,
     ) -> Vec<(zone::ZoneId, ZoneState, Arc<str>)> {
-        let mut named: Vec<(zone::ZoneId, ZoneState, Arc<str>)> = Vec::new();
+        // A record that cannot be read names no listed zone and is logged, so the health report
+        // still answers.
+        let listed = match self.listed_at_files(snapshot.revision, false) {
+            Ok(Some(listed)) => listed,
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    revision = snapshot.revision,
+                    "the record of the revision cannot be read, so the health report names no \
+                     zone that it lists"
+                );
+                Vec::new()
+            }
+        };
+        self.states_of(snapshot, &listed)
+    }
+
+    /// Each zone that the record of `revision` lists as unmarked and that has no anchor, the last
+    /// remake made under the revision (ADR-079), with the reason that names it at its files.
+    /// `None` where no record of the revision reads: no row, no record in it, or a record of
+    /// another revision. With `strict`, a chain of a listed zone that the ledger cannot give is an
+    /// error, and without it a warning, and the zone counts as at its files.
+    pub(super) fn listed_at_files(
+        &self,
+        revision: u64,
+        strict: bool,
+    ) -> Result<Option<AtFiles>, CommandError> {
+        let Some(record) = self.recorded_generation(revision)? else {
+            return Ok(None);
+        };
+        let mut listed = Vec::new();
+        for zone in &record.unmarked {
+            let Ok(id) = zone::ZoneId::new(zone) else {
+                continue;
+            };
+            let anchored = match self.chain_of_zone(&id, revision, None, true, None) {
+                Ok(chain) => chain.is_some(),
+                Err(error) if strict => return Err(error.into()),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        zone = %id,
+                        "the ledger cannot give the chain of a listed zone"
+                    );
+                    false
+                }
+            };
+            if !anchored {
+                listed.push((
+                    id,
+                    Arc::from(
+                        "the revision lists the zone as unmarked, so nothing says which \
+                         transactions its files hold",
+                    ),
+                ));
+            }
+        }
+        Ok(Some(listed))
+    }
+
+    /// The states of [`ConfigManager::zone_states`], with `listed` as the zones that the record of
+    /// the revision lists at their files ([`ConfigManager::listed_at_files`]).
+    pub(super) fn states_of(
+        &self,
+        snapshot: &crate::live::Snapshot,
+        listed: &[(zone::ZoneId, Arc<str>)],
+    ) -> Vec<(zone::ZoneId, ZoneState, Arc<str>)> {
+        // By key, so the cost grows with the zones and the log of their count: the view builds
+        // these at each change (`command/view.rs`). Review found a scan of the zones per zone.
+        let held: std::collections::HashSet<&zone::ZoneId> = snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == Origin::Operator)
+            .map(zone::Zone::id)
+            .collect();
+        let mut named: std::collections::BTreeMap<zone::ZoneId, (ZoneState, Arc<str>)> =
+            std::collections::BTreeMap::new();
         let mut name = |id: &zone::ZoneId, state: ZoneState, reason: Arc<str>| {
-            let held = snapshot
-                .zones
-                .iter()
-                .any(|zone| zone.origin() == Origin::Operator && zone.id() == id);
-            if held && !named.iter().any(|(known, _, _)| known == id) {
-                named.push((id.clone(), state, reason));
+            if held.contains(id) && !named.contains_key(id) {
+                named.insert(id.clone(), (state, reason));
             }
         };
         // A zone turned off first, because it answers no name, whatever its journal says.
@@ -2021,47 +2117,8 @@ impl ConfigManager {
                 name(zone.id(), ZoneState::Stopped, Arc::from(reason));
             }
         }
-        match self.recorded_generation(snapshot.revision) {
-            Ok(Some(record)) => {
-                for listed in &record.unmarked {
-                    let Ok(id) = zone::ZoneId::new(listed) else {
-                        continue;
-                    };
-                    // A listed zone with an anchor, the last remake made under the revision, takes
-                    // updates (ADR-079). The start names it where it does not.
-                    let anchored =
-                        match self.chain_of_zone(&id, snapshot.revision, None, true, None) {
-                            Ok(chain) => chain.is_some(),
-                            Err(error) => {
-                                tracing::warn!(
-                                    %error,
-                                    zone = %id,
-                                    "the ledger cannot give the chain of a listed zone"
-                                );
-                                false
-                            }
-                        };
-                    if !anchored {
-                        name(
-                            &id,
-                            ZoneState::AtFiles,
-                            Arc::from(
-                                "the revision lists the zone as unmarked, so nothing says which \
-                                 transactions its files hold",
-                            ),
-                        );
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    revision = snapshot.revision,
-                    "the record of the revision cannot be read, so the health report names no \
-                     zone that it lists"
-                );
-            }
+        for (id, reason) in listed {
+            name(id, ZoneState::AtFiles, Arc::clone(reason));
         }
         for (id, reason) in self
             .at_files
@@ -2099,8 +2156,10 @@ impl ConfigManager {
             };
             name(id, state, Arc::from(reason));
         }
-        named.sort_by(|one, other| one.0.cmp(&other.0));
         named
+            .into_iter()
+            .map(|(id, (state, reason))| (id, state, reason))
+            .collect()
     }
 
     /// Set the head of each zone that [`ConfigManager::replay_journals`] replayed, once the
@@ -3600,6 +3659,9 @@ pub enum ZoneState {
     Unsettled,
 }
 
+/// Zones at their files, each with the reason.
+pub(super) type AtFiles = Vec<(zone::ZoneId, Arc<str>)>;
+
 /// What the start did with the journal of each zone (`ConfigManager::replay_and_publish`).
 #[derive(Debug, Default)]
 pub struct Replayed {
@@ -4048,7 +4110,7 @@ impl OpenJournal {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(super) mod tests {
     use super::super::checkpoint::{
         CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
     };
@@ -4085,12 +4147,16 @@ mod tests {
     }
 
     /// A sender that no rule of a test zone names.
-    fn stranger() -> std::net::IpAddr {
+    pub(in crate::command) fn stranger() -> std::net::IpAddr {
         std::net::IpAddr::from([198, 51, 100, 1])
     }
 
     /// `command` as sent by `address` over `over`.
-    fn sent_by(mut command: Command, address: std::net::IpAddr, over: Transport) -> Command {
+    pub(in crate::command) fn sent_by(
+        mut command: Command,
+        address: std::net::IpAddr,
+        over: Transport,
+    ) -> Command {
         if let Payload::ZoneUpdate {
             sender, transport, ..
         } = &mut command.payload
@@ -4106,7 +4172,7 @@ mod tests {
         std::net::IpAddr::from([192, 0, 2, 1])
     }
 
-    fn command(name: &str, update: Update<'static>) -> Command {
+    pub(in crate::command) fn command(name: &str, update: Update<'static>) -> Command {
         Command {
             id: id(name),
             origin: ChangeOrigin::DynamicUpdate {
@@ -4538,7 +4604,7 @@ mod tests {
     }
 
     /// The update that adds `<label>.example.test A 192.0.2.<last>`.
-    fn add(label: &str, last: u8) -> Update<'static> {
+    pub(in crate::command) fn add(label: &str, last: u8) -> Update<'static> {
         let mut owner = vec![u8::try_from(label.len()).unwrap()];
         owner.extend_from_slice(label.as_bytes());
         update(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last], &owner)

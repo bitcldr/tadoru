@@ -244,6 +244,7 @@ pub(crate) mod hand_edit;
 mod remake;
 mod thaw;
 mod updates;
+pub mod view;
 pub use checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
     CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed,
@@ -315,7 +316,7 @@ pub struct ConfigManager {
     /// Where the journal of each zone stood after the last transaction this process appended,
     /// or that an append did not settle. Under the lock of the applier
     /// (`command/updates.rs`).
-    heads: Mutex<std::collections::HashMap<zone::ZoneId, updates::Head>>,
+    heads: view::Counted<std::collections::HashMap<zone::ZoneId, updates::Head>>,
     /// The zones that the replay of the start stopped, with the reason, which every generation of
     /// this process keeps stopped (`command/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
@@ -323,10 +324,13 @@ pub struct ConfigManager {
     /// update could not make again, with the reason: one source of the zones the health report
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
     /// accepts it for an update, or when a generation deletes it (`command/updates.rs`).
-    at_files: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    at_files: view::Counted<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
     /// generation (`09-authoritative-zones/06-freeze-thaw.md`).
     frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
+    /// The state of each zone with the live snapshot, which the applier publishes as it lets its
+    /// lock go, so a reader of the zones takes no lock (`command/view.rs`).
+    view: arc_swap::ArcSwapOption<view::ZoneView>,
     /// Whether a replay filled [`ConfigManager::frozen`]: the replay of the start, or the check of
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
     /// than the journal (`command/freeze.rs`).
@@ -426,10 +430,11 @@ impl ConfigManager {
             preflight: None,
             commit: None,
             zones_commit: None,
-            heads: Mutex::default(),
+            heads: view::Counted::default(),
             stopped: Mutex::default(),
-            at_files: Mutex::default(),
+            at_files: view::Counted::default(),
             frozen: Mutex::default(),
+            view: arc_swap::ArcSwapOption::empty(),
             frozen_read: std::sync::atomic::AtomicBool::new(false),
             logged_waiting: Mutex::default(),
             logged_moves: Mutex::default(),
