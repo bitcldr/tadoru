@@ -2319,7 +2319,12 @@ WARN the cache snapshot is larger than this cache can hold, so the cache starts 
 
 The first is ordinary. An edit while the server was stopped can change what an answer means.
 That holds for an upstream, a `[[forward]]`, the resolution mode, the rebinding settings and the
-DNSSEC settings. So the old answers are not used. The second is ordinary too. The server trusts other root keys than it did at the
+DNSSEC settings. It also holds for the route above a `[[forward]]` that validates: a zone of yours
+or a delegation in it over its suffix, a stub zone above it, or other servers that such a stub
+learned. So the old answers are not used. A reload empties the cache for the same changes while
+the server runs. So does each refresh of a stub zone that learns its servers, where a validating
+`[[forward]]` sits inside it and the refresh brings other servers. If the cache empties often, turn
+`dnssec` of that forward to `insecure`, or give the stub zone its servers in `records.zone`. The second is ordinary too. The server trusts other root keys than it did at the
 write, so it does not use the answers that the old keys proved. The third covers every file this
 build cannot read. A disk that damaged the file is one cause, and a file another version wrote is
 another. The fourth is a machine with no real-time clock that starts at a saved or zero time. Set

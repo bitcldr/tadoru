@@ -15,7 +15,7 @@ use crate::Settings;
 
 /// The number of the byte form. A later build that adds a field writes another number, and the
 /// comparison refuses the file.
-const FORM: u8 = 5;
+const FORM: u8 = 6;
 
 /// Each setting that decides whether a cached answer is still an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,13 @@ pub(crate) struct AnswerIdentity {
     dnssec: Option<&'static str>,
     inside: Vec<IpNet>,
     nat64: Vec<IpNet>,
+    /// The route of the DS question above each validating `[[forward]]`, and above each route it
+    /// goes to, by name: a zone of this server, nobody, or the route that answers, with the servers
+    /// of a stub. A forward has no trust epoch of its own, so an answer it proved under one route
+    /// above is no proof under another. Empty in the identity of settings alone, because only the
+    /// routes built show it (`Policy::routes_above`). Review found a snapshot of the old route
+    /// accepted.
+    above: Vec<(String, String)>,
 }
 
 impl AnswerIdentity {
@@ -197,7 +204,13 @@ impl AnswerIdentity {
                 .map(|validator| validator.support.sha1().as_str()),
             inside: rebinding.inside().to_vec(),
             nat64: rebinding.nat64().to_vec(),
+            above: Vec::new(),
         }
+    }
+
+    /// The same identity, with `above` as the routes above the validating forwards.
+    pub(crate) fn with_routes_above(self, above: Vec<(String, String)>) -> Self {
+        Self { above, ..self }
     }
 
     /// Whether two identities decide the same answers, leaving out the rebinding switch. Turning
@@ -212,6 +225,7 @@ impl AnswerIdentity {
             && self.dnssec == other.dnssec
             && self.inside == other.inside
             && self.nat64 == other.nat64
+            && self.above == other.above
     }
 
     /// Whether `self` turns the rebinding check on where `before` had it off.
@@ -290,6 +304,12 @@ impl AnswerIdentity {
             for net in list {
                 text(&mut out, &net.to_string());
             }
+        }
+        // The routes above the validating forwards, which form 6 added.
+        count(&mut out, self.above.len());
+        for (suffix, route) in &self.above {
+            text(&mut out, suffix);
+            text(&mut out, route);
         }
         out
     }

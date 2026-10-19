@@ -978,6 +978,8 @@ pub struct Cache {
     /// (`07-dnssec-validation/03-denial-of-existence.md`). A sixteenth of the bytes, beside the
     /// shards of answers rather than inside them, because a span answers names that no entry holds.
     spans: spans::Spans,
+    /// The highest generation that [`Cache::next_generation`] gave.
+    issued: AtomicU64,
 }
 
 impl Cache {
@@ -1052,6 +1054,7 @@ impl Cache {
             origin: Instant::now(),
             hasher: NameHasher::default(),
             spans: spans::Spans::new(span_bytes),
+            issued: AtomicU64::new(0),
         }
     }
 
@@ -1912,6 +1915,26 @@ impl Cache {
         self.spans.read(apex, via, generation, clocks, read)
     }
 
+    /// A generation above `after` that this cache gave nobody before: one more than the higher of
+    /// `after` and the last one it gave. Two policies that move the generation of one policy over
+    /// this cache, such as two services built from one, then never share one, and neither reads
+    /// what the other stored. Review found both given the generation after `after`.
+    pub fn next_generation(&self, after: Generation) -> Generation {
+        let mut issued = self.issued.load(Ordering::Relaxed);
+        loop {
+            let next = issued.max(after.value()).wrapping_add(1);
+            match self.issued.compare_exchange_weak(
+                issued,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Generation::new(next),
+                Err(now) => issued = now,
+            }
+        }
+    }
+
     /// Drop the spans of every generation other than `current`, and answer how many zones went.
     /// A reload that moves the generation calls it, because nothing reads those zones again.
     pub fn retire_spans(&self, current: Generation) -> usize {
@@ -2137,6 +2160,21 @@ mod tests {
 
     /// The spans live inside the cache: a fill is read back, a flush of everything reaches them, a
     /// reload keeps them, and a retire drops the old generation.
+    /// Each generation that the cache gives is above the one asked after and above every one it
+    /// gave, so two moves from one generation get two.
+    #[test]
+    fn each_generation_given_is_new() {
+        let cache = Cache::new(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        let five = Generation::new(5);
+        assert_eq!(cache.next_generation(five), Generation::new(6));
+        assert_eq!(cache.next_generation(five), Generation::new(7));
+        assert_eq!(
+            cache.next_generation(Generation::new(10)),
+            Generation::new(11)
+        );
+        assert_eq!(cache.next_generation(five), Generation::new(12));
+    }
+
     #[test]
     fn the_cache_holds_the_spans_beside_the_answers() {
         let cache = cache();
