@@ -10,6 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use super::freeze::Held;
+use super::remake::Work;
+use super::updates::ReadFor;
 use super::{CommandError, ConfigManager, Payload};
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet};
@@ -416,27 +418,37 @@ impl ConfigManager {
         }
         // A zone that this process stops, or whose journal does not read, takes no freeze, so the
         // refusal names the way back to a journal rather than the freeze.
-        if let Some(reason) = self
+        // The reason is taken out of the lock, which the check of the cut below must not hold.
+        let stopped = self
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
-        {
-            // A journal that ends in a freeze takes no cut and no remake either, and a stopped zone
-            // takes no thaw, so nothing on this server brings it back yet (review HE2-003).
-            let problem = if self.journal_ends_in_freeze(id) {
-                format!(
+            .cloned();
+        if let Some(reason) = stopped {
+            // A journal that ends in a freeze takes no remake, and a stopped zone takes no thaw,
+            // but a cut back to the freeze keeps it, so the next start finds the zone frozen
+            // (review HE2-003). The message names the cut only where the cut works (FR2-001).
+            let problem = match self.freeze_cut(id) {
+                FreezeCut::Keeps => format!(
                     "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
-                     no hand edit. The thaw, the freeze and the journal commands all refuse such a \
-                     zone: this is a known dead end, and restoring from a backup is the way out \
-                     today"
-                )
-            } else {
-                format!(
+                     no hand edit. With the server stopped, cut the journal back to the freeze with \
+                     tadoru zone journal cut {id}: the next start finds the zone frozen, and its \
+                     thaw takes the edit"
+                ),
+                FreezeCut::Refused => format!(
+                    "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
+                     no hand edit. No journal command keeps that freeze: a remake would drop it, \
+                     and a cut at the freeze does not pass its checks. That is a known dead end, \
+                     and restoring from a backup is the way out"
+                ),
+                FreezeCut::NoFreeze => format!(
                     "zone {id} is stopped ({reason}), so it takes no hand edit. Bring its journal \
                      back first, for example with tadoru zone journal cut or tadoru zone journal \
-                     remake"
-                )
+                     remake. Where the zone was frozen and the frame of its freeze is damaged or its \
+                     journal is gone, no journal command keeps the freeze: that is a known dead end, \
+                     and restoring from a backup is the way out"
+                ),
             };
             return Err(refusal(self, id, &problem));
         }
@@ -476,14 +488,23 @@ impl ConfigManager {
         }
     }
 
-    /// Whether the last whole transaction of the journal of zone `id` is a freeze, read as far as
-    /// it reads, a damaged tail after it included.
-    fn journal_ends_in_freeze(&self, id: &zone::ZoneId) -> bool {
-        std::fs::read(self.journal_path(id))
-            .ok()
-            .and_then(|bytes| zone::journal::read(&bytes).ok())
-            .and_then(|reading| reading.transactions.last().map(|(last, _)| last.kind))
-            == Some(zone::journal::Kind::Freeze)
+    /// What a cut does for the freeze in which the whole frames of the journal of zone `id` end.
+    /// It keeps the freeze where every check of the cut passes ([`ConfigManager::cut_of`]) and its
+    /// default point is that freeze (review FR2-001). The server can run here, so the zone is read
+    /// with no write ([`ConfigManager::read_journal_command`], [`ReadFor::Generation`]). The cut,
+    /// run later with the server stopped, reads it again.
+    fn freeze_cut(&self, id: &zone::ZoneId) -> FreezeCut {
+        let bytes = std::fs::read(self.journal_path(id)).ok();
+        let Ok(Some(frozen)) = self.standing_freeze(id, bytes.as_deref()) else {
+            return FreezeCut::NoFreeze;
+        };
+        let Ok(read) = self.read_journal_command(id, Work::Cut) else {
+            return FreezeCut::Refused;
+        };
+        match self.cut_of(id, &read, None, ReadFor::Generation) {
+            Ok(cut) if cut.at() == frozen.sequence => FreezeCut::Keeps,
+            _ => FreezeCut::Refused,
+        }
     }
 
     /// Whether the journal of zone `id` holds a change transaction past the point that its files
@@ -562,6 +583,17 @@ enum Changes {
 /// batch included. A thaw, a checkpoint and a rollback are no edit of this kind: the thaw and the
 /// checkpoint carry the files that the server made for the zone, and a rollback puts back the
 /// files of a revision that ran.
+/// What a cut does for the freeze in which the journal of a stopped zone ends
+/// ([`ConfigManager::freeze_cut`]).
+enum FreezeCut {
+    /// No freeze that stands reads in the journal.
+    NoFreeze,
+    /// The cut at the freeze passes every check, and keeps it.
+    Keeps,
+    /// The journal ends in a freeze, and a cut at it does not pass its checks.
+    Refused,
+}
+
 fn edited_paths<'a>(payload: &'a Payload, out: &mut Vec<&'a Path>) {
     match payload {
         Payload::ReplaceFile { path, .. }
