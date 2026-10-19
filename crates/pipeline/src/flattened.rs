@@ -75,6 +75,12 @@ pub struct FlatSet {
     /// Whether a lookup after the one that made the set failed. A failed set is stale past its
     /// lifetime, and so is one that no new set replaced within [`LOOKUP_WAIT`] of it.
     failed: bool,
+    /// The chain of names that each lookup of the set read, the target first, with the type it
+    /// asked: the chain that `DnsService::flatten_lookup_of` judged. The hand-over of a revision,
+    /// and the publish of new zones, judge each chain again under the policy that comes, and drop
+    /// the set where one fails (`09-authoritative-zones/03-aname.md`). One chain per target and
+    /// type, so 16 at most for the 8 targets of an owner, of at most `zone::MAX_CHAIN` + 1 names.
+    chains: Vec<(RecordType, Vec<Name<'static>>)>,
 }
 
 impl FlatSet {
@@ -95,7 +101,19 @@ impl FlatSet {
             expires,
             stale_until,
             failed: false,
+            chains: Vec::new(),
         }
+    }
+
+    /// The same set, with `chains`, the chain of names that each of its lookups read.
+    #[must_use]
+    pub fn with_chains(self, chains: Vec<(RecordType, Vec<Name<'static>>)>) -> Self {
+        Self { chains, ..self }
+    }
+
+    /// The chain of names that each lookup of the set read, with the type it asked.
+    pub fn chains(&self) -> &[(RecordType, Vec<Name<'static>>)] {
+        &self.chains
     }
 
     /// The set that a lookup read at `read_at`, where every answer arrived at `read_at` and the
@@ -294,10 +312,22 @@ pub fn chain(target: &Name<'static>, answers: &[Record<'static>]) -> Vec<Name<'s
 #[derive(Debug, Default)]
 pub struct Flattened {
     slots: ArcSwap<HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>>,
-    /// The revision that the last reload handed over. A write of a set and a hand-over take this
-    /// lock, so no set of an older revision lands after the hand-over dropped the sets. A query
-    /// takes no lock.
-    revision: Mutex<u64>,
+    /// The revision that the last reload handed over, and how many hand-overs and publishes of
+    /// zones moved the policy. A write of a set and a hand-over take this lock, so no set of an
+    /// older revision lands after the hand-over dropped the sets. A query takes no lock.
+    fence: Mutex<Fence>,
+}
+
+/// What a lookup of the flattening task started under: the revision that the last reload handed
+/// over, and the count of the hand-overs and the publishes of zones. A set that a lookup read is
+/// written only where neither moved since it started ([`Flattened::insert_read`]), because the
+/// policy that judged its chain may no longer be the one in force. A publish of zones moves the
+/// count with no revision. Review found a set that a lookup across a publish stored after the
+/// publish judged the sets again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fence {
+    revision: u64,
+    moves: u64,
 }
 
 /// The sets that a new revision drops at its hand-over.
@@ -315,7 +345,7 @@ impl Flattened {
     pub(crate) fn at(revision: u64) -> Self {
         Self {
             slots: ArcSwap::default(),
-            revision: Mutex::new(revision),
+            fence: Mutex::new(Fence { revision, moves: 0 }),
         }
     }
 
@@ -345,10 +375,27 @@ impl Flattened {
     /// revision that the last reload handed over: the lookup ran under a policy that queries no
     /// longer read.
     pub fn insert(&self, key: &OwnerKey, revision: u64, set: FlatSet) -> bool {
-        let handed = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
-        if *handed != revision {
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        if fence.revision != revision {
             return false;
         }
+        self.store(key, set)
+    }
+
+    /// Write the set that a lookup read, which started under `fence` ([`Flattened::fence`]), as
+    /// [`Flattened::insert`] does. It is refused where a hand-over or a publish of zones moved the
+    /// fence since, because the chains of the set were judged under a policy that is no longer in
+    /// force. The lookup of the task writes through here.
+    pub fn insert_read(&self, key: &OwnerKey, fence: Fence, set: FlatSet) -> bool {
+        let now = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        if *now != fence {
+            return false;
+        }
+        self.store(key, set)
+    }
+
+    /// Put `set` in the slot of `key`, where the map holds one, under the lock of the fence.
+    fn store(&self, key: &OwnerKey, set: FlatSet) -> bool {
         match self.slots.load().get(key) {
             Some(slot) => {
                 slot.store(Some(Arc::new(set)));
@@ -356,6 +403,29 @@ impl Flattened {
             }
             None => false,
         }
+    }
+
+    /// Drop the set of `key` after a lookup of `revision` that a rule of the owner's zone refused
+    /// (`DnsService::flatten_lookup_of`), and say whether it was taken, as [`Flattened::fail`]
+    /// does. A refusal is no passing failure: the last set came from a chain that the rule now
+    /// refuses as well, so the owner answers Not Ready until a lookup passes.
+    pub fn forbid(&self, key: &OwnerKey, revision: u64) -> bool {
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        if fence.revision != revision {
+            return false;
+        }
+        match self.slots.load().get(key) {
+            Some(slot) => {
+                slot.store(None);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The fence that a lookup starting now runs under.
+    pub fn fence(&self) -> Fence {
+        *self.fence.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Take a failed lookup of `revision` for an owner that the map holds, and say whether it was
@@ -366,8 +436,8 @@ impl Flattened {
     /// the revision that the last reload handed over, as a set is. The check and the mark take the
     /// lock of the hand-over, so a failure that a reload discards marks nothing.
     pub fn fail(&self, key: &OwnerKey, revision: u64, now: Instant) -> bool {
-        let handed = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
-        if *handed != revision {
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        if fence.revision != revision {
             return false;
         }
         let slots = self.slots.load();
@@ -385,15 +455,26 @@ impl Flattened {
 
     /// The revision that the last reload handed over: the one revision whose sets are written.
     pub fn revision(&self) -> u64 {
-        *self.revision.lock().unwrap_or_else(PoisonError::into_inner)
+        self.fence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .revision
     }
 
     /// Take the revision that a reload is about to put in force, before any query reads it. From
     /// here on, only a set of this revision is written. Each owner that `dropped` names keeps its
-    /// slot and loses its set, and answers Not Ready until its next lookup.
-    pub(crate) fn hand_over(&self, revision: u64, dropped: &Dropped) {
-        let mut handed = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
-        *handed = revision;
+    /// slot and loses its set, and so does each owner whose set `keeps` refuses: the policy that
+    /// comes judges the chains of each set again. Such an owner answers Not Ready until its next
+    /// lookup.
+    pub(crate) fn hand_over(
+        &self,
+        revision: u64,
+        dropped: &Dropped,
+        keeps: impl Fn(&OwnerKey, &FlatSet) -> bool,
+    ) {
+        let mut fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        fence.revision = revision;
+        fence.moves += 1;
         let slots = self.slots.load();
         match dropped {
             Dropped::These(owners) => {
@@ -405,6 +486,28 @@ impl Flattened {
                 for slot in slots.values() {
                     slot.store(None);
                 }
+            }
+        }
+        Self::judge(&slots, keeps);
+    }
+
+    /// Drop each set that `keeps` refuses, for the publish of new zones under the same revision.
+    /// It takes the lock of the hand-over and moves the fence, so a lookup that started before
+    /// writes no set after it ([`Flattened::insert_read`]).
+    pub(crate) fn judge_again(&self, keeps: impl Fn(&OwnerKey, &FlatSet) -> bool) {
+        let mut fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        fence.moves += 1;
+        Self::judge(&self.slots.load(), keeps);
+    }
+
+    /// Drop each set of `slots` that `keeps` refuses.
+    fn judge(
+        slots: &HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>,
+        keeps: impl Fn(&OwnerKey, &FlatSet) -> bool,
+    ) {
+        for (key, slot) in slots {
+            if slot.load().as_deref().is_some_and(|set| !keeps(key, set)) {
+                slot.store(None);
             }
         }
     }
@@ -749,7 +852,7 @@ mod tests {
         flattened.add(home.clone());
         assert!(flattened.insert(&home, 0, set.clone()));
 
-        flattened.hand_over(1, &Dropped::These(Vec::new()));
+        flattened.hand_over(1, &Dropped::These(Vec::new()), |_, _| true);
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
         assert!(
             !flattened.insert(&home, 0, set.clone()),
@@ -764,11 +867,11 @@ mod tests {
         let other = key("other", "home.arpa");
         flattened.add(other.clone());
         assert!(flattened.insert(&other, 1, set.clone()));
-        flattened.hand_over(2, &Dropped::These(vec![other.clone()]));
+        flattened.hand_over(2, &Dropped::These(vec![other.clone()]), |_, _| true);
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
         assert_eq!(flattened.get(&other), None);
 
-        flattened.hand_over(3, &Dropped::All);
+        flattened.hand_over(3, &Dropped::All, |_, _| true);
         assert_eq!(flattened.get(&home), None);
         assert!(flattened.insert(&home, 3, set.clone()), "the slot stays");
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
@@ -799,7 +902,7 @@ mod tests {
             Some(&set),
             "past its limit"
         );
-        flattened.hand_over(1, &Dropped::These(Vec::new()));
+        flattened.hand_over(1, &Dropped::These(Vec::new()), |_, _| true);
         assert!(!flattened.fail(&home, 0, now), "another revision");
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
     }

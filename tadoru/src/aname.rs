@@ -21,7 +21,7 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use dns_proto::{Name, RData, Rcode, Record, RecordType, Ttl};
 use metrics::{counter, gauge};
-use pipeline::flattened::{FlatSet, OwnerKey, State, chain, lifetime_of, on_chain};
+use pipeline::flattened::{Fence, FlatSet, OwnerKey, State, chain, lifetime_of, on_chain};
 use pipeline::{DnsService, Lookup, telemetry};
 use zone::AnameOwner;
 
@@ -106,11 +106,13 @@ struct Task {
     lookups: HashMap<Id, (Started, AbortHandle)>,
 }
 
-/// Which owner a running lookup belongs to, and the revision of the owners it started from.
+/// Which owner a running lookup belongs to, the revision of the owners it started from, and the
+/// fence of the sets that it started under, which its set must find unmoved.
 #[derive(Debug, Clone)]
 struct Started {
     key: OwnerKey,
     revision: u64,
+    fence: Fence,
 }
 
 impl Task {
@@ -197,14 +199,24 @@ impl Task {
             let Some(owner) = self.owners.get(&key) else {
                 continue;
             };
+            let fence = service.flattened().fence();
             let service = service.clone();
             let aname = owner.aname.clone();
             let lookup = key.clone();
             let handle = self
                 .running
                 .spawn(async move { flatten(&service, &lookup, &aname).await });
-            self.lookups
-                .insert(handle.id(), (Started { key, revision }, handle));
+            self.lookups.insert(
+                handle.id(),
+                (
+                    Started {
+                        key,
+                        revision,
+                        fence,
+                    },
+                    handle,
+                ),
+            );
         }
     }
 
@@ -286,7 +298,13 @@ impl Task {
             return;
         }
         if let Some(owner) = self.owners.get_mut(&started.key) {
-            owner.settle(service, &started.key, started.revision, outcome, now);
+            owner.settle(
+                service,
+                &started.key,
+                (started.revision, started.fence),
+                outcome,
+                now,
+            );
         }
     }
 }
@@ -320,12 +338,17 @@ impl Owner {
         }
     }
 
-    /// Write what one lookup of `revision` found, count it, and set the time of the next one.
+    /// Write what one lookup of `revision` found, count it, and set the time of the next one. The
+    /// lookup started under `fence`.
     ///
     /// A lookup of a revision other than the one that the last reload handed over counts nothing
     /// and writes nothing, as a lookup that a revision ended. `Flattened` would refuse its set, and
     /// its lifetime or its failure says nothing of the new revision, so the next lookup is due at
-    /// once. The task follows the new revision first.
+    /// once. The task follows the new revision first. A set read across a publish of zones is
+    /// refused the same way, by the fence, and its next lookup is due at once.
+    ///
+    /// A lookup that a rule of the owner's zone refused drops the set, rather than keep it as a
+    /// failed one: the last set came from a chain that the rule refuses now as well.
     ///
     /// The first failed lookup of a streak logs a warning, and the first lookup that reads a set
     /// after one logs that the owner recovered. A revision looks every owner up again at once, so a
@@ -334,7 +357,7 @@ impl Owner {
         &mut self,
         service: &DnsService,
         key: &OwnerKey,
-        revision: u64,
+        (revision, fence): (u64, Fence),
         outcome: Outcome,
         now: Instant,
     ) {
@@ -345,9 +368,9 @@ impl Owner {
                 // that starts the next one at once.
                 let left = set.expires().saturating_duration_since(read_at);
                 let due = (read_at + wait_after_read(left)).max(now);
-                // The owner left the map, or a reload handed over another revision: the set stays
-                // out and counts nothing.
-                if !flattened.insert(key, revision, set) {
+                // The owner left the map, a reload handed over another revision, or a publish of
+                // zones moved the fence: the set stays out and counts nothing.
+                if revision != flattened.revision() || !flattened.insert_read(key, fence, set) {
                     self.due = now;
                     return;
                 }
@@ -365,8 +388,13 @@ impl Owner {
                 self.due = due;
             }
             Outcome::Failed(failure) => {
-                // The map marks the set failed, or refuses the failure as it refuses a set.
-                if !flattened.fail(key, revision, now) {
+                // The map marks the set failed, or drops it for a refusal by a rule, or refuses
+                // the failure as it refuses a set.
+                let taken = match failure {
+                    Failure::Forbidden { .. } => flattened.forbid(key, revision),
+                    _ => flattened.fail(key, revision, now),
+                };
+                if !taken {
                     self.due = now;
                     return;
                 }
@@ -486,6 +514,8 @@ async fn flatten(service: &DnsService, key: &OwnerKey, aname: &AnameOwner) -> Ou
     let mut six = Vec::new();
     let mut least = aname.ttl();
     let mut runs_out: Option<Instant> = None;
+    // The chain of each lookup, which the hand-over of a revision judges again.
+    let mut chains = Vec::new();
     for target in aname.targets() {
         for qtype in [RecordType::A, RecordType::AAAA] {
             let looked = match service.flatten_lookup_of(key.zone(), target, qtype).await {
@@ -518,6 +548,7 @@ async fn flatten(service: &DnsService, key: &OwnerKey, aname: &AnameOwner) -> Ou
             // an upstream can carry what nobody asked for. So a record of another name cannot hide
             // the denial at the end of the chain.
             let names = chain(target, &answers);
+            chains.push((qtype, names.clone()));
             let on_chain: Vec<Record<'static>> = answers
                 .into_iter()
                 .filter(|record| on_chain(&names, record))
@@ -540,7 +571,7 @@ async fn flatten(service: &DnsService, key: &OwnerKey, aname: &AnameOwner) -> Ou
     let own = read_at + span_of(aname.ttl());
     let expires = runs_out.map_or(own, |ends| ends.min(own));
     Outcome::Read {
-        set: FlatSet::read_until(four, six, read_at, expires, least),
+        set: FlatSet::read_until(four, six, read_at, expires, least).with_chains(chains),
         read_at,
     }
 }
@@ -622,7 +653,16 @@ mod tests {
         for key in keys {
             let aname = task.owners[&key].aname.clone();
             let outcome = flatten(service, &key, &aname).await;
-            task.finish(service, &Started { key, revision }, outcome, Instant::now());
+            task.finish(
+                service,
+                &Started {
+                    key,
+                    revision,
+                    fence: service.flattened().fence(),
+                },
+                outcome,
+                Instant::now(),
+            );
         }
     }
 
@@ -630,8 +670,17 @@ mod tests {
     fn pending(task: &mut Task, key: OwnerKey) {
         let revision = task.revision.unwrap();
         let handle = task.running.spawn(std::future::pending::<Outcome>());
-        task.lookups
-            .insert(handle.id(), (Started { key, revision }, handle));
+        task.lookups.insert(
+            handle.id(),
+            (
+                Started {
+                    key,
+                    revision,
+                    fence: Fence::default(),
+                },
+                handle,
+            ),
+        );
     }
 
     /// Wait up to ten seconds for the set of `owner` to hold `address` alone, and return it.
@@ -860,7 +909,7 @@ mod tests {
         owner.settle(
             &service,
             &key,
-            service.revision(),
+            (service.revision(), service.flattened().fence()),
             Outcome::Failed(Failure::Panicked),
             failed_at,
         );
@@ -884,7 +933,7 @@ mod tests {
         owner.settle(
             &service,
             &key,
-            service.revision(),
+            (service.revision(), service.flattened().fence()),
             Outcome::Failed(Failure::Panicked),
             old.stale_until(),
         );
@@ -896,7 +945,7 @@ mod tests {
         owner.settle(
             &service,
             &key,
-            service.revision(),
+            (service.revision(), service.flattened().fence()),
             Outcome::Failed(Failure::Panicked),
             Instant::now(),
         );
@@ -916,10 +965,22 @@ mod tests {
             set: FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(300).unwrap()),
             read_at: now,
         };
-        owner.settle(&service, &key, service.revision() + 1, read(), now);
+        owner.settle(
+            &service,
+            &key,
+            (service.revision() + 1, service.flattened().fence()),
+            read(),
+            now,
+        );
         assert_eq!(owner.due, now);
         assert_eq!(service.flattened().get(&key), None);
-        owner.settle(&service, &key, service.revision(), read(), now);
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), service.flattened().fence()),
+            read(),
+            now,
+        );
         assert_eq!(owner.due, now + Duration::from_secs(270));
     }
 
@@ -932,18 +993,197 @@ mod tests {
         service.flattened().add(key.clone());
         let now = Instant::now();
         let mut owner = Owner::new(service.aname_owners().1[0].1.clone(), now);
-        owner.settle(&service, &key, service.revision(), Outcome::Skipped, now);
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), service.flattened().fence()),
+            Outcome::Skipped,
+            now,
+        );
         assert_eq!(owner.due, now + Duration::from_secs(1));
-        owner.settle(&service, &key, service.revision(), Outcome::Skipped, now);
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), service.flattened().fence()),
+            Outcome::Skipped,
+            now,
+        );
         assert_eq!(owner.due, now + Duration::from_secs(2));
         assert_eq!(owner.failures, 0, "a skip is no failure");
         let read = Outcome::Read {
             set: FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(30).unwrap()),
             read_at: now,
         };
-        owner.settle(&service, &key, service.revision(), read, now);
-        owner.settle(&service, &key, service.revision(), Outcome::Skipped, now);
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), service.flattened().fence()),
+            read,
+            now,
+        );
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), service.flattened().fence()),
+            Outcome::Skipped,
+            now,
+        );
         assert_eq!(owner.due, now + Duration::from_secs(1));
+    }
+
+    /// A zone of `id` at `apex` with `lines` after its SOA and NS, and its own `query_from` where
+    /// `list` names one.
+    fn listed(id: &str, apex: &str, lines: &str, list: Option<&[&str]>) -> zone::Zone {
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( 1 3600 600 604800 30 )\n\
+             @ IN NS ns.{apex}.\nns IN A 192.0.2.53\n{lines}"
+        );
+        let ranges = list.map(|list| {
+            list.iter()
+                .map(|text| dns_proto::IpNet::parse(text).unwrap())
+                .collect()
+        });
+        zone::Zone::read(
+            zone::ZoneId::new(id).unwrap(),
+            Name::from_text(apex).unwrap(),
+            &text,
+        )
+        .expect("a zone this test wrote")
+        .with_overrides(zone::Overrides::new(None, None, ranges))
+    }
+
+    /// A set that a lookup read across a publish of zones is not stored, and its owner is due again
+    /// at once: the publish added a cut that sends the chain of the set to a `[[forward]]`, which
+    /// the owner's zone may not read, and it judged no set of that lookup, because none was stored
+    /// yet. A set read after the publish is judged as any. Review found such a set stored.
+    #[tokio::test]
+    async fn a_set_read_across_a_publish_of_zones_is_not_stored() {
+        let zones = |cut: bool| {
+            let lines = match cut {
+                false => "@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\n",
+                true => {
+                    "@ IN ANAME host.example.test.\nhost IN NS ns.host.example.test.\n\
+                         ns.host IN A 192.0.2.11\n"
+                }
+            };
+            let zone = listed("example-test", "example.test", lines, None);
+            Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap())
+        };
+        let service = DnsService::new();
+        service.reload(
+            1,
+            Settings {
+                zones: zones(false),
+                recursion: tadoru_core::Recursion::default(),
+                forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                    Name::from_text("host.example.test").unwrap(),
+                    tadoru_core::Forwarder::Plain(SocketAddr::from((Ipv4Addr::LOCALHOST, 9))),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    false,
+                )]),
+                ..service.settings()
+            },
+        );
+        let key = key("example.test");
+        service.flattened().add(key.clone());
+        let aname = zones(false)
+            .iter()
+            .find(|zone| zone.id().as_str() == "example-test")
+            .unwrap()
+            .anames()[0]
+            .clone();
+        let mut owner = Owner::new(aname.clone(), Instant::now());
+        // The lookup starts, reads, and a publish comes before its set is written.
+        let started = service.flattened().fence();
+        let outcome = flatten(&service, &key, &aname).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+        service.reload_zones(zones(true), None);
+        let now = Instant::now();
+        owner.settle(&service, &key, (service.revision(), started), outcome, now);
+        assert_eq!(
+            service.flattened().get(&key),
+            None,
+            "a set across the publish"
+        );
+        assert_eq!(owner.due, now);
+        // A lookup under the new zones is refused by the rule of the forward.
+        let started = service.flattened().fence();
+        let outcome = flatten(&service, &key, &aname).await;
+        assert!(
+            matches!(outcome, Outcome::Failed(Failure::Forbidden { .. })),
+            "{outcome:?}"
+        );
+        owner.settle(&service, &key, (service.revision(), started), outcome, now);
+        assert_eq!(service.flattened().get(&key), None);
+    }
+
+    /// A lookup that a rule of the owner's zone refuses drops the set, so the owner answers Not
+    /// Ready, SERVFAIL, at once, rather than its last addresses for up to a day:
+    /// a refusal is no passing failure. A failure of another kind keeps the set, marked failed.
+    #[tokio::test]
+    async fn a_lookup_that_a_rule_refuses_drops_the_set() {
+        let open = listed(
+            "example-test",
+            "example.test",
+            "@ IN ANAME nas.home.test.\n",
+            None,
+        );
+        let narrow = listed(
+            "home-test",
+            "home.test",
+            "nas IN A 192.168.1.10\n",
+            Some(&["192.168.1.0/24"]),
+        );
+        let aname = open.anames()[0].clone();
+        let zones = zone::Zones::new(vec![open, narrow], zone::Served::Upstream).unwrap();
+        let service = DnsService::new().with_zones(Arc::new(zones));
+        let key = key("example.test");
+        service.flattened().add(key.clone());
+        let last = || {
+            let now = Instant::now();
+            FlatSet::new(
+                vec![Ipv4Addr::new(192, 0, 2, 1)],
+                Vec::new(),
+                now + Duration::from_secs(300),
+                now + Duration::from_secs(86_400),
+            )
+        };
+        let mut owner = Owner::new(aname.clone(), Instant::now());
+
+        // Another failure keeps the set.
+        assert!(service.flattened().insert(&key, service.revision(), last()));
+        let fence = service.flattened().fence();
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), fence),
+            Outcome::Failed(Failure::Panicked),
+            Instant::now(),
+        );
+        assert!(service.flattened().get(&key).is_some(), "a passing failure");
+
+        // A refusal by a rule drops it.
+        assert!(service.flattened().insert(&key, service.revision(), last()));
+        let fence = service.flattened().fence();
+        let outcome = flatten(&service, &key, &aname).await;
+        assert!(
+            matches!(outcome, Outcome::Failed(Failure::Forbidden { .. })),
+            "{outcome:?}"
+        );
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), fence),
+            outcome,
+            Instant::now(),
+        );
+        assert_eq!(service.flattened().get(&key), None);
+        // The query of this test sends no OPT record, so the code 14 that an owner with no set
+        // gives does not show here; the answer is the SERVFAIL of Not Ready.
+        let message = ask(&service, "example.test", RecordType::A).await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        assert!(message.answers.is_empty());
     }
 
     /// A lookup of the task holds the chain it read to the rules of the zone of its owner
@@ -1008,7 +1248,15 @@ mod tests {
             Name::from_text("home.test").unwrap(),
         );
         let outcome = flatten(&service, &home, &inside).await;
-        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+        let Outcome::Read { set, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        // The set holds the chain of each lookup, which the hand-over judges again.
+        let nas = vec![Name::from_text("nas.home.test").unwrap()];
+        assert_eq!(
+            set.chains(),
+            [(RecordType::A, nas.clone()), (RecordType::AAAA, nas)]
+        );
     }
 
     /// A revision ends every running lookup, and their owners are due again at once. A lookup of
@@ -1051,6 +1299,7 @@ mod tests {
         let started = Started {
             key: key("example.test"),
             revision: first,
+            fence: service.flattened().fence(),
         };
         task.finish(&service, &started, outcome, Instant::now());
         assert_eq!(service.flattened().get(&key("example.test")), None);
@@ -1154,12 +1403,18 @@ mod tests {
             read_at,
         };
         let ended = read_at + Duration::from_secs(40);
-        owner.settle(&service, &key, service.revision(), read(), ended);
+        owner.settle(
+            &service,
+            &key,
+            (service.revision(), service.flattened().fence()),
+            read(),
+            ended,
+        );
         assert_eq!(owner.due, ended);
         owner.settle(
             &service,
             &key,
-            service.revision(),
+            (service.revision(), service.flattened().fence()),
             read(),
             read_at + Duration::from_secs(1),
         );
@@ -1300,16 +1555,34 @@ other IN A 192.0.2.20
         };
         metrics::with_local_recorder(&recorder, || {
             let revision = service.revision();
-            owner.settle(&service, &key, revision, read(), now);
-            owner.settle(&service, &key, revision, read(), now);
             owner.settle(
                 &service,
                 &key,
-                revision,
+                (revision, service.flattened().fence()),
+                read(),
+                now,
+            );
+            owner.settle(
+                &service,
+                &key,
+                (revision, service.flattened().fence()),
+                read(),
+                now,
+            );
+            owner.settle(
+                &service,
+                &key,
+                (revision, service.flattened().fence()),
                 Outcome::Failed(Failure::Panicked),
                 now,
             );
-            owner.settle(&service, &key, revision, Outcome::Skipped, now);
+            owner.settle(
+                &service,
+                &key,
+                (revision, service.flattened().fence()),
+                Outcome::Skipped,
+                now,
+            );
         });
         let text = handle.render();
         for line in [
@@ -1343,7 +1616,13 @@ other IN A 192.0.2.20
             for _ in 0..3 {
                 let outcome = runtime.block_on(flatten(&service, &key, &aname));
                 assert!(matches!(outcome, Outcome::Failed(_)));
-                owner.settle(&service, &key, revision, outcome, Instant::now());
+                owner.settle(
+                    &service,
+                    &key,
+                    (revision, service.flattened().fence()),
+                    outcome,
+                    Instant::now(),
+                );
             }
             let text = logged();
             assert_eq!(text.lines().count(), 1, "{text}");
@@ -1359,7 +1638,13 @@ other IN A 192.0.2.20
                 ),
                 read_at: Instant::now(),
             };
-            owner.settle(&service, &key, revision, read, Instant::now());
+            owner.settle(
+                &service,
+                &key,
+                (revision, service.flattened().fence()),
+                read,
+                Instant::now(),
+            );
         });
         let text = logged();
         assert_eq!(text.lines().count(), 2, "{text}");
@@ -1397,7 +1682,13 @@ other IN A 192.0.2.20
         let kept = Kept::default();
         tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
             let panicked = Outcome::Failed(Failure::Panicked);
-            owner.settle(&service, &key, revision, panicked, now);
+            owner.settle(
+                &service,
+                &key,
+                (revision, service.flattened().fence()),
+                panicked,
+                now,
+            );
             assert_eq!(
                 kept.text(),
                 "",
@@ -1408,7 +1699,13 @@ other IN A 192.0.2.20
                 qtype: RecordType::A,
                 rcode: Rcode::SERVFAIL,
             };
-            owner.settle(&service, &key, revision, Outcome::Failed(answered), now);
+            owner.settle(
+                &service,
+                &key,
+                (revision, service.flattened().fence()),
+                Outcome::Failed(answered),
+                now,
+            );
         });
         let text = kept.text();
         assert_eq!(text.lines().count(), 1, "{text}");
@@ -1435,7 +1732,7 @@ other IN A 192.0.2.20
             owner.settle(
                 &service,
                 &key,
-                other,
+                (other, service.flattened().fence()),
                 Outcome::Failed(Failure::Panicked),
                 now,
             );

@@ -1403,6 +1403,19 @@ impl Policy {
         Ok(())
     }
 
+    /// Whether this policy keeps the set of `owner`: each chain that its lookups read passes
+    /// [`Policy::may_flatten`] for the zone of the owner, as a lookup under this policy would judge
+    /// it. The hand-over of a revision and the publish of new zones ask it of every set, so a
+    /// change of a recursion list, a listener, a route, a `query_from`, or of the shape of a zone,
+    /// such as a cut that makes a forward answer a name, drops a set that it forbids
+    /// (`09-authoritative-zones/03-aname.md`). Review found a list of inputs that missed the shape
+    /// of a zone. A lookup asks with DO clear, so the chain is judged so too.
+    fn keeps_set(&self, owner: &flattened::OwnerKey, set: &flattened::FlatSet) -> bool {
+        set.chains()
+            .iter()
+            .all(|(qtype, names)| self.may_flatten(owner.zone(), names, *qtype, false).is_ok())
+    }
+
     /// Whether `client` may ask `holder` about `name` of type `qtype`, by `query_from`
     /// (`09-authoritative-zones/08-zone-defaults.md`): inside the list of the zone, its own from
     /// `zone.toml` or else that of `[zones]`.
@@ -2810,6 +2823,9 @@ fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)>
 /// sets: the check reads the route, not the address it went to. Each list is compared as a set, so
 /// the same entries in another order keep the sets.
 ///
+/// Each other set is judged again at the hand-over under the policy that comes
+/// ([`Policy::keeps_set`]), so a set that a setting of the new revision forbids goes too.
+///
 /// Otherwise the set of each owner whose ANAME records differ between the two goes, because it
 /// answers for other targets. That counts an owner that comes or goes: the task removes the slot of
 /// a gone owner at its next turn, and a revision can bring the owner back with other targets first.
@@ -3985,13 +4001,7 @@ impl DnsService {
             .dnssec
             .as_ref()
             .is_some_and(|validator| validator.aggressive);
-        // The flattened sets take the revision before any query reads it, so no query under the
-        // new policy meets a set that its rebinding check forbids or that answers for other
-        // targets, and no lookup under the old one writes a set after this
-        // (`09-authoritative-zones/03-aname.md`).
-        self.flattened
-            .hand_over(revision, &dropped_after(&running.settings, &settings));
-
+        let dropped = dropped_after(&running.settings, &settings);
         let mut policy = Policy {
             revision,
             settings,
@@ -4010,6 +4020,13 @@ impl DnsService {
         };
         renew_stub_chains(&mut policy, &running);
         route_stub_servers(&mut policy);
+        // The flattened sets take the revision before any query reads it, so no query under the
+        // new policy meets a set that its rebinding check forbids, that answers for other targets,
+        // or whose chain the new policy refuses, and no lookup under the old one writes a set after
+        // this (`09-authoritative-zones/03-aname.md`).
+        self.flattened.hand_over(revision, &dropped, |owner, set| {
+            policy.keeps_set(owner, set)
+        });
         self.policy.store(Arc::new(policy));
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
@@ -4068,6 +4085,10 @@ impl DnsService {
         // in force. The walks keep their fence of private names: a publish carries the zones of
         // the revision with the same ones on, and only a revision turns a zone on or off.
         route_stub_servers(&mut policy);
+        // An update can add a cut or an alias that makes the chain of a set one that the new
+        // zones refuse, so each set is judged again before a query reads them.
+        self.flattened
+            .judge_again(|owner, set| policy.keeps_set(owner, set));
         self.policy.store(Arc::new(policy));
     }
 
@@ -12474,6 +12495,15 @@ mod tests {
                 Vec::new(),
             )
         };
+        // The forward is there from the start, because a suffix that comes drops every set
+        // whatever the check says (`dropped_after`).
+        service.reload(
+            1,
+            Settings {
+                forwards: forward([192, 0, 2, 53], false),
+                ..service.settings()
+            },
+        );
         let steps: [(&str, Settings, bool); 10] = [
             (
                 "the check off",
@@ -12596,7 +12626,7 @@ mod tests {
             ),
         ];
         let query = query_with_edns(b"\x07example\x04test\x00", RecordType::A, 1232);
-        for (revision, (step, settings, kept)) in (1..).zip(steps) {
+        for (revision, (step, settings, kept)) in (2..).zip(steps) {
             flatten(
                 &service,
                 "example.test",
@@ -12621,6 +12651,329 @@ mod tests {
                 "{step}: a set of the revision before"
             );
         }
+    }
+
+    /// The zone of [`aname_zone`], with a cut at `lab` where `cut` says so, and its own
+    /// `query_from` where `list` names one. Its ANAME records stay the same either way.
+    fn owner_zone(cut: bool, list: Option<&[&str]>) -> Arc<zone::Zones> {
+        let mut text = String::from(
+            "$TTL 300\n\
+             @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+             @   IN NS  ns.example.test.\n\
+             ns  IN A   192.0.2.1\n\
+             @   IN ANAME lb.example.net.\n\
+             www.lab IN A 192.0.2.7\n",
+        );
+        if cut {
+            text = text.replace(
+                "www.lab IN A 192.0.2.7\n",
+                "lab IN NS ns.lab.example.test.\nns.lab IN A 192.0.2.8\n",
+            );
+        }
+        let ranges = list.map(|list| {
+            list.iter()
+                .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
+                .collect()
+        });
+        let zone = zone::Zone::read(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test.").expect("a name"),
+            &text,
+        )
+        .expect("a zone this test wrote")
+        .with_overrides(zone::Overrides::new(None, None, ranges));
+        Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).expect("one zone"))
+    }
+
+    /// A reload judges the chain of each flattened set again under the policy that comes, and drops
+    /// a set that it refuses before a query reads the new policy (`03-aname.md`): `allow_recursion`
+    /// narrowed, an encrypted listener that comes, `encrypted_allow_recursion` narrowed while one
+    /// answers, a forward or a stub that comes, a `query_from` of `[zones]` or of the zone widened,
+    /// and a cut that makes a forward answer a name of the chain, the forward unchanged. A reload
+    /// that leaves the chain allowed keeps the set: nothing changed, the encrypted list narrowed with
+    /// no listener, and a cut with no forward behind it. Review found a list of inputs that missed
+    /// the cut.
+    #[tokio::test]
+    async fn a_reload_judges_each_set_again() {
+        let apex = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test").expect("a name"),
+        );
+        let nets = |texts: &[&str]| -> Vec<dns_proto::IpNet> {
+            texts
+                .iter()
+                .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
+                .collect()
+        };
+        let open = || tadoru_core::Recursion::of(nets(&["0.0.0.0/0", "::/0"]));
+        let ten = || tadoru_core::Recursion::of(nets(&["10.0.0.0/8"]));
+        let narrow = &["192.168.1.0/24"][..];
+        let forward = |suffix: &str| {
+            tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                Name::from_text(suffix).expect("a name"),
+                tadoru_core::Forwarder::Plain(SocketAddr::from(([192, 0, 2, 53], 53))),
+                Vec::new(),
+                tadoru_core::Dnssec::Insecure { note: None },
+                false,
+            )])
+        };
+        let stub = || {
+            let text =
+                "example.net. 300 IN NS dc1.example.net.\ndc1.example.net. 300 IN A 192.0.2.53\n";
+            let apex = Name::from_text("example.net").expect("a name");
+            let servers = zone::StubServers::read(&apex, text).expect("a stub");
+            let stub = zone::StubZone::new(
+                zone::ZoneId::new("example-net").expect("an id"),
+                apex,
+                true,
+                zone::StubSource::Static(servers),
+            )
+            .expect("a stub zone");
+            Arc::new(zone::Stubs::new(vec![stub], &owner_zone(false, None)).expect("stubs"))
+        };
+        // The rebinding check is off, so only the judge of the chain drops a set.
+        let base = |service: &DnsService| Settings {
+            zones: owner_zone(false, None),
+            recursion: tadoru_core::Recursion::default(),
+            encrypted_recursion: tadoru_core::Recursion::default(),
+            rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+            ..service.settings()
+        };
+        type Change<'c> = Box<dyn Fn(Settings) -> Settings + 'c>;
+        let cases: Vec<(&str, &str, Change<'_>, Change<'_>, bool)> = vec![
+            (
+                "nothing",
+                "lb.example.net",
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    ..settings
+                }),
+                true,
+            ),
+            (
+                "allow_recursion narrowed",
+                "lb.example.net",
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    recursion: open(),
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "an encrypted listener comes",
+                "lb.example.net",
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    encrypted_recursion: ten(),
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    encrypted_recursion: ten(),
+                    encrypted_listener: true,
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "the encrypted list narrowed with a listener",
+                "lb.example.net",
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    encrypted_listener: true,
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    encrypted_recursion: ten(),
+                    encrypted_listener: true,
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "the encrypted list narrowed with no listener",
+                "lb.example.net",
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    encrypted_recursion: ten(),
+                    ..settings
+                }),
+                true,
+            ),
+            (
+                "a forward comes",
+                "lb.example.net",
+                Box::new(|settings| settings),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "a stub comes",
+                "lb.example.net",
+                Box::new(|settings| settings),
+                Box::new(|settings| Settings {
+                    stubs: stub(),
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "the query_from of [zones] widened",
+                "lb.example.net",
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zone_query_from: nets(narrow),
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "the query_from of the zone widened",
+                "lb.example.net",
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    zones: owner_zone(false, Some(narrow)),
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("example.net"),
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "a cut that makes the forward answer",
+                "www.lab.example.test",
+                Box::new(|settings| Settings {
+                    forwards: forward("lab.example.test"),
+                    ..settings
+                }),
+                Box::new(|settings| Settings {
+                    forwards: forward("lab.example.test"),
+                    zones: owner_zone(true, None),
+                    ..settings
+                }),
+                false,
+            ),
+            (
+                "a cut with no forward behind it",
+                "www.lab.example.test",
+                Box::new(|settings| settings),
+                Box::new(|settings| Settings {
+                    zones: owner_zone(true, None),
+                    ..settings
+                }),
+                true,
+            ),
+        ];
+        let query = query_with_edns(b"\x07example\x04test\x00", RecordType::A, 1232);
+        for (step, target, before, after, kept) in cases {
+            let service = serving(owner_zone(false, None), Vec::new());
+            // Both revisions start from the same settings, so `after` sets every field it reads.
+            let initial = base(&service);
+            service.reload(1, before(initial.clone()));
+            service.flattened().add(apex.clone());
+            let now = Instant::now();
+            let set = flattened::FlatSet::new(
+                vec!["192.0.2.10".parse().expect("an address")],
+                Vec::new(),
+                now + Duration::from_secs(300),
+                now + Duration::from_secs(86_400),
+            )
+            .with_chains(vec![(
+                RecordType::A,
+                vec![Name::from_text(target).expect("a name")],
+            )]);
+            assert!(service.flattened().insert(&apex, 1, set), "{step}");
+            service.reload(2, after(initial));
+            assert_eq!(service.flattened().get(&apex).is_some(), kept, "{step}");
+            // The owner answers Not Ready rather than the old addresses, where its zone lets the
+            // client of the test ask.
+            if service.settings().zone_query_from == nets(&["0.0.0.0/0", "::/0"]) {
+                let message = answer_from(&service, &query).await;
+                let codes: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                    edns.extended_errors()
+                        .map(|error| error.expect("an option this server wrote").code().value())
+                        .collect()
+                });
+                let want = match kept {
+                    true => (Rcode::NOERROR, vec![]),
+                    false => (Rcode::SERVFAIL, vec![14]),
+                };
+                assert_eq!((message.rcode(), codes), want, "{step}");
+            }
+        }
+    }
+
+    /// A publish of new zones under the same revision judges each set again, so a cut that an
+    /// update adds, and that makes a forward answer a name of the chain, drops the set.
+    #[test]
+    fn a_publish_of_new_zones_judges_each_set_again() {
+        let apex = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test").expect("a name"),
+        );
+        let service = serving(owner_zone(false, None), Vec::new());
+        service.reload(
+            1,
+            Settings {
+                recursion: tadoru_core::Recursion::default(),
+                forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                    Name::from_text("lab.example.test").expect("a name"),
+                    tadoru_core::Forwarder::Plain(SocketAddr::from(([192, 0, 2, 53], 53))),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    false,
+                )]),
+                ..service.settings()
+            },
+        );
+        service.flattened().add(apex.clone());
+        let now = Instant::now();
+        let set = flattened::FlatSet::new(
+            vec!["192.0.2.10".parse().expect("an address")],
+            Vec::new(),
+            now + Duration::from_secs(300),
+            now + Duration::from_secs(86_400),
+        )
+        .with_chains(vec![(
+            RecordType::A,
+            vec![Name::from_text("www.lab.example.test").expect("a name")],
+        )]);
+        assert!(service.flattened().insert(&apex, 1, set.clone()));
+        service.reload_zones(owner_zone(false, None), None);
+        assert!(service.flattened().get(&apex).is_some(), "the same zones");
+        service.reload_zones(owner_zone(true, None), None);
+        assert!(service.flattened().get(&apex).is_none(), "a cut added");
     }
 
     /// A reload that changes the ANAME records of an owner drops its set before a query reads the
