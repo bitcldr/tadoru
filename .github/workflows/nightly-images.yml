@@ -10,7 +10,7 @@ name: Nightly images for amd64 and arm64
 #
 # arm64 matters, because the machine that runs the server at home is often a Raspberry Pi.
 #
-# Nothing is pushed to a registry. There is no registry and no release yet, and phase 16 owns both.
+# Nothing is pushed to a registry. There is no registry and no release yet, and phase 17 owns both.
 # The job proves that both architectures compile and that the arm64 binary starts.
 on:
   # Paused: the free minutes ran out.

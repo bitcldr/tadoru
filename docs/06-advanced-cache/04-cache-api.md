@@ -521,11 +521,11 @@ the same way. No name this server writes itself holds one of the six.
 
 ### A cluster
 
-A flush is node-local. Each node has its own cache (`12-clustering/00-phase.md`). A secondary does
+A flush is node-local. Each node has its own cache (`13-clustering/00-phase.md`). A secondary does
 not proxy a flush to the primary, because ADR-005 proxies configuration writes, and a flush is not
 one. A flush on a secondary empties the cache of that secondary.
 
-Phase 12 decides whether a flush can reach every node. Its purge hints are an optimization, and never
+Phase 13 decides whether a flush can reach every node. Its purge hints are an optimization, and never
 proof (ADR-004). A flush that travels by them can only say which nodes confirmed it.
 
 ### The command line
@@ -592,7 +592,7 @@ without a change of their own.
 - [x] The peer credential for both routes, which ADR-041 decided.
 - [x] `tadoru cache show` and `tadoru cache flush`, through the socket, refused with no server.
 - [x] `tadoru cache flush --all` with no server removes the snapshot under the state root's lock.
-- [ ] A flush that reaches every node of a cluster (needs `12-clustering/04-gossip-purge.md`).
+- [ ] A flush that reaches every node of a cluster (needs `13-clustering/04-gossip-purge.md`).
 - [x] The paths in `routes::PATHS`, and `manual/api.md` generated again with
       `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`.
 - [x] `manual/cli.md`: the `cache` commands, their flags, and their rows in the table of what needs

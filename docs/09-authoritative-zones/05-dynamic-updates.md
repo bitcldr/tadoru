@@ -19,7 +19,7 @@ refreshed for a time that the operator sets.
 
 The fourth exit criterion of the phase is dynamic updates with security policies. Without them, a
 name for each device on the network means a hand edit for each device. With them, the DHCP server
-of the network, or the one of phase 13, keeps the names current, and the zone follows the network.
+of the network, or the one of phase 14, keeps the names current, and the zone follows the network.
 
 The journal is what makes an update safe to accept. An update that the server answered with NOERROR
 must survive a crash a moment later. A rewrite of the whole master file per update is slow and
@@ -37,7 +37,7 @@ An UPDATE message uses opcode 5, and its four sections have new names:
 | Question     | Zone          | One entry: the apex of the zone, type SOA, class IN      |
 | Answer       | Prerequisite  | Conditions that must hold before the change              |
 | Authority    | Update        | The records to add and to delete                         |
-| Additional   | Additional    | Nothing this phase reads. TSIG arrives in phase 10       |
+| Additional   | Additional    | Nothing this phase reads. TSIG arrives in phase 11       |
 
 A zone section with a count other than one, or with a type other than SOA, is FORMERR (section 3.1).
 A zone that this server does not hold as a primary is NOTAUTH (section 3.1.1). That code tells a
@@ -268,7 +268,7 @@ a name needs a rule of that name, and each type that the name holds must be cove
 that name. The SOA and the NS set at the apex do not count, because that deletion keeps them. The
 types are read from the zone that the check reads, before the update.
 
-A rule by address never covers the SOA or the NS set at the apex, whatever `types` says. Phase 10
+A rule by address never covers the SOA or the NS set at the apex, whatever `types` says. Phase 11
 brings rules by key name, which can.
 
 A DHCP server writes a DHCID record ([RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701))
@@ -1750,7 +1750,7 @@ holds for the rows that write the zone out.
 The first row keeps a static zone static. A zone that was static in G and is static now rolls back
 like any other file. The new generation takes the current head as its base, so replay reads nothing,
 and no change made after G comes back. The zone keeps the serial of G's file, because nothing
-reads the serial of a static zone in this phase (`06-freeze-thaw.md`). Phase 10 decides the serial of
+reads the serial of a static zone in this phase (`06-freeze-thaw.md`). Phase 11 decides the serial of
 a rollback of a zone that a secondary transfers. A zone that does not meet all three conditions takes
 one of the other rows. A zone that an operator edits by hand with `$INCLUDE` is
 the common case. A transaction there makes it dynamic, and a dynamic zone refuses `$INCLUDE`
@@ -1773,7 +1773,7 @@ The start must write the same bytes that the mark names, and the clock moved sin
 applier writes the encoded transaction first, to `STATE_ROOT/zones/<zone-id>/pending.jnl` beside the
 journal, and syncs it before it activates the generation. The manifest of the generation names the
 command id and the checksum of those bytes, and the mark holds the same checksum. The file is not
-part of the generation: `project`, `verify`, a rollback copy and the replication of phase 12 never
+part of the generation: `project`, `verify`, a rollback copy and the replication of phase 13 never
 see it. The start appends that copy and deletes the file, and never computes the transaction again.
 The `Time` field and a serial of the `unixtime` or `date` scheme then stay what they were at the
 commit. The recovery needs nothing of G.
@@ -2435,7 +2435,7 @@ they run one after another in the first lane.
       address does not prove. `manual/troubleshooting.md` gains the refusals. Aging moved to
       `10-dynamic-updates-later.md`, so the section says that this build ages no record.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 2136 `partial` names no TSIG and no forwarding to a
-      primary, both phase 10, and rows for RFC 4701 and RFC 4703. RFC 2136 went to `partial` with
+      primary, both phase 11, and rows for RFC 4701 and RFC 4703. RFC 2136 went to `partial` with
       the pipeline branch, which answers sections 3.1 and 3.1.1.
       `manual/rfcs.md` gets the same change for the operator.
 
@@ -2566,11 +2566,11 @@ they run one after another in the first lane.
 - `04-zone-files.md` - `Document::apply`, which the checkpoint calls.
 - `06-freeze-thaw.md` - the hand edit of a zone with a journal.
 - `08-encrypted-transports/07-proxy-protocol.md` - the sender's address behind a load balancer.
-- `10-zone-replication/00-phase.md` - TSIG, and the update policies by key name.
+- `11-zone-replication/00-phase.md` - TSIG, and the update policies by key name.
 - [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136) - dynamic updates.
 - [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 5.2 - one lifetime per set.
 - [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) - serial arithmetic.
 - [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) and
   [RFC 4703](https://datatracker.ietf.org/doc/html/rfc4703) - DHCID.
-- [RFC 3007](https://datatracker.ietf.org/doc/html/rfc3007) - secure dynamic update, which phase 10
+- [RFC 3007](https://datatracker.ietf.org/doc/html/rfc3007) - secure dynamic update, which phase 11
   builds on TSIG.

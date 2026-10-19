@@ -51,7 +51,7 @@ impl fmt::Display for CommandId {
 /// Where a change came from.
 ///
 /// Not decoration. It answers the question an operator asks first when
-/// something changed unexpectedly, and in phase 12 it is what tells a local
+/// something changed unexpectedly, and in phase 13 it is what tells a local
 /// edit from a replicated one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeOrigin {

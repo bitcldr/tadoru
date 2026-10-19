@@ -164,7 +164,8 @@ pub struct Node {
     /// process.
     pub metrics_listen: Option<String>,
     /// Where the management API listens on the network. Refused today, whatever it
-    /// says: the API keeps to its socket until the transports carry TLS (ADR-018).
+    /// says: the API keeps to its socket until a listener with TLS arrives in phase 10
+    /// (ADR-018, ADR-086).
     pub api_listen: Option<String>,
     /// How many UDP workers to run, each with its own socket. 0 to 256, and zero means
     /// one per core, which is the default.

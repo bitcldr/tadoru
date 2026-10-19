@@ -123,7 +123,7 @@ impl RecordType {
     // in a question but never as the type of a stored record.
 
     /// Transaction signature ([RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945)). A meta
-    /// record that goes last in the additional section, and that phase 10 reads. The truncating
+    /// record that goes last in the additional section, and that phase 11 reads. The truncating
     /// writer sets TC rather than drop one without a word.
     pub const TSIG: Self = Self(250);
     /// Transaction key ([RFC 2930](https://datatracker.ietf.org/doc/html/rfc2930)). A meta record
@@ -133,9 +133,9 @@ impl RecordType {
     pub const MAILB: Self = Self(253);
     /// Mail agent records, a question type of RFC 1035 section 3.2.3, obsolete since RFC 973.
     pub const MAILA: Self = Self(254);
-    /// Zone transfer (RFC 5936). Phase 10.
+    /// Zone transfer (RFC 5936). Phase 11.
     pub const AXFR: Self = Self(252);
-    /// Incremental zone transfer (RFC 1995). Phase 10.
+    /// Incremental zone transfer (RFC 1995). Phase 11.
     pub const IXFR: Self = Self(251);
     /// Any type the server holds (RFC 8482 restricts what we answer).
     pub const ANY: Self = Self(255);

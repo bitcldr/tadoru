@@ -3738,7 +3738,7 @@ impl DnsService {
         // NotAuth(9) instead for a zone the server does not hold. One code for every name is the
         // choice here, for two reasons. This server holds no transfer of any zone, so "ask the
         // server that has it" is not the reason it says no. And two codes tell an unauthenticated
-        // client which zones exist, which one code does not. Phase 10 builds transfers, and that
+        // client which zones exist, which one code does not. Phase 11 builds transfers, and that
         // is where the two codes earn their difference.
         //
         // It sits with the other protocol refusals above rather than with the zone lookup below,
@@ -6212,7 +6212,7 @@ impl Forwarder {
                 Chased::Done(verdict) => return Some(verdict),
                 Chased::Unresolvable => return None,
             };
-            // A zone this server holds answers no chain question. It is unsigned until phase 11,
+            // A zone this server holds answers no chain question. It is unsigned until phase 12,
             // and it takes the place of a signed parent, so the zone the question is about reads
             // Insecure rather than unresolvable (`09-authoritative-zones/01-zone-lookup.md`).
             let Some(route) = policy.chain_route(&question) else {

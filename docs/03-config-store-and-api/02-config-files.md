@@ -42,7 +42,7 @@ No RFC. These rules come from `00-project/05-storage-layout.md` and ADR-012.
 | `zones/<zone-id>/zone.toml`     | shared| The name the zone answers for, and its kind       |
 | `zones/<zone-id>/records.zone`  | shared| Unsigned primary zone data, RFC 1035 master file  |
 
-"Local" and "shared" are the replication boundary for phase 12, and the boundary
+"Local" and "shared" are the replication boundary for phase 13, and the boundary
 is a file rather than a per-setting flag. A setting is replicated because of
 which file it is in, which is a question anybody can answer by looking.
 
@@ -330,8 +330,8 @@ that can be called to write, however convenient it would be.
 - [x] The server runs on these files. `TADORU_UPSTREAMS` and the listen
       argument are gone, and the four constants phase 02 left behind take their
       value from `server.toml`.
-- [ ] `dhcp.toml`: the shape only, and **phase 13** brings it with the DHCP server, which is
-      deferred (`13-dhcp/00-phase.md`). Writing a shape before the code that reads it is how a file
+- [ ] `dhcp.toml`: the shape only, and **phase 14** brings it with the DHCP server, which is
+      deferred (`14-dhcp/00-phase.md`). Writing a shape before the code that reads it is how a file
       gets a field nobody needs. Phase 04 brought `blocking.toml` and `clients.toml` as real files
       rather than shapes, for the same reason `zone.toml` below came that way.
 - [x] `zones/<id>/zone.toml`. Phase 04 brought the real file rather than a shape, because

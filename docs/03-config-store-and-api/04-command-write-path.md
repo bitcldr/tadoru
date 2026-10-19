@@ -53,7 +53,7 @@ pub enum ChangeOrigin {
 
 The origin is not decoration. It answers the question an operator asks first
 when something changed unexpectedly, and it is what lets the cluster work in
-phase 12 tell a local edit from a replicated one.
+phase 13 tell a local edit from a replicated one.
 
 ### Applying one is not one transaction, and pretending otherwise is the bug
 

@@ -163,7 +163,7 @@ while an NTA covers it carries the code, with readable text and no private infor
   answers the special names `root-key-sentinel-is-ta-<tag>` in a way that says which keys it
   trusts. It is optional, and the health endpoint gives an operator the same fact directly.
 - **Anchors for other names.** A private signed zone with its own anchor is the one case for them.
-  A zone this server holds is answered before any validation, and phase 11 signs those zones. No
+  A zone this server holds is answered before any validation, and phase 12 signs those zones. No
   other case is in this phase, so no setting takes an anchor.
 
 ## Design
@@ -758,7 +758,7 @@ The command line has no process that saw the machine start, so its gate has no g
 only a clock that reads earlier than the build refuses a new entry.
 
 An expired entry stays in the file until somebody removes it. It does nothing, and the health endpoint
-lists it as `expired`. A cluster reads the same file on every node (phase 12). The primary's write path
+lists it as `expired`. A cluster reads the same file on every node (phase 13). The primary's write path
 runs the clock test, and each node reads `until` against its own clock.
 
 ### When an NTA acts
@@ -995,7 +995,7 @@ The exit criterion asks for a rollover that passes. The simulation plays one in 
 **The tracker, on a clock the test holds.** A test zone with keys the test makes: Ed25519 (algorithm
 15), because its signatures are deterministic. The test signs each key set with
 `crypto::testing::Signer` and `signature_for_test`, which build the signed data of
-`02-signature-validation.md`. The signing is in the tests alone, and phase 11 owns signing for real.
+`02-signature-validation.md`. The signing is in the tests alone, and phase 12 owns signing for real.
 It walks section 6 of RFC 5011, day by day:
 
 1. Day 0: anchor K1 Valid. The zone publishes `{K1, Z}`, signed by K1.

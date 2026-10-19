@@ -574,15 +574,15 @@ fn inode(_path: &std::path::Path) -> Option<u64> {
 /// Authentication exists (`10-auth-tokens.md`), and that made a network listener
 /// possible rather than safe. A bearer token on plain HTTP is a token any machine
 /// on the path can read and reuse, and a session cookie without `Secure` is one a
-/// browser sends over plain HTTP too. TLS arrives with the encrypted transports in
-/// phase 08, and until then this says so and names the setting to change.
+/// browser sends over plain HTTP too. TLS arrives with the listener of phase 10
+/// (ADR-086), and until then this says so and names the setting to change.
 pub fn refuse_tcp_without_authentication(address: std::net::SocketAddr) -> String {
     format!(
         "api_listen is {address}, and nothing encrypts that listener yet: a token \
          or a session cookie sent over plain HTTP is one any machine on the path \
          can read and reuse. Set api_listen to \"\" in node.toml. ADR-018 keeps the \
-         management API on the socket in the runtime directory until the encrypted \
-         transports of phase 08 can give it TLS"
+         management API on the socket in the runtime directory until a listener \
+         with TLS arrives in phase 10"
     )
 }
 

@@ -27,7 +27,7 @@ parity with it, while being faster and lighter.
 - **DHCPv6 and Router Advertisements.** The DHCP server is IPv4 only, same as
   Technitium. If this is ever revisited, Router Advertisement with RDNSS (Recursive
   DNS Server option) is the better fit for a homelab than stateful DHCPv6, and it
-  would be its own phase after phase 13. IPv6 support in the DNS server core is
+  would be its own phase after phase 14. IPv6 support in the DNS server core is
   unaffected and included.
 - **Hand-rolled crypto or TLS.** We use audited crates (rustls, ring/RustCrypto).
   Everything above them is ours.
