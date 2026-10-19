@@ -542,7 +542,8 @@ included. It was 4 MiB before, which refused 100,000 such PTR records by the bou
       RFC 9499 is `partial`.
 - [ ] The live check: a public domain delegated to this server, with a delegated subdomain, passes
       Zonemaster and DNSViz without an error
-      (waits for a public domain from the maintainer, a later follow-up).
+      (a manual test of the maintainer, on a machine with a public address; the steps are in
+      "Live checks" of `00-phase.md`).
 
 ## Testing
 

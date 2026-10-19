@@ -381,7 +381,8 @@ memory, as the backoff does, so a restart forgets both.
       `manual/rfcs.md` gets the same change for the operator.
 - [ ] The live check: a certificate for a name and its wildcard from the staging directory of Let's
       Encrypt, through a public zone that this server hosts
-      (waits for a public domain from the maintainer, a later follow-up).
+      (a manual test of the maintainer, on a machine with a public address; the steps are in
+      "Live checks" of `00-phase.md`).
 
 ## Testing
 
