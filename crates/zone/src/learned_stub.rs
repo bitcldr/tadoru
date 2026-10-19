@@ -9,6 +9,7 @@
 //! reads as the `records.zone` of one would.
 
 use core::fmt;
+use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 
 use dns_proto::Soa;
@@ -25,6 +26,9 @@ pub const MAX_STUB_REFRESH: Duration = Duration::from_secs(86_400);
 
 /// The shortest retry after a failed refresh, one minute.
 pub const MIN_STUB_RETRY: Duration = Duration::from_secs(60);
+
+/// The most primaries of a stub, as `zone.toml` holds them.
+pub const MAX_STUB_PRIMARIES: usize = 8;
 
 /// The longest retry after a failed refresh, one hour.
 pub const MAX_STUB_RETRY: Duration = Duration::from_secs(3_600);
@@ -98,6 +102,10 @@ pub enum StubState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LearnedStub {
     servers: StubServers,
+    /// The primaries of the stub when it learned them, sorted and each once, at most
+    /// [`MAX_STUB_PRIMARIES`]. A start loads the file only for a stub with the same primaries,
+    /// because servers that other primaries gave are no answer of these.
+    primaries: Vec<SocketAddr>,
     /// Whole seconds since 1970, the precision of the file.
     refreshed: SystemTime,
     timers: StubTimers,
@@ -110,6 +118,7 @@ pub enum RefreshField {
     Refresh,
     Retry,
     Expire,
+    Primaries,
 }
 
 impl RefreshField {
@@ -120,6 +129,7 @@ impl RefreshField {
             Self::Refresh => "refresh",
             Self::Retry => "retry",
             Self::Expire => "expire",
+            Self::Primaries => "primaries",
         }
     }
 }
@@ -148,7 +158,7 @@ impl fmt::Display for LearnedStubError {
             Self::NoRefreshLine => write!(
                 out,
                 "the first line of stub.zone is not ;refreshed=<time> refresh=<s> retry=<s> \
-                 expire=<s>, so the file is not loaded"
+                 expire=<s> primaries=<address>,..., so the file is not loaded"
             ),
             Self::RefreshField { field } => write!(
                 out,
@@ -158,7 +168,8 @@ impl fmt::Display for LearnedStubError {
             ),
             Self::RefreshTail => write!(
                 out,
-                "the first line of stub.zone holds more after expire, so the file is not loaded"
+                "the first line of stub.zone holds more after primaries, so the file is not \
+                 loaded"
             ),
             Self::Bounds { field } => write!(
                 out,
@@ -173,6 +184,15 @@ impl fmt::Display for LearnedStubError {
 
 impl std::error::Error for LearnedStubError {}
 
+/// `primaries` sorted, each once, the first [`MAX_STUB_PRIMARIES`] of them.
+fn primaries_of(primaries: &[SocketAddr]) -> Vec<SocketAddr> {
+    let mut sorted = primaries.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.truncate(MAX_STUB_PRIMARIES);
+    sorted
+}
+
 /// The last moment that the line writes, 9999-12-31T23:59:59Z, in seconds since 1970. A refresh
 /// later than it is kept as it, as `config` keeps its moments, so a wrong clock writes a file that
 /// reads again.
@@ -182,10 +202,16 @@ const LAST_MOMENT: u64 = 253_402_300_799;
 const REFRESHED: &str = ";refreshed=";
 
 impl LearnedStub {
-    /// What a refresh at `refreshed` learned, with the timers of the SOA of its primary. The time
-    /// keeps whole seconds, as the file does, and stays between 1970 and the end of 9999, which the
-    /// line can write, so the stub reads back from its text equal.
-    pub fn new(servers: StubServers, refreshed: SystemTime, timers: StubTimers) -> Self {
+    /// What a refresh at `refreshed` learned, with the timers of the SOA of its primary, for the
+    /// stub with `primaries`. The time keeps whole seconds, as the file does, and stays between
+    /// 1970 and the end of 9999, which the line can write. The primaries are kept sorted and each
+    /// once, the first [`MAX_STUB_PRIMARIES`] of them, so the stub reads back from its text equal.
+    pub fn new(
+        servers: StubServers,
+        refreshed: SystemTime,
+        timers: StubTimers,
+        primaries: &[SocketAddr],
+    ) -> Self {
         let whole = refreshed
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(Duration::ZERO, |since| {
@@ -193,18 +219,32 @@ impl LearnedStub {
             });
         Self {
             servers,
+            primaries: primaries_of(primaries),
             refreshed: SystemTime::UNIX_EPOCH + whole,
             timers,
         }
     }
 
+    /// Whether the stub learned its servers from `primaries`, compared as a set: the same
+    /// addresses, in any order, each counted once.
+    pub fn from_primaries(&self, primaries: &[SocketAddr]) -> bool {
+        self.primaries == primaries_of(primaries)
+    }
+
+    /// The primaries of the stub when it learned its servers, sorted.
+    pub fn primaries(&self) -> &[SocketAddr] {
+        &self.primaries
+    }
+
     /// The stub at `apex` from the text of its `stub.zone`. The first line is
-    /// `;refreshed=<time> refresh=<s> retry=<s> expire=<s>`, the time as `YYYY-MM-DDTHH:MM:SSZ` of
-    /// RFC 3339 in UTC, which [`Self::to_text`] writes. Each number of seconds is digits with no
-    /// leading zero. The rest reads as the `records.zone` of a static stub, at the lines of the
-    /// file. The master reader gets the body with its first line blank, so the line of the refresh
-    /// is never a comment to it: ADR-069 plans a `;refreshed=` mark of another grammar there. A
-    /// timer outside its bounds is refused rather than held, because no refresh writes one.
+    /// `;refreshed=<time> refresh=<s> retry=<s> expire=<s> primaries=<address>,...`, the time as
+    /// `YYYY-MM-DDTHH:MM:SSZ` of RFC 3339 in UTC, which [`Self::to_text`] writes. Each number of
+    /// seconds is digits with no leading zero. The primaries are one to [`MAX_STUB_PRIMARIES`]
+    /// addresses with their ports, sorted, each once, joined by commas. The rest reads as the
+    /// `records.zone` of a static stub, at the lines of the file. The master reader gets the body
+    /// with its first line blank, so the line of the refresh is never a comment to it: ADR-069
+    /// plans a `;refreshed=` mark of another grammar there. A timer outside its bounds is refused
+    /// rather than held, because no refresh writes one.
     pub fn read(apex: &dns_proto::Name<'_>, text: &str) -> Result<Self, LearnedStubError> {
         let (first, body) = text.split_once('\n').unwrap_or((text, ""));
         let first = first.strip_suffix('\r').unwrap_or(first);
@@ -227,6 +267,21 @@ impl LearnedStub {
         let refresh = timer(RefreshField::Refresh)?;
         let retry = timer(RefreshField::Retry)?;
         let expire = timer(RefreshField::Expire)?;
+        let primaries = words
+            .next()
+            .and_then(|word| word.strip_prefix("primaries="))
+            .and_then(|list| {
+                list.split(',')
+                    .map(|address| address.parse::<SocketAddr>().ok())
+                    .collect::<Option<Vec<SocketAddr>>>()
+            })
+            .filter(|primaries| {
+                (1..=MAX_STUB_PRIMARIES).contains(&primaries.len())
+                    && primaries.windows(2).all(|pair| pair[0] < pair[1])
+            })
+            .ok_or(LearnedStubError::RefreshField {
+                field: RefreshField::Primaries,
+            })?;
         if words.next().is_some() {
             return Err(LearnedStubError::RefreshTail);
         }
@@ -244,6 +299,7 @@ impl LearnedStub {
             StubServers::read(apex, &format!("\n{body}")).map_err(LearnedStubError::Servers)?;
         Ok(Self {
             servers,
+            primaries,
             refreshed,
             timers,
         })
@@ -257,12 +313,14 @@ impl LearnedStub {
             .refreshed
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
+        let primaries: Vec<String> = self.primaries.iter().map(ToString::to_string).collect();
         let mut text = format!(
-            "{REFRESHED}{} refresh={} retry={} expire={}\n$TTL 0\n",
+            "{REFRESHED}{} refresh={} retry={} expire={} primaries={}\n$TTL 0\n",
             text_of(since),
             self.timers.refresh.as_secs(),
             self.timers.retry.as_secs(),
             self.timers.expire.as_secs(),
+            primaries.join(","),
         );
         let apex = self.servers.apex();
         for server in self.servers.servers() {
@@ -419,7 +477,13 @@ mod tests {
             servers(),
             noon(),
             StubTimers::of_soa(&soa(3_600, 600, 604_800)),
+            &[primary()],
         )
+    }
+
+    /// The primary of the stubs of these tests.
+    fn primary() -> SocketAddr {
+        "192.0.2.53:53".parse().expect("an address")
     }
 
     /// Each timer is held to its bounds, at each edge: refresh from five minutes to one day, retry
@@ -460,7 +524,8 @@ mod tests {
         let text = stub.to_text();
         assert!(
             text.starts_with(
-                ";refreshed=2026-10-16T12:00:00Z refresh=3600 retry=600 expire=604800\n"
+                ";refreshed=2026-10-16T12:00:00Z refresh=3600 retry=600 expire=604800 \
+                 primaries=192.0.2.53:53\n"
             ),
             "{text}"
         );
@@ -472,22 +537,38 @@ mod tests {
             servers(),
             noon() + Duration::from_millis(999),
             stub.timers(),
+            &[primary()],
         );
         assert_eq!(late, stub, "the time keeps whole seconds");
+        let ten: Vec<SocketAddr> = (1..=10)
+            .rev()
+            .map(|at| SocketAddr::from(([192, 0, 2, at], 53)))
+            .chain([primary()])
+            .collect();
+        let many = LearnedStub::new(servers(), noon(), stub.timers(), &ten);
+        assert_eq!(many.primaries().len(), MAX_STUB_PRIMARIES);
+        assert!(many.primaries().windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            LearnedStub::read(&name("corp.example"), &many.to_text()),
+            Ok(many)
+        );
+        assert!(stub.from_primaries(&[primary(), primary()]));
+        assert!(!stub.from_primaries(&["192.0.2.54:53".parse().unwrap()]));
         let crlf = text.replace('\n', "\r\n");
         assert_eq!(LearnedStub::read(&name("corp.example"), &crlf), Ok(stub));
     }
 
     /// A file whose first line is not the line of a refresh is not loaded, and so is one with a
-    /// field that does not read, a field out of its order, a word too many, or a timer outside its
-    /// bounds. A body that breaks the rules of a stub is refused at its line.
+    /// field that does not read, a field out of its order, a word too many, a list of primaries
+    /// that is empty, too long, out of order or repeated, or a timer outside its bounds. A body
+    /// that breaks the rules of a stub is refused at its line.
     #[test]
     fn a_file_without_its_refresh_line_is_not_loaded() {
-        use crate::learned_stub::RefreshField::{Expire, Refresh, Refreshed, Retry};
+        use crate::learned_stub::RefreshField::{Expire, Primaries, Refresh, Refreshed, Retry};
         let body = "$TTL 0\ncorp.example. IN NS ns.elsewhere.example.\n";
         let read =
             |line: &str| LearnedStub::read(&name("corp.example"), &format!("{line}\n{body}"));
-        let good = "refresh=3600 retry=600 expire=604800";
+        let good = "refresh=3600 retry=600 expire=604800 primaries=192.0.2.53:53";
         let at = |rest: &str| format!(";refreshed=2026-10-16T12:00:00Z {rest}");
         assert!(read(&at(good)).is_ok());
         for line in [
@@ -518,6 +599,33 @@ mod tests {
             (at("refresh=03600 retry=600 expire=604800"), Refresh),
             (at("refresh=3600 retry=-1 expire=604800"), Retry),
             (at("refresh=3600 retry=600"), Expire),
+            (at("refresh=3600 retry=600 expire=604800"), Primaries),
+            (
+                at("refresh=3600 retry=600 expire=604800 primaries="),
+                Primaries,
+            ),
+            (
+                at("refresh=3600 retry=600 expire=604800 primaries=192.0.2.53"),
+                Primaries,
+            ),
+            (
+                at("refresh=3600 retry=600 expire=604800 primaries=192.0.2.54:53,192.0.2.53:53"),
+                Primaries,
+            ),
+            (
+                at("refresh=3600 retry=600 expire=604800 primaries=192.0.2.53:53,192.0.2.53:53"),
+                Primaries,
+            ),
+            (
+                at(&format!(
+                    "refresh=3600 retry=600 expire=604800 primaries={}",
+                    (1..=9)
+                        .map(|at| format!("192.0.2.{at}:53"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )),
+                Primaries,
+            ),
         ] {
             assert_eq!(
                 read(&line),
@@ -535,7 +643,7 @@ mod tests {
             ("refresh=3600 retry=600 expire=2419201", Expire),
             ("refresh=3600 retry=600 expire=3599", Expire),
         ] {
-            let line = at(timers);
+            let line = at(&format!("{timers} primaries=192.0.2.53:53"));
             assert_eq!(
                 read(&line),
                 Err(LearnedStubError::Bounds { field }),
@@ -589,7 +697,7 @@ mod tests {
                 last,
             ),
         ] {
-            let stub = LearnedStub::new(servers(), refreshed, timers);
+            let stub = LearnedStub::new(servers(), refreshed, timers, &[primary()]);
             assert_eq!(stub.refreshed(), kept, "{refreshed:?}");
             let again = LearnedStub::read(&name("corp.example"), &stub.to_text());
             assert_eq!(again, Ok(stub), "{refreshed:?}");

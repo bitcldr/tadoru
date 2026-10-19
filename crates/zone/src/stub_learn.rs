@@ -34,6 +34,8 @@ use crate::{MAX_STUB_ADDRESSES, MAX_STUB_SERVERS};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Learning {
     apex: Name<'static>,
+    /// The primaries of the stub, which the stub it learns records.
+    primaries: Vec<std::net::SocketAddr>,
     asking: Asking,
     /// The timers of the SOA, once the SOA came.
     timers: Option<StubTimers>,
@@ -166,10 +168,11 @@ impl fmt::Display for LearnError {
 impl std::error::Error for LearnError {}
 
 impl Learning {
-    /// A refresh of the stub at `apex`, which asks for the SOA first.
-    pub fn new(apex: &Name<'_>) -> Self {
+    /// A refresh of the stub at `apex` with `primaries`, which asks one of them for the SOA first.
+    pub fn new(apex: &Name<'_>, primaries: &[std::net::SocketAddr]) -> Self {
         Self {
             apex: apex.clone().into_owned(),
+            primaries: primaries.to_vec(),
             asking: Asking::Soa,
             timers: None,
             servers: Vec::new(),
@@ -372,7 +375,12 @@ impl Learning {
             }
         }
         let servers = StubServers::read(&self.apex, &text).map_err(LearnError::Servers)?;
-        Ok(Learned::Done(LearnedStub::new(servers, now, timers)))
+        Ok(Learned::Done(LearnedStub::new(
+            servers,
+            now,
+            timers,
+            &self.primaries,
+        )))
     }
 }
 
@@ -380,6 +388,11 @@ impl Learning {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The primary of the stubs of these tests.
+    fn primary_address() -> std::net::SocketAddr {
+        "192.0.2.53:53".parse().expect("an address")
+    }
     use dns_proto::{Record, Soa, Ttl};
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::Duration;
@@ -474,7 +487,7 @@ mod tests {
     fn run(
         mut answer: impl FnMut(&Learning) -> Message<'static>,
     ) -> (Result<LearnedStub, LearnError>, Vec<(String, RecordType)>) {
-        let mut learning = Learning::new(&apex());
+        let mut learning = Learning::new(&apex(), &[primary_address()]);
         let mut asked = Vec::new();
         for _ in 0..64 {
             let question = learning.question();
@@ -574,7 +587,7 @@ mod tests {
         };
         let seed = |answer: &dyn Fn(&Learning) -> Message<'static>| -> Vec<u8> {
             let apex = name("home.arpa");
-            let mut learning = Learning::new(&apex);
+            let mut learning = Learning::new(&apex, &[primary_address()]);
             let mut out = vec![0u8];
             for _ in 0..64 {
                 let reply = answer(&learning);
@@ -688,7 +701,7 @@ mod tests {
             }
             answer
         };
-        let mut learning = Learning::new(&name("home.arpa"));
+        let mut learning = Learning::new(&name("home.arpa"), &[primary_address()]);
         let unsendable = loop {
             let reply = loopback(&learning);
             match learning.take(&reply, now()) {
