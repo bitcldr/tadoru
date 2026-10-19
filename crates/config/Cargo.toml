@@ -49,7 +49,8 @@ rustix.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of
-# the triggers small. Off in every build but the tests of `tadoru`.
+# the triggers small, and that let a test of the API put a view of the zones in place. Off in every
+# build but the tests of `tadoru` and `api`.
 test-support = []
 
 [dev-dependencies]
