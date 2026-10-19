@@ -1,5 +1,5 @@
 //! The routes that change the zones of an operator (`09-authoritative-zones/07-zone-types.md`):
-//! the deletion of a zone.
+//! the creation of a primary zone from the defaults, and the deletion of a zone.
 //!
 //! Each one is a command of the configuration, through the write path of every other file
 //! (`03-config-store-and-api/04-command-write-path.md`): `If-Match` as the revision,
@@ -29,6 +29,112 @@ use crate::problem::Problem;
 use crate::routes::{Step, now_seconds};
 use crate::{ApiState, auth};
 
+// The defaults are those of `09-authoritative-zones/08-zone-defaults.md`.
+/// A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewZone {
+    /// The id of the zone, the name of its directory under `zones/`: lower-case letters, digits
+    /// and hyphens, 40 at most.
+    #[schema(example = "home-arpa")]
+    pub id: String,
+    /// The apex of the zone.
+    #[schema(example = "home.arpa")]
+    pub name: String,
+    /// The name server of the NS set. Left out, `zones.name_server` of `server.toml`.
+    #[serde(default)]
+    #[schema(example = "ns.home.arpa")]
+    pub name_server: Option<String>,
+    /// The addresses of the name server, where it is inside the zone, and only then. Sixteen at
+    /// most.
+    #[serde(default)]
+    #[schema(value_type = Vec<String>, example = json!(["192.168.1.2"]))]
+    pub addresses: Vec<std::net::IpAddr>,
+}
+
+/// Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with the SOA, the
+/// NS set of one name server and the addresses of that server where it is inside the zone, in one
+/// revision.
+///
+/// Role: `operator` or `admin`.
+#[utoipa::path(
+    post,
+    path = "/api/zones",
+    tag = "zones",
+    params(
+        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = NewZone,
+        description = "The zone to make. A key this route does not know is refused",
+        example = json!({"id": "home-arpa", "name": "home.arpa", "name_server": "ns.home.arpa", "addresses": ["192.168.1.2"]}),
+    ),
+    responses(
+        (status = 200, body = crate::routes::Applied, description = "Made, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON, or a header this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping"),
+    ),
+)]
+pub async fn create(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let asked: NewZone = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
+    };
+    let identity = new_zone_identity(&asked);
+    for _ in 0..ATTEMPTS {
+        if let Some(answer) = repeated(&state, &headers, &identity, &caller).await {
+            return answer;
+        }
+        let Some(view) = state.config.zone_view() else {
+            return unpublished();
+        };
+        let base = view.snapshot.revision;
+        let step = match new_zone(&asked, &view.snapshot) {
+            Err(problem) => {
+                crate::routes::refuse_keyed(&state, &headers, &identity, &caller, problem, base)
+                    .await
+            }
+            Ok(payload) => {
+                let change = crate::routes::Change {
+                    payload,
+                    identity: Some(&identity),
+                    caller: &caller,
+                    turned_off: Vec::new(),
+                    refine: |error| match error {
+                        config::CommandError::Exists(inner) => {
+                            Some(zone_exists(&zone_of(&inner.file)))
+                        }
+                        _ => None,
+                    },
+                    base: Some(base),
+                };
+                crate::routes::change_on(&state, &headers, change).await
+            }
+        };
+        if let Step::Answer(answer) = step {
+            return answer;
+        }
+    }
+    crate::routes::moving().into_response()
+}
+
 /// How many times a route checks the zones and submits, where each time another revision landed
 /// between its check and its submit.
 const ATTEMPTS: usize = 3;
@@ -36,6 +142,125 @@ const ATTEMPTS: usize = 3;
 /// The answer before the applier published its first view of the zones.
 fn unpublished() -> axum::response::Response {
     Problem::unavailable("the state of the zones is not published yet").into_response()
+}
+
+/// The payload of the zone that `asked` makes, checked against `snapshot`, the revision that it
+/// will be applied on, or the refusal: the bound of the addresses, an id, a name or a name server
+/// that does not read, an id that a zone or a stub holds, and a refusal of the defaults of that
+/// revision.
+fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payload, Problem> {
+    // The bound of the list, before anything reads it.
+    if asked.addresses.len() > config::zone_defaults::MAX_ADDRESSES {
+        return Err(new_zone_refused(
+            &config::zone_defaults::NewZoneError::TooManyAddresses {
+                count: asked.addresses.len(),
+            },
+        ));
+    }
+    let unusable = |detail: String| {
+        Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-zone",
+            "That is not a zone this server can make",
+            detail,
+        )
+    };
+    let id = zone::ZoneId::new(&asked.id)
+        .map_err(|why| unusable(format!("{:?} is not the id of a zone: {why}", asked.id)))?;
+    let apex = dns_proto::Name::from_text(&asked.name)
+        .ok_or_else(|| unusable(format!("{:?} is not a domain name", asked.name)))?;
+    let name_server =
+        match asked.name_server.as_deref() {
+            None => None,
+            Some(text) => Some(dns_proto::Name::from_text(text).ok_or_else(|| {
+                unusable(format!("the name server {text:?} is not a domain name"))
+            })?),
+        };
+    // A zone of this id, a primary or a stub. A race with another writer is decided under the
+    // lock, where the file exists.
+    let held = snapshot
+        .zones
+        .iter()
+        .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == &id)
+        || snapshot.stubs.iter().any(|stub| stub.id() == &id);
+    if held {
+        return Err(zone_exists(id.as_str()));
+    }
+    let records = snapshot
+        .server
+        .zone_defaults()
+        .new_zone_text(
+            &apex,
+            name_server.as_ref(),
+            &asked.addresses,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| new_zone_refused(&error))?;
+    let directory = FilePath::new(config::zones::DIR).join(id.as_str());
+    Ok(config::Payload::Batch(vec![
+        config::Payload::CreateFile {
+            path: directory.join(config::zones::META),
+            content: meta_text(&asked.name),
+        },
+        config::Payload::CreateFile {
+            path: directory.join(config::zones::RECORDS),
+            content: records,
+        },
+    ]))
+}
+
+/// The `zone.toml` of a new primary at `name`, the text of the request as one TOML string, so no
+/// text of the request becomes a key of the file.
+fn meta_text(name: &str) -> String {
+    format!(
+        "name = {}\nkind = \"primary\"\n",
+        toml_edit::Value::from(name)
+    )
+}
+
+/// What names the command of a new zone: the request in a canonical text with a form number,
+/// each field on its own line with its length first, rather than the text of the defaults. The
+/// serial of the defaults can come from the clock, and the same request with its key must be the
+/// same command. Each text is the text of the request, so a request that does not read has a
+/// command too, under which its refusal is recorded. Each address is in its standard form.
+fn new_zone_identity(asked: &NewZone) -> config::Payload {
+    fn field(text: &mut String, key: &str, value: &str) {
+        text.push_str(&format!("{key} {} {value}\n", value.len()));
+    }
+    let mut text = String::from("tadoru new zone, form 2\n");
+    field(&mut text, "id", &asked.id);
+    field(&mut text, "name", &asked.name);
+    match asked.name_server.as_deref() {
+        Some(server) => field(&mut text, "name_server", server),
+        None => text.push_str("no name_server\n"),
+    }
+    for address in &asked.addresses {
+        field(&mut text, "address", &address.to_string());
+    }
+    config::Payload::CreateFile {
+        path: PathBuf::from(config::zones::DIR),
+        content: text,
+    }
+}
+
+/// The answer to a refusal of the defaults.
+fn new_zone_refused(error: &config::zone_defaults::NewZoneError) -> Problem {
+    Problem::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "new-zone",
+        "The defaults write no zone for this",
+        error.to_string(),
+    )
+}
+
+/// The answer to a zone of id `id` that exists.
+fn zone_exists(id: &str) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "zone-exists",
+        "A zone of this id exists",
+        format!("zone {id} exists. Delete it first, or choose another id"),
+    )
 }
 
 /// The id of the zone of `file`, a path under `zones/`, as text, or the path where it is none.
@@ -357,6 +582,216 @@ mod tests {
         assert!(ids(&writer).await.contains(&String::from("static-zone")));
     }
 
+    /// A manager whose `[zones]` names `ns1.example.net` and moves serials by `scheme`.
+    fn with_defaults(manager: &config::ConfigManager, scheme: &str) {
+        let path = manager.roots().config.path.join("server.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("zone-defaults").unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("server.toml"),
+                        content: format!(
+                            "{text}\n[zones]\nname_server = \"ns1.example.net\"\nserial = \"{scheme}\"\n"
+                        ),
+                    },
+                },
+                250,
+            )
+            .unwrap();
+    }
+
+    fn post(body: &str, headers: &[(&str, &str)]) -> Request<Body> {
+        let mut all = vec![("content-type", "application/json")];
+        all.extend_from_slice(headers);
+        send("POST", "/api/zones", &all, body)
+    }
+
+    /// A zone made from a name alone gets the SOA and the NS set of the defaults, in one revision
+    /// with both of its files, and it is listed and served.
+    #[tokio::test]
+    async fn a_created_zone_gets_the_defaults_in_one_revision() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "increment");
+        let before = manager.generations().current().unwrap().unwrap();
+        let (status, _, body) = call(
+            &router,
+            post(r#"{"id": "home-arpa", "name": "home.arpa"}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(applied["revision"], before + 1);
+        assert!(ids(&router).await.contains(&String::from("home-arpa")));
+        let (status, _, text) = call(&router, get("/api/zones/home-arpa/export")).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert!(text.contains("ns1.example.net."), "{text}");
+        assert!(
+            text.contains(" NS ") || text.contains("\tNS\t") || text.contains("IN NS"),
+            "{text}"
+        );
+        let served = manager.live().unwrap().snapshot();
+        assert!(
+            served
+                .zones
+                .iter()
+                .any(|zone| zone.id().as_str() == "home-arpa")
+        );
+    }
+
+    /// The refusals of the defaults are a 422 that says why: no name server in the request or in
+    /// `server.toml`, and a name server inside the zone without its address. With the address, the
+    /// zone holds it beside the NS set.
+    #[tokio::test]
+    async fn the_refusals_of_the_defaults_say_why() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let (status, _, body) = call(
+            &router,
+            post(r#"{"id": "home-arpa", "name": "home.arpa"}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            body.contains("/problems/new-zone") && body.contains("zones.name_server"),
+            "{body}"
+        );
+        let inside = r#"{"id": "home-arpa", "name": "home.arpa", "name_server": "ns.home.arpa"}"#;
+        let (status, _, body) = call(&router, post(inside, &[])).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("inside the zone"), "{body}");
+        let with = r#"{"id": "home-arpa", "name": "home.arpa", "name_server": "ns.home.arpa",
+                       "addresses": ["192.168.1.2"]}"#;
+        let (status, _, body) = call(&router, post(with, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, _, text) = call(&router, get("/api/zones/home-arpa/export")).await;
+        assert!(text.contains("192.168.1.2"), "{text}");
+        assert!(manager.generations().current().unwrap().is_some());
+    }
+
+    /// An id that a zone holds is a 409, with a key or without one, and nothing changes. A body
+    /// that names no zone this server can make is a 422, and a key the body does not know too.
+    #[tokio::test]
+    async fn an_existing_id_is_a_conflict_and_a_bad_body_is_refused() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "increment");
+        let before = manager.generations().current().unwrap();
+        let body = r#"{"id": "static-zone", "name": "other.test"}"#;
+        let rows = || manager.audit(0, 1000).unwrap().len();
+        let recorded = rows();
+        for (headers, more) in [(&[][..], 0), (&[("idempotency-key", "again")][..], 1)] {
+            let (status, _, answer) = call(&router, post(body, headers)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{headers:?}: {answer}");
+            assert!(answer.contains("/problems/zone-exists"), "{answer}");
+            // A key keeps its refusal; without one nothing is recorded.
+            assert_eq!(rows(), recorded + more, "{headers:?}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), before);
+        for body in [
+            r#"{"id": "Home_Arpa", "name": "home.arpa"}"#,
+            r#"{"id": "home-arpa", "name": "home..arpa"}"#,
+            r#"{"id": "home-arpa", "name": "home.arpa", "kind": "stub"}"#,
+        ] {
+            let (status, _, answer) = call(&router, post(body, &[])).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+        }
+        let text = send(
+            "POST",
+            "/api/zones",
+            &[],
+            r#"{"id": "a", "name": "a.test"}"#,
+        );
+        let (status, _, answer) = call(&router, text).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), before);
+    }
+
+    /// The name of the request goes into `zone.toml` as one TOML string, whatever it holds: a name
+    /// with a quote, a backslash or a line break in a label either is refused, or reads back as the
+    /// apex it names, and the zone stays a primary. No text of the request becomes a key of the
+    /// file.
+    #[tokio::test]
+    async fn a_name_cannot_write_a_key_of_zone_toml() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "increment");
+        for (at, name) in [
+            r#"a\".test"#,
+            r#"a\\.test"#,
+            "a\\010kind.test",
+            "a\"\nkind = \"stub\"\nx = \".test",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("odd-{at}");
+            let body = serde_json::json!({"id": id, "name": name}).to_string();
+            let (status, _, answer) = call(&router, post(&body, &[])).await;
+            let meta = manager
+                .roots()
+                .config
+                .path
+                .join("zones")
+                .join(&id)
+                .join("zone.toml");
+            match status {
+                StatusCode::OK => {
+                    let text = std::fs::read_to_string(&meta).unwrap();
+                    let table: toml_edit::DocumentMut = text.parse().unwrap();
+                    assert_eq!(table["name"].as_str(), Some(name), "{text}");
+                    assert_eq!(table["kind"].as_str(), Some("primary"), "{text}");
+                    assert_eq!(table.len(), 2, "{text}");
+                }
+                StatusCode::UNPROCESSABLE_ENTITY => assert!(!meta.exists(), "{answer}"),
+                other => panic!("{name:?}: {other}: {answer}"),
+            }
+        }
+    }
+
+    /// A creation sent again with its key answers with its first outcome, though the serial of the
+    /// defaults moved with the clock in between: the command is named by the request.
+    #[tokio::test]
+    async fn a_repeat_of_a_creation_answers_once_though_the_clock_moved() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "unixtime");
+        let body = r#"{"id": "home-arpa", "name": "home.arpa"}"#;
+        let keyed = [("idempotency-key", "make-home")];
+        let (status, _, first) = call(&router, post(body, &keyed)).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let (status, _, again) = call(&router, post(body, &keyed)).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(first["command"], again["command"]);
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            first["revision"].as_u64()
+        );
+    }
+
+    /// A viewer may not make a zone, and a caller with no credential meets 401 before the body.
+    #[tokio::test]
+    async fn a_creation_needs_a_writer_before_the_body() {
+        let (_dir, viewer, manager) = four_zones_as(Role::Viewer);
+        with_defaults(&manager, "increment");
+        let (status, _, body) = call(
+            &viewer,
+            post(r#"{"id": "home-arpa", "name": "home.arpa"}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let anonymous = Request::builder()
+            .method("POST")
+            .uri("/api/zones")
+            .body(Body::from("not json"))
+            .unwrap();
+        let (status, _, body) = call(&viewer, anonymous).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert!(!ids(&viewer).await.contains(&String::from("home-arpa")));
+    }
+
     /// A static stub `lab` of `lab.example`, which holds `zone.toml` and `records.zone` as a
     /// primary does.
     fn with_stub(manager: &config::ConfigManager) {
@@ -471,6 +906,79 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), made);
         assert!(ids(&router).await.contains(&String::from("split-zone")));
     }
+
+    /// A creation for the id of a stub is a 409 `zone-exists`, not the 422 of a file that exists.
+    #[tokio::test]
+    async fn a_creation_for_the_id_of_a_stub_is_a_conflict() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_stub(&manager);
+        with_defaults(&manager, "increment");
+        let (status, _, body) =
+            call(&router, post(r#"{"id": "lab", "name": "other.test"}"#, &[])).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-exists"), "{body}");
+        assert!(holds_stub(&manager));
+    }
+
+    /// A creation sent again with its key after the defaults lost their name server gets its
+    /// first answer. Review found it refused by the defaults before the ledger.
+    #[tokio::test]
+    async fn a_repeat_of_a_creation_gets_its_first_answer_after_the_defaults_moved() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "increment");
+        let keyed = [("idempotency-key", "make-home")];
+        let body = r#"{"id": "home-arpa", "name": "home.arpa"}"#;
+        let (status, _, first) = call(&router, post(body, &keyed)).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let path = manager.roots().config.path.join("server.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("no-name-server").unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("server.toml"),
+                        content: text.replace("name_server = \"ns1.example.net\"\n", ""),
+                    },
+                },
+                400,
+            )
+            .unwrap();
+        let (status, _, again) = call(&router, post(body, &keyed)).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(first["command"], again["command"]);
+    }
+
+    /// The identifier of a creation with a key is a digest of the canonical form of the request,
+    /// which does not move with the build: this one stays this one.
+    #[test]
+    fn the_identity_of_a_creation_is_stable() {
+        let identity = super::new_zone_identity(&super::NewZone {
+            id: String::from("home-arpa"),
+            name: String::from("home.arpa"),
+            name_server: Some(String::from("ns.home.arpa")),
+            addresses: vec![
+                "192.168.1.2".parse().unwrap(),
+                "2001:db8::2".parse().unwrap(),
+            ],
+        });
+        let config::Payload::CreateFile { content, .. } = &identity else {
+            panic!("{identity:?}");
+        };
+        assert_eq!(
+            content,
+            "tadoru new zone, form 2\nid 9 home-arpa\nname 9 home.arpa\n\
+             name_server 12 ns.home.arpa\naddress 11 192.168.1.2\naddress 11 2001:db8::2\n"
+        );
+        let id = config::command_id_for_key("api", "account-1:make-home", &identity);
+        assert_eq!(id.as_str(), GOLDEN);
+    }
+
+    const GOLDEN: &str = "api:e70c088e16c7f5f9ef31c24f";
 
     /// Put back a view of the zones from before the last change, as a route that read the view
     /// just before another writer landed sees it.
@@ -610,6 +1118,39 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    /// Two requests with one key that race both get the first answer, whatever the order in which
+    /// they meet the ledger and the applier: two creations and two deletions.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_requests_with_one_key_that_race_get_one_answer() {
+        for round in 0..4 {
+            let (_dir, router, manager) = four_zones_as(Role::Operator);
+            with_defaults(&manager, "increment");
+            let key = format!("race-{round}");
+            let keyed = [("idempotency-key", key.as_str())];
+            let make = r#"{"id": "home-arpa", "name": "home.arpa"}"#;
+            let (one, two) = tokio::join!(
+                call(&router, post(make, &keyed)),
+                call(&router, post(make, &keyed))
+            );
+            for (status, _, body) in [&one, &two] {
+                assert_eq!(*status, StatusCode::OK, "{round}: {body}");
+            }
+            let first: serde_json::Value = serde_json::from_str(&one.2).unwrap();
+            let again: serde_json::Value = serde_json::from_str(&two.2).unwrap();
+            assert_eq!(first["command"], again["command"], "{round}");
+            let (one, two) = tokio::join!(
+                call(&router, send("DELETE", "/api/zones/home-arpa", &keyed, "")),
+                call(&router, send("DELETE", "/api/zones/home-arpa", &keyed, ""))
+            );
+            for (status, _, body) in [&one, &two] {
+                assert_eq!(*status, StatusCode::OK, "{round}: {body}");
+            }
+            let first: serde_json::Value = serde_json::from_str(&one.2).unwrap();
+            let again: serde_json::Value = serde_json::from_str(&two.2).unwrap();
+            assert_eq!(first["command"], again["command"], "{round}");
+        }
     }
 
     /// Where the record of the revision that the route checked does not say which files the zone

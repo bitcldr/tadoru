@@ -753,6 +753,51 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### POST /api/zones
+
+Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with the SOA, the
+NS set of one name server and the addresses of that server where it is inside the zone, in one
+revision.
+
+Role: `operator` or `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `addresses` | array of string | no | The addresses of the name server, where it is inside the zone, and only then. Sixteen at most. |
+| body | `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
+| body | `name` | string | yes | The apex of the zone. |
+| body | `name_server` | string | no | The name server of the NS set. Left out, `zones.name_server` of `server.toml`. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Applied`](#schema-applied) as `application/json` | Made, with the revision it became. A repeat of a request with its key gets this answer of its first try |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON, or a header this cannot read |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"addresses":["192.168.1.2"],"id":"home-arpa","name":"home.arpa","name_server":"ns.home.arpa"}' \
+  http://localhost/api/zones
+```
+
+```json
+{
+  "command": "api:9f31c0a7de54b18e2b7ac641",
+  "revision": 7
+}
+```
+
 ### DELETE /api/zones/{id}
 
 Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
@@ -2374,6 +2419,19 @@ What a new token is asked for.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `label` | string | no | What it is for, in your words, at most 200 characters. Shown in the list, so that revoking the right one does not need a guess. |
+
+<a id="schema-newzone"></a>
+
+### NewZone
+
+A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | array of string | no | The addresses of the name server, where it is inside the zone, and only then. Sixteen at most. |
+| `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
+| `name` | string | yes | The apex of the zone. |
+| `name_server` | string | no | The name server of the NS set. Left out, `zones.name_server` of `server.toml`. |
 
 <a id="schema-node"></a>
 
