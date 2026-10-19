@@ -5235,6 +5235,8 @@ mod tests {
     /// name, which the files of `other.test` do not hold as an alias.
     #[test]
     fn a_replayed_set_that_breaks_a_rule_of_zones_refuses_the_generation() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (_dir, manager, _live) = serving();
         add_other(&manager);
         let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
@@ -5275,6 +5277,8 @@ mod tests {
     /// appends, or cannot open the directory of the zone to sync it.
     #[test]
     fn a_journal_that_cannot_be_read_refuses_the_generation() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         for case in ["ledger", "ledger, changed", "read-only", "directory"] {
             let (dir, manager, live) = serving();
             manager
@@ -5578,6 +5582,8 @@ mod tests {
     /// is listed by the next generation rather than marked onto the new records (ADR-076).
     #[test]
     fn a_journal_back_from_before_the_parent_is_not_marked() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
         let (dir, manager, _live) = serving();
         let served = manager.generations.current().unwrap().unwrap();
@@ -5670,6 +5676,8 @@ mod tests {
     /// lists the zone rather than marks the journal onto records that do not hold it (ADR-076).
     #[test]
     fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         use std::sync::atomic::{AtomicBool, Ordering};
         let (dir, manager) = crate::command::tests::manager();
         let live = Arc::new(Live::starting());
@@ -6444,6 +6452,8 @@ mod tests {
     /// back. A zone no longer past a limit loses its entry, and the tick does nothing.
     #[test]
     fn a_tick_reads_the_zone_again_before_its_checkpoint() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let t0 = std::time::Instant::now();
         let revisions = |manager: &ConfigManager| manager.control.revisions(1_000).unwrap().len();
         let entries = |manager: &ConfigManager| {
@@ -7451,6 +7461,8 @@ mod tests {
     /// not kept frozen: the start keeps no freeze of a zone that it stops.
     #[test]
     fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         let delegated =
             format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
@@ -7735,6 +7747,8 @@ mod tests {
     /// of RFC 1982 too.
     #[test]
     fn a_record_turned_off_is_a_change_for_the_serial() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (_dir, manager, live, frozen) = frozen_serving();
         // The records of the zone at the freeze: its files, with h0 from the update.
         assert!(
@@ -8284,6 +8298,155 @@ mod tests {
             .unwrap()
             .clone();
         assert!(served.frozen().is_some());
+    }
+
+    /// The refusal of a hand edit of `example-test` by `payload` as the command `name`: its
+    /// message, after a check that the running revision did not move.
+    fn refused_edit(manager: &ConfigManager, name: &str, payload: Payload) -> String {
+        let revision = manager.generations.current().unwrap();
+        let error = manager
+            .submit(super::super::tests::command(name, payload), 400)
+            .expect_err("the hand edit is refused");
+        assert_eq!(manager.generations.current().unwrap(), revision, "{name}");
+        error.to_string()
+    }
+
+    /// A file of a zone, by its directory and its name.
+    fn zone_file(zone: &str, name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!("zones/{zone}/{name}"))
+    }
+
+    /// A zone with an update policy takes no hand edit of a `*.zone` file, and the refusal names
+    /// the freeze: a `ReplaceFile` of `records.zone`, a `CreateFile` of a file that it does not
+    /// include, and a `DeleteFile` of one. A change of `zone.toml` that keeps the apex passes, and
+    /// a new apex is refused.
+    #[test]
+    fn a_hand_edit_of_a_zone_with_an_update_policy_is_refused() {
+        let (_dir, manager, _live) = serving();
+        let freeze = "freeze the zone first: tadoru zone freeze example-test";
+        let replace = super::super::tests::replace(
+            "zones/example-test/records.zone",
+            &format!("{ZONE_RECORDS}host IN A 192.0.2.80\n"),
+        );
+        let text = refused_edit(&manager, "replace", replace);
+        assert!(text.contains(freeze), "{text}");
+        let create = Payload::CreateFile {
+            path: zone_file("example-test", "spare.zone"),
+            content: "spare IN A 192.0.2.81\n".into(),
+        };
+        assert!(refused_edit(&manager, "create", create).contains(freeze));
+
+        // A zone made with a file that it does not include, in one command, which passes.
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: zone_file("spare-test", name),
+            content: content.into(),
+        };
+        let meta = ZONE_META.replace("example.test", "spare.test");
+        let records = ZONE_RECORDS.replace("example.test", "spare.test");
+        generation(
+            &manager,
+            "spare",
+            Payload::Batch(vec![
+                files("zone.toml", &meta),
+                files("records.zone", &records),
+                files("old.zone", "old IN A 192.0.2.82\n"),
+            ]),
+            300,
+        );
+        let delete = Payload::DeleteFile {
+            path: zone_file("spare-test", "old.zone"),
+        };
+        let text = refused_edit(&manager, "delete", delete);
+        assert!(text.contains("tadoru zone freeze spare-test"), "{text}");
+
+        // `zone.toml`: the policy alone changes no record, and a new apex is an edit.
+        let policy = ZONE_META.replace("types = [\"*\"]", "types = [\"A\"]");
+        assert_ne!(policy, ZONE_META);
+        generation(
+            &manager,
+            "policy",
+            super::super::tests::replace("zones/example-test/zone.toml", &policy),
+            310,
+        );
+        let apex = super::super::tests::replace(
+            "zones/example-test/zone.toml",
+            &ZONE_META.replace("example.test", "other.test"),
+        );
+        assert!(refused_edit(&manager, "apex", apex).contains(freeze));
+    }
+
+    /// A command that deletes a whole zone passes and keeps its journal, and so does one that
+    /// makes it again where no zone of the id is. A `Batch` that deletes the zone and makes it again
+    /// under the same id is an edit, whatever its bytes.
+    #[test]
+    fn a_zone_deleted_and_made_again_in_one_command_is_a_hand_edit() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        let file = |name: &str| zone_file("example-test", name);
+        let delete = || {
+            vec![
+                Payload::DeleteFile {
+                    path: file("zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: file("records.zone"),
+                },
+            ]
+        };
+        let create = || {
+            vec![
+                Payload::CreateFile {
+                    path: file("zone.toml"),
+                    content: ZONE_META.into(),
+                },
+                Payload::CreateFile {
+                    path: file("records.zone"),
+                    content: ZONE_RECORDS.into(),
+                },
+            ]
+        };
+        let again = Payload::Batch(delete().into_iter().chain(create()).collect());
+        let text = refused_edit(&manager, "again", again);
+        assert!(text.contains("tadoru zone freeze example-test"), "{text}");
+        generation(&manager, "delete", Payload::Batch(delete()), 300);
+        assert!(
+            journal(&dir).exists(),
+            "the journal of a deleted zone is kept"
+        );
+        generation(&manager, "create", Payload::Batch(create()), 310);
+    }
+
+    /// A zone of the running revision whose files do not read refuses a hand edit with the reason,
+    /// because nothing says what the edit changes.
+    #[test]
+    fn a_hand_edit_over_a_zone_that_does_not_read_is_refused() {
+        let (_dir, manager, _live) = serving();
+        let revision = manager.generations.current().unwrap().unwrap();
+        // The record of the running revision holds another digest of `zone.toml` than its file,
+        // so its zone does not read.
+        let mut parent = manager.recorded_generation(revision).unwrap().unwrap();
+        let meta = std::path::Path::new("zones/example-test/zone.toml");
+        parent
+            .manifest
+            .iter_mut()
+            .find(|entry| entry.path == meta)
+            .unwrap()
+            .digest = [0; 32];
+        let content = format!("{ZONE_RECORDS}host IN A 192.0.2.80\n");
+        let mut files = manager.files_of(revision).unwrap();
+        let path = std::path::PathBuf::from("zones/example-test/records.zone");
+        let scope = super::super::scope_of(&path);
+        files.insert(path.clone(), (content.clone().into_bytes(), scope));
+        let payload = Payload::ReplaceFile { path, content };
+        let error = manager
+            .check_hand_edit(&payload, Some(&parent), &files)
+            .expect_err("nothing says what the edit changes");
+        assert!(
+            error
+                .to_string()
+                .contains("zone example-test of the running revision does not read"),
+            "{error}"
+        );
     }
 
     /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
@@ -9208,6 +9371,8 @@ mod tests {
     /// update. The files and the journal stay as they were.
     #[test]
     fn a_freeze_of_a_zone_at_its_files_is_refused() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         update_n(&manager, 0, 200);
         with_records(&manager, "host IN A 192.0.2.80\n");
@@ -9551,6 +9716,8 @@ mod tests {
     /// its trigger.
     #[test]
     fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         let header = Header {
             zone: example_test(),
@@ -9799,6 +9966,8 @@ mod tests {
     /// or at the start. A listed zone with the anchor of a remake takes one.
     #[test]
     fn a_listed_zone_is_quiet_only_with_an_anchor() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         let header = Header {
             zone: example_test(),
@@ -10216,6 +10385,8 @@ mod tests {
     /// highest sequence, or the head of this process where the outcome was not written.
     #[test]
     fn an_empty_journal_behind_what_is_known_is_not_marked() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
         for witness in ["the ledger", "the head of this process"] {
             let (dir, manager, _live) = serving();
@@ -10267,6 +10438,8 @@ mod tests {
     /// is not marked as empty under records that changed.
     #[test]
     fn an_unsettled_head_witnesses_an_empty_journal() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager) = crate::command::tests::manager();
         let live = Arc::new(Live::starting());
         let manager = manager
@@ -10317,6 +10490,8 @@ mod tests {
     /// generation marks the empty journal at its base, under records that changed too.
     #[test]
     fn an_append_that_failed_is_no_witness() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
         let error = manager
@@ -10345,6 +10520,8 @@ mod tests {
     /// as empty under records that changed.
     #[test]
     fn a_failed_append_keeps_the_witness_before_it() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -11210,6 +11387,8 @@ mod tests {
     /// the records of the lost zone lists it instead.
     #[test]
     fn a_generation_while_a_journal_is_lost_keeps_the_anchor() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         for edit in [false, true] {
             let (dir, manager, _live) = serving();
             manager
@@ -11451,6 +11630,8 @@ mod tests {
     /// generation records nothing for the zone.
     #[test]
     fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         for case in ["marked", "edited", "missing"] {
             let edit = case == "edited";
             let (dir, manager, _live) = serving();
@@ -13294,6 +13475,8 @@ mod tests {
     /// a restart. An update after the remake is kept by a restart.
     #[test]
     fn a_remade_listed_zone_takes_updates_past_a_generation() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -13698,6 +13881,8 @@ mod tests {
     /// those files, and frame 3 is damaged, so the point is 2.
     #[test]
     fn a_cut_keeps_the_header_base_where_the_floor_is_above_it() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -14868,6 +15053,8 @@ mod tests {
     /// the next start serves it. The control: without the journal, the same generation is refused.
     #[test]
     fn a_rule_that_the_files_break_and_a_journal_mends_refuses_nothing() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         for mended in [true, false] {
             let (dir, manager, _live) = serving();
             add_other(&manager);
@@ -14924,6 +15111,8 @@ mod tests {
     /// `mail.other.test` breaks no rule, and the start serves it.
     #[test]
     fn the_start_checks_the_set_at_its_files_with_its_stops() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let dir = mended_then_damaged();
         let (_manager, live, replayed) = restarted(&dir);
         let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
@@ -14937,6 +15126,8 @@ mod tests {
     /// after the remake names the rule.
     #[test]
     fn a_remake_is_refused_where_the_files_break_a_rule_that_its_journal_mends() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let dir = mended_then_damaged();
         drop(restarted(&dir));
         refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
@@ -14970,6 +15161,8 @@ mod tests {
     /// zone by its name. A remake of `other.test` would serve `mail` as an alias again.
     #[test]
     fn a_remake_of_a_zone_stopped_when_the_mx_came_is_refused() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         other_stopped(&dir, manager);
@@ -15021,6 +15214,8 @@ mod tests {
     /// it stopped.
     #[test]
     fn a_remake_passes_where_another_zones_journal_mends_its_rule() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         for other_stopped in [false, true] {
             let dir = mx_mended_by_other(other_stopped);
             drop(restarted(&dir));
@@ -15043,6 +15238,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_remake_beside_a_journal_that_cannot_be_read_is_unreadable() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         use std::os::unix::fs::PermissionsExt;
         let dir = mx_mended_by_other(false);
         drop(restarted(&dir));
@@ -15127,6 +15324,8 @@ mod tests {
     /// the MX.
     #[test]
     fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
@@ -15179,6 +15378,8 @@ mod tests {
     /// remake of `other.test` would serve those files, so it is refused.
     #[test]
     fn a_remake_of_a_zone_with_no_anchor_is_checked_too() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         let listed_from = manager.generations.current().unwrap().unwrap();
@@ -15208,6 +15409,8 @@ mod tests {
     /// a rule that the journal mends. The check of the set after a command runs only for new work.
     #[test]
     fn a_retry_of_an_interrupted_cut_finishes_where_the_files_break_a_rule() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let dir = mended_then_damaged();
         drop(restarted(&dir));
         let manager = stopped(&dir);
@@ -15584,6 +15787,8 @@ mod tests {
     /// `alias.other.test` is refused, and a generation after it is not.
     #[test]
     fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
@@ -15900,6 +16105,8 @@ mod tests {
     /// check is stopped, and a zone that has nothing to do with it keeps its replay.
     #[test]
     fn a_refused_set_keeps_the_replay_of_an_unrelated_zone() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         let delegated =
@@ -16500,6 +16707,8 @@ mod tests {
     /// `mail` is an alias. So the rollback is refused, and the revision before it stays.
     #[test]
     fn a_rollback_to_the_mx_is_refused_while_it_lists_the_zone() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (_dir, manager, _live) = serving();
         add_other(&manager);
         let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
@@ -16895,6 +17104,8 @@ mod tests {
     /// check, the passes stall, and the set with every zone but the third is kept.
     #[test]
     fn zones_whose_replays_need_each_other_keep_them() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         add_cut_zone(&manager, "third", 121);
@@ -16931,6 +17142,8 @@ mod tests {
     /// that do not hold the update before it.
     #[test]
     fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         with_records(&manager, "mail IN A 192.0.2.25\n");
@@ -17045,6 +17258,8 @@ mod tests {
     /// serve. Its reason names the forward under its deleted cut.
     #[test]
     fn the_zone_left_out_keeps_the_reason_of_the_whole_set() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         add_cut_zone(&manager, "third", 121);
@@ -17072,6 +17287,8 @@ mod tests {
     /// and `third.test` is left out.
     #[test]
     fn leaving_a_zone_out_keeps_the_zones_of_the_passes() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         add_other(&manager);
         add_cut_zone(&manager, "third", 121);
@@ -17259,6 +17476,8 @@ mod tests {
     /// ends in it, and the update passes.
     #[test]
     fn an_update_reads_a_stopped_zone_by_its_name() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         for damaged in [false, true] {
             let (dir, manager, _live) = serving();
             let delegated = format!("{ZONE_RECORDS}lab IN NS ns.example.org.\n");
@@ -17315,6 +17534,8 @@ mod tests {
     /// updates, so that the end of the journal is its last transaction and not its first.
     #[test]
     fn a_records_edit_after_an_update_leaves_the_zone_its_files() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -17414,6 +17635,8 @@ mod tests {
     /// files can lack that update, whatever the listing says.
     #[test]
     fn a_listed_journal_short_of_the_ledger_stops_the_zone() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -17547,6 +17770,8 @@ mod tests {
     /// its files. A listed journal of another zone stops the zone.
     #[test]
     fn a_listed_journal_is_not_cut_and_must_be_its_own() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -17595,6 +17820,8 @@ mod tests {
     /// holds the path too.
     #[test]
     fn a_witness_past_the_end_stops_a_journal_at_its_files() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let place_of = |dir: &tempfile::TempDir, sequence: u64| {
             let (_, reading) = Journal::open(
                 &dir.path().join("state").join(crate::zones::DIR),
@@ -17707,6 +17934,8 @@ mod tests {
     /// once, in the order of the ids. A generation with the replay then serves the zones replayed.
     #[test]
     fn a_generation_after_an_update_names_the_zone_at_its_files() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (_dir, manager, live) = serving();
         add_other(&manager);
         assert!(manager.zone_states(&live.snapshot()).is_empty());
@@ -17781,6 +18010,8 @@ mod tests {
     /// A later listing gives its own reason ahead of the reason the start gave a zone at its files.
     #[test]
     fn a_later_listing_names_its_own_reason() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         hand_made_journal(&dir);
         manager
@@ -18052,6 +18283,8 @@ mod tests {
     /// does not replay, is refused.
     #[test]
     fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         let delegated =
             format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
@@ -18339,6 +18572,8 @@ mod tests {
     /// listed as unmarked, the next update is refused.
     #[test]
     fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
         for marked in [false, true] {
             let (dir, manager, _live) = serving();
@@ -18516,6 +18751,8 @@ mod tests {
     /// writes nothing.
     #[test]
     fn a_refusal_of_the_set_alone_is_refused() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, live) = serving();
         let mut records = format!("{ZONE_RECORDS}a IN DNAME t.example.test.\nx.t IN CNAME c1\n");
         for n in 1..7 {
@@ -18546,6 +18783,8 @@ mod tests {
     /// files, as a generation would be, and writes nothing.
     #[test]
     fn an_update_that_breaks_a_check_across_files_is_refused() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         let delegated =
             format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
@@ -20189,6 +20428,8 @@ mod tests {
     /// another zone recorded after it.
     #[test]
     fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let cases = [
             ("missing", true),
             ("there", false),

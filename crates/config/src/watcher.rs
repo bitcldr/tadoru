@@ -1869,6 +1869,37 @@ mod tests {
         String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
     }
 
+    /// A save of `records.zone` of a zone with an update policy is refused, with the freeze in the
+    /// reason. The file stays in the configuration root, and the zone serves what it served.
+    #[test]
+    fn a_save_of_a_zone_with_an_update_policy_is_refused() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let lab = write_zone(&dir, "lab-arpa", "lab.arpa");
+        std::fs::write(
+            lab.join("zone.toml"),
+            "name = \"lab.arpa\"\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+             names = [\"lab.arpa\"]\ntypes = [\"*\"]\n",
+        )
+        .unwrap();
+        assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+        let edit = format!("{}new IN A 192.168.1.9\n", zone_records("lab.arpa", 2));
+        std::fs::write(lab.join("records.zone"), &edit).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.applied.is_empty(), "{done:?}");
+        assert_eq!(done.refused.len(), 1, "{done:?}");
+        assert!(
+            done.refused[0]
+                .1
+                .contains("freeze the zone first: tadoru zone freeze lab-arpa"),
+            "{done:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(lab.join("records.zone")).unwrap(),
+            edit
+        );
+    }
+
     /// A hand edit of a static zone whose records changed and whose serial did not move forward is
     /// taken, with a warning that names the zone: at the same serial, and at a lower one. A zone new
     /// to the revision, a raised serial, a change of the layout alone, a change of `zone.toml`
