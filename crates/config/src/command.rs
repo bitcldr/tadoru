@@ -341,6 +341,10 @@ pub struct ConfigManager {
     /// Review found an update that ran it without the preflight emptying the served certificate
     /// of an ACME source.
     zones_commit: Option<ZonesCommitted>,
+    /// What a freeze asks of the updates that the query path let in and the applier has not
+    /// answered, so it waits for them first (`06-freeze-thaw.md`). `None` for the command line
+    /// offline: no server, so no queue, and a freeze waits for nothing.
+    updates_waiting: Option<UpdatesWaiting>,
     /// Where the journal of each zone stood after the last transaction this process appended,
     /// or that an append did not settle. Under the lock of the applier
     /// (`command/updates.rs`).
@@ -389,6 +393,31 @@ pub struct ConfigManager {
 /// reloads the zones alone. Called with the config manager's lock held, under the same two rules as
 /// [`Committed`].
 pub type ZonesCommitted = Box<dyn Fn(&Arc<zone::Zones>) + Send + Sync>;
+
+/// The queue of updates of the query path, as a freeze reads it: how many updates of a zone the
+/// query path let in that the command applier has not answered, and how long one of them waits at
+/// most, which is the deadline of its query.
+///
+/// A hook beside `commit` and `zones_commit`, because `config` never depends on the query path.
+/// The binary hands it in from its queue. A freeze waits until the queue of its zone is empty, at
+/// most for that deadline, before it takes the lock of the applier, so an update that the query
+/// path let in before the freeze applies before it rather than meeting it
+/// ([`ConfigManager::freeze`]). Without the hook, as for the command line offline, there is no
+/// queue and the freeze waits for nothing.
+pub struct UpdatesWaiting {
+    /// How many updates of a zone wait for the command applier.
+    pub waiting: Box<dyn Fn(&zone::ZoneId) -> usize + Send + Sync>,
+    /// The longest that a freeze of a zone waits for its queue from now: until the latest
+    /// deadline of an update of the zone that holds a place, as its query took it.
+    pub longest: Box<dyn Fn(&zone::ZoneId) -> std::time::Duration + Send + Sync>,
+    /// Close the queue of a zone for a freeze that begins, so it takes no new update from then on
+    /// and its count can only fall. The query path refuses such an update as an update of a frozen
+    /// zone. Without it, an update let in after the count read zero would meet the freeze though
+    /// the query path let it in while the zone was thawed. Review found that.
+    pub close: Box<dyn Fn(&zone::ZoneId) + Send + Sync>,
+    /// End one `close` of the queue of a zone, whatever the freeze came to.
+    pub open: Box<dyn Fn(&zone::ZoneId) + Send + Sync>,
+}
 
 /// Checked after validation and before anything is written.
 ///
@@ -466,6 +495,7 @@ impl ConfigManager {
             preflight: None,
             commit: None,
             zones_commit: None,
+            updates_waiting: None,
             heads: view::Counted::default(),
             stopped: Mutex::default(),
             at_files: view::Counted::default(),
@@ -512,6 +542,14 @@ impl ConfigManager {
     /// Hand in what makes the zones of an RFC 2136 update the ones being served.
     pub fn with_zones_commit(mut self, zones_commit: ZonesCommitted) -> Self {
         self.zones_commit = Some(zones_commit);
+        self
+    }
+
+    /// Hand in the queue of updates of the query path, which a freeze waits for
+    /// ([`UpdatesWaiting`]).
+    #[must_use]
+    pub fn with_updates_waiting(mut self, updates_waiting: UpdatesWaiting) -> Self {
+        self.updates_waiting = Some(updates_waiting);
         self
     }
 
@@ -832,7 +870,8 @@ impl ConfigManager {
     /// - Where `against`, the revision that the request names in `If-Match`, is not the one that
     ///   runs, the answer is [`CommandError::Stale`], as for any change written against an older
     ///   revision, and a `keyed` command records it as its refusal.
-    /// - Otherwise a `keyed` command is recorded as refused with `problem`, so a retry of the key
+    /// - Otherwise a `keyed` command is recorded as refused with `problem`, under `summary` where
+    ///   it is given and else the words of its payload, so a retry of the key
     ///   after the zone changed is refused rather than applied. A request without a key records
     ///   nothing.
     ///
@@ -842,6 +881,7 @@ impl ConfigManager {
     pub fn refuse_on(
         &self,
         keyed: Option<&Command>,
+        summary: Option<&str>,
         against: Option<u64>,
         problem: &str,
         base: u64,
@@ -869,7 +909,9 @@ impl ConfigManager {
         let problem = stale
             .as_ref()
             .map_or_else(|| problem.to_owned(), ToString::to_string);
-        let summary = summarize(&command.payload);
+        // The words of the audit row: those of the caller where it names the change, such as a
+        // freeze, whose payload here only names the command.
+        let summary = summary.map_or_else(|| summarize(&command.payload), str::to_owned);
         match self
             .control
             .record(&command.id, &command.origin, &summary, now)?
@@ -881,6 +923,13 @@ impl ConfigManager {
             }
             state::Outcome::AlreadyRecorded(recorded) => Err(repeat_answer(recorded)),
         }
+    }
+
+    /// The row of command `id` in the ledger, where it holds one. For a route that answers a repeat
+    /// of a command whose answer the ledger does not hold in the form of a revision, such as a
+    /// freeze, which makes none.
+    pub fn command_of(&self, id: &CommandId) -> Result<Option<Recorded>, CommandError> {
+        Ok(self.control.get(id)?)
     }
 
     /// The audit trail, newest first.

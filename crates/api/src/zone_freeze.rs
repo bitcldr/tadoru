@@ -1,0 +1,1070 @@
+//! The freeze and the thaw of a zone through the API (`09-authoritative-zones/06-freeze-thaw.md`):
+//! `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw`.
+//!
+//! Each submits the freeze or the thaw to the config manager, which does the work under the lock
+//! of the applier. The freeze first closes the queue of updates of the zone and waits, outside
+//! that lock, until the updates that it holds have applied, at most for the deadline of an update.
+//!
+//! A request with an `Idempotency-Key` is one command under that key: a repeat gets the answer of
+//! its first try from the ledger, a refusal included, which the route or the manager records under
+//! the key. A request
+//! without a key is a command of its own each time. A freeze makes no revision, so an identifier
+//! derived from the change and the running revision would bind every later freeze of the zone at
+//! that revision to the answer of the first, such as a freeze refused for a stopped zone that a cut
+//! has since brought back. So a bare retry meets the refusal that answers it instead: a freeze
+//! refuses a frozen zone, and a thaw a zone that is not frozen (ADR-087 point 3). Neither route
+//! takes `If-Match`: a freeze changes the journal and not the configuration, and the frozen state
+//! decides a retry better than a revision does.
+//!
+//! The caller needs the role `operator` or `admin`. The kernel's word on the socket proves an
+//! operator here too, for the server's own uid and root, and a credential that arrives wins over
+//! it (ADR-087).
+
+use axum::Json;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse as _;
+use serde::Serialize;
+
+use crate::problem::Problem;
+use crate::routes::{Step, now_seconds};
+use crate::{ApiState, WRITE_TIMEOUT, auth};
+
+/// What a freeze answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Frozen {
+    /// The id of the zone.
+    pub zone: String,
+    /// The serial of the zone at the freeze, which the edited file must pass where its records
+    /// change.
+    pub serial: u32,
+    /// When the freeze was made, in seconds since 1970.
+    pub since: u64,
+}
+
+/// What a thaw answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Thawed {
+    /// The id of the zone.
+    pub zone: String,
+    /// The revision that the thaw made, with the files of the zone in it.
+    pub revision: u64,
+    /// The command of the thaw.
+    pub command: String,
+}
+
+/// What a thaw asks. The body is optional: no body is a thaw at the serial of the files.
+#[derive(Debug, Default, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThawAsked {
+    /// Move the serial of the edited file by the scheme of the zone first, where the records
+    /// changed and the serial did not pass the serial of the freeze.
+    #[serde(default)]
+    pub serial_bump: bool,
+}
+
+/// Freeze a zone: write the updates of its journal into `records.zone`, and take no change that
+/// does not come from its files until the thaw. Edit the files in the configuration root, then
+/// thaw.
+///
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+#[utoipa::path(
+    post,
+    path = "/api/zones/{id}/freeze",
+    tag = "zones",
+    params(
+        ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this freeze, so sending it again answers with the first outcome, a refusal included, rather than freezing again"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    responses(
+        (status = 200, body = Frozen, description = "Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "serial": 2026101901, "since": 1789137404})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the freeze failed, or reading the credential failed"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping"),
+    ),
+)]
+pub async fn freeze(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    path: Result<Path<String>, PathRejection>,
+) -> axum::response::Response {
+    let (caller, id) = match entered(&state, &headers, local, path) {
+        Ok(entered) => entered,
+        Err(problem) => return problem.into_response(),
+    };
+    let identity = identity_of(Verb::Freeze, &id, false);
+    let asked = match first_check(&state, &headers, &identity, &caller, Verb::Freeze, &id).await {
+        Ok(asked) => asked,
+        Err(answer) => return answer,
+    };
+    let origin = config::ChangeOrigin::Api {
+        user: caller.name.clone(),
+    };
+    froze(&state, &id, asked, origin).await
+}
+
+/// The freeze of zone `id` as command `asked`, once the first checks let it go on, and its answer.
+/// A keyed freeze that the manager does not make answers as the ledger holds its key where
+/// another try of the key landed first.
+async fn froze(
+    state: &ApiState,
+    id: &zone::ZoneId,
+    asked: Asked,
+    origin: config::ChangeOrigin,
+) -> axum::response::Response {
+    let zone = id.clone();
+    let command = asked.command.clone();
+    let done = run(state, move |config| {
+        if asked.keyed {
+            config.freeze_keyed(&zone, command, origin, now_seconds())
+        } else {
+            config.freeze(&zone, command, origin, now_seconds())
+        }
+    })
+    .await;
+    let answer = match done {
+        Ok(Ok(config::Freeze::Made(frozen))) => {
+            return Json(Frozen {
+                zone: id.to_string(),
+                serial: frozen.serial,
+                since: frozen.since,
+            })
+            .into_response();
+        }
+        Ok(Ok(config::Freeze::Already(frozen))) => {
+            already_frozen(id, frozen.serial).into_response()
+        }
+        Ok(Err(error)) => Problem::from(&error).into_response(),
+        Err(answer) => return answer,
+    };
+    landed_first(state, &asked, Verb::Freeze, id)
+        .await
+        .unwrap_or(answer)
+}
+
+/// Thaw a zone: read its files from the configuration root, check them, and serve them as a new
+/// revision. Where the records changed, the serial of the file must pass the serial of the freeze,
+/// or the body asks for `serial_bump`.
+///
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+#[utoipa::path(
+    post,
+    path = "/api/zones/{id}/thaw",
+    tag = "zones",
+    params(
+        ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this thaw, so sending it again answers with the first outcome, a refusal included, rather than thawing again"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = Option<ThawAsked>,
+        description = "Optional. `serial_bump` moves the serial of the edited file by the scheme of the zone first",
+        example = json!({"serial_bump": true}),
+    ),
+    responses(
+        (status = 200, body = Thawed, description = "Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "revision": 12, "command": "api:thaw:home-arpa:1789137404.000000001"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "A body that is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping"),
+    ),
+)]
+pub async fn thaw(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    path: Result<Path<String>, PathRejection>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let (caller, id) = match entered(&state, &headers, local, path) {
+        Ok(entered) => entered,
+        Err(problem) => return problem.into_response(),
+    };
+    let asked: ThawAsked = if body.is_empty() {
+        ThawAsked::default()
+    } else {
+        match crate::problem::json_of(&headers, &body) {
+            Ok(asked) => asked,
+            Err(problem) => return problem.into_response(),
+        }
+    };
+    let serial = if asked.serial_bump {
+        config::ThawSerial::Bump
+    } else {
+        config::ThawSerial::AsWritten
+    };
+    let identity = identity_of(Verb::Thaw, &id, asked.serial_bump);
+    let asked = match first_check(&state, &headers, &identity, &caller, Verb::Thaw, &id).await {
+        Ok(asked) => asked,
+        Err(answer) => return answer,
+    };
+    let origin = config::ChangeOrigin::Api {
+        user: caller.name.clone(),
+    };
+    thawed(&state, &id, asked, origin, serial).await
+}
+
+/// The thaw of zone `id` as command `asked`, once the first checks let it go on, and its answer.
+/// A keyed thaw that the manager does not make answers as the ledger holds its key where another
+/// try of the key landed first.
+async fn thawed(
+    state: &ApiState,
+    id: &zone::ZoneId,
+    asked: Asked,
+    origin: config::ChangeOrigin,
+    serial: config::ThawSerial,
+) -> axum::response::Response {
+    let zone = id.clone();
+    let command = asked.command.clone();
+    let done = run(state, move |config| {
+        if asked.keyed {
+            config.thaw_keyed(&zone, command, origin, now_seconds(), serial)
+        } else {
+            config.thaw(&zone, command, origin, now_seconds(), serial)
+        }
+    })
+    .await;
+    let answer = match done {
+        Ok(Ok(config::Thaw::Made(applied))) => {
+            return Json(Thawed {
+                zone: id.to_string(),
+                revision: applied.revision,
+                command: applied.id.to_string(),
+            })
+            .into_response();
+        }
+        Ok(Ok(config::Thaw::Unfinished { applied, why })) => {
+            return thaw_unfinished(id, applied.revision, &why).into_response();
+        }
+        Ok(Ok(config::Thaw::NotFrozen)) => not_frozen(id).into_response(),
+        Ok(Err(error)) => Problem::from(&error).into_response(),
+        Err(answer) => return answer,
+    };
+    landed_first(state, &asked, Verb::Thaw, id)
+        .await
+        .unwrap_or(answer)
+}
+
+/// The answer of a thaw of zone `id` whose revision `revision` runs and whose journal did not
+/// take it, for the reason `why`.
+fn thaw_unfinished(id: &zone::ZoneId, revision: u64, why: &str) -> Problem {
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "thaw-unfinished",
+        "The thaw did not reach the journal",
+        format!(
+            "revision {revision} thaws zone {id}, and the thaw could not be written to its journal \
+             ({why}). The zone does not serve, and no other change of the configuration comes \
+             before the next start, which writes the thaw. Restart the server"
+        ),
+    )
+}
+
+/// The command of a freeze or a thaw that the first checks let go on, and whether a key names it.
+#[derive(Debug, Clone)]
+struct Asked {
+    command: config::CommandId,
+    keyed: bool,
+}
+
+/// The answer of another try of the key of `asked` that landed before this one, where the manager
+/// refused this one: two tries of one key sent at once both find no row before either is decided,
+/// and the second then meets the first in the manager, which holds the lock while it decides, so
+/// its row is settled. `None` where `asked` has no key, or where the row of the key did not land,
+/// such as a refusal, which this try answered or recorded itself.
+async fn landed_first(
+    state: &ApiState,
+    asked: &Asked,
+    verb: Verb,
+    id: &zone::ZoneId,
+) -> Option<axum::response::Response> {
+    if !asked.keyed {
+        return None;
+    }
+    let (row_state, answer) = replayed(state, &asked.command, verb, id).await?;
+    (row_state == Some(tadoru_core::CommandState::Activated)).then_some(answer)
+}
+
+/// The two changes of these routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verb {
+    Freeze,
+    Thaw,
+}
+
+impl Verb {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Freeze => "freeze",
+            Self::Thaw => "thaw",
+        }
+    }
+}
+
+/// The caller and the zone of a freeze or a thaw, or the refusal that records nothing: no
+/// credential, an id that does not read, and `If-Match`, which the routes do not take.
+fn entered(
+    state: &ApiState,
+    headers: &HeaderMap,
+    local: auth::FromSocket,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<(auth::Caller, zone::ZoneId), Problem> {
+    let caller = auth::writer_or_socket(state, headers, local, now_seconds())?;
+    let id = crate::zones::zone_id(path)?;
+    if headers.contains_key(axum::http::header::IF_MATCH) {
+        return Err(Problem::bad_request(
+            "the freeze and the thaw take no If-Match: a freeze changes the journal and not the \
+             configuration, so a revision says nothing about it. A freeze refuses a frozen zone \
+             and a thaw a zone that is not frozen, so a retry gets that refusal. Send the request \
+             without it",
+        ));
+    }
+    Ok((caller, id))
+}
+
+/// What names a freeze or a thaw of zone `id` under a key: the change in a canonical text with a
+/// form number. It is hashed, never applied.
+fn identity_of(verb: Verb, id: &zone::ZoneId, serial_bump: bool) -> config::Payload {
+    config::Payload::CreateFile {
+        path: std::path::Path::new(config::zones::DIR).join(id.as_str()),
+        content: format!(
+            "tadoru zone {}, form 1\nserial_bump {serial_bump}\n",
+            verb.word()
+        ),
+    }
+}
+
+/// The command of the request, once its key has no answer in the ledger and the view of the zones
+/// lets it go on, or the answer: the first answer of a key that the ledger holds, a zone that is
+/// not there, a freeze of a frozen zone or a thaw of a zone that is not frozen. A refusal with a
+/// key is recorded under its command on the revision of the view, so a retry of the key gets it
+/// again; without a key it records nothing.
+async fn first_check(
+    state: &ApiState,
+    headers: &HeaderMap,
+    identity: &config::Payload,
+    caller: &auth::Caller,
+    verb: Verb,
+    id: &zone::ZoneId,
+) -> Result<Asked, axum::response::Response> {
+    let keyed = crate::routes::keyed_id(headers, identity, caller)
+        .map_err(axum::response::IntoResponse::into_response)?;
+    if let Some(command) = &keyed
+        && let Some((_, answer)) = replayed(state, command, verb, id).await
+    {
+        return Err(answer);
+    }
+    for _ in 0..ATTEMPTS {
+        let Some(view) = state.config.zone_view() else {
+            return Err(
+                Problem::unavailable("the state of the zones is not published yet").into_response(),
+            );
+        };
+        let statuses = view.zones().map_err(|why| {
+            Problem::unavailable(format!("the state of the zones is not known: {why}"))
+                .into_response()
+        })?;
+        let Some(refusal) = refused_by_view(&view.snapshot, statuses, verb, id) else {
+            return match keyed {
+                Some(command) => Ok(Asked {
+                    command,
+                    keyed: true,
+                }),
+                None => command_id(verb, id)
+                    .map(|command| Asked {
+                        command,
+                        keyed: false,
+                    })
+                    .map_err(axum::response::IntoResponse::into_response),
+            };
+        };
+        let summary = format!("zone {} {id}, refused", verb.word());
+        let step = crate::routes::refuse_keyed_as(
+            state,
+            headers,
+            identity,
+            Some(summary),
+            caller,
+            refusal,
+            view.snapshot.revision,
+        )
+        .await;
+        if let Step::Answer(answer) = step {
+            return Err(answer);
+        }
+    }
+    Err(crate::routes::moving().into_response())
+}
+
+/// How many times a route reads the view again where another revision landed while it recorded a
+/// refusal.
+const ATTEMPTS: usize = 3;
+
+/// The refusal that the view of the zones gives a freeze or a thaw of zone `id`, or `None` where
+/// the config manager decides: a zone of an operator that is not there, a freeze of a frozen zone,
+/// and a thaw of a zone that is not frozen. A stopped zone and a zone whose last change did not
+/// settle are never frozen in the view, though their journal can end in a freeze, so the manager
+/// decides those and says what stops them.
+fn refused_by_view(
+    snapshot: &config::Snapshot,
+    statuses: &std::collections::BTreeMap<zone::ZoneId, config::command::view::ZoneStatus>,
+    verb: Verb,
+    id: &zone::ZoneId,
+) -> Option<Problem> {
+    let Some(zone) = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
+    else {
+        return Some(Problem::not_found(format!("no zone {id}")));
+    };
+    let unsettled = statuses
+        .get(id)
+        .is_some_and(|status| status.head == config::command::view::ZoneHead::Unsettled);
+    if zone.stopped().is_some() || unsettled {
+        return None;
+    }
+    match (verb, zone.frozen()) {
+        (Verb::Freeze, Some(frozen)) => Some(already_frozen(id, frozen.serial)),
+        (Verb::Thaw, None) => Some(not_frozen(id)),
+        _ => None,
+    }
+}
+
+/// The first answer of command `command`, where the ledger holds it, with the state of its row: a
+/// freeze that landed, from its row, a thaw that landed, from its revision, a thaw whose revision
+/// runs and whose journal did not take it as it answered the first time, and a refusal or a
+/// command that has not settled as every other repeat answers them. `None` where the ledger holds
+/// no such command. A ledger that does not read answers with no state.
+async fn replayed(
+    state: &ApiState,
+    command: &config::CommandId,
+    verb: Verb,
+    id: &zone::ZoneId,
+) -> Option<(Option<tadoru_core::CommandState>, axum::response::Response)> {
+    let config = std::sync::Arc::clone(&state.config);
+    let asked = command.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let row = config.command_of(&asked)?;
+        let waiting = match &row {
+            Some(row) if row.state == tadoru_core::CommandState::Activated => {
+                config.waiting_thaw()?
+            }
+            _ => None,
+        };
+        Ok::<_, config::CommandError>((row, waiting))
+    })
+    .await;
+    let (row, waiting) = match read {
+        Ok(Ok((row, waiting))) => (row?, waiting),
+        Ok(Err(error)) => return Some((None, Problem::from(&error).into_response())),
+        Err(error) => {
+            return Some((
+                None,
+                Problem::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "The change could not be read",
+                    error.to_string(),
+                )
+                .into_response(),
+            ));
+        }
+    };
+    let row_state = row.state;
+    Some((Some(row_state), replay_of(row, waiting, verb, id)))
+}
+
+/// The answer that row `row` of the ledger gives a repeat of a freeze or a thaw of zone `id`, with
+/// the thaw that waits for the start, `waiting`, where one does.
+fn replay_of(
+    row: state::Recorded,
+    waiting: Option<(zone::ZoneId, String)>,
+    verb: Verb,
+    id: &zone::ZoneId,
+) -> axum::response::Response {
+    let repeat = |error: config::CommandError| Problem::from(&error).into_response();
+    match (row.state, verb, row.revision) {
+        (tadoru_core::CommandState::Failed, ..) => repeat(config::CommandError::AlreadyFailed {
+            id: row.id,
+            problem: row
+                .problem
+                .unwrap_or_else(|| String::from("no reason was recorded")),
+        }),
+        (tadoru_core::CommandState::Activated, Verb::Freeze, None) => {
+            let serial = row
+                .summary
+                .rsplit_once(" at serial ")
+                .and_then(|(_, serial)| serial.parse::<u32>().ok());
+            match serial {
+                Some(serial) => Json(Frozen {
+                    zone: id.to_string(),
+                    serial,
+                    since: u64::try_from(row.received_at).unwrap_or(0),
+                })
+                .into_response(),
+                None => Problem::storage(
+                    "The freeze could not be read",
+                    format!(
+                        "command {} froze zone {id}, and its row does not say at which serial: {}",
+                        row.id, row.summary
+                    ),
+                )
+                .into_response(),
+            }
+        }
+        (tadoru_core::CommandState::Activated, Verb::Thaw, Some(revision)) => match waiting {
+            Some((zone, why)) if zone == *id => thaw_unfinished(id, revision, &why).into_response(),
+            _ => Json(Thawed {
+                zone: id.to_string(),
+                revision,
+                command: row.id.to_string(),
+            })
+            .into_response(),
+        },
+        (state, ..) => repeat(config::CommandError::Unfinished { id: row.id, state }),
+    }
+}
+
+/// The refusal of a freeze of zone `id`, frozen at `serial`.
+fn already_frozen(id: &zone::ZoneId, serial: u32) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "zone-frozen",
+        "The zone is frozen already",
+        format!(
+            "zone {id} is frozen already, at serial {serial}. A freeze sent again after a lost \
+             answer gets this, so the freeze can have landed. Edit its files, then thaw it"
+        ),
+    )
+}
+
+/// The refusal of a thaw of zone `id`, which is not frozen.
+fn not_frozen(id: &zone::ZoneId) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "zone-not-frozen",
+        "The zone is not frozen",
+        format!(
+            "zone {id} is not frozen, so there is nothing to thaw. A thaw sent again after a lost \
+             answer gets this, so the thaw can have landed"
+        ),
+    )
+}
+
+/// The id of one freeze or thaw of zone `id` sent without a key, so each request is a command of
+/// its own, as each run of the command line is.
+fn command_id(verb: Verb, id: &zone::ZoneId) -> Result<config::CommandId, Problem> {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    command_id_at(verb, id, since)
+}
+
+/// [`command_id`] at the time `since`, with a number that each id of this process takes once: a
+/// clock can give two requests the same nanosecond. Review found that.
+fn command_id_at(
+    verb: Verb,
+    id: &zone::ZoneId,
+    since: std::time::Duration,
+) -> Result<config::CommandId, Problem> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    config::CommandId::new(format!(
+        "api:{}:{id}:{}.{:09}.{number}",
+        verb.word(),
+        since.as_secs(),
+        since.subsec_nanos()
+    ))
+    .ok_or_else(|| {
+        Problem::bad_request(format!(
+            "zone {id} has an id too long to name a {}",
+            verb.word()
+        ))
+    })
+}
+
+/// Run `work` on the config manager on a blocking thread, with a place among the changes that wait
+/// and the write timeout, as every other change of the API runs.
+async fn run<T: Send + 'static>(
+    state: &ApiState,
+    work: impl FnOnce(&config::ConfigManager) -> T + Send + 'static,
+) -> Result<T, axum::response::Response> {
+    let Ok(place) = state.writing.clone().try_acquire_owned() else {
+        return Err(Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too-many-changes",
+            "Too many changes are waiting",
+            format!(
+                "{} changes are already waiting for the write path. Try again in a moment",
+                crate::WRITING_AT_ONCE
+            ),
+        )
+        .into_response());
+    };
+    let config = std::sync::Arc::clone(&state.config);
+    let working = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        work(&config)
+    });
+    match tokio::time::timeout(WRITE_TIMEOUT, working).await {
+        Ok(Ok(done)) => Ok(done),
+        Ok(Err(error)) => Err(Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "The change could not be applied",
+            error.to_string(),
+        )
+        .into_response()),
+        Err(_) => Err(Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "still-writing",
+            "The change has not settled",
+            format!(
+                "the write path has held this for {} seconds, so it is neither applied nor refused \
+                 yet. Read the zone again to see where it stands",
+                WRITE_TIMEOUT.as_secs()
+            ),
+        )
+        .into_response()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tadoru_core::Role;
+
+    use crate::zones::tests::{call, four_zones_as, get};
+
+    /// A POST with the token of the test server, these headers and this body.
+    fn post(path: &str, headers: &[(&str, &str)], body: &str) -> Request<Body> {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("authorization", format!("Bearer {}", crate::testing::TOKEN));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    async fn row(router: &Router, zone: &str) -> serde_json::Value {
+        let (status, _, body) = call(router, get(&format!("/api/zones/{zone}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    /// A freeze freezes the zone, and the list shows it frozen with the time of the freeze. A
+    /// second freeze is a 409 `zone-frozen`. A thaw thaws it in a revision of its own, and a second
+    /// thaw is a 409 `zone-not-frozen`. Neither refusal records a command.
+    #[tokio::test]
+    async fn a_freeze_and_a_thaw_of_a_zone() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let (status, _, body) = call(&router, post("/api/zones/static-zone/freeze", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let frozen: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(frozen["zone"], "static-zone");
+        let listed = row(&router, "static-zone").await;
+        assert_eq!(listed["state"], "frozen", "{listed}");
+        assert_eq!(listed["frozen_since"], frozen["since"]);
+        let rows = manager.audit(0, 1000).unwrap().len();
+        let (status, _, body) = call(&router, post("/api/zones/static-zone/freeze", &[], "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-frozen"), "{body}");
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+        let before = manager.generations().current().unwrap().unwrap();
+        let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let thawed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(thawed["revision"], before + 1, "{body}");
+        assert_eq!(row(&router, "static-zone").await["state"], "static");
+        let rows = manager.audit(0, 1000).unwrap().len();
+        let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &[], "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-not-frozen"), "{body}");
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    }
+
+    /// An edit in the configuration root that keeps the serial is refused by a thaw, and the zone
+    /// stays frozen. A thaw that asks for `serial_bump` moves the serial and thaws. A body this route
+    /// does not know is refused.
+    #[tokio::test]
+    async fn a_thaw_can_move_the_serial() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let serial = row(&router, "frozen-zone").await["serial"]
+            .as_u64()
+            .unwrap();
+        let records = manager
+            .roots()
+            .config
+            .path
+            .join("zones/frozen-zone/records.zone");
+        let text = std::fs::read_to_string(&records).unwrap();
+        std::fs::write(&records, format!("{text}www IN A 192.0.2.80\n")).unwrap();
+        let json = [("content-type", "application/json")];
+        for body in [r#"{"serial": 9}"#, ""] {
+            let headers: &[(&str, &str)] = if body.is_empty() { &[] } else { &json };
+            let (status, _, answer) =
+                call(&router, post("/api/zones/frozen-zone/thaw", headers, body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+            // The body with a key this route does not take is refused as a body, before the thaw.
+            if !body.is_empty() {
+                assert!(answer.contains("/problems/unreadable-body"), "{answer}");
+            }
+            assert_eq!(row(&router, "frozen-zone").await["state"], "frozen");
+        }
+        let (status, _, body) = call(
+            &router,
+            post(
+                "/api/zones/frozen-zone/thaw",
+                &json,
+                r#"{"serial_bump": true}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let after = row(&router, "frozen-zone").await;
+        assert_eq!(after["state"], "static", "{after}");
+        assert!(after["serial"].as_u64().unwrap() > serial, "{after}");
+        assert_eq!(after["records"], 4, "{after}");
+    }
+
+    /// Without a key, a zone that the revision does not hold is a 404, and `If-Match` is a 400,
+    /// before anything is recorded.
+    #[tokio::test]
+    async fn the_refusals_before_the_manager_record_nothing() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let rows = manager.audit(0, 1000).unwrap().len();
+        for verb in ["freeze", "thaw"] {
+            let path = format!("/api/zones/nothing-here/{verb}");
+            let (status, _, body) = call(&router, post(&path, &[], "")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{verb}: {body}");
+            let path = format!("/api/zones/static-zone/{verb}");
+            let (status, _, body) = call(&router, post(&path, &[("if-match", "\"3\"")], "")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{verb}: {body}");
+        }
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+        assert_eq!(row(&router, "static-zone").await["state"], "static");
+    }
+
+    /// The socket proves an operator on both routes, and the audit names the uid of the peer. A
+    /// viewer's token is a viewer, and no credential off the socket is a 401.
+    #[tokio::test]
+    async fn the_socket_proves_an_operator_on_both_routes() {
+        let (_dir, router, manager) = four_zones_as(Role::Viewer);
+        for verb in ["freeze", "thaw"] {
+            let path = format!("/api/zones/static-zone/{verb}");
+            let (status, _, body) = call(&router, post(&path, &[], "")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{verb}: {body}");
+            let bare = Request::builder()
+                .method("POST")
+                .uri(&path)
+                .body(Body::empty())
+                .unwrap();
+            let (status, _, body) = call(&router, bare).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{verb}: {body}");
+            let mut local = Request::builder()
+                .method("POST")
+                .uri(&path)
+                .body(Body::empty())
+                .unwrap();
+            local.extensions_mut().insert(crate::Local {
+                uid: 998,
+                pid: None,
+            });
+            let (status, _, body) = call(&router, local).await;
+            assert_eq!(status, StatusCode::OK, "{verb}: {body}");
+        }
+        let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
+        assert!(actor.contains("uid:998"), "{actor}");
+    }
+
+    /// A freeze and a thaw sent again with the key of a first try that landed get its answer
+    /// again, though the zone moved on: the same serial and time of the freeze, the same revision
+    /// of the thaw. Nothing is applied twice. Review found the key refused.
+    #[tokio::test]
+    async fn a_keyed_retry_gets_the_first_answer() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let freeze = [("idempotency-key", "freeze-once")];
+        let (status, _, first) =
+            call(&router, post("/api/zones/static-zone/freeze", &freeze, "")).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let (status, _, again) =
+            call(&router, post("/api/zones/static-zone/freeze", &freeze, "")).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(first, again);
+        let thaw = [("idempotency-key", "thaw-once")];
+        let (status, _, first) =
+            call(&router, post("/api/zones/static-zone/thaw", &thaw, "")).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let revision = manager.generations().current().unwrap();
+        let (status, _, again) =
+            call(&router, post("/api/zones/static-zone/thaw", &thaw, "")).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(first, again);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+        // The freeze is the first answer of its key though the zone is thawed now.
+        let (status, _, after) =
+            call(&router, post("/api/zones/static-zone/freeze", &freeze, "")).await;
+        assert_eq!(status, StatusCode::OK, "{after}");
+        assert_eq!(row(&router, "static-zone").await["state"], "static");
+    }
+
+    /// A refusal of a request with a key is recorded under it: the same key after the state
+    /// changed is the 409 `already-refused`, and nothing applies. A thaw of a zone that is not
+    /// frozen, then a freeze, then the thaw again with its key.
+    #[tokio::test]
+    async fn a_keyed_refusal_keeps_its_answer() {
+        let (_dir, router, _manager) = four_zones_as(Role::Operator);
+        let thaw = [("idempotency-key", "thaw-early")];
+        let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &thaw, "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-not-frozen"), "{body}");
+        let (status, _, body) = call(&router, post("/api/zones/static-zone/freeze", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &thaw, "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/already-refused"), "{body}");
+        assert_eq!(row(&router, "static-zone").await["state"], "frozen");
+    }
+
+    /// A thaw that passed the check of the view after another thaw landed meets the zone thawed
+    /// in the manager, and answers the same 409 `zone-not-frozen` rather than a 422.
+    #[tokio::test]
+    async fn a_thaw_that_loses_a_race_is_not_frozen() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.zone_view().unwrap();
+        let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
+            std::sync::Arc::clone(&before.snapshot),
+            before.zones().cloned().map_err(std::sync::Arc::from),
+        ));
+        let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-not-frozen"), "{body}");
+    }
+
+    /// A view whose states do not read is a 503, and a stopped zone, which the view never shows
+    /// frozen, goes to the manager rather than to the 409 of a zone that is not frozen.
+    #[tokio::test]
+    async fn the_manager_decides_where_the_view_cannot() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let view = manager.zone_view().unwrap();
+        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
+            std::sync::Arc::clone(&view.snapshot),
+            Err(std::sync::Arc::from("the record does not read")),
+        ));
+        let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        let mut snapshot = (*view.snapshot).clone();
+        let frozen = zone::ZoneId::new("frozen-zone").unwrap();
+        snapshot.zones = std::sync::Arc::new(
+            snapshot
+                .zones
+                .with_stopped(&[(frozen, std::sync::Arc::from("a damaged tail"))]),
+        );
+        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
+            std::sync::Arc::new(snapshot),
+            view.zones().cloned().map_err(std::sync::Arc::from),
+        ));
+        let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
+        assert_ne!(status, StatusCode::CONFLICT, "{body}");
+        assert!(!body.contains("zone-not-frozen"), "{body}");
+    }
+
+    /// A keyed thaw that the manager refuses keeps that refusal under its key: a thaw that lost a
+    /// race to another, and then a freeze, and a thaw refused for its serial, and then an edit that
+    /// moves the serial. The retry of each key is the 409 `already-refused`, and the zone stays
+    /// frozen. Review found the key thawing on the retry.
+    #[tokio::test]
+    async fn a_keyed_refusal_of_the_manager_keeps_its_answer() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.zone_view().unwrap();
+        let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
+            std::sync::Arc::clone(&before.snapshot),
+            before.zones().cloned().map_err(std::sync::Arc::from),
+        ));
+        let raced = [("idempotency-key", "thaw-raced")];
+        let (status, _, body) =
+            call(&router, post("/api/zones/frozen-zone/thaw", &raced, "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/zone-not-frozen"), "{body}");
+        let (status, _, body) = call(&router, post("/api/zones/frozen-zone/freeze", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, body) =
+            call(&router, post("/api/zones/frozen-zone/thaw", &raced, "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/already-refused"), "{body}");
+        assert_eq!(row(&router, "frozen-zone").await["state"], "frozen");
+
+        let records = manager
+            .roots()
+            .config
+            .path
+            .join("zones/frozen-zone/records.zone");
+        let text = std::fs::read_to_string(&records).unwrap();
+        std::fs::write(&records, format!("{text}www IN A 192.0.2.80\n")).unwrap();
+        let serial = [("idempotency-key", "thaw-serial")];
+        let (status, _, body) =
+            call(&router, post("/api/zones/frozen-zone/thaw", &serial, "")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let moved = std::fs::read_to_string(&records)
+            .unwrap()
+            .replace("( 7 3600", "( 99 3600");
+        std::fs::write(&records, moved).unwrap();
+        let (status, _, body) =
+            call(&router, post("/api/zones/frozen-zone/thaw", &serial, "")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("/problems/already-refused"), "{body}");
+        assert_eq!(row(&router, "frozen-zone").await["state"], "frozen");
+        // The same edit thaws under a new key.
+        let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// Two tries of one key sent at once both find no row: the first lands, and the second meets
+    /// it in the manager. The second answers as the first did, a freeze with its serial and a thaw
+    /// with its revision, rather than with the 409 of a frozen zone or the 422 of an id recorded
+    /// before. Review found that.
+    #[tokio::test]
+    async fn the_second_of_two_tries_of_a_key_answers_as_the_first() {
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let zone = zone::ZoneId::new("static-zone").unwrap();
+        let origin = || config::ChangeOrigin::Api {
+            user: "tester".into(),
+        };
+        let asked = |id: &str| super::Asked {
+            command: config::CommandId::new(id).unwrap(),
+            keyed: true,
+        };
+        let config::Freeze::Made(frozen) = manager
+            .freeze_keyed(&zone, asked("k-freeze").command, origin(), 400)
+            .unwrap()
+        else {
+            panic!("the first try freezes");
+        };
+        let answer = super::froze(&state, &zone, asked("k-freeze"), origin()).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["serial"], frozen.serial, "{body}");
+
+        let config::Thaw::Made(applied) = manager
+            .thaw_keyed(
+                &zone,
+                asked("k-thaw").command,
+                origin(),
+                410,
+                config::ThawSerial::AsWritten,
+            )
+            .unwrap()
+        else {
+            panic!("the first try thaws");
+        };
+        let answer = super::thawed(
+            &state,
+            &zone,
+            asked("k-thaw"),
+            origin(),
+            config::ThawSerial::AsWritten,
+        )
+        .await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["revision"], applied.revision, "{body}");
+    }
+
+    /// A thaw whose revision runs and whose journal did not take it answers a 500
+    /// `thaw-unfinished`, and a retry of its key gets the same while the thaw waits for the start,
+    /// not the 200 of a thaw that serves: from the ledger, and where the retry meets the first try
+    /// in the manager. Review found the 200.
+    #[tokio::test]
+    async fn a_keyed_retry_of_an_unfinished_thaw_is_unfinished() {
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let zone = zone::ZoneId::new("frozen-zone").unwrap();
+        let origin = || config::ChangeOrigin::Api {
+            user: "tester".into(),
+        };
+        let command = config::CommandId::new("k-unfinished").unwrap();
+        // The hook fails the next append on this thread, so the first try runs here.
+        config::fail_next_thaw_append_for_tests();
+        let first = manager
+            .thaw_keyed(
+                &zone,
+                command.clone(),
+                origin(),
+                400,
+                config::ThawSerial::AsWritten,
+            )
+            .unwrap();
+        assert!(
+            matches!(first, config::Thaw::Unfinished { .. }),
+            "{first:?}"
+        );
+        let unfinished = |answer: axum::response::Response| async move {
+            let status = answer.status();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+            assert!(body.contains("/problems/thaw-unfinished"), "{body}");
+        };
+        let (_, answer) = super::replayed(&state, &command, super::Verb::Thaw, &zone)
+            .await
+            .expect("the row of the key");
+        unfinished(answer).await;
+        let asked = super::Asked {
+            command,
+            keyed: true,
+        };
+        unfinished(
+            super::thawed(
+                &state,
+                &zone,
+                asked,
+                origin(),
+                config::ThawSerial::AsWritten,
+            )
+            .await,
+        )
+        .await;
+    }
+
+    /// Two requests without a key in the same nanosecond are two commands. Review found them one.
+    #[test]
+    fn two_ids_at_one_time_differ() {
+        let zone = zone::ZoneId::new("static-zone").unwrap();
+        let at = std::time::Duration::from_nanos(1_792_456_126_000_000_007);
+        let first = super::command_id_at(super::Verb::Thaw, &zone, at).unwrap();
+        let second = super::command_id_at(super::Verb::Thaw, &zone, at).unwrap();
+        assert_ne!(first, second);
+    }
+}

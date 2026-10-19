@@ -4216,9 +4216,16 @@ pub(super) mod tests {
 
     /// A manager that serves `example.test`, with its live pointer.
     pub(in crate::command) fn serving() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+        serving_with(|manager| manager)
+    }
+
+    /// [`serving`], with `hooks` given the manager before the zone is made.
+    fn serving_with(
+        hooks: impl FnOnce(ConfigManager) -> ConfigManager,
+    ) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         let (dir, manager) = manager();
         let live = Arc::new(Live::starting());
-        let manager = manager.with_live(Arc::clone(&live));
+        let manager = hooks(manager.with_live(Arc::clone(&live)));
         let files = |name: &str, content: &str| Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
             content: content.into(),
@@ -9072,6 +9079,192 @@ pub(super) mod tests {
         assert_eq!(manager.generations.current().unwrap(), Some(base + 1));
     }
 
+    /// A freeze waits until the queue of updates of its zone is empty before it takes the lock of
+    /// the applier: it asks the queue again until the queue says none, and then freezes. A queue
+    /// that never empties holds it back for the longest wait of an update at most, and the freeze
+    /// then goes on. The queue of another zone does not hold it.
+    #[test]
+    fn a_freeze_waits_for_the_queue_of_its_zone() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shut = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (_dir, manager, _live) = serving_with({
+            let asked = Arc::clone(&asked);
+            let (shut, opened) = (Arc::clone(&shut), Arc::clone(&opened));
+            move |manager| {
+                manager.with_updates_waiting(super::super::UpdatesWaiting {
+                    waiting: Box::new(move |zone: &zone::ZoneId| {
+                        if zone.as_str() != "example-test" {
+                            return 1;
+                        }
+                        let seen = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        usize::from(seen < 3)
+                    }),
+                    longest: Box::new(|_: &zone::ZoneId| std::time::Duration::from_secs(30)),
+                    close: Box::new({
+                        let shut = Arc::clone(&shut);
+                        move |_: &zone::ZoneId| {
+                            shut.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }),
+                    open: Box::new({
+                        let opened = Arc::clone(&opened);
+                        move |_: &zone::ZoneId| {
+                            opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }),
+                })
+            }
+        });
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let started = std::time::Instant::now();
+        let frozen = manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-waits"),
+                operator(),
+                300,
+            )
+            .unwrap();
+        assert!(
+            matches!(frozen, super::super::Freeze::Made(_)),
+            "{frozen:?}"
+        );
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 4);
+        // The queue was closed for the wait and opened after it.
+        assert_eq!(shut.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A second freeze answers the freeze that stands, as its journal reads. A queue that says
+        // none at the first look is not asked again.
+        let again = manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-again"),
+                operator(),
+                310,
+            )
+            .unwrap();
+        assert!(
+            matches!(again, super::super::Freeze::Already(_)),
+            "{again:?}"
+        );
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
+        assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // A freeze that is refused at once, here of a stopped zone, closes no queue and asks none.
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Arc::from("a damaged tail"));
+        let error = manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-stopped"),
+                operator(),
+                320,
+            )
+            .expect_err("a stopped zone");
+        assert!(error.to_string().contains("stopped"), "{error}");
+        assert_eq!(shut.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+
+        let (_dir, manager, _live) = serving_with(|manager| {
+            manager.with_updates_waiting(super::super::UpdatesWaiting {
+                waiting: Box::new(|_: &zone::ZoneId| 1),
+                longest: Box::new(|_: &zone::ZoneId| std::time::Duration::from_millis(100)),
+                close: Box::new(|_: &zone::ZoneId| {}),
+                open: Box::new(|_: &zone::ZoneId| {}),
+            })
+        });
+        let started = std::time::Instant::now();
+        let frozen = manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-bound"),
+                operator(),
+                300,
+            )
+            .unwrap();
+        assert!(
+            matches!(frozen, super::super::Freeze::Made(_)),
+            "{frozen:?}"
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_millis(100),
+            "{waited:?}"
+        );
+    }
+
+    /// A keyed freeze or thaw that the manager refuses, a freeze that stands, and a thaw of a zone
+    /// that is not frozen are each recorded as failed under the id, so the key never applies
+    /// later. The same refusals without a key record nothing. Review found the keyed ones
+    /// recording nothing.
+    #[test]
+    fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
+        let (_dir, manager, _live) = serving();
+        let zone = example_test();
+        let failed = |name: &str| {
+            let row = manager.control.get(&id(name)).unwrap().expect("a row");
+            assert_eq!(row.state, CommandState::Failed, "{name}");
+            row.problem.unwrap()
+        };
+        let thawed = manager
+            .thaw_keyed(
+                &zone,
+                id("thaw-k"),
+                operator(),
+                300,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap();
+        assert!(matches!(thawed, crate::Thaw::NotFrozen), "{thawed:?}");
+        assert!(failed("thaw-k").contains("not frozen"));
+        manager
+            .freeze(&zone, id("freeze-1"), operator(), 310)
+            .unwrap();
+        let again = manager
+            .freeze_keyed(&zone, id("freeze-k"), operator(), 320)
+            .unwrap();
+        assert!(
+            matches!(again, super::super::Freeze::Already(_)),
+            "{again:?}"
+        );
+        assert!(failed("freeze-k").contains("frozen already"));
+        let plain = manager
+            .freeze(&zone, id("freeze-p"), operator(), 330)
+            .unwrap();
+        assert!(
+            matches!(plain, super::super::Freeze::Already(_)),
+            "{plain:?}"
+        );
+        assert!(manager.control.get(&id("freeze-p")).unwrap().is_none());
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(zone.clone(), Arc::from("a damaged tail"));
+        let error = manager
+            .thaw_keyed(
+                &zone,
+                id("thaw-s"),
+                operator(),
+                340,
+                crate::ThawSerial::AsWritten,
+            )
+            .expect_err("a stopped zone");
+        assert!(failed("thaw-s").contains("stopped"), "{error}");
+        manager
+            .freeze_keyed(&zone, id("freeze-s"), operator(), 350)
+            .expect_err("a stopped zone");
+        assert!(failed("freeze-s").contains("stopped"));
+        manager
+            .freeze(&zone, id("freeze-q"), operator(), 360)
+            .expect_err("a stopped zone");
+        assert!(manager.control.get(&id("freeze-q")).unwrap().is_none());
+    }
+
     /// `refuse_on` records a refused key once, where its base runs, and that command never applies
     /// later. A base that moved records nothing. A request without a key records nothing. A stale
     /// `If-Match` is the answer, and a key records it as the refusal.
@@ -9082,19 +9275,19 @@ pub(super) mod tests {
         let rows = || manager.audit(0, 1000).unwrap().len();
         let command = super::super::tests::command("off-base", note());
         let error = manager
-            .refuse_on(Some(&command), None, "no zone x", base - 1, 300)
+            .refuse_on(Some(&command), None, None, "no zone x", base - 1, 300)
             .expect_err("a base that moved");
         assert!(matches!(error, CommandError::Moved { .. }), "{error}");
         assert!(manager.control.get(&command.id).unwrap().is_none());
         manager
-            .refuse_on(Some(&command), None, "no zone x", base, 310)
+            .refuse_on(Some(&command), None, None, "no zone x", base, 310)
             .unwrap();
         let row = manager.control.get(&command.id).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Failed);
         assert_eq!(row.problem.as_deref(), Some("no zone x"));
         let recorded = rows();
         let again = manager
-            .refuse_on(Some(&command), None, "no zone x", base, 320)
+            .refuse_on(Some(&command), None, None, "no zone x", base, 320)
             .expect_err("a repeat");
         assert!(
             matches!(again, CommandError::AlreadyFailed { .. }),
@@ -9114,17 +9307,17 @@ pub(super) mod tests {
         assert_eq!(rows(), recorded);
         assert_eq!(manager.generations.current().unwrap(), Some(base));
         manager
-            .refuse_on(None, None, "no zone x", base, 350)
+            .refuse_on(None, None, None, "no zone x", base, 350)
             .unwrap();
         assert_eq!(rows(), recorded);
         let stale = manager
-            .refuse_on(None, Some(base - 1), "no zone x", base, 360)
+            .refuse_on(None, None, Some(base - 1), "no zone x", base, 360)
             .expect_err("a stale If-Match");
         assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");
         assert_eq!(rows(), recorded);
         let keyed = super::super::tests::command("off-stale", note());
         let stale = manager
-            .refuse_on(Some(&keyed), Some(base - 1), "no zone x", base, 370)
+            .refuse_on(Some(&keyed), None, Some(base - 1), "no zone x", base, 370)
             .expect_err("a stale If-Match with a key");
         assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");
         let row = manager.control.get(&keyed.id).unwrap().unwrap();
@@ -9455,13 +9648,14 @@ pub(super) mod tests {
         );
     }
 
-    /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
-    /// not frozen, an edit that does not read, which names its line, an edit that turns the zone
-    /// off, a directory with no `records.zone`, and an id that the ledger holds already.
+    /// A thaw of a zone that cannot take one changes nothing: a zone that is not frozen is the
+    /// answer [`crate::Thaw::NotFrozen`], and records no command. An edit that does not read,
+    /// which names its line, an edit that turns the zone off, a directory with no `records.zone`,
+    /// and an id that the ledger holds already are refused before anything is written.
     #[test]
     fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
         let (_dir, manager, _live) = serving();
-        let error = manager
+        let thawed = manager
             .thaw(
                 &example_test(),
                 id("thaw-1"),
@@ -9469,8 +9663,9 @@ pub(super) mod tests {
                 300,
                 crate::ThawSerial::AsWritten,
             )
-            .expect_err("not frozen");
-        assert!(error.to_string().contains("is not frozen"), "{error}");
+            .expect("an answer");
+        assert!(matches!(thawed, crate::Thaw::NotFrozen), "{thawed:?}");
+        assert!(manager.command_of(&id("thaw-1")).unwrap().is_none());
 
         let cases: [(&str, &str, &str); 3] = [
             (
