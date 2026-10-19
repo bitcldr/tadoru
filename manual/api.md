@@ -705,6 +705,91 @@ curl -s --unix-socket $S -H "$A" \
 }
 ```
 
+## Zones
+
+### GET /api/zones
+
+The zones of an operator, by id.
+
+Role: any role.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed. Carries `etag`. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/zones
+```
+
+```json
+[
+  {
+    "enabled": true,
+    "id": "example-net",
+    "kind": "primary",
+    "name": "example.net.",
+    "records": 12,
+    "records_off": 1,
+    "serial": 2026101801,
+    "state": "dynamic"
+  },
+  {
+    "enabled": true,
+    "frozen_since": 1789137404,
+    "id": "lab-test",
+    "kind": "primary",
+    "name": "lab.test.",
+    "records": 3,
+    "records_off": 0,
+    "serial": 7,
+    "state": "frozen"
+  }
+]
+```
+
+### GET /api/zones/{id}
+
+One zone of an operator.
+
+Role: any role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/zones/{id}
+```
+
+```json
+{
+  "enabled": true,
+  "id": "example-net",
+  "kind": "primary",
+  "name": "example.net.",
+  "records": 12,
+  "records_off": 0,
+  "serial": 2026101801,
+  "state": "static"
+}
+```
+
 ## Revisions
 
 ### GET /api/revisions
@@ -2661,6 +2746,14 @@ What DNSSEC says of a value. `unchecked` where validation is off, and the four s
 
 One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
 
+<a id="schema-zoneedits"></a>
+
+### ZoneEdits
+
+How the records of a zone change.
+
+One of `dynamic`, `frozen`, `static`.
+
 <a id="schema-zonehealth"></a>
 
 ### ZoneHealth
@@ -2672,6 +2765,34 @@ A zone that takes no dynamic update as its journal says, or a zone that `zone.to
 | `reason` | string | yes | Why, in plain words. |
 | `state` | [`ZoneState`](#schema-zonestate) | yes | What the zone answers, and why it takes no update: its journal, or `zone.toml` that turns it off. |
 | `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
+
+<a id="schema-zonekind"></a>
+
+### ZoneKind
+
+What kind of zone it is. This build serves primary zones alone.
+
+One of `primary`.
+
+<a id="schema-zonerow"></a>
+
+### ZoneRow
+
+One zone of an operator, as the server runs it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | yes | Whether `zone.toml` turns the zone on. A zone turned off answers no name. |
+| `frozen_since` | integer | no | When the freeze was made, in seconds since 1970. Present for a frozen zone alone. |
+| `id` | string | yes | The id of the zone, the name of its directory under `zones/`. |
+| `kind` | [`ZoneKind`](#schema-zonekind) | yes | What kind of zone it is. |
+| `name` | string | yes | The apex of the zone, with its final dot. |
+| `reason` | string | no | Why the zone is not served as usual, in plain words. Present with `serving` alone. |
+| `records` | integer | no | How many records the zone holds: the records that it serves, or for a zone turned off the records that it serves once it is turned on. Absent for a zone stopped for its journal, because the server keeps the name of such a zone alone until a start replays it. |
+| `records_off` | integer | no | How many records `;off` lines turn off, counted as `records` is, and absent where it is. |
+| `serial` | integer | yes | The serial of the SOA record of the zone. |
+| `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled. Absent where the zone answers from its records and takes the changes that its state says. |
+| `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |
 
 <a id="schema-zonestate"></a>
 
