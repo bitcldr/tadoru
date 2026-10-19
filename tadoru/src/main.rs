@@ -1339,10 +1339,9 @@ fn build_forwarding(
 ///
 /// The walk for the stub zones alone has no root hints, and it never primes, because every walk
 /// made from it starts at the servers of a stub and never goes above the apex
-/// (`09-authoritative-zones/07-zone-types.md`). It is built for every revision in forward mode. A
-/// revision holds no stub zone until the route of a stub serves one, and the walk costs nothing
-/// until a stub is bound to it: its store is the store of the run, which a walk bound to a stub
-/// replaces with one of its own.
+/// (`09-authoritative-zones/07-zone-types.md`). It is built for every revision in forward mode,
+/// with a stub zone or without one, and the walk costs nothing until a stub is bound to it: its
+/// store is the store of the run, which a walk bound to a stub replaces with one of its own.
 fn build_walk_base(
     settings: &config::Server,
     node: &config::Node,
@@ -1659,10 +1658,11 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // cloned rather than the zones behind it, so building settings for a revision copies no
         // zone. The revision built the table once, where it was checked.
         zones: std::sync::Arc::clone(&snapshot.zones),
-        // No stub zone yet: the configuration reader refuses each one until the route of a stub
-        // serves it (`09-authoritative-zones/07-zone-types.md`).
-        stubs: std::sync::Arc::default(),
-        stub_rules: Vec::new(),
+        // The stub zones of the revision and the rules of their routes, checked where the revision
+        // was, against its zones and its forwards. The pointer is cloned, not the stubs behind it
+        // (`09-authoritative-zones/07-zone-types.md`).
+        stubs: std::sync::Arc::clone(&snapshot.stubs),
+        stub_rules: snapshot.stub_rules.clone(),
         // Derived, not configured. The resolution is the long part and this is
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
@@ -3480,6 +3480,50 @@ mod tests {
             needs_new_store(&walking, budget + 1, &hints, true),
             "another budget"
         );
+    }
+
+    /// The settings of a revision carry its stub zones and the rules of their routes, the same
+    /// stubs rather than a copy, so a request routes to the stubs that the revision checked
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn the_settings_carry_the_stubs_of_the_revision() {
+        let apex = dns_proto::Name::from_text("lab.example").unwrap();
+        let servers = zone::StubServers::read(
+            &apex,
+            "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.9\n",
+        )
+        .unwrap();
+        let stub = zone::StubZone::new(
+            zone::ZoneId::new("lab-example").unwrap(),
+            apex.clone(),
+            true,
+            zone::StubSource::Static(servers),
+        )
+        .unwrap();
+        let stubs = Arc::new(zone::Stubs::new(vec![stub], &zone::Zones::default()).unwrap());
+        let rule = tadoru_core::StubRule::new(
+            apex.clone(),
+            tadoru_core::Dnssec::Insecure { note: None },
+            false,
+        );
+        let snapshot = config::Snapshot::new(
+            1,
+            config::Node::default(),
+            config::Server::default(),
+            config::Blocking::default(),
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+        .with_stubs(Arc::clone(&stubs), vec![rule.clone()]);
+        let settings = build_settings(&snapshot, &Walking::default());
+        assert!(
+            Arc::ptr_eq(&settings.stubs, &stubs),
+            "the stubs were dropped or copied"
+        );
+        assert_eq!(settings.stub_rules, [rule]);
+        let inside = dns_proto::Name::from_text("host.lab.example").unwrap();
+        assert!(settings.stubs.covering(&inside).is_some());
     }
 
     /// A server in forward mode gets a walk for its stub zones alone, with no root hints, and a

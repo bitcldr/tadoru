@@ -175,9 +175,10 @@ The rest of the group refusals read `clients.toml` alone:
 
 ## A zone whose kind or keys this build refuses
 
-`zone.toml` names the kind of the zone, and some keys belong to one kind alone. This build reads a
-stub zone, and it does not serve one yet. The message names the key, and `tadoru config validate`
-reports a mistake in `zone.toml` before you apply anything.
+`zone.toml` names the kind of the zone, and some keys belong to one kind alone. This build serves a
+stub whose servers are in `records.zone`, and it does not serve a stub that learns them from
+`primaries` yet. The message names the key, and `tadoru config validate` reports a mistake in
+`zone.toml` before you apply anything.
 
 | The refusal says                                    | What to change                                                               |
 | --------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -185,7 +186,8 @@ reports a mistake in `zone.toml` before you apply anything.
 | `is not a kind of zone`                             | Write `primary` or `stub`                                                    |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                       |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                                 |
-| `does not serve one yet`                            | A stub is checked and not served yet. A `[[forward]]` to its servers works now |
+| `does not refresh a learned one yet`                | Write the servers in `records.zone`, and delete `primaries`                  |
+| `so this command has nothing to read`               | Give the command a primary zone. A stub holds no records of this server      |
 | `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there       |
 | `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                      |
 | `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`                    |
@@ -195,11 +197,11 @@ reports a mistake in `zone.toml` before you apply anything.
 ## A static stub that is refused
 
 A static stub holds the NS records of its name and the addresses of its servers in `records.zone`,
-and nothing else ([Local Zones](zones.md)). The server reads that file before it refuses the stub,
-so a mistake in it is reported first. The message names the file and the line where the record
-starts. A line that does not read names the line where the reading failed, which can be a later line
-of a record that parentheses join. A file with no NS record, and a file where no server is reachable, name no line, because
-the refusal is about the whole file:
+and nothing else ([Local Zones](zones.md)). The server reads that file with the rest of the
+configuration, and it refuses the revision where the file does not read. The message names the file
+and the line where the record starts. A line that does not read names the line where the reading
+failed, which can be a later line of a record that parentheses join. A file with no NS record, and a
+file where no server is reachable, name no line, because the refusal is about the whole file:
 
 ```
 tadoru config: ./data/config/zones/corp/records.zone, line 5: the stub holds an address of www.corp.example., and no NS record of corp.example. names it. Name it in an NS record, or delete the address
@@ -219,7 +221,30 @@ tadoru config: ./data/config/zones/corp/records.zone, line 5: the stub holds an 
 | `turned off` or `an ANAME record`                    | Delete the line                                                      |
 | `is a master file, and a static stub holds`          | Write its records in `records.zone`, and delete that file            |
 
-A file that reads gets the refusal of a stub, `does not serve one yet`.
+A file that reads makes the stub, and this server sends the questions under its name to those
+servers.
+
+## A stub that another route also answers
+
+One name has one route: a zone of yours, a stub or a `[[forward]]`. So a stub at the name of a zone
+or of a forward is refused, and so is a stub inside a zone at a name where the zone has no cut. A
+stub at a cut of your zone, or below it, is served. The message names the file and the key:
+
+```
+tadoru config: ./data/config/server.toml, setting forward[0].suffix: is the name of the stub zone corp. A forward and a stub cannot both answer one name. Delete the forward, or turn the stub off
+```
+
+| The refusal says                         | What to change                                                   |
+| ---------------------------------------- | ---------------------------------------------------------------- |
+| `is the name of the stub zone`           | Delete the `[[forward]]`, or set `enabled = false` on the stub   |
+| `the name of the zone`                   | Delete the stub or the zone, or turn the zone off                |
+| `inside the zone`                        | Write a cut in the zone at the name of the stub, or delete it    |
+| `are both called`                        | Delete one of the two stubs                                      |
+| `and this server answers`                | Name the zone of the stub, not a name that this server keeps     |
+| `stub zones, and this build holds`       | Keep at most 32 stub zones                                       |
+
+A stub turned off still counts against a zone, so turning the stub off does not clear `the name of
+the zone`.
 
 ## A zone of yours at `localhost`
 
