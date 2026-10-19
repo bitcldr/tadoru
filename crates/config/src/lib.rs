@@ -171,7 +171,12 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     // `local_zones` is what says whether the reverse ones are in it. The four special names
     // are in it whatever the setting says.
     let server = Server::read(&roots.config.path.join(server::FILE))?;
-    let zones = zones::read(&roots.config.path, server.local_zones())?;
+    let parts = zones::parts_under(&roots.config.path)?;
+    let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts)?;
+    let zones = zones::assemble(&roots.config.path, parts, server.local_zones())?;
+    let stubs = zone::Stubs::new(stubs, &zones)
+        .map_err(|error| zones::stub_set_refused(&roots.config.path, &error))?;
+    cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     let config = Config {
         node: Node::read(&roots.config.path.join(node::FILE))?,
         server,
@@ -179,6 +184,8 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
         patterns: std::collections::BTreeMap::new(),
         zones: std::sync::Arc::new(zones),
+        stubs: std::sync::Arc::new(stubs),
+        stub_rules,
     };
     cross_file::check(
         &roots.config.path,
@@ -323,7 +330,11 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
     // start after it will build. Review found the hard-coded value: the two agree today, because
     // the built-in zones add no refusal of their own, but a check that reads the setting stays
     // right when that stops being true.
+    let (stubs, _) = zones::stubs_in(root, &zone_parts)?;
     let zones = zones::assemble(root, zone_parts, server.local_zones())?;
+    let stubs =
+        zone::Stubs::new(stubs, &zones).map_err(|error| zones::stub_set_refused(root, &error))?;
+    cross_file::check_stubs(root, &server, &stubs)?;
     cross_file::check(root, &blocking, &clients, &server, &zones)?;
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
@@ -449,6 +460,10 @@ pub struct Config {
     /// per revision while the records are the same in most of them. Equality stays what the
     /// records are, so a revision that changed a zone is not equal to the one before it.
     pub zones: std::sync::Arc<zone::Zones>,
+    /// The stub zones under `zones/`, checked against the zones, and the rule of the route of each
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    pub stubs: std::sync::Arc<zone::Stubs>,
+    pub stub_rules: Vec<tadoru_core::StubRule>,
 }
 
 /// What `prepare` did.
