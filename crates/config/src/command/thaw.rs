@@ -35,6 +35,9 @@ pub enum Thaw {
     /// journal, for this reason. The zone is stopped, no change of the configuration comes before
     /// the next start, and the start appends the thaw.
     Unfinished { applied: Applied, why: String },
+    /// The zone is not frozen, as its journal reads, and nothing was written. A thaw sent again
+    /// after a thaw that landed meets this.
+    NotFrozen,
 }
 
 impl ConfigManager {
@@ -58,7 +61,55 @@ impl ConfigManager {
         now: i64,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
+        self.thaw_as(zone, id, origin, now, serial, false)
+    }
+
+    /// [`ConfigManager::thaw`] of a request that carries a key, so `id` names every try of it. A
+    /// refusal, and a zone that is not frozen, are recorded under `id` as a failed command, under
+    /// the lock that decided them, so a retry of the key gets that answer and never thaws later.
+    pub fn thaw_keyed(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+        serial: ThawSerial,
+    ) -> Result<Thaw, CommandError> {
+        self.thaw_as(zone, id, origin, now, serial, true)
+    }
+
+    /// [`ConfigManager::thaw`], keeping its refusal under `id` where `keyed`.
+    fn thaw_as(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+        serial: ThawSerial,
+        keyed: bool,
+    ) -> Result<Thaw, CommandError> {
         let _applying = self.hold_applying()?;
+        let summary = format!("zone thaw {zone}, refused");
+        match self.thaw_locked(zone, id.clone(), origin.clone(), now, serial) {
+            Ok(Thaw::NotFrozen) if keyed => {
+                let problem = format!("zone {zone} is not frozen, so there is nothing to thaw");
+                self.keep_refused(&id, &origin, &summary, &problem, now)?;
+                Ok(Thaw::NotFrozen)
+            }
+            Err(error) => Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now)),
+            thawed => thawed,
+        }
+    }
+
+    /// The rest of [`ConfigManager::thaw`], under the lock of the applier.
+    fn thaw_locked(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+        serial: ThawSerial,
+    ) -> Result<Thaw, CommandError> {
         if let Some(reason) = self
             .stopped
             .lock()
@@ -149,8 +200,11 @@ impl ConfigManager {
                     &format!("the next start stops it for its journal: {stop}"),
                 )
             })?;
+        // A zone that is not frozen is an answer, as `Freeze::Already` is: a thaw that lost a race
+        // to another, or that is sent again after a lost answer, meets it. Review found it answered
+        // as a configuration that does not validate.
         let Some(frozen) = reading.frozen() else {
-            return Err(refused(self, zone, "the zone is not frozen"));
+            return Ok(Thaw::NotFrozen);
         };
 
         // The files of the zone in the config root, as the watcher reads them, against the files
@@ -689,8 +743,9 @@ impl ConfigManager {
     /// records it, so the record that the start appends it from stays the one that runs. It is
     /// read from the record of the running generation and the journal, so a process that did not
     /// make the thaw, and a start whose append failed, hold to it too. A journal that does not
-    /// read holds no thaw.
-    pub(super) fn waiting_thaw(&self) -> Result<Option<(zone::ZoneId, String)>, CommandError> {
+    /// read holds no thaw. A route reads it to answer a repeat of a thaw whose append failed as
+    /// the thaw answered it the first time.
+    pub fn waiting_thaw(&self) -> Result<Option<(zone::ZoneId, String)>, CommandError> {
         Ok(self
             .waiting_thaw_record()?
             .map(|(zone, _, why)| (zone, why)))

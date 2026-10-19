@@ -396,6 +396,18 @@ that changes its files are a `409` with the type `/problems/zone-frozen`. The sa
 through after the thaw. The server records a refused request that carried an `Idempotency-Key`
 under that key, so after the thaw, send it again with a new key, or with none.
 
+While the server runs, `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw` freeze and
+thaw a zone. A freeze of a frozen zone is a `409` with the type `/problems/zone-frozen`, and a thaw
+of a zone that is not frozen is a `409` with the type `/problems/zone-not-frozen`. Send an
+`Idempotency-Key` with the request. Then a retry after an answer that was lost gets the first
+answer again, and nothing applies twice. A refusal of a request with a key is recorded under that
+key, so a later request with the same key is a `409` with the type `/problems/already-refused`. A
+retry without a key gets the refusal of a frozen or a thawed zone, so the freeze or the thaw can
+have landed: read the zone with `GET /api/zones/{id}` to see its state. The two routes take no
+`If-Match`, because a freeze makes no revision to compare, and a request that sends it is a `400`.
+A freeze waits up to the deadline of an update for the updates of its zone that wait in the queue,
+and the zone takes no new update while it waits.
+
 A change of `zone.toml` that keeps `name`, such as a new update rule, passes. So does a command that
 deletes the whole zone, which keeps its journal, and one that makes a zone where none of that id
 was. A zone in the state `at_files` serves its files and takes no update, so it takes a hand edit,

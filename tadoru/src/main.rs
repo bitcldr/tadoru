@@ -756,6 +756,12 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             let live = Arc::clone(&live);
             Box::new(move |zones: &Arc<zone::Zones>| reload.commit_zones(&live, zones))
         })
+        // The queue of updates that the query path let in, which a freeze waits for, at most until
+        // the latest deadline of an update in it (`06-freeze-thaw.md`).
+        .with_updates_waiting(updates::waiting_on(
+            service.update_queue().unwrap_or_default(),
+            ANSWER_ALLOWANCE,
+        ))
         .with_clock(Arc::clone(&clock));
 
     // Only when there is no configuration yet. Afterwards the generation is

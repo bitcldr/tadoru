@@ -577,6 +577,19 @@ pub(crate) mod tests {
     pub(crate) fn four_zones_as(
         role: Role,
     ) -> (tempfile::TempDir, Router, Arc<config::ConfigManager>) {
+        let (dir, state, manager) = four_zones_state(role);
+        (dir, crate::router(state), manager)
+    }
+
+    /// [`four_zones_as`], with the state of the API in place of its router, for a test that calls
+    /// a part of a route.
+    pub(crate) fn four_zones_state(
+        role: Role,
+    ) -> (
+        tempfile::TempDir,
+        crate::ApiState,
+        Arc<config::ConfigManager>,
+    ) {
         let (dir, state, manager, _token) = crate::testing::served_as(role);
         let records = |extra: &str| {
             format!(
@@ -639,7 +652,7 @@ pub(crate) mod tests {
                 300,
             )
             .unwrap();
-        (dir, crate::router(state), manager)
+        (dir, state, manager)
     }
 
     /// The list holds each zone of an operator by id, with its kind, its state, its freeze, its

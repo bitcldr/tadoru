@@ -539,6 +539,37 @@ thaw, a rollback and an adoption are no hand edit.
 - The health report lists the frozen zones. A zone frozen for more than a day carries a note, because
   a forgotten freeze refuses the updates of a DHCP server without any other sign.
 
+`POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw` submit the freeze and the thaw. The
+socket proves an operator on both (ADR-087). A freeze of a frozen zone and a thaw of a zone that is
+not frozen are a `409`. The manager answers a thaw of a zone that is not frozen with
+`Thaw::NotFrozen`, so a thaw that loses a race gets the same `409`.
+
+Both routes take `Idempotency-Key`. A repeat of a key gets the first answer from the ledger: a
+freeze from its row, a thaw from its revision, a thaw whose journal did not take it as the 500
+`thaw-unfinished` while it waits for the start, and a refusal as 409 already-refused. A refusal by
+the view of the zones is recorded under the key by the route. A refusal by the manager, a freeze
+that stands, and a thaw of a zone that is not frozen are recorded by `freeze_keyed` and
+`thaw_keyed`, under the lock that decided them. So a key never applies after a refusal. Two tries of
+one key at the same time both find no row. The second meets the first in the manager, and it answers
+with the first answer where the first landed.
+
+Without a key, each request is a command of its own. Its id is the time to the nanosecond and a
+number that each id of the process takes once. The id is not derived from the request, because a
+freeze makes no revision. A derived id would bind each later freeze of the zone at that revision to
+the first answer. An example is a freeze refused for a stopped zone, which a cut later brings back.
+
+Neither route takes `If-Match`, because a freeze changes the journal and not the configuration, so a
+revision says nothing about it.
+
+The freeze first runs the refusals that need no journal, under the lock of the applier. Then it
+closes the queue of updates of the zone, so the query path refuses a new update of the zone with
+code 18. Outside the lock, it waits until the queue is empty, at most until the latest deadline of
+an update in the queue, as its query took it, and an allowance for the applier. A reload that
+shortens the deadline does not cut the wait. Then it takes the lock again and freezes. An update
+that the query path let in before the close applies before the freeze. The queue opens again
+whatever the freeze came to. With no server, as for the command line offline, there is no queue and
+nothing to wait for.
+
 ### A cluster
 
 Phase 13 replicates the journal through the command log (ADR-007), so every node sees the freeze. The

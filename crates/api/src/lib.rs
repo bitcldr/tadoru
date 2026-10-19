@@ -27,6 +27,7 @@ pub mod reference;
 pub mod routes;
 pub mod setup;
 pub mod zone_changes;
+pub mod zone_freeze;
 pub mod zones;
 
 use std::sync::Arc;

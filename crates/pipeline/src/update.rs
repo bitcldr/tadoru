@@ -88,6 +88,17 @@ impl UpdateAnswer {
             extended: None,
         }
     }
+
+    /// The REFUSED of an update of a zone whose freeze has begun: the queue of the zone takes no
+    /// update from then on, so the update is refused as the applier refuses an update of a frozen
+    /// zone, with code 18 and the text [`FROZEN`] over a connection.
+    const fn frozen() -> Self {
+        Self {
+            rcode: Rcode::REFUSED,
+            result: UpdateResult::Refused,
+            extended: Some(UpdateExtended::Frozen),
+        }
+    }
 }
 
 /// One update that the policy let in, on its way to the command applier.
@@ -381,21 +392,34 @@ impl Drop for Waiting {
 #[derive(Debug, Clone)]
 pub(crate) struct Updates {
     channel: mpsc::UnboundedSender<UpdateRequest>,
-    waiting: Arc<Mutex<HashMap<ZoneId, usize>>>,
+    queues: Arc<Mutex<Queues>>,
+}
+
+/// The places of the updates of each zone, and the zones whose queue a freeze has closed, under one
+/// lock: a freeze that closes a queue and then reads its count meets every update that took a place
+/// before, and none that comes after.
+#[derive(Debug, Default)]
+struct Queues {
+    waiting: HashMap<ZoneId, usize>,
+    /// The latest deadline of an update of each zone that took a place since its count was last
+    /// none: no update that still holds a place waits past it.
+    latest: HashMap<ZoneId, Instant>,
+    /// How many freezes of each zone have closed its queue and not opened it yet.
+    closed: HashMap<ZoneId, usize>,
 }
 
 impl Updates {
     pub(crate) fn new(channel: mpsc::UnboundedSender<UpdateRequest>) -> Self {
         Self {
             channel,
-            waiting: Arc::default(),
+            queues: Arc::default(),
         }
     }
 
     /// The queue that these updates take their places in.
     pub(crate) fn queue(&self) -> UpdateQueue {
         UpdateQueue {
-            waiting: Arc::clone(&self.waiting),
+            queues: Arc::clone(&self.queues),
         }
     }
 
@@ -419,9 +443,16 @@ impl Updates {
         if deadline <= Instant::now() {
             return Asked::now(UpdateAnswer::failed());
         }
-        let Some(place) = Place::take(&self.waiting, &zone) else {
-            tracing::debug!(%zone, "an update found the queue of its zone full");
-            return Asked::now(UpdateAnswer::failed());
+        let place = match Place::take(&self.queues, &zone, deadline) {
+            Ok(place) => place,
+            Err(Shut::Full) => {
+                tracing::debug!(%zone, "an update found the queue of its zone full");
+                return Asked::now(UpdateAnswer::failed());
+            }
+            Err(Shut::Freezing) => {
+                tracing::debug!(%zone, "an update came while the zone freezes");
+                return Asked::now(UpdateAnswer::frozen());
+            }
         };
         let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
         request.place = Some(place);
@@ -451,16 +482,55 @@ impl Updates {
 /// gives way to updates while it is not empty.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateQueue {
-    waiting: Arc<Mutex<HashMap<ZoneId, usize>>>,
+    queues: Arc<Mutex<Queues>>,
 }
 
 impl UpdateQueue {
     /// Whether no update holds a place: none is sent, waits in the channel, or is being applied.
     pub fn is_empty(&self) -> bool {
-        self.waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
+        held_queues(&self.queues).waiting.is_empty()
+    }
+
+    /// How many updates of `zone` hold a place: sent, waiting in the channel, or being applied. A
+    /// freeze of the zone waits until it is none (`06-freeze-thaw.md`).
+    pub fn waiting(&self, zone: &ZoneId) -> usize {
+        held_queues(&self.queues)
+            .waiting
+            .get(zone)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The latest deadline of an update of `zone` that holds a place, or `None` where none does.
+    /// A freeze waits for the queue at most until then: the deadline that the query of each update
+    /// took when it came, which a reload after it does not move. Review found the freeze waiting
+    /// by the deadline of the live configuration instead.
+    pub fn latest_deadline(&self, zone: &ZoneId) -> Option<Instant> {
+        held_queues(&self.queues).latest.get(zone).copied()
+    }
+
+    /// Close the queue of `zone` for a freeze that begins: from now on an update of the zone takes
+    /// no place, and the query path refuses it as an update of a frozen zone, with code 18 and the
+    /// text [`FROZEN`] over a connection. The updates that hold a place already go on, and the
+    /// freeze waits for them. Each close is ended by one [`UpdateQueue::open`], whatever the freeze
+    /// came to.
+    pub fn close(&self, zone: &ZoneId) {
+        *held_queues(&self.queues)
+            .closed
+            .entry(zone.clone())
+            .or_default() += 1;
+    }
+
+    /// End one [`UpdateQueue::close`] of `zone`. A freeze that landed published the zone frozen
+    /// before this, so the query path refuses its updates from the zone itself.
+    pub fn open(&self, zone: &ZoneId) {
+        let mut queues = held_queues(&self.queues);
+        if let Some(count) = queues.closed.get_mut(zone) {
+            *count -= 1;
+            if *count == 0 {
+                queues.closed.remove(zone);
+            }
+        }
     }
 
     /// [`UpdateRequest::new`], with a place in this queue, or `None` where the queue of the zone
@@ -473,7 +543,7 @@ impl UpdateQueue {
         transport: Transport,
         deadline: Instant,
     ) -> Option<(UpdateRequest, oneshot::Receiver<UpdateAnswer>)> {
-        let place = Place::take(&self.waiting, &zone)?;
+        let place = Place::take(&self.queues, &zone, deadline).ok()?;
         let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
         request.place = Some(place);
         Some((request, answer))
@@ -483,20 +553,39 @@ impl UpdateQueue {
 /// One place in the queue of a zone, given back when the request that holds it is dropped.
 #[derive(Debug)]
 struct Place {
-    waiting: Arc<Mutex<HashMap<ZoneId, usize>>>,
+    queues: Arc<Mutex<Queues>>,
     zone: ZoneId,
 }
 
+/// The queues, held, whatever a holder that panicked left in them: each count stays a count.
+fn held_queues(queues: &Mutex<Queues>) -> std::sync::MutexGuard<'_, Queues> {
+    queues.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why an update of a zone takes no place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shut {
+    /// The queue of the zone holds [`UPDATES_PER_ZONE`] updates.
+    Full,
+    /// A freeze of the zone has begun ([`UpdateQueue::close`]).
+    Freezing,
+}
+
 impl Place {
-    fn take(waiting: &Arc<Mutex<HashMap<ZoneId, usize>>>, zone: &ZoneId) -> Option<Self> {
-        let mut counts = waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = counts.entry(zone.clone()).or_default();
+    fn take(queues: &Arc<Mutex<Queues>>, zone: &ZoneId, deadline: Instant) -> Result<Self, Shut> {
+        let mut held = held_queues(queues);
+        if held.closed.contains_key(zone) {
+            return Err(Shut::Freezing);
+        }
+        let count = held.waiting.entry(zone.clone()).or_default();
         if *count >= UPDATES_PER_ZONE {
-            return None;
+            return Err(Shut::Full);
         }
         *count += 1;
-        Some(Self {
-            waiting: Arc::clone(waiting),
+        let latest = held.latest.entry(zone.clone()).or_insert(deadline);
+        *latest = (*latest).max(deadline);
+        Ok(Self {
+            queues: Arc::clone(queues),
             zone: zone.clone(),
         })
     }
@@ -504,11 +593,12 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        let mut counts = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = counts.get_mut(&self.zone) {
+        let mut held = held_queues(&self.queues);
+        if let Some(count) = held.waiting.get_mut(&self.zone) {
             *count -= 1;
             if *count == 0 {
-                counts.remove(&self.zone);
+                held.waiting.remove(&self.zone);
+                held.latest.remove(&self.zone);
             }
         }
     }
@@ -1850,6 +1940,99 @@ mod tests {
         }
     }
 
+    /// The queue of a zone that a freeze has closed takes no update: the query path refuses it as
+    /// an update of a frozen zone, REFUSED and refused, with the code 18 of a frozen zone, and the
+    /// count of the zone stays where it was. An update of another zone takes its place. Once the
+    /// freeze opens the queue again, the zone takes a place too.
+    #[tokio::test]
+    async fn a_closed_queue_refuses_an_update_as_frozen() {
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let updates = Updates::new(channel);
+        let queue = updates.queue();
+        let zone = ZoneId::new("example-test").unwrap();
+        let other = ZoneId::new("other-test").unwrap();
+        let update = Update::parse(&inside("example.test")).unwrap().into_owned();
+        let sender: IpAddr = "192.0.2.1".parse().unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        queue.close(&zone);
+        let asked = updates
+            .ask(
+                zone.clone(),
+                update.clone(),
+                sender,
+                Transport::Tcp,
+                deadline,
+                None,
+            )
+            .await;
+        assert_eq!(asked, Asked::now(UpdateAnswer::frozen()));
+        assert_eq!(queue.waiting(&zone), 0);
+        assert!(requests.try_recv().is_err(), "nothing reached the channel");
+        // Another zone takes its place while the first is closed.
+        let asking = tokio::spawn({
+            let updates = updates.clone();
+            let update = update.clone();
+            async move {
+                updates
+                    .ask(other, update, sender, Transport::Tcp, deadline, None)
+                    .await
+            }
+        });
+        let request = requests.recv().await.expect("a request of the other zone");
+        request.reply.send(reply_of(Rcode::NOERROR));
+        assert_eq!(asking.await.unwrap().answer.rcode, Rcode::NOERROR);
+        queue.open(&zone);
+        let asking = tokio::spawn(async move {
+            updates
+                .ask(zone, update, sender, Transport::Tcp, deadline, None)
+                .await
+        });
+        let request = requests
+            .recv()
+            .await
+            .expect("a request once the queue is open");
+        assert_eq!(queue.waiting(&request.zone), 1);
+        request.reply.send(reply_of(Rcode::NOERROR));
+        assert_eq!(asking.await.unwrap().answer.rcode, Rcode::NOERROR);
+    }
+
+    /// The latest deadline of a zone is that of the update in its queue that came with the latest,
+    /// whichever came first, and the zone has none once its queue is empty. Another zone keeps its
+    /// own. Review found the freeze waiting by another deadline.
+    #[test]
+    fn the_queue_keeps_the_latest_deadline_of_a_zone() {
+        let queue = UpdateQueue::default();
+        let zone = ZoneId::new("example-test").unwrap();
+        let other = ZoneId::new("other-test").unwrap();
+        let update = Update::parse(&inside("example.test")).unwrap().into_owned();
+        let sender: IpAddr = "192.0.2.1".parse().unwrap();
+        let now = tokio::time::Instant::now();
+        let later = now + std::time::Duration::from_secs(10);
+        let sooner = now + std::time::Duration::from_secs(1);
+        let ask = |zone: &ZoneId, deadline| {
+            queue
+                .request(
+                    zone.clone(),
+                    update.clone(),
+                    sender,
+                    Transport::Tcp,
+                    deadline,
+                )
+                .unwrap()
+        };
+        let short = ask(&zone, sooner);
+        let long = ask(&zone, later);
+        let elsewhere = ask(&other, sooner);
+        assert_eq!(queue.latest_deadline(&zone), Some(later));
+        assert_eq!(queue.latest_deadline(&other), Some(sooner));
+        drop(long);
+        drop(short);
+        assert_eq!(queue.latest_deadline(&zone), None);
+        assert_eq!(queue.latest_deadline(&other), Some(sooner));
+        drop(elsewhere);
+        assert_eq!(queue.latest_deadline(&other), None);
+    }
+
     /// The codes that the answer to an update carries are the ones counted: code 18 once over a
     /// connection, and none over UDP, where the answer has no Extended DNS Error.
     #[tokio::test]
@@ -2343,6 +2526,6 @@ mod tests {
             .await;
         assert_eq!(rcode, Asked::now(UpdateAnswer::failed()));
         assert!(requests.try_recv().is_err());
-        assert!(updates.waiting.lock().unwrap().is_empty(), "no place taken");
+        assert!(updates.queue().is_empty(), "no place taken");
     }
 }
