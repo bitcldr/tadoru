@@ -732,6 +732,8 @@ address. `tadoru config validate zones/corp` reports a mistake in `records.zone`
 
 A stub and a `[[forward]]` for one name are refused, and so is a stub at the name of a zone of
 yours, or inside one at a name that is no cut. A stub at a cut of your zone, or below it, is served.
+A dynamic update that deletes such a cut is refused, and a cut that an update added holds a stub
+as a cut in the file does.
 The commands of `tadoru zone` act on primary zones alone: at the id of a stub, `export` answers that
 a stub holds no records of this server, and the other commands refuse it as a zone that the
 revision does not hold. [When something is refused](troubleshooting.md) has the messages.

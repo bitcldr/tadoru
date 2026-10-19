@@ -214,15 +214,19 @@ pub struct Stubs {
 }
 
 impl Stubs {
-    /// The set of `stubs`, checked against `zones`, the zones of the same revision.
-    ///
-    /// Refused: more than [`MAX_STUBS`], two stubs at one apex, a stub at the apex of a zone of an
-    /// operator, and a stub inside such a zone at no cut of it (ADR-067). A stub at or below a cut
-    /// of a zone is allowed, because the zone delegates the name. A stopped zone is held to its name
-    /// alone, as a forward reads it: a stub at its name is refused, and one inside it is not,
-    /// because its files can lack a cut that its journal holds. A stub that is off is checked as any
-    /// stub, and kept out of [`Stubs::covering`].
+    /// The set of `stubs`, checked against `zones`, the zones of the same revision: the rules of
+    /// [`Stubs::without_zones`], then those of [`Stubs::check_against`].
     pub fn new(stubs: Vec<StubZone>, zones: &Zones) -> Result<Self, StubSetError> {
+        let set = Self::without_zones(stubs)?;
+        set.check_against(zones)?;
+        Ok(set)
+    }
+
+    /// The set of `stubs`, checked against each other alone: more than [`MAX_STUBS`], and two stubs
+    /// at one apex, are refused. The checks against the zones wait for the zones as they are
+    /// served, with their journals replayed, because an update can add or remove a cut
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    pub fn without_zones(stubs: Vec<StubZone>) -> Result<Self, StubSetError> {
         if stubs.len() > MAX_STUBS {
             return Err(StubSetError::TooManyStubs {
                 stubs: stubs.len(),
@@ -238,6 +242,25 @@ impl Stubs {
                     name: stub.apex.clone(),
                 });
             }
+        }
+        let stubs: Vec<Arc<StubZone>> = stubs.into_iter().map(Arc::new).collect();
+        let by_apex = stubs
+            .iter()
+            .enumerate()
+            .filter(|(_, stub)| stub.enabled)
+            .map(|(at, stub)| (stub.apex.wire().to_ascii_lowercase(), at))
+            .collect();
+        Ok(Self { stubs, by_apex })
+    }
+
+    /// Check each stub against `zones`. Refused: a stub at the apex of a zone of an operator, and a
+    /// stub inside such a zone at no cut of it (ADR-067). A stub at or below a cut of a zone is
+    /// allowed, because the zone delegates the name. A stopped zone is held to its name alone, as a
+    /// forward reads it: a stub at its name is refused, and one inside it is not, because its files
+    /// can lack a cut that its journal holds. A stub that is off is checked as any stub, and kept
+    /// out of [`Stubs::covering`].
+    pub fn check_against(&self, zones: &Zones) -> Result<(), StubSetError> {
+        for stub in self.iter() {
             let Some(zone) = zones.covering_in(&stub.apex, Origin::Operator) else {
                 continue;
             };
@@ -257,14 +280,7 @@ impl Stubs {
                 });
             }
         }
-        let stubs: Vec<Arc<StubZone>> = stubs.into_iter().map(Arc::new).collect();
-        let by_apex = stubs
-            .iter()
-            .enumerate()
-            .filter(|(_, stub)| stub.enabled)
-            .map(|(at, stub)| (stub.apex.wire().to_ascii_lowercase(), at))
-            .collect();
-        Ok(Self { stubs, by_apex })
+        Ok(())
     }
 
     /// The stub zone with the longest apex at or above `name` that is on, or `None`.

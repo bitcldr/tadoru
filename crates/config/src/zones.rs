@@ -419,11 +419,12 @@ pub fn assemble_unchecked(
     let mut zones = Vec::with_capacity(parts.len());
     let mut budget = zone::Budget::default();
     for (id, parts) in parts {
-        // A stub zone holds no records here, and [`stubs_in`] reads it.
-        let Entry::Zone(read) = read_entry(root, &id, &parts, false)? else {
+        // A stub zone holds no records here, and [`stubs_in`] reads it, once, so its warnings are
+        // logged once. Review found each stub read twice.
+        if is_a_stub(root, &id, &parts)? {
             continue;
-        };
-        let (zone, _) = *read;
+        }
+        let zone = one(root, &id, &parts)?;
         budget.add(&zone).map_err(|error| refused(root, &error))?;
         zones.push(zone);
     }
@@ -1617,6 +1618,8 @@ mod tests {
         for (path, text) in files {
             collect(Path::new(path), text, &mut parts)?;
         }
+        // The stubs first, as every reader of a set takes them.
+        stubs_in(Path::new(""), &parts)?;
         assemble(Path::new(""), parts, Served::Upstream)
     }
 
@@ -2024,10 +2027,8 @@ mod tests {
         assert!(crate::check_file(Path::new(&meta), off).is_ok());
     }
 
-    /// A warning of a zone goes to the log of the read, with the file it is about. The zone is
-    /// served, so the log is the one place an operator learns of it.
-    #[test]
-    fn a_zone_warning_is_logged() {
+    /// What `run` logs at the level of a warning and above.
+    fn logged(run: impl FnOnce()) -> String {
         use std::sync::{Arc, Mutex};
 
         /// Somewhere to keep what was logged, so the test can read it.
@@ -2056,8 +2057,6 @@ mod tests {
             }
         }
 
-        // `ns.lab` sits inside the cut with no address, beside a server that a resolver reaches.
-        let records = format!("{RECORDS_TEXT}lab IN NS ns.lab\nlab IN NS ns.elsewhere.example.\n");
         // A second dispatcher alive for the whole test binary. With one dispatcher registered,
         // `tracing` reads the interest of a callsite that it meets for the first time from the
         // default of the thread that meets it. Another test thread, with no subscriber, can meet a
@@ -2073,24 +2072,53 @@ mod tests {
             .with_writer(kept.clone())
             .with_max_level(tracing::Level::WARN)
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
-            set(&[
-                (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
-                (&format!("{DIR}/home-arpa/{RECORDS}"), &records),
-            ])
-            .expect("a cut that a resolver can follow")
-        });
-        let logged = String::from_utf8_lossy(
+        tracing::subscriber::with_default(subscriber, run);
+        String::from_utf8_lossy(
             &kept
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         )
-        .into_owned();
+        .into_owned()
+    }
+
+    /// A warning of a zone goes to the log of the read, with the file it is about. The zone is
+    /// served, so the log is the one place an operator learns of it.
+    #[test]
+    fn a_zone_warning_is_logged() {
+        // `ns.lab` sits inside the cut with no address, beside a server that a resolver reaches.
+        let records = format!("{RECORDS_TEXT}lab IN NS ns.lab\nlab IN NS ns.elsewhere.example.\n");
+        let logged = logged(|| {
+            set(&[
+                (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
+                (&format!("{DIR}/home-arpa/{RECORDS}"), &records),
+            ])
+            .expect("a cut that a resolver can follow");
+        });
         assert!(logged.contains("WARN"), "{logged}");
         assert!(logged.contains("ns.lab.home.arpa."), "{logged}");
         assert!(logged.contains(RECORDS), "{logged} names the file");
+    }
+
+    /// A stub is read once where a set is read, so a warning of its servers is logged once
+    /// (STT1-003).
+    #[test]
+    fn a_warning_of_a_stub_is_logged_once() {
+        let logged = logged(|| {
+            set(&[
+                (
+                    &format!("{DIR}/corp/{META}"),
+                    "name = \"corp.example\"\nkind = \"stub\"\n",
+                ),
+                (
+                    &format!("{DIR}/corp/{RECORDS}"),
+                    "$TTL 300\n@ IN NS dc1\n@ IN NS dc2\ndc1 IN A 10.0.0.53\n",
+                ),
+            ])
+            .expect("a static stub");
+        });
+        assert_eq!(logged.matches("dc2.corp.example.").count(), 1, "{logged}");
     }
 
     #[test]
