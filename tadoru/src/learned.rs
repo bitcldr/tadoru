@@ -4,16 +4,24 @@
 //! A refresh asks one primary, with recursion clear, the questions that `zone::Learning` gives it
 //! in order: the SOA of the apex, the NS set, then the addresses of each server inside the zone.
 //! A question that times out is asked again, twice at most. A failure at any step ends the refresh
-//! with that primary, and the next one is asked from the start.
+//! with that primary, and the next one is asked from the start. The client is the one of the walk,
+//! built from the settings of the revision in force, so a refresh goes out from the source
+//! addresses and the ports of the node, under the socket budget of the run.
+//!
+//! What a refresh learned is kept with the revision held still, and only for a stub that is still
+//! in force with the same apex and primaries. It goes to `stub.zone` first, through
+//! `config::learned_stubs`, and only then to the query path, so a crash after the rename starts on
+//! the new servers.
 //!
 //! Each commit of the start loads what the stubs of its revision kept in `stub.zone`, before the
-//! pipeline reloads ([`Start`]).
+//! pipeline reloads ([`Start`]), and the task takes over from the last of them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The most questions one refresh asks one primary: the SOA, the NS set, and A and AAAA for each of
 /// eight servers. One more is a primary that never lets the exchange end.
@@ -21,6 +29,19 @@ const MOST_QUESTIONS: usize = 2 + 2 * zone::MAX_STUB_SERVERS;
 
 /// How often one question is asked of one primary where it gets no reply.
 const QUESTION_TRIES: usize = 3;
+
+/// How long one refresh of one stub runs at most, over every primary.
+const REFRESH_LIMIT: Duration = Duration::from_secs(60);
+
+/// How many refreshes run at once.
+const AT_ONCE: usize = 4;
+
+/// The longest the task sleeps before it reads the wall clock again, so a clock that jumps
+/// forward wakes it within this, and a refresh is not a day late.
+const LONGEST_SLEEP: Duration = Duration::from_secs(300);
+
+/// How long the task waits before it tries again to delete a `stub.zone`.
+const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 
 /// What makes the servers of a stub its own: its apex and its primaries, sorted, each once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,10 +73,6 @@ fn learning_in(stubs: &zone::Stubs) -> BTreeMap<zone::ZoneId, (Identity, bool)> 
 
 /// What one refresh of the stub at `apex` learned, from the first of `primaries` that answers
 /// every question before `until`, or why each one failed.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the refresh task of a later commit calls it")
-)]
 pub(crate) async fn refresh(
     client: &resolver::UpstreamClient,
     apex: &dns_proto::Name<'_>,
@@ -128,10 +145,6 @@ async fn ask(
 /// the retry of its timers, or the shortest retry where it holds none. A stub holds its servers
 /// until the refresh of its timers ends. A time of refresh later than `now`, after the clock moved
 /// back, is due at once, and a failure later than `now` counts as one at `now`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the refresh task of a later commit calls it")
-)]
 pub(crate) fn next_refresh(
     held: Option<&zone::LearnedStub>,
     failed_at: Option<SystemTime>,
@@ -145,6 +158,41 @@ pub(crate) fn next_refresh(
         Some(held) if held.refreshed() <= now => held.refreshed() + held.timers().refresh(),
         Some(_) | None => now,
     }
+}
+
+/// Keep what a refresh of the stub zone `id` learned, with the revision held still, and only where
+/// the revision in force still holds the stub with `identity`: `stub.zone` first, then the servers
+/// of the query path, in one swap. A revision can land while a refresh runs, and what other
+/// primaries gave is no answer of the stub as it is now, so such a refresh writes no file and
+/// leaves the one there as it was. Review found the file written before the check. The write
+/// holds the publishing lock for the time of its `fsync`, which a revision waits for.
+/// `Ok(false)` where the stub moved on.
+fn settle(
+    state_root: &Path,
+    id: &zone::ZoneId,
+    identity: &Identity,
+    learned: zone::LearnedStub,
+    held: &pipeline::LearnedStubs,
+    service: &pipeline::DnsService,
+    live: &config::Live,
+) -> Result<bool, String> {
+    live.while_current(|snapshot| {
+        let current = learning_in(&snapshot.stubs);
+        if current.get(id).is_none_or(|(now, _)| now != identity) {
+            return Ok(false);
+        }
+        config::learned_stubs::write(state_root, id, &learned)
+            .map_err(|error| error.to_string())?;
+        held.put(id.clone(), learned);
+        service.reload_learned_stubs();
+        Ok(true)
+    })
+}
+
+/// Put what the stubs learned in force on `service`, with the revision held still, as the publish
+/// of zones is.
+pub(crate) fn publish(service: &pipeline::DnsService, live: &config::Live) {
+    live.while_current(|_| service.reload_learned_stubs());
 }
 
 /// The stubs of a revision that learn their servers, on or off, by the id of their zone, with
@@ -241,10 +289,6 @@ impl Start {
 
     /// The stubs of the last commit, for the task, which follows every revision after them. The
     /// caller holds the publishing lock, so no commit lands between the two.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the refresh task of a later commit calls it")
-    )]
     fn take(&self) -> Known {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match std::mem::replace(&mut *state, Loading::Taken) {
@@ -254,14 +298,248 @@ impl Start {
     }
 }
 
+/// One stub zone of the revision in force that is on and learns its servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Followed {
+    identity: Identity,
+    /// When the last refresh failed, since the stub last learned anything.
+    failed_at: Option<SystemTime>,
+    /// Whether this run of the task asked about the stub yet. The first refresh of each stub is
+    /// due at once, so a start does not serve old servers for a whole refresh while a primary
+    /// answers.
+    asked: bool,
+}
+
+/// What one refresh gave: the stub, what made its servers its own when it started, and what it
+/// learned or why it failed.
+type Refreshed = (zone::ZoneId, Identity, Result<zone::LearnedStub, String>);
+
+/// The state of the refresh task between two of its turns.
+#[derive(Debug, Default)]
+struct Task {
+    /// Each stub of the revision in force that learns its servers, on or off.
+    known: Known,
+    /// Each of those that is on: a stub that is off keeps its file and its servers, and is neither
+    /// refreshed nor routed until it is on again.
+    followed: BTreeMap<zone::ZoneId, Followed>,
+    /// The stubs whose file and servers are to be forgotten, because they left the revision or
+    /// their apex or primaries changed. The servers are forgotten only after the file is deleted.
+    /// A delete that fails is tried again, and no refresh of the stub runs until it succeeds.
+    removals: BTreeSet<zone::ZoneId>,
+    running: tokio::task::JoinSet<Refreshed>,
+    /// The stub of each refresh that runs, by its task.
+    in_flight: HashMap<tokio::task::Id, zone::ZoneId>,
+    /// The client of the revision it was built for.
+    client: Option<(u64, resolver::UpstreamClient)>,
+}
+
+impl Task {
+    /// Follow the revision of `snapshot`: each stub that left it, or whose apex or primaries
+    /// changed, is to be forgotten, a stub that is off pauses, and a stub that is new, or on
+    /// again, is due at once.
+    fn follow(&mut self, snapshot: &config::Snapshot) {
+        let configured = learning_in(&snapshot.stubs);
+        for (id, (identity, _)) in &self.known {
+            if configured.get(id).is_none_or(|(now, _)| now != identity) {
+                self.removals.insert(id.clone());
+            }
+        }
+        self.followed.retain(|id, followed| {
+            configured
+                .get(id)
+                .is_some_and(|(identity, on)| *on && *identity == followed.identity)
+        });
+        for (id, (identity, on)) in &configured {
+            if *on && !self.followed.contains_key(id) {
+                self.followed.insert(
+                    id.clone(),
+                    Followed {
+                        identity: identity.clone(),
+                        failed_at: None,
+                        asked: false,
+                    },
+                );
+            }
+        }
+        self.known = configured;
+    }
+
+    /// Delete the file of each stub to be forgotten, and forget its servers where that worked.
+    fn remove(&mut self, state_root: &Path, held: &pipeline::LearnedStubs) -> bool {
+        let mut forgot = false;
+        self.removals
+            .retain(|id| match config::learned_stubs::remove(state_root, id) {
+                Ok(()) => {
+                    held.remove(id);
+                    forgot = true;
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        zone = %id,
+                        %error,
+                        "the stub.zone of a stub zone that changed stays, and the task tries again"
+                    );
+                    true
+                }
+            });
+        forgot
+    }
+
+    /// Start the refresh of each stub that is due and not under way, up to [`AT_ONCE`] at once.
+    fn start_due(&mut self, held: &pipeline::LearnedStubs, now: SystemTime) {
+        let Some((_, client)) = self.client.clone() else {
+            return;
+        };
+        for (id, followed) in &self.followed {
+            if self.in_flight.len() >= AT_ONCE {
+                return;
+            }
+            if self.in_flight.values().any(|running| running == id)
+                || self.removals.contains(id)
+                || (followed.asked
+                    && next_refresh(held.get(id).as_deref(), followed.failed_at, now) > now)
+            {
+                continue;
+            }
+            let (id, identity, client) = (id.clone(), followed.identity.clone(), client.clone());
+            let stub = id.clone();
+            let handle = self.running.spawn(async move {
+                let until = tokio::time::Instant::now() + REFRESH_LIMIT;
+                let refreshed = tokio::time::timeout_at(
+                    until,
+                    refresh(&client, &identity.apex, &identity.primaries, until),
+                )
+                .await
+                .unwrap_or_else(|_| Err(String::from("the refresh ran out of its time")));
+                (id, identity, refreshed)
+            });
+            self.in_flight.insert(handle.id(), stub);
+        }
+    }
+
+    /// How long to sleep: until the next stub is due that [`Task::start_due`] can start, at most
+    /// [`LONGEST_SLEEP`], and at most [`REMOVAL_RETRY`] while a delete waits. With [`AT_ONCE`]
+    /// refreshes under way no stub can start, so the task waits for one of them to end, which
+    /// wakes it. A stub whose old file waits for its delete starts no refresh, so it waits for
+    /// the retry of the delete. Review found both read as due at once, so the task turned with no
+    /// pause.
+    fn sleep(&self, held: &pipeline::LearnedStubs, now: SystemTime) -> Duration {
+        let full = self.in_flight.len() >= AT_ONCE;
+        let due = self
+            .followed
+            .iter()
+            .filter(|(id, _)| {
+                !full
+                    && !self.removals.contains(*id)
+                    && !self.in_flight.values().any(|running| running == *id)
+            })
+            .map(|(id, followed)| match followed.asked {
+                true => next_refresh(held.get(id).as_deref(), followed.failed_at, now),
+                false => now,
+            })
+            .min()
+            .map_or(LONGEST_SLEEP, |at| {
+                at.duration_since(now).unwrap_or_default()
+            });
+        match self.removals.is_empty() {
+            true => due.min(LONGEST_SLEEP),
+            false => due.min(REMOVAL_RETRY),
+        }
+    }
+}
+
+/// The refresh task: each stub of the revision in force that is on and learns its servers is
+/// refreshed when [`next_refresh`] says, [`AT_ONCE`] at most at once, each within
+/// [`REFRESH_LIMIT`], and what it learned is settled with [`settle`]. A revision wakes the task,
+/// so a new stub is refreshed at once, and the client is built again for it with `client_of`.
+/// The task takes over from `start` with the stubs of the last commit, so a revision that lands
+/// after it is followed from what the start loaded. Gives the count of the refreshes that ended,
+/// which a test waits on.
+pub(crate) fn watch(
+    service: pipeline::DnsService,
+    live: Arc<config::Live>,
+    start: &Start,
+    client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+) -> Arc<AtomicUsize> {
+    let ended = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ended);
+    let mut revisions = live.changed();
+    let known = live.while_current(|_| start.take());
+    let (held, state_root) = (Arc::clone(&start.held), start.state_root.clone());
+    tokio::spawn(async move {
+        let mut task = Task {
+            known,
+            ..Task::default()
+        };
+        loop {
+            let snapshot = live.snapshot();
+            task.follow(&snapshot);
+            if task.remove(&state_root, &held) {
+                publish(&service, &live);
+            }
+            if task
+                .client
+                .as_ref()
+                .is_none_or(|(revision, _)| *revision != snapshot.revision)
+            {
+                task.client = Some((snapshot.revision, client_of(&snapshot)));
+            }
+            let now = SystemTime::now();
+            task.start_due(&held, now);
+            let sleep = task.sleep(&held, now);
+            tokio::select! {
+                () = tokio::time::sleep(sleep) => {}
+                Some(joined) = task.running.join_next_with_id(), if !task.running.is_empty() => {
+                    let (task_id, outcome) = match joined {
+                        Ok((task_id, outcome)) => (task_id, Some(outcome)),
+                        Err(error) => (error.id(), None),
+                    };
+                    task.in_flight.remove(&task_id);
+                    if let Some((id, identity, refreshed)) = outcome {
+                        let settled = refreshed.and_then(|learned| {
+                            settle(&state_root, &id, &identity, learned, &held, &service, &live)
+                        });
+                        if let Some(followed) = task
+                            .followed
+                            .get_mut(&id)
+                            .filter(|followed| followed.identity == identity)
+                        {
+                            followed.asked = true;
+                            match settled {
+                                Ok(_) => followed.failed_at = None,
+                                Err(why) => {
+                                    tracing::warn!(
+                                        zone = %id,
+                                        %why,
+                                        "a stub zone did not learn its servers, and keeps what it held"
+                                    );
+                                    followed.failed_at = Some(SystemTime::now());
+                                }
+                            }
+                        }
+                    }
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+                changed = revisions.changed() => {
+                    if changed.is_err() {
+                        tracing::info!(
+                            "the refresh task of the stub zones stopped: no revision can follow"
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    ended
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
     use super::*;
     use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Ttl};
-    use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
@@ -554,6 +832,43 @@ pub(crate) mod tests {
         assert!(
             held.get(&corp()).is_none(),
             "a commit after the take loaded"
+        );
+    }
+
+    /// The task sleeps on work that it can start. With [`AT_ONCE`] refreshes under way, a fifth
+    /// stub that is due waits for one of them to end, and a stub whose old file did not go waits
+    /// for the retry of the delete (LS2-001).
+    #[tokio::test]
+    async fn the_task_sleeps_on_work_that_it_can_start() {
+        let held = pipeline::LearnedStubs::default();
+        let now = SystemTime::now();
+        let id = |at: usize| zone::ZoneId::new(&format!("stub{at}")).unwrap();
+        let followed = |at: usize| Followed {
+            identity: Identity {
+                apex: name(&format!("stub{at}.example")),
+                primaries: vec!["192.0.2.53:53".parse().unwrap()],
+            },
+            failed_at: None,
+            asked: false,
+        };
+        let mut stalled = Task::default();
+        for at in 0..=AT_ONCE {
+            stalled.followed.insert(id(at), followed(at));
+        }
+        for at in 0..AT_ONCE {
+            let handle = stalled.running.spawn(std::future::pending::<Refreshed>());
+            stalled.in_flight.insert(handle.id(), id(at));
+        }
+        assert_eq!(stalled.sleep(&held, now), LONGEST_SLEEP);
+        let mut changed = Task::default();
+        changed.followed.insert(id(0), followed(0));
+        changed.removals.insert(id(0));
+        assert_eq!(changed.sleep(&held, now), REMOVAL_RETRY);
+        changed.followed.insert(id(1), followed(1));
+        assert_eq!(
+            changed.sleep(&held, now),
+            Duration::ZERO,
+            "a stub that can start"
         );
     }
 

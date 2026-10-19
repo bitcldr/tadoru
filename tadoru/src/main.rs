@@ -905,6 +905,29 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     for (zone, transactions) in &replayed.replayed {
         tracing::info!(%zone, transactions, "replayed the journal of the zone");
     }
+    // The refresh of the stub zones that learn their servers, once the start published its
+    // revision. Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart
+    // does not wait for a primary, and the task follows from the last of them. It gets the client
+    // of the walk, with the case marks and the sockets of the run
+    // (`09-authoritative-zones/07-zone-types.md`).
+    {
+        let (marks, sockets) = {
+            let walking = reload
+                .walking
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (Arc::clone(&walking.case_marks), walking.sockets.clone())
+        };
+        let _runtime = runtime.enter();
+        learned::watch(
+            service.clone(),
+            Arc::clone(&live),
+            &reload.learned,
+            move |snapshot: &config::Snapshot| {
+                outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
+            },
+        );
+    }
 
     if listeners.serving() == 0 {
         return Err("no listener was started".into());
@@ -1376,15 +1399,7 @@ fn walk_of(
     node: &config::Node,
     walking: &Walking,
 ) -> resolver::Iteration {
-    let client = randomising(
-        UpstreamClient::new()
-            .with_timeout(settings.upstream_timeout())
-            .with_excluded_ports(node.exclude_ports())
-            .with_sources(node.outbound_addresses())
-            .with_budget(walking.sockets.clone()),
-        settings,
-        &walking.case_marks,
-    );
+    let client = outbound_client(settings, node, &walking.sockets, &walking.case_marks);
     resolver::Iteration::new(
         client,
         Arc::clone(&walking.delegations),
@@ -1404,6 +1419,26 @@ fn walk_of(
         config::Minimization::Strict => resolver::Mode::Strict,
         config::Minimization::Off => resolver::Mode::Off,
     }))
+}
+
+/// The client of the walk, and of the refresh of a stub that learns its servers: the timeout of
+/// `server.toml`, the excluded ports and the source addresses of `node.toml`, the socket budget of
+/// the run, and the random case where `server.toml` asks for it, with the marks both modes share.
+fn outbound_client(
+    settings: &config::Server,
+    node: &config::Node,
+    sockets: &resolver::SocketBudget,
+    marks: &Arc<resolver::CaseMarks>,
+) -> UpstreamClient {
+    randomising(
+        UpstreamClient::new()
+            .with_timeout(settings.upstream_timeout())
+            .with_excluded_ports(node.exclude_ports())
+            .with_sources(node.outbound_addresses())
+            .with_budget(sockets.clone()),
+        settings,
+        marks,
+    )
 }
 
 /// `client`, writing each name in a random case where `server.toml` says so, with the marks both
