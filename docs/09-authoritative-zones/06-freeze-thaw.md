@@ -380,6 +380,15 @@ serials, a file that does not read names its line, and the zone stays frozen. Th
 where the revision commits it and the append failed, so a caller does not report a thaw that the
 start still has to finish.
 
+A thaw whose directory is gone from the configuration root is refused before it reads the files
+(`ConfigManager::check_not_moved`), and the message names each new zone directory there, which the
+revision does not hold, as where it can have moved. Only a directory that is not there is gone: a
+directory without its `zone.toml` keeps the refusal of a zone that makes no zone, and a directory
+that cannot be looked at, or a listing that fails, refuses with the reason. The way out is to move it back, thaw, and rename it after the
+thaw. The thaw moves no zone. A move by the thaw would write a new zone id and close the old
+journal in one step, which the maintainer did not take on 2026-10-18. After the thaw, a rename is a
+deletion and a creation that the hand edit takes, and the old journal, which ends in the thaw, stays.
+
 `ConfigManager::thaw` takes `ThawSerial::Bump` for `tadoru zone thaw --serial-bump`. Where the
 records changed and the serial of the file is not ahead of the freeze, the thaw moves it: the serial
 after the serial of the freeze, by the `serial` scheme of the zone, or else of `[zones]` of the
@@ -491,7 +500,7 @@ update between the two.
 - [ ] The query path answers an update of a frozen zone with REFUSED and Extended DNS Error 18.
 - [x] The watcher leaves every file of a frozen zone alone, and logs it once.
 - [x] The projection and the start check leave every file of a frozen zone alone.
-- [ ] A frozen zone whose directory is renamed, with a new apex and every file edited, is paired
+- [x] A frozen zone whose directory is renamed, with a new apex and every file edited, is paired
       with its new directory, rather than read as a new zone beside it.
 - [x] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
       manifest, append. The thaw sets the marks of its generation and clears the zone's entry in
