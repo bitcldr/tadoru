@@ -743,8 +743,9 @@ that does not resolve. Ask for the target yourself, through this server, to see 
 too where the way to the target reaches a zone whose `query_from` does not cover that of the zone of
 the ANAME. It also fails where that way goes to a `[[forward]]` or a stub zone, and the
 `query_from` of the zone of the ANAME is not inside `allow_recursion`, or not inside
-`encrypted_allow_recursion` where an encrypted listener answers. Your own question can still
-succeed then. The warning `the lookup of an ANAME target broke a rule of the zone of its owner`
+`encrypted_allow_recursion` where an encrypted listener answers. Such a lookup drops the last
+addresses of the name at once, so the name answers Not Ready until a lookup passes. Your own
+question can still succeed then. The warning `the lookup of an ANAME target broke a rule of the zone of its owner`
 names the zone and the rule. Narrow the `query_from` of the zone of the ANAME, or widen the other list. A target
 outside your zones also needs a place for background work, which takes at most half of
 `max_concurrent_resolutions`. With that setting at 1, no place is left, and such a name stays Not
@@ -765,6 +766,13 @@ A change of the rebinding settings while the check is on also clears the address
 name: `rebind_protection` turned on, another `rebind_allow`, `rebind_inside` or `rebind_nat64`, or
 another `rebind_protection` on a `[[forward]]`. Each name answers Not Ready until its next lookup.
 The lookups start at once, sixteen at a time.
+
+A change also clears the addresses of a name where its last lookup would now break the rule of who
+may read them, as the server checks that lookup again under the new configuration. That can be a
+narrower recursion list, an encrypted listener, a `[[forward]]` or a stub zone on the way, a wider
+`query_from` of the zone of the ANAME, or a delegation that sends a name on the way to a forward. A
+dynamic update that adds such a delegation clears them too. That name answers Not Ready until its
+next lookup, which starts at once.
 
 ## A `[[forward]]` the server will not take
 

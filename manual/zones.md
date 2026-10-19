@@ -421,6 +421,10 @@ Not Ready. That is so in four cases:
 - Before the first lookup succeeds.
 - After a change of the ANAME records of the name, until a lookup succeeds.
 - After a change of the rebinding settings while the check is on, until a lookup succeeds.
+- After a change that its last lookup would now break, until a lookup succeeds: a narrower
+  `allow_recursion` or `encrypted_allow_recursion`, an encrypted listener, a `[[forward]]` or a stub
+  zone on the way, a wider `query_from` of its zone, or a delegation that puts a name on the way
+  behind a forward. A dynamic update that adds such a delegation counts too.
 - One day after the last lookup that succeeded.
 
 A lookup that succeeds with no address of a family gives a set too. That family answers with no
@@ -459,9 +463,11 @@ in one of your zones must be in a zone whose `query_from` covers the `query_from
 ANAME. A name that a `[[forward]]` or a stub zone answers needs the `query_from` of the zone of the
 ANAME inside `allow_recursion`, and also inside `encrypted_allow_recursion` where this node has an
 encrypted listener. A name at or below a delegation of your zones counts by the `[[forward]]` or
-the stub zone that answers it. Otherwise the lookup fails, and the name keeps answering its last
-addresses, stale, for up to a day after the last lookup that succeeded. So an outside alias that
-changes to point into a narrower zone hands nothing new on.
+the stub zone that answers it. Otherwise the lookup fails, and the name drops its last addresses
+and answers Not Ready until a lookup passes, because they came by a way that the rule now refuses.
+So an outside alias that changes to point into a narrower zone hands nothing on. A lookup that
+fails for any other reason keeps the last addresses, stale, for up to a day after the last lookup
+that succeeded.
 
 A wildcard ANAME, such as `*.cdn IN ANAME lb.provider.net.`, gives every name it covers the same
 addresses. The owner of each answer is the name that was asked for.
