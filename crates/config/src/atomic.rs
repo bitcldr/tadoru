@@ -85,7 +85,7 @@ fn write_temporary(path: &Path, contents: &[u8], mode: u32) -> Result<(), Config
 /// refuse to open a directory this way, and there the operating system makes the
 /// promise instead. Either way the operator gets a line rather than silence,
 /// because a lost rename is a file that reappears with its old contents.
-fn sync_directory(parent: &Path) {
+pub(crate) fn sync_directory(parent: &Path) {
     if let Err(error) = File::open(parent).and_then(|dir| dir.sync_all()) {
         tracing::warn!(
             directory = %parent.display(),
