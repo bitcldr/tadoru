@@ -303,6 +303,29 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
 /// set does not carry stands in as the default, the same as an absent file in [`load`].
 /// `root` is only what a refusal names.
 pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
+    check_set_as(root, files, Held::Active)
+}
+
+/// [`check_set`] for a generation of the history, which a rollback can make active again. The
+/// stub zones are checked against each other and against `server.toml`, and not against the zones
+/// at their files: a stub can sit at a cut that an update added, which the journal holds and the
+/// files of that generation do not. A rollback runs the whole check against the zones as they are
+/// served at its time (`09-authoritative-zones/07-zone-types.md`). Review found a restore refused
+/// for such a generation of its history.
+pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
+    check_set_as(root, files, Held::History)
+}
+
+/// Which generation of a set [`check_set_as`] checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// The generation that the caller makes active.
+    Active,
+    /// A generation of the history.
+    History,
+}
+
+fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), ConfigError> {
     let mut blocking = Blocking::default();
     let mut clients = clients::Checked::default();
     let mut server = Server::default();
@@ -337,7 +360,12 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
     let stubs =
         zone::Stubs::without_zones(stubs).map_err(|error| zones::stub_set_refused(root, &error))?;
     cross_file::check_stubs(root, &server, &stubs)?;
-    cross_file::check(root, &blocking, &clients, &server, &zones, &stubs)?;
+    let none = zone::Stubs::default();
+    let against = match held {
+        Held::Active => &stubs,
+        Held::History => &none,
+    };
+    cross_file::check(root, &blocking, &clients, &server, &zones, against)?;
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
     // the restore rather than the start that follows it.
