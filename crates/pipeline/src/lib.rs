@@ -311,6 +311,46 @@ pub struct DnsService {
     /// the binary set one (`09-authoritative-zones/05-dynamic-updates.md`). `None` answers an
     /// update that the policy lets in with NOTIMP.
     updates: Option<update::Updates>,
+    /// The servers that each stub zone that learns them learned last, which the refresh task of the
+    /// binary writes. Shared by every clone and kept across a reload, because a revision does not
+    /// hold them (`09-authoritative-zones/07-zone-types.md`).
+    learned: Arc<LearnedStubs>,
+}
+
+/// The servers that each stub zone that learns them learned at its last refresh, by the id of its
+/// zone (`09-authoritative-zones/07-zone-types.md`).
+///
+/// The refresh task of the binary puts each stub here after it wrote its `stub.zone`, and then
+/// calls [`DnsService::reload_learned_stubs`]. Each build of the stub routes reads it. A stub with
+/// no entry has no servers to start at, so its walk answers SERVFAIL until a refresh succeeds.
+#[derive(Debug, Default)]
+pub struct LearnedStubs(ArcSwap<std::collections::BTreeMap<zone::ZoneId, Arc<zone::LearnedStub>>>);
+
+impl LearnedStubs {
+    /// Hold `stub` as what the stub zone `id` learned, in place of what it held.
+    pub fn put(&self, id: zone::ZoneId, stub: zone::LearnedStub) {
+        let stub = Arc::new(stub);
+        self.0.rcu(|held| {
+            let mut held = std::collections::BTreeMap::clone(held);
+            held.insert(id.clone(), Arc::clone(&stub));
+            held
+        });
+    }
+
+    /// Forget what the stub zone `id` learned, where it left the revision or its primaries
+    /// changed.
+    pub fn remove(&self, id: &zone::ZoneId) {
+        self.0.rcu(|held| {
+            let mut held = std::collections::BTreeMap::clone(held);
+            held.remove(id);
+            held
+        });
+    }
+
+    /// What the stub zone `id` learned last, or `None` before its first refresh.
+    pub fn get(&self, id: &zone::ZoneId) -> Option<Arc<zone::LearnedStub>> {
+        self.0.load().get(id).cloned()
+    }
 }
 
 /// Which answers a cache snapshot may hold, as `store_names` goes off and on.
@@ -1669,6 +1709,9 @@ struct StubRoute {
     /// to start at, such as a learned stub before its first refresh, which answers SERVFAIL to the
     /// walk.
     forwarder: Option<Arc<Forwarder>>,
+    /// The trust epoch of the route, the one of its forwarder where it has one, kept across a time
+    /// with none (`09-authoritative-zones/07-zone-types.md`).
+    epoch: u64,
 }
 
 impl Route<'_> {
@@ -1805,6 +1848,7 @@ fn build_stub_routes(
     running: Option<&Policy>,
     ordinary: Option<&Arc<Forwarder>>,
     flushes: &Arc<tadoru_core::Flushes>,
+    learned: &LearnedStubs,
 ) -> Vec<StubRoute> {
     if settings.stubs.is_empty() {
         return Vec::new();
@@ -1865,20 +1909,32 @@ fn build_stub_routes(
             // so its answers read Insecure, as those of a forward there do.
             let validates = rule.is_none_or(|rule| *rule.dnssec() == tadoru_core::Dnssec::Validate)
                 && !inside_insecure(settings, &apex);
-            let walk = base.as_ref().zip(start_of(stub)).and_then(|(base, start)| {
-                let outside = ordinary
-                    .clone()
-                    .map(|ordinary| resolver::stub::Outside::new(ordinary, private.clone()));
-                resolver::StubWalk::new(base, start, outside)
-                    .inspect_err(|error| {
-                        tracing::warn!(%error, apex = %stub.apex(), "a stub zone has no walk");
-                    })
-                    .ok()
-            });
-            let kept = running.and_then(|running| {
-                let kept = running.stubs.iter().find(|kept| kept.apex == apex)?;
-                kept.forwarder.as_ref()
-            });
+            // A stub that learns its servers starts at those of its last refresh, and its walk
+            // answers SERVFAIL past their expire.
+            let learned = match stub.source() {
+                zone::StubSource::Learned { .. } => learned.get(stub.id()),
+                zone::StubSource::Static(_) => None,
+            };
+            let expires = learned
+                .as_ref()
+                .map(|learned| learned.refreshed() + learned.timers().expire());
+            let walk = base
+                .as_ref()
+                .zip(start_of(stub, learned.as_deref()))
+                .and_then(|(base, start)| {
+                    let outside = ordinary
+                        .clone()
+                        .map(|ordinary| resolver::stub::Outside::new(ordinary, private.clone()));
+                    resolver::StubWalk::new(base, start, outside)
+                        .map(|walk| walk.with_expires(expires))
+                        .inspect_err(|error| {
+                            tracing::warn!(%error, apex = %stub.apex(), "a stub zone has no walk");
+                        })
+                        .ok()
+                });
+            let kept_route =
+                running.and_then(|running| running.stubs.iter().find(|kept| kept.apex == apex));
+            let kept = kept_route.and_then(|kept| kept.forwarder.as_ref());
             let held = kept.and_then(|kept| match &kept.walk {
                 Some(RouteWalk::Stub(walk)) => Some(walk),
                 _ => None,
@@ -1914,19 +1970,26 @@ fn build_stub_routes(
                         ..resolver::Validator::clone(validator)
                     })
                 });
-            // The epoch of the stub as it ran, while its chain store stays, and the next one where
-            // the store is new.
-            let epoch = kept.map_or(0, |kept| {
-                let same = match (&kept.validator, &validator) {
-                    (Some(before), Some(now)) => Arc::ptr_eq(&before.chain, &now.chain),
-                    (None, None) => true,
-                    (Some(_), None) | (None, Some(_)) => false,
-                };
-                match same {
-                    true => kept.epoch,
-                    false => kept.epoch + 1,
-                }
+            // The epoch of the stub as it ran, while its chain store and its start stay, and the
+            // next one where either is new. The servers of a stub that learns them change with no
+            // revision, so the generation of the cache stays, and the epoch alone keeps the
+            // answers of the old servers unread, whether or not the stub validates.
+            // The epoch is the route's, so it keeps rising across a time with no servers to start
+            // at: a stub whose learned servers went and came back never meets the epoch of the
+            // servers before. Review found it starting again at 0.
+            let same = kept.is_some_and(|kept| {
+                same_start
+                    && match (&kept.validator, &validator) {
+                        (Some(before), Some(now)) => Arc::ptr_eq(&before.chain, &now.chain),
+                        (None, None) => true,
+                        (Some(_), None) | (None, Some(_)) => false,
+                    }
             });
+            let epoch = match (kept_route, same) {
+                (None, _) => 0,
+                (Some(kept), true) => kept.epoch,
+                (Some(kept), false) => kept.epoch + 1,
+            };
             let forwarder = walk.map(|walk| {
                 Arc::new(Forwarder {
                     suffix: Some(apex.clone()),
@@ -1943,6 +2006,7 @@ fn build_stub_routes(
                 apex,
                 protected,
                 forwarder,
+                epoch,
             }
         })
         .collect()
@@ -2012,6 +2076,7 @@ fn renew_stub_chains(policy: &mut Policy, running: &Policy) {
         let fresh = forwarder.with_chain(Arc::new(resolver::Chain::new(
             resolver::Chain::FORWARD_BYTES,
         )));
+        policy.stubs[at].epoch = fresh.epoch;
         policy.stubs[at].forwarder = Some(Arc::new(fresh));
     }
 }
@@ -2325,9 +2390,13 @@ fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
 
 /// Where the walk of `stub` starts: the servers of a static stub. A learned stub has none until
 /// its refresh task gives them.
-fn start_of(stub: &zone::StubZone) -> Option<resolver::StubStart> {
-    let zone::StubSource::Static(servers) = stub.source() else {
-        return None;
+fn start_of(
+    stub: &zone::StubZone,
+    learned: Option<&zone::LearnedStub>,
+) -> Option<resolver::StubStart> {
+    let servers = match stub.source() {
+        zone::StubSource::Static(servers) => servers,
+        zone::StubSource::Learned { .. } => learned?.servers(),
     };
     let named = servers
         .servers()
@@ -2779,7 +2848,60 @@ impl DnsService {
             flushes: Arc::default(),
             flattened: Arc::default(),
             updates: None,
+            learned: Arc::default(),
         }
+    }
+
+    /// This service, with the stub zones that learn their servers reading them from `learned`,
+    /// which the refresh task of the binary writes (`09-authoritative-zones/07-zone-types.md`).
+    #[must_use]
+    pub fn with_learned_stubs(mut self, learned: Arc<LearnedStubs>) -> Self {
+        let settings = self.settings();
+        self.learned = learned;
+        self.built_with(settings)
+    }
+
+    /// Build the stub routes again from what the stubs that learn their servers learned, and keep
+    /// the rest of the policy that runs, as [`DnsService::reload_zones`] keeps it. One pointer
+    /// swap. A stub whose servers stay the same keeps its store of cuts and its trust epoch, and
+    /// one whose servers changed gets a new store at the next epoch, so no answer of the old
+    /// servers is read (`09-authoritative-zones/07-zone-types.md`). The caller keeps it in series
+    /// with `reload` and `reload_zones`, as those two are.
+    pub fn reload_learned_stubs(&self) {
+        let running = self.policy.load();
+        let stubs = build_stub_routes(
+            &running.settings,
+            Some(&running),
+            running.forwarder.as_ref(),
+            &self.flushes,
+            &self.learned,
+        );
+        let mut policy = Policy {
+            revision: running.revision,
+            settings: running.settings.clone(),
+            forwarder: running.forwarder.clone(),
+            by_suffix: running.by_suffix.clone(),
+            stubs,
+            cache_generation: running.cache_generation,
+            asking: Arc::clone(&running.asking),
+            names_epoch: Arc::clone(&running.names_epoch),
+        };
+        renew_stub_chains(&mut policy, &running);
+        route_stub_servers(&mut policy);
+        // A question in flight to the old servers of a stub whose epoch moved is no answer under
+        // the new epoch, so no question joins it. A new table of questions in flight, as a reload
+        // makes. Review found a question joining a flight to the servers before.
+        let moved = policy.stubs.iter().any(|stub| {
+            running
+                .stubs
+                .iter()
+                .find(|held| held.apex == stub.apex)
+                .is_none_or(|held| held.epoch != stub.epoch)
+        });
+        if moved {
+            policy.asking = Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT));
+        }
+        self.policy.store(Arc::new(policy));
     }
 
     /// This service, sending each update that the policy lets in to `channel`, whose other end
@@ -3594,7 +3716,13 @@ impl DnsService {
             // The stubs of the policy in force, so a builder keeps their stores, their chain
             // stores and their trust epochs, as a reload does. Review found a builder restarting
             // each epoch at 0 over the shared cache.
-            stubs: build_stub_routes(&settings, Some(&running), forwarder.as_ref(), &self.flushes),
+            stubs: build_stub_routes(
+                &settings,
+                Some(&running),
+                forwarder.as_ref(),
+                &self.flushes,
+                &self.learned,
+            ),
             forwarder,
             // The forwards of the policy in force, as a reload keeps them, so a stub under a
             // validating forward that stays the same keeps its chain store and its epoch. Review
@@ -3659,7 +3787,13 @@ impl DnsService {
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
         let by_suffix = build_suffix_forwarders(&settings, Some(&running));
-        let stubs = build_stub_routes(&settings, Some(&running), forwarder.as_ref(), &self.flushes);
+        let stubs = build_stub_routes(
+            &settings,
+            Some(&running),
+            forwarder.as_ref(),
+            &self.flushes,
+            &self.learned,
+        );
         let aggressive = settings
             .dnssec
             .as_ref()
@@ -7514,6 +7648,13 @@ impl Forwarder {
                     skipped: false,
                     costly: None,
                 }
+            }
+            // The servers of a learned stub past their expire can be gone, so its walk asks none
+            // of them, a walk under way when the expire passed included. SERVFAIL with code 22, and
+            // no failure for the failure cache, so the answer of the next refresh is not held off
+            // (`09-authoritative-zones/07-zone-types.md`).
+            Err(resolver::IterationError::StubExpired { .. }) => {
+                Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY)
             }
             Err(error) => {
                 tracing::debug!(%error, "recursion failed");
@@ -34083,6 +34224,207 @@ mod tests {
             assert_eq!(glued.load(Ordering::SeqCst), 0, "the glue");
             assert_eq!(forwarded.load(Ordering::SeqCst), 0, "the ordinary route");
             assert_eq!(asked.load(Ordering::SeqCst), 0);
+        }
+
+        /// The stub `corp.example` that learns its servers from the primary `primary`.
+        fn learning_stub(primary: SocketAddr) -> zone::StubZone {
+            zone::StubZone::new(
+                zone::ZoneId::new("corp-example").expect("an id"),
+                name("corp.example"),
+                true,
+                zone::StubSource::Learned {
+                    primaries: vec![primary],
+                },
+            )
+            .expect("a stub zone")
+        }
+
+        /// What `corp.example` learned at `refreshed`: the server `dc1.corp.example` at `address`,
+        /// with a refresh of an hour and an expire of a day.
+        fn learned_at(
+            address: std::net::Ipv4Addr,
+            refreshed: std::time::SystemTime,
+        ) -> zone::LearnedStub {
+            let text = format!(
+                "corp.example. 300 IN NS dc1.corp.example.\ndc1.corp.example. 300 IN A {address}\n"
+            );
+            let servers = zone::StubServers::read(&name("corp.example"), &text).expect("servers");
+            let soa = dns_proto::Soa {
+                mname: name("dc1.corp.example"),
+                rname: name("admin.corp.example"),
+                serial: 1,
+                refresh: 3600,
+                retry: 600,
+                expire: 86_400,
+                minimum: 300,
+            };
+            let primary: SocketAddr = "192.0.2.53:53".parse().expect("an address");
+            zone::LearnedStub::new(
+                servers,
+                refreshed,
+                zone::StubTimers::of_soa(&soa),
+                &[primary],
+            )
+        }
+
+        fn corp() -> zone::ZoneId {
+            zone::ZoneId::new("corp-example").expect("an id")
+        }
+
+        /// A stub that learns its servers walks from the servers of its last refresh. Before the
+        /// first one it has nobody to ask, and answers SERVFAIL with code 22
+        /// (`09-authoritative-zones/07-zone-types.md`).
+        #[tokio::test]
+        async fn a_learned_stub_walks_from_its_learned_servers() {
+            let (server, asked) = dc1().await;
+            let learned = Arc::new(LearnedStubs::default());
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(with_stubs(
+                    server,
+                    vec![learning_stub(server)],
+                    Arc::default(),
+                ));
+            let www = query_with_edns(b"\x03www\x04corp\x07example\x00", RecordType::A, 1232);
+            let message = answer_from(&service, &www).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            assert_eq!(codes(&message), [22]);
+            learned.put(corp(), learned_at(DC1, std::time::SystemTime::now()));
+            service.reload_learned_stubs();
+            let ftp = query_with_edns(b"\x03ftp\x04corp\x07example\x00", RecordType::A, 1232);
+            assert_eq!(answer_from(&service, &ftp).await.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "the learned server");
+        }
+
+        /// Past the expire of what it learned, the walk of a learned stub asks nobody and answers
+        /// SERVFAIL with code 22, while a cached answer under the stub still answers until its
+        /// lifetime ends. A later refresh brings the walk back.
+        #[tokio::test]
+        async fn a_learned_stub_past_its_expire_walks_nowhere() {
+            let (server, asked) = dc1().await;
+            let learned = Arc::new(LearnedStubs::default());
+            let now = std::time::SystemTime::now();
+            learned.put(corp(), learned_at(DC1, now));
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(with_stubs(
+                    server,
+                    vec![learning_stub(server)],
+                    Arc::default(),
+                ));
+            let www = query_with_edns(b"\x03www\x04corp\x07example\x00", RecordType::A, 1232);
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            let two_days = std::time::Duration::from_secs(2 * 86_400);
+            learned.put(corp(), learned_at(DC1, now - two_days));
+            service.reload_learned_stubs();
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            let ftp = query_with_edns(b"\x03ftp\x04corp\x07example\x00", RecordType::A, 1232);
+            let message = answer_from(&service, &ftp).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL);
+            assert_eq!(codes(&message), [22]);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "an expired server was asked"
+            );
+            learned.put(corp(), learned_at(DC1, now));
+            service.reload_learned_stubs();
+            assert_eq!(answer_from(&service, &ftp).await.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        }
+
+        /// A refresh that learns the same servers keeps the store and the trust epoch of the stub,
+        /// and one that learns other servers gives a new store at the next epoch, with no
+        /// validation and with the generation of the cache where it was: the servers are no part
+        /// of the revision (`09-authoritative-zones/07-zone-types.md`).
+        #[tokio::test]
+        async fn a_learned_stub_moves_its_epoch_with_its_servers() {
+            let (server, _) = dc1().await;
+            let learned = Arc::new(LearnedStubs::default());
+            let now = std::time::SystemTime::now();
+            learned.put(corp(), learned_at(DC1, now));
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(with_stubs(
+                    server,
+                    vec![learning_stub(server)],
+                    Arc::default(),
+                ));
+            let route = |service: &DnsService| {
+                let policy = service.policy.load();
+                let forwarder = policy.stubs[0].forwarder.clone().expect("a walk");
+                let store = match &forwarder.walk {
+                    Some(RouteWalk::Stub(walk)) => Arc::clone(walk.delegations()),
+                    other => panic!("{other:?}"),
+                };
+                (forwarder.epoch, store, policy.cache_generation)
+            };
+            let (epoch, store, generation) = route(&service);
+            learned.put(
+                corp(),
+                learned_at(DC1, now + std::time::Duration::from_secs(60)),
+            );
+            service.reload_learned_stubs();
+            let (same, kept, unmoved) = route(&service);
+            assert_eq!((same, unmoved), (epoch, generation));
+            assert!(Arc::ptr_eq(&store, &kept), "the store went");
+            learned.put(
+                corp(),
+                learned_at(std::net::Ipv4Addr::new(192, 0, 2, 54), now),
+            );
+            service.reload_learned_stubs();
+            let (moved, new, unmoved) = route(&service);
+            assert_eq!((moved, unmoved), (epoch + 1, generation));
+            assert!(!Arc::ptr_eq(&store, &new), "the store stayed");
+        }
+
+        /// The epoch of a learned stub keeps rising across a time with no servers to start at, so
+        /// an answer of the servers before is not read when the same servers come back. The table
+        /// of questions in flight is new where an epoch moved, and kept where none did, so no
+        /// question joins a flight to the servers before (LSN1-4, LS1-006).
+        #[tokio::test]
+        async fn a_learned_stub_keeps_its_epoch_rising_across_no_servers() {
+            let (server, asked) = dc1().await;
+            let learned = Arc::new(LearnedStubs::default());
+            let now = std::time::SystemTime::now();
+            learned.put(corp(), learned_at(DC1, now));
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(with_stubs(
+                    server,
+                    vec![learning_stub(server)],
+                    Arc::default(),
+                ));
+            let epoch = |service: &DnsService| service.policy.load().stubs[0].epoch;
+            let asking = |service: &DnsService| Arc::clone(&service.policy.load().asking);
+            let www = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            let first = epoch(&service);
+            let flights = asking(&service);
+            learned.put(corp(), learned_at(DC1, now));
+            service.reload_learned_stubs();
+            assert_eq!(epoch(&service), first);
+            assert!(
+                Arc::ptr_eq(&flights, &asking(&service)),
+                "a new table for no move"
+            );
+            learned.remove(&corp());
+            service.reload_learned_stubs();
+            assert!(service.policy.load().stubs[0].forwarder.is_none());
+            assert_eq!(epoch(&service), first + 1);
+            assert!(
+                !Arc::ptr_eq(&flights, &asking(&service)),
+                "the table stayed"
+            );
+            learned.put(corp(), learned_at(DC1, now));
+            service.reload_learned_stubs();
+            assert_eq!(epoch(&service), first + 2);
+            assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "the answer of the epoch before"
+            );
         }
 
         /// An alias of a zone of the operator into a stub with no servers to start at answers
