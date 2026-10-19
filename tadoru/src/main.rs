@@ -625,11 +625,15 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The channel of RFC 2136 updates, whose other end the binary answers
     // (`09-authoritative-zones/05-dynamic-updates.md`).
     let (update_channel, update_requests) = tokio::sync::mpsc::unbounded_channel();
+    // The servers that the stub zones that learn them learned, which the refresh task writes
+    // (`09-authoritative-zones/07-zone-types.md`).
+    let learned_stubs = Arc::new(pipeline::LearnedStubs::default());
     let mut service = DnsService::new()
         .with_cache(Arc::clone(&cache))
         .with_sources(Arc::clone(&compiled))
         .with_switch(Arc::clone(&switch))
-        .with_updates(update_channel);
+        .with_updates(update_channel)
+        .with_learned_stubs(Arc::clone(&learned_stubs));
     if let Some(telemetry) = &telemetry {
         service = service.with_query_log(telemetry.log.clone());
     }
@@ -705,6 +709,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         trust.clients().map(resolver::Encrypted::new)
     };
     let reload = Arc::new(Reload {
+        learned: learned::Start::new(roots.state.path.clone(), Arc::clone(&learned_stubs)),
         trust,
         listeners: Arc::clone(&listeners),
         config_root: roots.config.path.clone(),
@@ -1803,6 +1808,9 @@ fn not_held(addresses: &[std::net::IpAddr]) -> Result<(), String> {
 }
 
 struct Reload {
+    /// What the stub zones that learn their servers kept in `stub.zone`, which each commit of the
+    /// start loads before the pipeline reloads (`09-authoritative-zones/07-zone-types.md`).
+    learned: learned::Start,
     /// The trust store of this machine, read once at start, for the encrypted forwarders.
     trust: trust_store::TrustStore,
     listeners: Arc<listeners::Listeners>,
@@ -1982,6 +1990,9 @@ impl Reload {
         // upstreams, and the bounds that apply to what it stores are the new
         // ones as well. The other order leaves a moment where a query fetched
         // under the old upstreams is stored under the new bounds.
+        // The servers that the stubs of the revision kept, while the start loads them, so the
+        // pipeline routes each stub from them.
+        self.learned.commit(&snapshot.stubs);
         self.service
             .reload(snapshot.revision, self.settings_for(snapshot));
         let (limits, stale, bytes) = cache_policy(settings);
@@ -3232,6 +3243,7 @@ mod tests {
             config_root.to_path_buf(),
         );
         Reload {
+            learned: learned::Start::new(config_root.to_path_buf(), Arc::default()),
             trust: trust_store::TrustStore::load(),
             listeners,
             config_root: config_root.to_path_buf(),
@@ -3301,6 +3313,30 @@ mod tests {
         let after = runtime.block_on(addresses_of(&reload.service, "a.home.arpa"));
         let address = dns_proto::RData::A("192.0.2.9".parse().unwrap());
         assert_eq!(after, [address]);
+    }
+
+    /// A commit loads what each stub zone that learns its servers kept in `stub.zone` while the
+    /// start runs, before the pipeline reloads, so the first revision that the start serves, by
+    /// whichever commit, routes the stub from those servers (LS1-004).
+    #[test]
+    fn a_commit_of_the_start_loads_the_learned_stubs() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let held = Arc::new(pipeline::LearnedStubs::default());
+        let reload = Reload {
+            learned: learned::Start::new(dir.path().to_path_buf(), Arc::clone(&held)),
+            ..test_reload(&runtime, dir.path())
+        };
+        let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
+        let corp = learned::tests::corp();
+        let file = learned::tests::learned_at(std::time::SystemTime::now(), &primaries);
+        config::learned_stubs::write(dir.path(), &corp, &file).unwrap();
+        let wanted = [("corp", "corp.example", &primaries[..], true)];
+        reload.commit(&learned::tests::revision(1, &wanted));
+        assert_eq!(held.get(&corp).as_deref(), Some(&file));
     }
 
     /// The discovery report and the designation follow an update of the TLS name. The local
