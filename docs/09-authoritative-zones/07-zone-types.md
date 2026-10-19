@@ -629,7 +629,7 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       (dynamic, frozen or static, with the time of a freeze), what it answers where it is not served
       as usual, its serial and its counts, read from the view of the zones with no lock. This closes
       the task `GET /api/zones` of `03-config-store-and-api/09-http-api.md`.
-- [ ] `POST /api/zones` for a primary, one `Batch` of `zone.toml` and the `records.zone` of the
+- [x] `POST /api/zones` for a primary, one `Batch` of `zone.toml` and the `records.zone` of the
       defaults (`08-zone-defaults.md`), with each refusal of the defaults as a problem, and
       `DELETE /api/zones/{id}`, with `409 Conflict` on a frozen zone under the lock of the applier.
       This closes the tasks of `POST`, `DELETE` and the `Batch` in

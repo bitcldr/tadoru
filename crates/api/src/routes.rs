@@ -73,7 +73,10 @@ pub fn router() -> Router<ApiState> {
         .route("/stats/top", get(top))
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
-        .route("/zones", get(crate::zones::list))
+        .route(
+            "/zones",
+            get(crate::zones::list).post(crate::zone_changes::create),
+        )
         .route(
             "/zones/{id}",
             get(crate::zones::one).delete(crate::zone_changes::delete),
@@ -5144,6 +5147,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::flush,
         crate::zones::list,
         crate::zones::one,
+        crate::zone_changes::create,
         crate::zone_changes::delete,
         crate::zones::records,
         crate::zones::export,
@@ -5195,6 +5199,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::CacheFlushed,
         crate::cache::FlushCounts,
         crate::zones::ZoneRow,
+        crate::zone_changes::NewZone,
         crate::zones::ZoneKind,
         crate::zones::ZoneEdits,
         crate::zones::RecordsPage,
