@@ -3,7 +3,8 @@
 
 use tadoru_core::CommandId;
 
-use super::remake::{JournalCommandError, Prepared, Work, hex};
+use super::remake::{JournalCommandError, Prepared, Read, Work, hex};
+use super::updates::ReadFor;
 use super::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
 use crate::journal::chain::Chain;
@@ -135,11 +136,6 @@ impl ConfigManager {
         id: &zone::ZoneId,
         at: Option<u64>,
     ) -> Result<CutDecision, JournalCommandError> {
-        let refused = |problem: String| {
-            Err(JournalCommandError::Refused(format!(
-                "{problem}. `tadoru zone journal remake {id}` makes the journal again"
-            )))
-        };
         let read = match self.prepare_journal_command(id, Work::Cut)? {
             Prepared::Finished(journal) => {
                 let Some(state::Replacement::Cut { at, .. }) = self.control.replacement(journal)?
@@ -153,6 +149,28 @@ impl ConfigManager {
             }
             Prepared::Read(read) => read,
         };
+        self.cut_of(id, &read, at, ReadFor::Start)
+            .map(CutDecision::Cut)
+    }
+
+    /// The cut of zone `id` at the point `at` that `read` takes, or why it takes none: every
+    /// check of [`ConfigManager::decide_cut`] after the reading of the zone. `reader` says how the
+    /// zone is read, as the start reads it, which can write what the start writes, or as the check
+    /// of a generation reads it, which writes nothing. The rest writes nothing. So a message beside
+    /// a running server can name the cut only where the cut works, from
+    /// [`ConfigManager::read_journal_command`] and [`ReadFor::Generation`].
+    pub(super) fn cut_of(
+        &self,
+        id: &zone::ZoneId,
+        read: &Read,
+        at: Option<u64>,
+        reader: ReadFor,
+    ) -> Result<Cut, JournalCommandError> {
+        let refused = |problem: String| {
+            Err(JournalCommandError::Refused(format!(
+                "{problem}. `tadoru zone journal remake {id}` makes the journal again"
+            )))
+        };
         let Some((chain, journals)) = &read.anchored else {
             return refused(format!(
                 "zone {id} has no anchor, so nothing says which frames its files hold"
@@ -161,7 +179,11 @@ impl ConfigManager {
         // The cut takes a damaged journal, or one that ends short (ADR-079), so it drops no
         // answered transaction of a journal that replays. The remake refuses that zone too, so
         // this refusal does not name it.
-        match self.read_of_start(&read) {
+        let reading = match reader {
+            ReadFor::Start => self.read_of_start(read),
+            ReadFor::Generation => self.read_of_generation(read),
+        };
+        match reading {
             Err(super::updates::Stop::Failed(reason)) => {
                 return Err(JournalCommandError::Unreadable(reason));
             }
@@ -246,6 +268,21 @@ impl ConfigManager {
             .transactions
             .last()
             .map_or(header.base, |(transaction, _)| transaction.sequence);
+        // A cut that keeps the freeze that a thaw of the running generation follows would end the
+        // wait for that thaw with no thaw, so it is refused, and the wait stays for the start to
+        // append the thaw.
+        if let Some((transaction, _)) = reading.transactions.last()
+            && transaction.kind == zone::journal::Kind::Freeze
+            && at.is_none_or(|at| at >= transaction.sequence)
+            && self.thawed_by_waiting(id, transaction.sequence, transaction.serial_after)?
+        {
+            return Err(JournalCommandError::Refused(format!(
+                "a thaw of zone {id} waits to be appended after its freeze at transaction {}, and a \
+                 cut that keeps the freeze would end the wait with no thaw. Start the server, which \
+                 appends the thaw first",
+                transaction.sequence
+            )));
+        }
         let floor = chain.floor();
         let frame = |sequence: u64| {
             reading
@@ -300,6 +337,20 @@ impl ConfigManager {
                 "the journal of zone {id} takes no cut at {at}: {why}"
             )));
         }
+        // The one cut of a journal that ends in a freeze that stands: the anchored current journal,
+        // which `prepare_journal_command` and the checks above hold it to, whose whole frames read in
+        // order and end in the freeze, cut at the freeze. It keeps the freeze, so the next start
+        // finds the zone frozen and its thaw comes later: the way back for a frozen zone with a
+        // damaged tail (`06-freeze-thaw.md`).
+        if let Some(frozen) = self.standing_freeze(id, Some(&bytes))?
+            && at != frozen.sequence
+        {
+            return Err(JournalCommandError::Refused(format!(
+                "the journal of zone {id} ends in the freeze at transaction {}, and a cut at {at} \
+                 would drop it. Cut at the freeze, or thaw the zone first",
+                frozen.sequence
+            )));
+        }
         if at < floor.sequence {
             return refused(format!(
                 "the point {at} is below the floor of zone {id}, transaction {}, which its files \
@@ -332,18 +383,18 @@ impl ConfigManager {
                 })?;
             }
         }
-        self.check_after(&read, after, Work::Cut)?;
-        Ok(CutDecision::Cut(Cut {
+        self.check_after(read, after, Work::Cut)?;
+        Ok(Cut {
             zone: id.clone(),
             revision: read.revision,
             from: current,
             at,
             base: header.base,
             base_checksum: header.base_checksum,
-            waiting: self.waiting_for(id, &read)?,
+            waiting: self.waiting_for(id, read)?,
             gone: known.saturating_sub(at),
             digest,
-        }))
+        })
     }
 }
 

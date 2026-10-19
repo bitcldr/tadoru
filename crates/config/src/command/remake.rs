@@ -117,7 +117,55 @@ pub(super) struct Read {
     pub(super) unserved: crate::Unserved,
 }
 
+/// The header that the reading of the start takes of `bytes`, the journal of zone `id`: a whole
+/// reading of this zone that is not damaged, so the two readings of one run build one chain.
+fn start_header(id: &zone::ZoneId, bytes: Option<&[u8]>) -> Option<Header> {
+    bytes
+        .and_then(|bytes| zone::journal::read(bytes).ok())
+        .filter(|reading| reading.header.zone == *id)
+        .filter(|reading| !matches!(reading.end, zone::journal::End::Damaged { .. }))
+        .map(|reading| reading.header)
+}
+
 impl ConfigManager {
+    /// The freeze in which the whole frames of `bytes`, the journal of zone `id`, end, where it
+    /// stands. The freeze that a thaw of the running generation follows, and that the journal does
+    /// not hold yet, is no freeze that stands: that zone is thawed already.
+    pub(super) fn standing_freeze(
+        &self,
+        id: &zone::ZoneId,
+        bytes: Option<&[u8]>,
+    ) -> Result<Option<zone::journal::Frozen>, CommandError> {
+        let Some(Ok(reading)) = bytes.map(zone::journal::read) else {
+            return Ok(None);
+        };
+        let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading) else {
+            return Ok(None);
+        };
+        if reading.header.zone != *id
+            || self.thawed_by_waiting(id, frozen.sequence, frozen.serial)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(frozen))
+    }
+
+    /// Whether the running generation thaws zone `id` from the freeze at `sequence` and `serial`,
+    /// and the journal does not hold the thaw yet.
+    pub(super) fn thawed_by_waiting(
+        &self,
+        id: &zone::ZoneId,
+        sequence: u64,
+        serial: u32,
+    ) -> Result<bool, CommandError> {
+        Ok(self
+            .waiting_thaw_record()?
+            .filter(|(waiting, _, _)| waiting == id)
+            .is_some_and(|(_, thaw, _)| {
+                sequence.checked_add(1) == Some(thaw.sequence) && serial == thaw.serial_before
+            }))
+    }
+
     /// What a journal command reads of zone `id` before it decides (ADR-079), with the server
     /// stopped and its root claimed.
     ///
@@ -175,6 +223,75 @@ impl ConfigManager {
         {
             placed = Some(journal);
         }
+        let read = self.journal_read(id, revision, unserved, served)?;
+        if let Some((chain, journals)) = &read.anchored {
+            let current = chain.current();
+            let file_holds = start_header(id, read.bytes.as_deref())
+                .map(|header| header.id.octets())
+                == Some(current);
+            let row = journals.iter().find(|journal| journal.journal == current);
+            if file_holds && row.is_some_and(|row| !row.row.in_place) {
+                self.control.record_in_place(current)?;
+                tracing::warn!(zone = %id, "recorded in place a journal that the last writer left");
+                if is_work(current)? {
+                    placed = Some(current);
+                }
+            }
+        }
+        // A command whose work is finished this way stops there, before its refusals (ADR-079),
+        // where the start does not stop the zone. Work damaged or lost since is made again.
+        if let Some(journal) = placed
+            && self.read_of_start(&read).is_ok()
+        {
+            return Ok(Prepared::Finished(journal));
+        }
+        let unfinished = self.control.unfinished()?;
+        self.journal_refusals(id, work, &read, &unfinished)?;
+        Ok(Prepared::Read(Box::new(Read { unfinished, ..read })))
+    }
+
+    /// What [`ConfigManager::prepare_journal_command`] reads of zone `id`, with its refusals, and
+    /// with no write: it finishes nothing that an earlier writer left. So it can read a zone
+    /// beside a running server, for a message that names a journal command only where the
+    /// command can work ([`ConfigManager::cut_of`]).
+    pub(super) fn read_journal_command(
+        &self,
+        id: &zone::ZoneId,
+        work: Work,
+    ) -> Result<Read, JournalCommandError> {
+        let Some(revision) = self.verified_current()? else {
+            return Err(JournalCommandError::Refused(
+                "no revision is running, so no zone is held".to_string(),
+            ));
+        };
+        let unserved = self.snapshot_of(revision)?;
+        let Some(served) = unserved
+            .zones
+            .iter()
+            .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
+            .cloned()
+        else {
+            return Err(JournalCommandError::Refused(format!(
+                "revision {revision} holds no zone {id}"
+            )));
+        };
+        let read = self.journal_read(id, revision, unserved, served)?;
+        // Beside a running server, the command that asks is unfinished while it runs, and a start
+        // settles every other one before a journal command runs, so no unfinished command refuses
+        // this reading.
+        self.journal_refusals(id, work, &read, &[])?;
+        Ok(read)
+    }
+
+    /// Zone `id` of the running `revision` as a journal command reads it, `served` among the
+    /// zones of `unserved`, with no write and no refusal but a revision with no record.
+    fn journal_read(
+        &self,
+        id: &zone::ZoneId,
+        revision: u64,
+        unserved: crate::Unserved,
+        served: zone::Zone,
+    ) -> Result<Read, JournalCommandError> {
         let record = self.recorded_generation(revision)?.ok_or_else(|| {
             JournalCommandError::Refused(format!("revision {revision} has no record"))
         })?;
@@ -185,37 +302,17 @@ impl ConfigManager {
             .cloned();
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let directory = zones_dir.join(id.as_str());
-        let bytes = std::fs::read(directory.join(FILE)).ok();
-        // The header that the reading of the start takes: a whole reading of this zone that is
-        // not damaged, so the two readings of one run build one chain.
-        let header = bytes
-            .as_deref()
-            .and_then(|bytes| zone::journal::read(bytes).ok())
-            .filter(|reading| reading.header.zone == *id)
-            .filter(|reading| !matches!(reading.end, zone::journal::End::Damaged { .. }))
-            .map(|reading| reading.header);
+        let bytes = std::fs::read(zones_dir.join(id.as_str()).join(FILE)).ok();
+        let header = start_header(id, bytes.as_deref());
         let anchored = self
             .chain_of_zone(id, revision, marks.as_ref(), listed, header.as_ref())
             .map_err(CommandError::from)?;
-        if let Some((chain, journals)) = &anchored {
-            let current = chain.current();
-            let file_holds = header.as_ref().map(|header| header.id.octets()) == Some(current);
-            let row = journals.iter().find(|journal| journal.journal == current);
-            if file_holds && row.is_some_and(|row| !row.row.in_place) {
-                self.control.record_in_place(current)?;
-                tracing::warn!(zone = %id, "recorded in place a journal that the last writer left");
-                if is_work(current)? {
-                    placed = Some(current);
-                }
-            }
-        }
         let thaw = record
             .thaws
             .iter()
             .find(|thaw| thaw.zone == id.as_str())
             .cloned();
-        let read = Read {
+        Ok(Read {
             revision,
             served,
             marks,
@@ -226,39 +323,58 @@ impl ConfigManager {
             anchored,
             unfinished: Vec::new(),
             unserved,
-        };
-        // A command whose work is finished this way stops there, before its refusals (ADR-079),
-        // where the start does not stop the zone. Work damaged or lost since is made again.
-        if let Some(journal) = placed
-            && self.read_of_start(&read).is_ok()
-        {
-            return Ok(Prepared::Finished(journal));
+        })
+    }
+
+    /// The refusals that every journal command shares once it read zone `id` as `read`, with
+    /// `unfinished`, the commands that the ledger holds unfinished. It writes nothing.
+    fn journal_refusals(
+        &self,
+        id: &zone::ZoneId,
+        work: Work,
+        read: &Read,
+        unfinished: &[state::Recorded],
+    ) -> Result<(), JournalCommandError> {
+        let refused = |problem: String| Err(JournalCommandError::Refused(problem));
+        let directory = read.zones_dir.join(id.as_str());
+        // A remake of a frozen journal would drop its freeze, and thaw the zone without a thaw
+        // (`06-freeze-thaw.md`). So would a cut, but for one case: the anchored current journal
+        // whose whole frames end in the freeze, cut at the freeze (`decide_cut`), which keeps it.
+        // Every other journal command over a freeze that stands is refused here, as before.
+        if let Some(frozen) = self.standing_freeze(id, read.bytes.as_deref())? {
+            let current = read.anchored.as_ref().map(|(chain, _)| chain.current());
+            let file = read
+                .bytes
+                .as_deref()
+                .and_then(|bytes| Header::read(bytes).ok())
+                .map(|(header, _)| header.id.octets());
+            let cut_keeps = current.is_some() && file == current;
+            match work {
+                Work::Cut if cut_keeps => {}
+                Work::Cut => {
+                    return refused(format!(
+                        "the journal of zone {id} ends in the freeze at serial {}, and a cut \
+                         would drop it. Thaw the zone first",
+                        frozen.serial
+                    ));
+                }
+                Work::Remake if cut_keeps => {
+                    return refused(format!(
+                        "the journal of zone {id} ends in the freeze at serial {}, and a remake \
+                         would drop it. Thaw the zone first, or, where the start stops it, cut the \
+                         journal back to the freeze with tadoru zone journal cut {id}",
+                        frozen.serial
+                    ));
+                }
+                Work::Remake => {
+                    return refused(format!(
+                        "the journal of zone {id} ends in the freeze at serial {}, and a remake \
+                         would drop it. Thaw the zone first",
+                        frozen.serial
+                    ));
+                }
+            }
         }
-        // A remake or a cut of a frozen journal would drop its freeze, and thaw the zone without
-        // a thaw (`06-freeze-thaw.md`). Where the running generation thaws the zone already, the
-        // journal does not hold the thaw, and the journal ends in the very freeze that the thaw
-        // follows, the zone is thawed, and a remake or a cut is the way to a journal that it can
-        // use. A journal that ends in another freeze is refused.
-        let waiting = self
-            .waiting_thaw_record()?
-            .filter(|(waiting, _, _)| waiting == id)
-            .map(|(_, thaw, _)| thaw);
-        if let Some(Ok(reading)) = read.bytes.as_deref().map(zone::journal::read)
-            && reading.header.zone == *id
-            && let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading)
-            // The freeze that the waiting thaw follows, and no other.
-            && !waiting.as_ref().is_some_and(|thaw| {
-                frozen.sequence.checked_add(1) == Some(thaw.sequence)
-                    && frozen.serial == thaw.serial_before
-            })
-        {
-            return refused(format!(
-                "the journal of zone {id} ends in the freeze at serial {}, and a remake or a cut \
-                 would drop it. Thaw the zone first",
-                frozen.serial
-            ));
-        }
-        let unfinished = self.control.unfinished()?;
         if let Some((command, revision)) = unfinished
             .iter()
             .find_map(|command| command.revision.map(|revision| (command, revision)))
@@ -298,7 +414,7 @@ impl ConfigManager {
                 ));
             }
         }
-        Ok(Prepared::Read(Box::new(Read { unfinished, ..read })))
+        Ok(())
     }
 
     /// Refuse a remake or a cut whose result the next start would not serve whole. `after` is the
@@ -398,6 +514,25 @@ impl ConfigManager {
             },
             read.revision,
             super::updates::ReadFor::Start,
+        )
+    }
+
+    /// The reading of zone `read` as the check of a generation reads it, which writes nothing
+    /// ([`super::updates::ReadFor::Generation`]).
+    pub(super) fn read_of_generation(
+        &self,
+        read: &Read,
+    ) -> Result<super::updates::OneReplay, super::updates::Stop> {
+        self.replay_one(
+            &read.zones_dir,
+            &read.served,
+            super::updates::ZoneRecord {
+                marks: read.marks.as_ref(),
+                listed: read.listed,
+                thaw: read.thaw.as_ref(),
+            },
+            read.revision,
+            super::updates::ReadFor::Generation,
         )
     }
 

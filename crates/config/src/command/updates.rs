@@ -8672,11 +8672,11 @@ pub(super) mod tests {
         );
     }
 
-    /// A zone stopped for a damaged tail after its freeze takes no thaw, no freeze and no journal
-    /// command, so the refusal of its hand edit names the dead end and the backup rather than a
-    /// journal command that refuses it too.
+    /// A zone stopped for a damaged tail after its freeze takes no thaw, no freeze and no remake,
+    /// and a cut at the freeze passes every check. So the refusal of its hand edit names that cut,
+    /// and no backup.
     #[test]
-    fn a_stopped_zone_whose_journal_ends_in_a_freeze_names_the_dead_end() {
+    fn a_stopped_zone_whose_journal_ends_in_a_freeze_names_the_cut() {
         let (dir, manager, _live, _frozen) = frozen_serving();
         drop(manager);
         let mut bytes = std::fs::read(journal(&dir)).unwrap();
@@ -8690,11 +8690,167 @@ pub(super) mod tests {
         );
         let text = refused_edit(&manager, "dead-end", edit);
         assert!(
-            text.contains("known dead end")
-                && text.contains("backup")
-                && !text.contains("tadoru zone journal cut"),
+            text.contains("tadoru zone journal cut example-test") && !text.contains("backup"),
             "{text}"
         );
+    }
+
+    /// A zone stopped for a damaged tail after its freeze, whose journal header holds a base
+    /// checksum that the ledger does not keep, takes no cut at the freeze: the ledger refuses it.
+    /// So the refusal of its hand edit names the dead end and the backup, and no journal command
+    /// (review FR2-001). A base moved past the freeze leaves no freeze that reads, which is the
+    /// dead end that the message of a stopped zone with no freeze names.
+    #[test]
+    fn a_stopped_frozen_zone_whose_base_checksum_moved_names_only_a_backup() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        drop(manager);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let (mut header, length) = Header::read(&bytes).unwrap();
+        header.base_checksum[0] ^= 1;
+        let mut changed = Vec::new();
+        header.write(&mut changed);
+        changed.extend_from_slice(&bytes[length..]);
+        changed.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(&dir), &changed).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let edit = super::super::tests::replace(
+            "zones/example-test/records.zone",
+            &format!("{ZONE_RECORDS}host IN A 192.0.2.89\n"),
+        );
+        let text = refused_edit(&manager, "moved-checksum", edit);
+        assert!(
+            text.contains("known dead end")
+                && text.contains("backup")
+                && !text.contains("tadoru zone journal"),
+            "{text}"
+        );
+        drop(manager);
+        let cut = stopped(&dir)
+            .decide_cut(&example_test(), Some(frozen.sequence))
+            .map(drop)
+            .expect_err("the cut that the message does not name is refused");
+        assert!(cut.to_string().contains("the ledger keeps base"), "{cut}");
+    }
+
+    /// A frozen zone stopped for a damaged tail after its freeze comes back by a cut at the freeze:
+    /// the cut keeps the freeze, the next start finds the zone frozen at its files, and the thaw
+    /// takes an edit. A cut below the freeze, and a remake, would drop it, and are refused.
+    #[test]
+    fn a_cut_at_the_freeze_brings_a_damaged_frozen_zone_back() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        drop(manager);
+
+        let below = stopped(&dir)
+            .decide_cut(&example_test(), Some(frozen.sequence - 1))
+            .map(drop)
+            .expect_err("a cut below the freeze drops it");
+        assert!(below.to_string().contains("would drop it"), "{below}");
+        let remake = stopped(&dir)
+            .decide_remake(&example_test())
+            .map(drop)
+            .expect_err("a remake drops the freeze");
+        assert!(
+            remake.to_string().contains("remake would drop it"),
+            "{remake}"
+        );
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
+
+        let CutDecision::Cut(cut) = cut_at(&dir, None, "cut-1", 5) else {
+            panic!("a cut at the freeze");
+        };
+        assert_eq!(cut.at(), frozen.sequence);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(
+            example_served(&live).frozen().map(|now| now.sequence),
+            Some(frozen.sequence)
+        );
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                600,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap();
+        assert!(holds_new(&live));
+        assert_eq!(example_served(&live).frozen(), None);
+    }
+
+    /// A frozen zone whose freeze frame is damaged reads as no freeze, so no journal command keeps
+    /// it: the refusal of its hand edit names that dead end and a backup, not the cut.
+    #[test]
+    fn a_stopped_zone_with_a_damaged_freeze_frame_names_a_backup() {
+        let (dir, manager, _live, _frozen) = frozen_serving();
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let edit = super::super::tests::replace(
+            "zones/example-test/records.zone",
+            &format!("{ZONE_RECORDS}host IN A 192.0.2.91\n"),
+        );
+        let text = refused_edit(&manager, "dead-end", edit);
+        assert!(
+            text.contains("known dead end")
+                && text.contains("backup")
+                && !text.contains("cut the journal back to the freeze"),
+            "{text}"
+        );
+    }
+
+    /// A cut that keeps the freeze that a thaw of the running generation follows would end the wait
+    /// for that thaw with no thaw, so it is refused, and the wait stays for the start.
+    #[test]
+    fn a_cut_at_a_freeze_that_a_thaw_waits_for_is_refused() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+        let super::super::Thaw::Unfinished { .. } = manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap()
+        else {
+            panic!("the thaw waits for the start");
+        };
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let error = stopped(&dir)
+            .decide_cut(&example_test(), None)
+            .map(drop)
+            .expect_err("the cut would end the wait with no thaw");
+        assert!(
+            error.to_string().contains("waits to be appended"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
     }
 
     /// A zone with no update policy, `static-test`, made by revision 1 of its own and edited once
