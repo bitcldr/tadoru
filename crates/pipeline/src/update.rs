@@ -3,9 +3,10 @@
 //!
 //! `DnsService::handle` sends an update here before `Message::parse`, which refuses an A record
 //! with no data, the record that every deletion of class ANY carries. This module reads the update,
-//! finds the zone of its zone section, and checks the policy and the transport. The channel to the
-//! command applier takes an update that passes every check, over the channel that the binary sets
-//! with `DnsService::with_updates`. Without one, such an update is answered NOTIMP.
+//! finds the zone of its zone section, and checks the policy and the transport. A zone that is
+//! stopped or frozen answers here too (`09-authoritative-zones/06-freeze-thaw.md`). The channel to
+//! the command applier takes an update that passes every check, over the channel that the binary
+//! sets with `DnsService::with_updates`. Without one, such an update is answered NOTIMP.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -499,6 +500,10 @@ impl Drop for Place {
     }
 }
 
+/// The text of the code 18 that the REFUSED of an update of a frozen zone carries over a
+/// connection (RFC 8914 section 2, `06-freeze-thaw.md`).
+pub(crate) const FROZEN: &str = "zone frozen";
+
 /// What the server does with an update, before the channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -516,6 +521,10 @@ pub(crate) enum Verdict {
     /// this process. The answer is SERVFAIL, the code that the command applier gives such an
     /// update, and the update never reaches the channel, so the applier writes no row for it.
     Stopped,
+    /// The policy lets the update in, and the zone is frozen (`06-freeze-thaw.md`), so it takes no
+    /// update until its thaw. The answer is REFUSED, with code 18 and the text [`FROZEN`] over a
+    /// connection. The update never reaches the channel, so the applier writes no row for it.
+    Frozen,
     /// The policy lets the update in, and no channel takes it. With a channel, an update of an OPT
     /// record of an unknown version stays here too, and its answer is BADVERS.
     Allowed,
@@ -529,7 +538,7 @@ impl Verdict {
     pub(crate) fn rcode(self) -> Rcode {
         match self {
             Self::FormErr => Rcode::FORMERR,
-            Self::Refused | Self::Prohibited => Rcode::REFUSED,
+            Self::Refused | Self::Prohibited | Self::Frozen => Rcode::REFUSED,
             Self::NotAuth => Rcode::NOTAUTH,
             Self::Stopped => Rcode::SERVFAIL,
             // A server whose binary set no channel takes no update.
@@ -621,7 +630,9 @@ pub(crate) fn unread(
 /// The zone section decides first ([`zone_verdict`]). At a held zone, a sender that a rule names
 /// is held to the policy. An update over DNS over HTTPS is refused, because the address of its
 /// sender can come from a header of a proxy, which is a claim rather than a handshake (ADR-071).
-/// An update that the policy lets in gets SERVFAIL where the zone is stopped.
+/// An update that the policy lets in gets SERVFAIL where the zone is stopped, and REFUSED where it
+/// is frozen, in the order of the command applier. A stopped zone is never frozen
+/// (`Zone::with_frozen`), so the order of the two only follows the applier.
 ///
 /// The stop comes after the refusals and before the channel. A stopped zone holds no record, and a
 /// deletion of a name is held to the types that the name holds, so the policy can let in more
@@ -658,7 +669,17 @@ pub(crate) fn judge(
                     );
                     Verdict::Stopped
                 }
-                None => Verdict::Allowed,
+                None => match zone.frozen() {
+                    Some(freeze) => {
+                        tracing::debug!(
+                            zone = %zone.id(),
+                            serial = freeze.serial,
+                            "an update of a frozen zone is answered REFUSED"
+                        );
+                        Verdict::Frozen
+                    }
+                    None => Verdict::Allowed,
+                },
             }
         }
     }
@@ -666,8 +687,8 @@ pub(crate) fn judge(
 
 /// What `dns_updates_total` counts for an update with `verdict`, answered `rcode`: what the command
 /// applier did where it answered, and otherwise what the code says. REFUSED, NOTAUTH, FORMERR and
-/// BADVERS refuse the update for what it is. SERVFAIL, from a stopped zone, and NOTIMP, from a
-/// server that takes no update, are failures to apply it.
+/// BADVERS refuse the update for what it is, and so does the REFUSED of a frozen zone. SERVFAIL,
+/// from a stopped zone, and NOTIMP, from a server that takes no update, are failures to apply it.
 pub(crate) fn result_of(verdict: Verdict, rcode: Rcode) -> UpdateResult {
     match verdict {
         Verdict::Applied(answer) => answer.result,
@@ -806,8 +827,9 @@ fn flags() -> Flags {
 /// the source of a datagram can be forged. For the same reason an answer over UDP is never longer
 /// than the update: a zone section whose name points into the header reads longer than it was
 /// written, and then the answer goes without the zone section, with its OPT record where it has
-/// one. Review found an update of 18 bytes answered with 27. The answer goes through the writer of
-/// every other answer, so it keeps the budget and the padding.
+/// one. Review found an update of 18 bytes answered with 27. The REFUSED of a frozen zone carries
+/// code 18 with the text [`FROZEN`] by the same rule. The answer goes through the writer of every
+/// other answer, so it keeps the budget and the padding.
 pub(crate) fn write(
     query: &[u8],
     update: Option<&Update<'_>>,
@@ -830,11 +852,16 @@ pub(crate) fn write(
     // (RFC 6891 section 6.1.3), and the verdict says nothing then. Review found code 18 beside it.
     if response.rcode() != Rcode::BADVERS {
         response.set_rcode(verdict.rcode());
-        if verdict == Verdict::Prohibited && !ctx.transport.is_datagram() {
+        let error = match verdict {
+            Verdict::Prohibited => Some(ExtendedError::new(InfoCode::PROHIBITED)),
+            Verdict::Frozen => Some(ExtendedError::new(InfoCode::PROHIBITED).with_text(FROZEN)),
+            _ => None,
+        };
+        if let Some(error) = error.filter(|_| !ctx.transport.is_datagram()) {
             response.edns = response
                 .edns
                 .take()
-                .map(|edns| edns.with_extended_errors(&[ExtendedError::new(InfoCode::PROHIBITED)]));
+                .map(|edns| edns.with_extended_errors(&[error]));
         }
     }
     let budget = match ctx.transport.is_datagram() {
@@ -1626,6 +1653,230 @@ mod tests {
             assert!(
                 requests.try_recv().is_err(),
                 "nothing reached the channel, {client} over {transport:?}"
+            );
+        }
+    }
+
+    /// [`zones`] with `example.test` frozen at serial 1, and checked to be.
+    fn frozen() -> Arc<Zones> {
+        let freeze = zone::journal::Frozen {
+            sequence: 1,
+            serial: 1,
+            since: 0,
+        };
+        let held = zones().with_frozen(&[(ZoneId::new("example-test").unwrap(), freeze)]);
+        let apex = Name::from_text("example.test").unwrap();
+        assert!(
+            held.covering_in(&apex, Origin::Operator)
+                .is_some_and(|zone| zone.frozen() == Some(freeze)),
+            "the freeze took"
+        );
+        Arc::new(held)
+    }
+
+    /// The answer to `query` from `client` over `transport`, by a service of `zones` with a
+    /// channel: its bytes, its code, the code and the text of each Extended DNS Error, or `None`
+    /// with no OPT record, and whether a request reached the channel. Under a paused clock, a
+    /// request that reaches it waits for its deadline and gets SERVFAIL.
+    async fn answered_by(
+        zones: Arc<Zones>,
+        query: &[u8],
+        client: &str,
+        transport: Transport,
+    ) -> (Vec<u8>, Rcode, Option<Vec<(u16, String)>>, bool) {
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let service = DnsService::new().with_zones(zones).with_updates(channel);
+        let mut out = Vec::new();
+        service
+            .handle(query, context(client, transport), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        let errors = message.edns.as_ref().map(|edns| {
+            edns.extended_errors()
+                .map(|error| {
+                    let error = error.unwrap();
+                    (error.code().value(), error.text().to_owned())
+                })
+                .collect()
+        });
+        let rcode = message.rcode();
+        (out, rcode, errors, requests.try_recv().is_ok())
+    }
+
+    /// An update of a frozen zone that the policy lets in is REFUSED with code 18 and the text
+    /// `zone frozen` over a connection, and with no code over UDP or without an OPT record. It
+    /// never reaches the channel, its row of the query log holds the code, and it counts as
+    /// refused. After the thaw the same update reaches the channel.
+    #[tokio::test(start_paused = true)]
+    async fn a_frozen_zone_refuses_an_update_with_code_18() {
+        let with_edns = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        let plain = inside("example.test");
+        let text = || Some(vec![(18, String::from(FROZEN))]);
+        let cases = [
+            (&with_edns, Transport::Tcp, text()),
+            (&with_edns, Transport::Tls, text()),
+            (&with_edns, Transport::Quic, text()),
+            (&with_edns, Transport::Udp, Some(vec![])),
+            (&plain, Transport::Tcp, None),
+            (&plain, Transport::Udp, None),
+        ];
+        for (query, transport, errors) in cases {
+            let (out, rcode, found, reached) =
+                answered_by(frozen(), query, "192.0.2.1", transport).await;
+            assert_eq!((rcode, found), (Rcode::REFUSED, errors), "{transport:?}");
+            assert!(!reached, "nothing reached the channel, {transport:?}");
+            let read = Update::parse(query).unwrap();
+            let ctx = context("192.0.2.1", transport);
+            let logged = row(Some(&read), &out, &ctx, &crate::Settings::default());
+            let codes = match transport {
+                Transport::Udp => vec![],
+                _ if query == &plain => vec![],
+                _ => vec![18],
+            };
+            assert_eq!(
+                (logged.rcode, logged.extended_errors),
+                (Rcode::REFUSED.value(), Some(codes)),
+                "{transport:?}"
+            );
+        }
+        assert_eq!(
+            result_of(Verdict::Frozen, Rcode::REFUSED),
+            UpdateResult::Refused
+        );
+
+        // The thaw publishes the set without the freeze.
+        let (_, rcode, _, reached) =
+            answered_by(zones(), &with_edns, "192.0.2.1", Transport::Tcp).await;
+        assert!(reached, "the thawed zone takes the update again");
+        assert_eq!(rcode, Rcode::SERVFAIL, "the deadline, with no applier");
+    }
+
+    /// The freeze answers after the zone section, the transport and the policy, in the order of
+    /// the command applier, so each of their refusals stays as it is: a stranger gets REFUSED with
+    /// no code, a name below the apex NOTAUTH, and an update outside the policy and DNS over HTTPS
+    /// code 18 with no text. None of them reaches the channel.
+    #[tokio::test(start_paused = true)]
+    async fn a_frozen_zone_answers_after_the_policy() {
+        let inside = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        let text = add(
+            "laptop.example.test",
+            RData::Txt(dns_proto::TxtData::new(b"\x01x").unwrap()),
+        );
+        let outside = update("example.test", RecordType::SOA, &[text], true);
+        let below = update("sub.example.test", RecordType::SOA, &[], true);
+        let bare = || Some(vec![(18, String::new())]);
+        let cases = [
+            (
+                &inside,
+                "198.51.100.7",
+                Transport::Tcp,
+                Rcode::REFUSED,
+                Some(vec![]),
+            ),
+            (
+                &below,
+                "192.0.2.1",
+                Transport::Tcp,
+                Rcode::NOTAUTH,
+                Some(vec![]),
+            ),
+            (
+                &outside,
+                "192.0.2.1",
+                Transport::Tcp,
+                Rcode::REFUSED,
+                bare(),
+            ),
+            (
+                &inside,
+                "192.0.2.1",
+                Transport::Https,
+                Rcode::REFUSED,
+                bare(),
+            ),
+        ];
+        for (query, client, transport, rcode, errors) in cases {
+            let (_, found_rcode, found, reached) =
+                answered_by(frozen(), query, client, transport).await;
+            assert_eq!(
+                (found_rcode, found),
+                (rcode, errors),
+                "{client} over {transport:?}"
+            );
+            assert!(
+                !reached,
+                "nothing reached the channel, {client} over {transport:?}"
+            );
+        }
+    }
+
+    /// A freeze of `example.test` turns the verdict of an update that the served zone lets in into
+    /// the refusal of a frozen zone, and leaves every other verdict, and each verdict of another
+    /// zone, as it is. Every sender, transport, list of `query_from` and update of the table, at
+    /// the apex, below it and in other zones.
+    #[test]
+    fn a_freeze_changes_only_an_allowed_update() {
+        use Transport::{Https, Quic, Tcp, Tls, Udp};
+        let served = zones();
+        let frozen = frozen();
+        let text = add(
+            "laptop.example.test",
+            RData::Txt(dns_proto::TxtData::new(b"\x01x").unwrap()),
+        );
+        let queries = [
+            inside("example.test"),
+            inside("two.test"),
+            update("example.test", RecordType::SOA, &[text], true),
+            update("sub.example.test", RecordType::SOA, &[], true),
+            update("quiet.test", RecordType::SOA, &[], true),
+            update("other.test", RecordType::SOA, &[], true),
+        ];
+        let lists = [
+            vec![dns_proto::IpNet::parse("0.0.0.0/0").unwrap()],
+            vec![dns_proto::IpNet::parse("198.51.100.0/24").unwrap()],
+        ];
+        let mut seen = std::collections::HashSet::new();
+        let apex = Name::from_text("example.test").unwrap();
+        for query in &queries {
+            let read = Update::parse(query).unwrap();
+            // The zone that the freeze holds, for an update of its apex or below it.
+            let held = read.zone().name.is_subdomain_of(&apex);
+            for list in &lists {
+                for sender in ["192.0.2.1", "198.51.100.7"] {
+                    let sender: IpAddr = sender.parse().unwrap();
+                    for transport in [Udp, Tcp, Tls, Https, Quic] {
+                        let before = judge(&served, list, &read, sender, transport);
+                        let after = judge(&frozen, list, &read, sender, transport);
+                        let expected = match before {
+                            Verdict::Allowed if held => Verdict::Frozen,
+                            other => other,
+                        };
+                        assert_ne!(before, Verdict::Frozen, "a served zone is not frozen");
+                        assert_eq!(
+                            after,
+                            expected,
+                            "{:?} from {sender} over {transport:?}",
+                            read.zone().name
+                        );
+                        seen.insert(format!("{before:?}"));
+                    }
+                }
+            }
+        }
+        for verdict in ["Allowed", "Refused", "NotAuth", "Prohibited"] {
+            assert!(
+                seen.contains(verdict),
+                "the table reaches {verdict}: {seen:?}"
             );
         }
     }
