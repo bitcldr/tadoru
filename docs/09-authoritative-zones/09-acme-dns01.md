@@ -14,11 +14,11 @@ through DNS-01.
 
 ## Why
 
-The fifth exit criterion of the phase is a certificate issued through a zone that this server hosts.
-HTTP-01 and TLS-ALPN-01 need the authority to reach this machine on port 80 or 443. A homelab behind
-a router with no forwarded port cannot meet either. A cluster of two nodes behind one name meets
-them on one node alone (`06-acme.md`, "A cluster"). DNS-01 needs only the zone, which this server
-already serves to the internet.
+A goal of the phase, held by a live check of `00-phase.md`, is a certificate issued through a zone
+that this server hosts. HTTP-01 and TLS-ALPN-01 need the authority to reach this machine on port 80
+or 443. A homelab behind a router with no forwarded port cannot meet either. A cluster of two nodes
+behind one name meets them on one node alone (`06-acme.md`, "A cluster"). DNS-01 needs only the
+zone, which this server already serves to the internet.
 
 ## Spec
 
@@ -382,7 +382,7 @@ memory, as the backoff does, so a restart forgets both.
 - [ ] The live check: a certificate for a name and its wildcard from the staging directory of Let's
       Encrypt, through a public zone that this server hosts
       (a manual test of the maintainer, on a machine with a public address; the steps are in
-      "Live checks" of `00-phase.md`).
+      "Live checks" of `00-phase.md`. It does not hold the end of the phase).
 
 ## Testing
 

@@ -9,20 +9,23 @@ authoritative engine.
 
 ## Exit criteria
 
-- [ ] A real public domain is served by Tadoru with correct SOA/NS/glue (a manual test of the
-      maintainer, "Live checks" below).
 - [ ] Wildcards and DNAME behave per spec, verified against BIND with the same zone data. ANAME
       answers as `03-aname.md` defines it, because BIND has no ANAME to compare with.
 - [ ] Zone files import and export in RFC 1035 master file format.
 - [x] Dynamic updates (RFC 2136) work with security policies.
-- [ ] ACME DNS-01 self-solve issues a certificate using our own hosted zone (a manual test of the
-      maintainer, "Live checks" below).
 
 ## Live checks
 
-Two exit criteria need the real internet, so no test of this repository can hold them. The
-maintainer runs both by hand, on a machine with a public address, and ticks them after. The four
-task lines that wait for them say so.
+Two goals of the phase need the real internet, so no test of this repository can hold them. They
+are no exit criteria, so they do not hold the end of the phase. The maintainer chose this on
+2026-10-19. The maintainer runs both by hand, on a machine with a public address, and ticks them
+here after:
+
+- [ ] A real public domain is served by Tadoru with correct SOA/NS/glue (check 1 below).
+- [ ] ACME DNS-01 self-solve issues a certificate using our own hosted zone (check 2 below).
+
+The live checks of `01-zone-lookup.md` and `09-acme-dns01.md` point here, and they do not hold
+the end of the phase either.
 
 ### What both checks need
 
@@ -42,7 +45,7 @@ task lines that wait for them say so.
 
 ### Check 1: a public domain with its SOA, NS and glue
 
-This check holds the first exit criterion and the live check of `01-zone-lookup.md`. A resolver on
+This check holds the first live check above and the live check of `01-zone-lookup.md`. A resolver on
 the internet finds the domain through the parent zone, asks this server, and gets the answers of
 its zone. It proves what no local test can prove:
 
@@ -77,11 +80,11 @@ Steps:
     must be a referral: no AA bit, the NS set of `lab` in the authority section, and its glue
     where it has any. The AA bit marks an authoritative answer.
 
-If all of it passes, tick the first exit criterion and the live check of `01-zone-lookup.md`.
+If all of it passes, tick the first live check above and the live check of `01-zone-lookup.md`.
 
 ### Check 2: a certificate through DNS-01 from our own zone
 
-This check holds the fifth exit criterion and the live check of `09-acme-dns01.md`. An authority of
+This check holds the second live check above and the live check of `09-acme-dns01.md`. An authority of
 ACME (RFC 8555) proves that we control a name by a TXT record in a zone that this server serves to
 the internet. It proves the whole path with a real authority:
 
@@ -135,7 +138,7 @@ Steps:
 9. Make sure that `pki/acme/challenges.toml` in the state root lists no `[[challenge]]`. If one
    stays, its removal tries again every 10 minutes, so wait for it before you call the check failed.
 
-If all of it passes, tick the fifth exit criterion and the live check of `09-acme-dns01.md`. Set
+If all of it passes, tick the second live check above and the live check of `09-acme-dns01.md`. Set
 `acme_directory` back to `"letsencrypt"` for a trusted certificate.
 
 ## Features

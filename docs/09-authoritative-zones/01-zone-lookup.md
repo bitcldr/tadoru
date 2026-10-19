@@ -19,13 +19,13 @@ house.
 
 ## Why
 
-The first exit criterion of the phase is a real public domain, served by this server, with the right
-SOA, NS and glue. Before this feature, a domain with a delegated subdomain could not be served,
-because the reader refused an NS record below the apex. A resolver on the internet asks this server for names in the
-subdomain, and it needs a referral to move on. NODATA or an answer from the wrong zone breaks the
-subdomain for the whole internet.
+A goal of the phase, held by a live check of `00-phase.md`, is a real public domain, served by this
+server, with the right SOA, NS and glue. Before this feature, a domain with a delegated subdomain
+could not be served, because the reader refused an NS record below the apex. A resolver on the
+internet asks this server for names in the subdomain, and it needs a referral to move on. NODATA or
+an answer from the wrong zone breaks the subdomain for the whole internet.
 
-DNAME is in the second exit criterion, and the resolver of phase 05 already follows one. A server that
+DNAME is in the first exit criterion, and the resolver of phase 05 already follows one. A server that
 cannot serve one cannot be compared with BIND on the same zone data.
 
 ## Spec
@@ -543,7 +543,7 @@ included. It was 4 MiB before, which refused 100,000 such PTR records by the bou
 - [ ] The live check: a public domain delegated to this server, with a delegated subdomain, passes
       Zonemaster and DNSViz without an error
       (a manual test of the maintainer, on a machine with a public address; the steps are in
-      "Live checks" of `00-phase.md`).
+      "Live checks" of `00-phase.md`. It does not hold the end of the phase).
 
 ## Testing
 
