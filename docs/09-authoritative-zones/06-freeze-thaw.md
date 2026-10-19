@@ -224,9 +224,17 @@ alone, as after an update. A write that fails on the disk leaves the zone unsett
 A frozen zone refuses an update with REFUSED, under the lock of the applier. An update of a frozen
 zone does not make a missing journal again either. A frozen zone refuses a checkpoint by hand or by
 a trigger. The checkpoint reads the freeze from the journal after it finishes what a writer left, so
-it reads a journal that a writer left in place of the current one too. A remake or a cut of a
-journal that ends in a freeze is refused, because the new journal would drop the freeze and thaw the
-zone without a thaw. The answer to an update carries no Extended DNS Error yet: code 18 and the text
+it reads a journal that a writer left in place of the current one too. A remake of a journal that
+ends in a freeze is refused, because the new journal would drop the freeze and thaw the zone without
+a thaw. A cut is refused the same way, but for one case (`decide_cut`): the file is the anchored
+current journal of the zone, its whole frames read in order and end in the freeze, and the point is
+the freeze itself. That cut keeps the freeze, and it is the way back for a frozen zone stopped for a
+damaged tail after its freeze: the next start finds it frozen at its files, and its thaw comes as
+usual. A cut at any other point of such a journal is refused. A cut that would keep the freeze that a
+thaw of the running generation follows is refused too, because it would end the wait for that thaw
+with no thaw: the wait stays, and the start appends the thaw. A freeze whose own frame is damaged,
+or whose journal is gone, no longer reads as a freeze, and nothing here stops a journal command over
+it; a task below records the typed witness of each freeze that would. The answer to an update carries no Extended DNS Error yet: code 18 and the text
 `zone frozen` need the query path, which answers before the queue.
 
 ### The watcher as built
@@ -433,9 +441,14 @@ review found a hand edit of such a zone after an update dropping the update. A z
 process stops, and a zone whose journal does not read, take no freeze. So they are refused before
 the update policy is read, with the reason and `tadoru zone journal cut` or `tadoru zone journal
 remake` in the message, rather than the freeze. A stopped zone whose journal ends in a freeze, as
-after a damaged tail past the freeze, takes neither: the cut and the remake refuse a journal that
-ends in a freeze, and the thaw refuses a stopped zone. Its message names that dead end and the
-backup, and a task below lets a cut keep that freeze. The tests of the marks of a journal across a hand edit of a dynamic zone keep
+after a damaged tail past the freeze, takes no remake and no thaw, so its message names the cut back
+to the freeze, which keeps it. It names the cut only where every check of the cut passes
+(`ConfigManager::cut_of`), on a reading that writes nothing (`read_journal_command`, the reading of a
+generation), because the server can run here. Review found the cut named over a header base that the
+ledger does not keep, which the cut refuses. Where a check fails, the message names a known dead end
+and a backup, and no journal command. The message of any other stopped zone names the journal
+commands, and says that a frozen zone whose freeze frame is damaged, or whose journal is gone, is a known dead end
+whose way out is a backup. The tests of the marks of a journal across a hand edit of a dynamic zone keep
 that path with `hand_edit::uncheck_hand_edits`, because a rollback, a restore and a static zone
 still reach it.
 
@@ -528,10 +541,23 @@ update between the two.
       fails closed, and its command must be sent again. The optional kind covers new rows. Test a
       legacy staged row across a restart. It changes a durable format of `control.sqlite`, so it
       needs an ADR or an addition to ADR-079 (review HE1-001).
-- [ ] A journal cut whose kept journal still ends in the same freeze, so a frozen zone stopped
+- [x] A journal cut whose kept journal still ends in the same freeze, so a frozen zone stopped
       for a damaged tail after its freeze has a way back. Test: freeze, a damaged tail, a
       restart that stops the zone, a cut at the freeze, a restart that finds the zone frozen,
       then a thaw (review HE2-003).
+- [ ] A typed witness of each freeze and thaw, so that no cut, remake or restore drops a freeze
+      that the journal no longer shows. A table of `control.sqlite` holds each freeze and thaw place
+      per zone journal: the zone, the journal id, the sequence, the serial and the kind. The freeze
+      and the thaw write their row with their frame, and a finish that fails still leaves it
+      (review CR1-003). The cut, the remake and the restore read it. A cut or a remake that would
+      drop a freeze with no later thaw row is refused where the journal file is missing or holds
+      another id (CR1-001, CRN1-001), and where frames follow the freeze, a change or a second
+      freeze (CR1-002). Only a thaw row after the freeze clears it (CRN1-002). A restore reads the
+      witness before it replaces `control.sqlite`, which holds it, and a standing freeze refuses
+      the restore or needs an explicit flag (CR1-004). A damaged frozen journal that survives the
+      restore is named and kept as a freeze (CRN1-003). Until then, a frozen zone whose freeze frame
+      is damaged or whose journal is gone is a known dead end that only a backup ends. It changes a
+      durable format of `control.sqlite`, so it needs an ADR addition.
 - [ ] A restore (`Payload::Adopt`) over a frozen zone: refuse it, or record the thaw it needs, so
       the files that it puts back do not differ from a configuration root that the projection
       leaves alone. A restore that deletes a frozen zone, with its journal kept, also lets a later

@@ -485,7 +485,8 @@ leaves it to the next start. It moves the old file to `updates.jnl.replaced`, an
 in the audit. It needs the server stopped. Any other zone is refused, for example one whose missing
 journal the next update makes again on its own. A journal that ends in a freeze is refused too,
 because the new journal would drop the freeze, unless the running revision thaws the zone, the
-journal lacks the thaw, and the freeze is the one that the thaw follows. Where a run stops partway,
+journal lacks the thaw, and the freeze is the one that the thaw follows. For a frozen zone with a
+damaged tail, `zone journal cut` at the freeze is the way back. Where a run stops partway,
 the next run finishes it and makes no other. A new remake is also refused where the zones that the
 next start serves after it break a rule of a set of zones or a check across the files. The refusal
 names the rule, and "A target that is an alias" in `troubleshooting.md` says what to change.
@@ -505,8 +506,11 @@ zone too. The updates past the point are gone, and the command says how many the
 It names each update that waits for the zone, and leaves it to the next start.
 
 It moves the old file to `updates.jnl.replaced`, and records the cut in the audit. It needs the
-server stopped. It refuses a zone whose journal the server can use. It refuses a journal that ends
-in a freeze, as a remake does, with the same exception. For a journal that has no good frame, `zone
+server stopped. It refuses a zone whose journal the server can use. Where the good frames end in a
+freeze, it cuts at the freeze and keeps it: the next start finds the zone frozen, and `zone thaw`
+ends the freeze as usual. That is the way back for a frozen zone with a damaged tail. It refuses
+any other point of such a journal, because the zone would thaw with no thaw. It refuses a cut that
+keeps a freeze whose thaw waits for the start: start the server, which appends the thaw first. For a journal that has no good frame, `zone
 journal remake` makes a new, empty journal. Where a run stops partway, the next run finishes it and
 makes no other. A new cut is also refused where the zones that the next start serves after it break
 a rule of a set of zones or a check across the files, as a remake is.
