@@ -56,7 +56,7 @@ impl ConfigManager {
         };
         let parent = self.recorded_generation(current).ok().flatten();
         if let Payload::Rollback { .. } = payload {
-            return self.check_rollback(parent.as_ref(), files);
+            return self.check_rollback(parent.as_ref(), current, files);
         }
         let mut edited = Vec::new();
         edited_paths(payload, &mut edited);
@@ -113,35 +113,70 @@ impl ConfigManager {
     /// Refuse a rollback to the file set `files` that changes a file of a frozen zone of the
     /// running generation `parent`: the projection leaves such a file alone, so the zone would
     /// serve files that its directory in the configuration root does not show. With no `parent`,
-    /// nothing proves which files the rollback changes, so any frozen zone refuses it.
+    /// nothing proves which files the rollback changes, so each zone of the running revision
+    /// `current` or of `files` that is frozen refuses it, and so does one whose journal does not
+    /// say. Its zones are read from the directory of the running generation, and a directory that
+    /// does not list refuses the rollback, because a frozen zone can be among them.
     fn check_rollback(
         &self,
         parent: Option<&ConfigGeneration>,
+        current: u64,
         files: &FileSet,
     ) -> Result<(), CommandError> {
         let Some(parent) = parent else {
-            let zones = self.roots.state.path.join(crate::zones::DIR);
-            let Ok(entries) = std::fs::read_dir(&zones) else {
-                return Ok(());
+            let blind = |id: &zone::ZoneId, why: &str| {
+                refusal(
+                    self,
+                    id,
+                    &format!(
+                        "zone {id} {why}, and the record of the running revision cannot be read, \
+                         so nothing proves that this rollback leaves its files: thaw it first \
+                         with tadoru zone thaw {id}, then roll back"
+                    ),
+                )
             };
-            for entry in entries.flatten() {
-                let Some(id) = entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|name| zone::ZoneId::new(name).ok())
-                else {
-                    continue;
-                };
-                if let Held::Frozen(_) = self.files_held(&id) {
-                    return Err(refusal(
-                        self,
-                        &id,
-                        &format!(
-                            "zone {id} is frozen, and the record of the running revision cannot \
-                             be read, so nothing proves that this rollback leaves its files: thaw \
-                             it first with tadoru zone thaw {id}, then roll back"
-                        ),
-                    ));
+            let running = self.generations.directory(current).join(crate::zones::DIR);
+            let unlisted = |error: std::io::Error| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &running,
+                    "zones",
+                    format!(
+                        "does not list ({error}), and the record of the running revision cannot \
+                         be read, so nothing proves that this rollback leaves the files of a \
+                         frozen zone"
+                    ),
+                ))
+            };
+            let mut ids: std::collections::BTreeSet<zone::ZoneId> =
+                files.keys().filter_map(|path| zone_of(path)).collect();
+            match std::fs::read_dir(&running) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry.map_err(unlisted)?;
+                        if let Some(id) = entry
+                            .file_name()
+                            .to_str()
+                            .and_then(|name| zone::ZoneId::new(name).ok())
+                        {
+                            ids.insert(id);
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(unlisted(error)),
+            }
+            for id in ids {
+                match self.files_held(&id) {
+                    Held::Frozen(_) => return Err(blind(&id, "is frozen")),
+                    Held::Unread(why) => {
+                        return Err(blind(
+                            &id,
+                            &format!(
+                                "has a journal that does not say whether it is frozen ({why})"
+                            ),
+                        ));
+                    }
+                    Held::Free => {}
                 }
             }
             return Ok(());
@@ -440,15 +475,19 @@ fn edited_paths<'a>(payload: &'a Payload, out: &mut Vec<&'a Path>) {
 }
 
 /// The zone whose directory holds `path`, `zones/<id>/<file>`, or `None` for any other path.
+/// Each of the three parts is a name: `zones/<id>/..` names no file of a zone, so it reads no
+/// journal, and the check of the files refuses the path.
 fn zone_of(path: &Path) -> Option<zone::ZoneId> {
+    use std::path::Component::Normal;
     let mut parts = path.components();
-    let first = parts.next()?;
-    let id = parts.next()?;
-    let _file = parts.next()?;
-    if parts.next().is_some() || first.as_os_str() != crate::zones::DIR {
-        return None;
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Normal(first)), Some(Normal(id)), Some(Normal(_)), None)
+            if first == crate::zones::DIR =>
+        {
+            zone::ZoneId::new(id.to_str()?).ok()
+        }
+        _ => None,
     }
-    zone::ZoneId::new(id.as_os_str().to_str()?).ok()
 }
 
 /// The refusal of a hand edit of zone `id`, naming its directory in the configuration root.

@@ -8792,6 +8792,140 @@ mod tests {
         );
     }
 
+    /// The record of the running revision of `manager`, staged again under the command `name` as
+    /// revision 99, so it names another revision and says nothing of the files that run.
+    fn blind_record(manager: &ConfigManager, name: &str) {
+        let running = manager.generations.current().unwrap().unwrap();
+        let mut broken = manager.recorded_generation(running).unwrap().unwrap();
+        broken.revision = 99;
+        manager
+            .control
+            .stage(&super::super::tests::id(name), &broken.to_bytes().unwrap())
+            .unwrap();
+    }
+
+    /// With no record of the running revision, a rollback is refused where the directory of the
+    /// running generation does not list, because a frozen zone can be among its zones, here one
+    /// that the target revision lacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, manager, _live) = serving();
+        generation(&manager, "note", note(), 150);
+        let before = manager.generations.current().unwrap().unwrap();
+        static_zone(&manager);
+        let id = zone::ZoneId::new("static-test").unwrap();
+        manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-static"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        blind_record(&manager, "static-edit");
+        let running = manager.generations.current().unwrap().unwrap();
+        let zones = manager
+            .generations
+            .directory(running)
+            .join(crate::zones::DIR);
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&zones, mode(0o000)).unwrap();
+        // A user that the mode does not stop, such as root, cannot run this test.
+        if std::fs::read_dir(&zones).is_ok() {
+            std::fs::set_permissions(&zones, mode(0o755)).unwrap();
+            return;
+        }
+        let result = manager.submit(
+            super::super::tests::command("blind", Payload::Rollback { to: before }),
+            400,
+        );
+        std::fs::set_permissions(&zones, mode(0o755)).unwrap();
+        let error = result.expect_err("nothing proves the rollback leaves the frozen zone");
+        assert!(error.to_string().contains("does not list"), "{error}");
+    }
+
+    /// With no record of the running revision, a rollback counts only the zones of the running and
+    /// the target generation. A frozen journal of a zone that neither holds refuses nothing.
+    #[test]
+    fn a_blind_rollback_passes_a_frozen_journal_of_no_zone_that_runs() {
+        let (_dir, manager, _live) = serving();
+        generation(&manager, "note", note(), 150);
+        let before = manager.generations.current().unwrap().unwrap();
+        static_zone(&manager);
+        let id = zone::ZoneId::new("static-test").unwrap();
+        manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-static"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        // The frozen zone goes, by a path that the check would refuse, and its journal stays.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                crate::command::hand_edit::uncheck_hand_edits();
+                generation(
+                    &manager,
+                    "gone",
+                    Payload::Batch(vec![
+                        Payload::DeleteFile {
+                            path: zone_file("static-test", "zone.toml"),
+                        },
+                        Payload::DeleteFile {
+                            path: zone_file("static-test", "records.zone"),
+                        },
+                    ]),
+                    330,
+                );
+            });
+        });
+        blind_record(&manager, "gone");
+        // A fresh process, which reads each journal itself, as the command line does.
+        let dir = _dir;
+        drop(manager);
+        let manager = ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
+        assert!(matches!(
+            manager.files_held(&id),
+            super::super::Held::Frozen(_)
+        ));
+        generation(&manager, "blind", Payload::Rollback { to: before }, 400);
+    }
+
+    /// A path that leaves the directory of a zone, such as `zones/<id>/..`, names no file of the
+    /// zone, so the check reads no journal for it, and the check of the files refuses the path.
+    #[test]
+    fn a_path_out_of_a_zone_reads_no_journal() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        drop(manager);
+        // A fresh process, which reads a journal for each zone that a command edits.
+        let manager = ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
+        let revision = manager.generations.current().unwrap();
+        let files = manager.files_of(revision.unwrap()).unwrap();
+        let reads = crate::command::JOURNAL_READS.with(std::cell::Cell::get);
+        let escape = super::super::tests::replace("zones/example-test/..", "x\n");
+        manager.check_frozen(&escape, revision, &files).unwrap();
+        assert_eq!(
+            crate::command::JOURNAL_READS.with(std::cell::Cell::get),
+            reads
+        );
+        // The same check of a file of the zone reads its journal.
+        let edit = super::super::tests::replace("zones/example-test/records.zone", "x\n");
+        manager.check_frozen(&edit, revision, &files).unwrap();
+        assert_eq!(
+            crate::command::JOURNAL_READS.with(std::cell::Cell::get),
+            reads + 1
+        );
+        // The command is refused for its path.
+        let error = manager
+            .submit(super::super::tests::command("escape", escape), 300)
+            .expect_err("the path is refused");
+        assert!(!error.to_string().contains("frozen"), "{error}");
+    }
+
     /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
     /// not frozen, an edit that does not read, which names its line, an edit that turns the zone
     /// off, a directory with no `records.zone`, and an id that the ledger holds already.
