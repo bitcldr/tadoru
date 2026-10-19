@@ -29,7 +29,10 @@
 //!   keeps its OPT record. The
 //!   service holds one zone, `home.arpa`, whose policy names the client, so
 //!   an update reaches every verdict of the branch
-//!   (`09-authoritative-zones/05-dynamic-updates.md`).
+//!   (`09-authoritative-zones/05-dynamic-updates.md`). The zone is frozen for
+//!   some inputs, and then an update that its policy lets in is REFUSED, with
+//!   code 18 and the text `zone frozen` over a connection
+//!   (`09-authoritative-zones/06-freeze-thaw.md`).
 
 #![no_main]
 
@@ -64,6 +67,28 @@ fn sender(named: bool) -> [u8; 4] {
     match named {
         true => [192, 168, 0, 1],
         false => [198, 51, 100, 7],
+    }
+}
+
+/// The text of the code 18 on the refusal of an update of a frozen zone.
+const FROZEN: &str = "zone frozen";
+
+/// [`zones`], frozen where `frozen` says so. Built once each.
+fn zones_of(frozen: bool) -> Arc<zone::Zones> {
+    static FROZEN_ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
+    match frozen {
+        false => zones(),
+        true => FROZEN_ZONES
+            .get_or_init(|| {
+                let id = zone::ZoneId::new("home-arpa").expect("an id this target writes");
+                let freeze = zone::journal::Frozen {
+                    sequence: 1,
+                    serial: 1,
+                    since: 0,
+                };
+                Arc::new(zones().with_frozen(&[(id, freeze)]))
+            })
+            .clone(),
     }
 }
 
@@ -119,6 +144,9 @@ fuzz_target!(|data: &[u8]| {
         .filter(|header| !header.is_response() && header.flags.opcode() == Opcode::UPDATE);
     // A query keeps the client inside `allow_recursion`, below.
     let named = update.is_none() || (data[0] / 5) % 2 == 0;
+    // The next bit of the quotient freezes `home.arpa` for an update. The seeds below 10 keep it
+    // served.
+    let frozen = update.is_some() && (data[0] / 10) % 2 == 1;
 
     let ctx = QueryContext {
         // A client the default `allow_recursion` holds. The documentation address `192.0.2.1` is
@@ -143,11 +171,20 @@ fuzz_target!(|data: &[u8]| {
     // and the SERVFAIL path clears what it is given, so anything already there
     // would be lost rather than kept.
     let mut out = Vec::new();
-    let service = DnsService::new().with_zones(zones());
+    let service = DnsService::new().with_zones(zones_of(frozen));
     let outcome = runtime().block_on(async { service.handle(query, ctx, &mut out).await });
 
     if let Some(header) = update {
-        check_update(query, header, &out, outcome, transport, server_limit, named);
+        check_update(
+            query,
+            header,
+            &out,
+            outcome,
+            transport,
+            server_limit,
+            named,
+            frozen,
+        );
         return;
     }
 
@@ -194,6 +231,7 @@ fuzz_target!(|data: &[u8]| {
 });
 
 /// The rules of an update in the module documentation.
+#[allow(clippy::too_many_arguments)]
 fn check_update(
     query: &[u8],
     header: Header,
@@ -202,6 +240,7 @@ fn check_update(
     transport: Transport,
     server_limit: u16,
     named: bool,
+    frozen: bool,
 ) {
     assert_eq!(
         outcome,
@@ -231,13 +270,17 @@ fn check_update(
         "the Z field of an update goes back clear"
     );
     assert!(answer.answers.is_empty() && answer.authorities.is_empty());
-    let codes: Vec<u16> = answer
+    let codes: Vec<(u16, String)> = answer
         .edns
         .iter()
         .flat_map(|edns| edns.extended_errors())
-        .map(|error| error.map_or(0, |error| error.code().value()))
+        .map(|error| {
+            error.map_or((0, String::new()), |error| {
+                (error.code().value(), error.text().to_owned())
+            })
+        })
         .collect();
-    let (rcode, prohibited) = expected(query, transport, named);
+    let (rcode, text) = expected(query, transport, named, frozen);
     assert_eq!(answer.rcode(), rcode, "the verdict on the update");
     match Update::parse(query) {
         Ok(update) => {
@@ -272,7 +315,11 @@ fn check_update(
                     [update.zone().clone()],
                     "the zone section is echoed"
                 );
-                assert_eq!(codes, if prohibited { vec![18] } else { vec![] }, "code 18");
+                let want: Vec<(u16, String)> = text
+                    .map(|text| (18, String::from(text)))
+                    .into_iter()
+                    .collect();
+                assert_eq!(codes, want, "code 18");
             }
             let mut asked = Message::query(update.id(), Opcode::UPDATE, update.zone().clone());
             asked.edns = update.edns().cloned();
@@ -324,16 +371,21 @@ fn zone_alone(section: &dns_proto::Question<'_>, named: bool) -> Result<bool, Rc
     }
 }
 
-/// The code of the answer to `query`, and whether it carries code 18, read without the branch of
-/// the pipeline.
-fn expected(query: &[u8], transport: Transport, named: bool) -> (Rcode, bool) {
+/// The code of the answer to `query`, and the text of the code 18 it carries where it carries one,
+/// read without the branch of the pipeline.
+fn expected(
+    query: &[u8],
+    transport: Transport,
+    named: bool,
+    frozen: bool,
+) -> (Rcode, Option<&'static str>) {
     let update = match Update::parse(query) {
         Ok(update) => update,
-        Err(dns_proto::ProtoError::UpdateZoneClass { .. }) => return (Rcode::REFUSED, false),
+        Err(dns_proto::ProtoError::UpdateZoneClass { .. }) => return (Rcode::REFUSED, None),
         Err(
             dns_proto::ProtoError::UpdateZoneCount { .. }
             | dns_proto::ProtoError::UpdateZoneType { .. },
-        ) => return (Rcode::FORMERR, false),
+        ) => return (Rcode::FORMERR, None),
         Err(_) => {
             let code = match dns_proto::Question::parse(query, Header::LEN) {
                 Ok((section, _)) if section.qtype == RecordType::SOA => {
@@ -345,27 +397,27 @@ fn expected(query: &[u8], transport: Transport, named: bool) -> (Rcode, bool) {
                 }
                 _ => Rcode::FORMERR,
             };
-            return (code, false);
+            return (code, None);
         }
     };
     if update.edns().is_some_and(|edns| edns.version > 0) {
-        return (Rcode::BADVERS, false);
+        return (Rcode::BADVERS, None);
     }
     match zone_alone(update.zone(), named) {
-        Err(code) => (code, false),
-        Ok(false) => (Rcode::REFUSED, false),
+        Err(code) => (code, None),
+        Ok(false) => (Rcode::REFUSED, None),
         Ok(true) => {
             let held = zones().covering(&apex()).cloned();
             let sender = std::net::IpAddr::from([192, 168, 0, 1]);
             let allowed = transport != Transport::Https
                 && held
                     .is_some_and(|zone| zone.allows(&update, sender, transport == Transport::Udp));
-            match allowed {
-                true => (Rcode::NOTIMP, false),
-                false => (
-                    Rcode::REFUSED,
-                    !transport.is_datagram() && update.edns().is_some(),
-                ),
+            // A code goes over a connection alone, and only in an OPT record.
+            let coded = !transport.is_datagram() && update.edns().is_some();
+            match (allowed, frozen) {
+                (true, false) => (Rcode::NOTIMP, None),
+                (true, true) => (Rcode::REFUSED, coded.then_some(FROZEN)),
+                (false, _) => (Rcode::REFUSED, coded.then_some("")),
             }
         }
     }

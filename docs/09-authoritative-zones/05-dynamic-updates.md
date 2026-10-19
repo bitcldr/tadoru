@@ -342,8 +342,10 @@ comment `;refreshed=<time>` after the record (ADR-069).
    carries the sender and the transport for it. DNS over HTTPS is refused first, then the rules
    (`Zone::allows`), and then a stopped zone, in the order of step 1. A refusal answers REFUSED, and
    its row records it. The answer carries no code 18, because the channel brings back the code
-   alone. The steps before the row, the remake of a missing journal and the read of the held zones,
-   do nothing for an update that the policy refuses. Then it checks
+   alone. The query path answers a frozen zone before the queue, with code 18 and the text `zone
+   frozen` (`06-freeze-thaw.md`), so only a freeze that lands while the update waits meets the
+   refusal of the applier. The steps before the row, the remake of a missing journal and the read
+   of the held zones, do nothing for an update that the policy refuses. Then it checks
    the prerequisites against the zone at its head, applies
    the update, and compiles the result. It then builds the whole set of zones with the new zone in it. `Zones` holds each zone as an
    `Arc<Zone>`, so the new set shares every unchanged zone of an operator with the live one. A

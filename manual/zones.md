@@ -670,7 +670,8 @@ tadoru zone thaw home-arpa
 ```
 
 The freeze writes the updates of the journal into `records.zone`, so the file holds the whole zone.
-From then on the zone answers queries as before. It answers REFUSED to an update, takes no
+From then on the zone answers queries as before. It answers REFUSED to an update, with code 18 and
+the text `zone frozen` over a connection, takes no
 checkpoint, and takes no change of its files from a command. A command that changes one of its
 files, deletes the zone or rolls back over its files is refused, and the message says to edit the
 files in the configuration root and thaw. A save of a file of the zone waits, and the zone keeps
