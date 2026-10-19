@@ -34,7 +34,9 @@ impl ConfigManager {
     /// A zone that the parent does not hold is created, and passes. A zone that the parent holds
     /// and `files` does not is deleted whole, and passes. Any other zone with a file in the payload
     /// stays. An edit of its records, a `ReplaceFile`, `CreateFile` or `DeleteFile` of a `*.zone`
-    /// file or a new apex in `zone.toml`, is refused where the zone takes updates. With no parent,
+    /// file or a new apex in `zone.toml`, is refused where the zone takes updates, or where its
+    /// journal holds changes past the base of the parent, or does not read. A zone that the parent
+    /// lists in `unmarked` serves its files with no replay, so it takes the edit. With no parent,
     /// nothing runs, and nothing is refused.
     pub(super) fn check_hand_edit(
         &self,
@@ -113,6 +115,48 @@ impl ConfigManager {
         if !records && !apex_moved {
             return Ok(());
         }
+        let listed = parent.unmarked.iter().any(|listed| listed == id.as_str());
+        let journal = self.journal_changes(id, parent, listed)?;
+        if let Changes::Unbound = journal {
+            return Ok(());
+        }
+        // A zone that this process stops, or whose journal does not read, takes no freeze, so the
+        // refusal names the way back to a journal rather than the freeze.
+        if let Some(reason) = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+        {
+            // A journal that ends in a freeze takes no cut and no remake either, and a stopped zone
+            // takes no thaw, so nothing on this server brings it back yet (review HE2-003).
+            let problem = if self.journal_ends_in_freeze(id) {
+                format!(
+                    "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
+                     no hand edit. The thaw, the freeze and the journal commands all refuse such a \
+                     zone: this is a known dead end, and restoring from a backup is the way out \
+                     today"
+                )
+            } else {
+                format!(
+                    "zone {id} is stopped ({reason}), so it takes no hand edit. Bring its journal \
+                     back first, for example with tadoru zone journal cut or tadoru zone journal \
+                     remake"
+                )
+            };
+            return Err(refusal(self, id, &problem));
+        }
+        if let Changes::Unread(why) = &journal {
+            return Err(refusal(
+                self,
+                id,
+                &format!(
+                    "zone {id} takes no hand edit: its journal does not read ({why}), so nothing \
+                     says whether it holds changes that its files lack. Bring its journal back \
+                     first, for example with tadoru zone journal cut or tadoru zone journal remake"
+                ),
+            ));
+        }
         if before.policy().is_some() {
             return Err(refusal(
                 self,
@@ -124,8 +168,100 @@ impl ConfigManager {
                 ),
             ));
         }
-        Ok(())
+        match journal {
+            Changes::None | Changes::Unbound | Changes::Unread(_) => Ok(()),
+            Changes::Past => Err(refusal(
+                self,
+                id,
+                &format!(
+                    "zone {id} holds changes from the API or ACME that are not in its files yet. \
+                     They reach records.zone five minutes after the last change, so edit it \
+                     then, or freeze the zone first: tadoru zone freeze {id}"
+                ),
+            )),
+        }
     }
+
+    /// Whether the last whole transaction of the journal of zone `id` is a freeze, read as far as
+    /// it reads, a damaged tail after it included.
+    fn journal_ends_in_freeze(&self, id: &zone::ZoneId) -> bool {
+        std::fs::read(self.journal_path(id))
+            .ok()
+            .and_then(|bytes| zone::journal::read(&bytes).ok())
+            .and_then(|reading| reading.transactions.last().map(|(last, _)| last.kind))
+            == Some(zone::journal::Kind::Freeze)
+    }
+
+    /// Whether the journal of zone `id` holds a change transaction past the point that its files
+    /// hold under the running generation `parent` ([`ConfigManager::changes_in`]). A missing
+    /// journal holds none. A zone that `listed` says the parent lists in `unmarked` is
+    /// [`Changes::Unbound`] where the ledger gives it no anchor (ADR-079), and is read as any
+    /// other zone where a remake or a cut anchored it.
+    fn journal_changes(
+        &self,
+        id: &zone::ZoneId,
+        parent: &ConfigGeneration,
+        listed: bool,
+    ) -> Result<Changes, CommandError> {
+        let path = self.journal_path(id);
+        let reading = if std::fs::symlink_metadata(&path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            None
+        } else {
+            match std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| zone::journal::read(&bytes).map_err(|error| error.to_string()))
+            {
+                Ok(reading)
+                    if reading.header.zone == *id && reading.end == zone::journal::End::Whole =>
+                {
+                    Some(Ok(reading))
+                }
+                Ok(_) => Some(Err(
+                    "it belongs to another zone or does not end whole".to_string()
+                )),
+                Err(why) => Some(Err(why)),
+            }
+        };
+        if listed {
+            let marks = parent
+                .journals
+                .iter()
+                .find(|marks| marks.zone == id.as_str());
+            let header = match &reading {
+                Some(Ok(reading)) => Some(&reading.header),
+                _ => None,
+            };
+            let anchored = self
+                .chain_of_zone(id, parent.revision, marks, true, header)
+                .map_err(CommandError::from)?;
+            if anchored.is_none() {
+                return Ok(Changes::Unbound);
+            }
+        }
+        let reading = match reading {
+            None => return Ok(Changes::None),
+            Some(Err(why)) => return Ok(Changes::Unread(why)),
+            Some(Ok(reading)) => reading,
+        };
+        Ok(match self.changes_in(id, parent, &reading)? {
+            true => Changes::Past,
+            false => Changes::None,
+        })
+    }
+}
+
+/// What the journal of a zone holds past the point that its files hold.
+enum Changes {
+    /// No change transaction, or no journal.
+    None,
+    /// At least one change transaction.
+    Past,
+    /// The journal does not read, for this reason, so nothing says.
+    Unread(String),
+    /// The zone is listed in `unmarked` with no anchor, so no replay crosses its files.
+    Unbound,
 }
 
 /// Every path that `payload` edits as a person does: writes, deletes or sets, the members of a
