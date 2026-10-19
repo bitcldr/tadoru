@@ -52,6 +52,10 @@ caches, fast purge propagation.
    ends every session everywhere without a session ever leaving the node that issued it.
    Sessions stay node-local. A node in a cluster writes no setup token and redeems none
    until it is synchronized.
+9. `09-node-routes.md` - a request to one node that names another node of the cluster, which the
+   first node forwards there as the same account. The node selector of the web console needs it
+   (console ADR-005). An API token works on every node. A session works only on the node that issued
+   it, so that node forwards the request. Issue #342.
 
 ## Key design notes
 
