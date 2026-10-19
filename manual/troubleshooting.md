@@ -465,6 +465,15 @@ whose transaction could not be written stops the zone with `the thaw could not b
 next start appends it`, and the server takes no other change of the configuration until it is
 restarted.
 
+While the directory of a frozen zone is gone from the configuration root, every new zone directory
+there waits, and the log says `the directory of a frozen zone is gone and a new zone is there`, or
+`it is not clear which moved where` for more than one. A command that makes a zone meanwhile, such
+as `tadoru zone import`, is refused with `the directory of frozen zone ... is gone`, and so is a
+rollback that makes a zone again over a directory of it that you made.
+`tadoru zone thaw` of such a zone refuses with `looks like it moved there` and names the new
+directory. A thaw does not move a zone. Stop the server, move the directory back to
+`zones/<zone-id>/`, run `tadoru zone thaw`, rename the directory, then start the server.
+
 No state takes a dynamic update, with one exception. Where the journal of a zone at its files is
 missing and the server knows no update past its files, the next update makes the journal again, and
 the server applies it. A stop lasts until the server stops, or until a change of the

@@ -2024,6 +2024,44 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), revision);
     }
 
+    /// The thaw of a frozen zone renamed and edited is refused, names the new directory and the
+    /// way back, and leaves the zone frozen. Moved back, the zone thaws, and a rename after the
+    /// thaw is a deletion and a creation that the watcher takes.
+    #[test]
+    fn a_thaw_of_a_renamed_frozen_zone_names_the_move_back() {
+        let (dir, manager, reconciler, home) = frozen_beside_thawed();
+        let moved = renamed(&dir, &home, "new-arpa", "new.arpa");
+        let origin = || ChangeOrigin::Api {
+            user: "test".into(),
+        };
+        let thaw = |name: &str, now: i64| {
+            manager.thaw(
+                &home_arpa(),
+                CommandId::new(name).unwrap(),
+                origin(),
+                now,
+                crate::ThawSerial::AsWritten,
+            )
+        };
+        let error = thaw("thaw-1", 300).expect_err("the directory is gone");
+        let text = error.to_string();
+        assert!(
+            text.contains("zones/new-arpa/ looks like it moved there")
+                && text.contains("Move it back to zones/home-arpa/"),
+            "{text}"
+        );
+        assert!(manager.files_held(&home_arpa()).waits());
+
+        std::fs::rename(&moved, &home).unwrap();
+        thaw("thaw-2", 310).unwrap();
+        assert_eq!(manager.files_held(&home_arpa()), Held::Free);
+        std::fs::rename(&home, &moved).unwrap();
+        let done = reconciler.reconcile(320).unwrap();
+        assert!(done.refused.is_empty(), "{done:?}");
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert!(done.waiting.is_empty(), "{done:?}");
+    }
+
     /// Zones `home-arpa` alone in a revision, then with `lab-arpa` in the next, and `home-arpa`
     /// frozen: the manager, its reconciler, the revision of `home-arpa` alone, and the directory
     /// of `home-arpa`.
@@ -2292,6 +2330,51 @@ mod tests {
                 && second.contains("until those zones are thawed"),
             "{second}"
         );
+    }
+
+    /// The thaw takes only a directory that is not there as gone: a directory without its
+    /// `zone.toml` keeps the refusal of a zone that does not read, and a directory that cannot be
+    /// looked at says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_thaw_reads_only_a_missing_directory_as_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, manager, _reconciler, home) = frozen_beside_thawed();
+        let thaw = |name: &str| {
+            manager
+                .thaw(
+                    &home_arpa(),
+                    CommandId::new(name).unwrap(),
+                    ChangeOrigin::Api {
+                        user: "test".into(),
+                    },
+                    300,
+                    crate::ThawSerial::AsWritten,
+                )
+                .expect_err("the thaw is refused")
+                .to_string()
+        };
+        std::fs::remove_file(home.join("zone.toml")).unwrap();
+        let other = config(&dir).join("zones/other-arpa");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
+        let text = thaw("thaw-1");
+        assert!(
+            !text.contains("moved") && text.contains("no zone.toml"),
+            "{text}"
+        );
+
+        let zones = config(&dir).join("zones");
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&zones, mode(0o000)).unwrap();
+        // A user that the mode does not stop, such as root, cannot run the rest.
+        if std::fs::symlink_metadata(&home).is_ok() {
+            std::fs::set_permissions(&zones, mode(0o755)).unwrap();
+            return;
+        }
+        let text = thaw("thaw-2");
+        std::fs::set_permissions(&zones, mode(0o755)).unwrap();
+        assert!(text.contains("cannot be looked at"), "{text}");
     }
 
     /// The text of the log under `f`, at the info level and above.
