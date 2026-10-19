@@ -244,7 +244,8 @@ tadoru config: ./data/config/server.toml, setting forward[0].suffix: is the name
 | `stub zones, and this build holds`       | Keep at most 32 stub zones                                       |
 
 A stub turned off still counts against a zone, so turning the stub off does not clear `the name of
-the zone`.
+the zone`. A dynamic update that deletes the cut over a stub is refused with `inside the zone`, and
+the zone keeps the cut. Delete the stub first, and then send the update.
 
 ## A zone of yours at `localhost`
 

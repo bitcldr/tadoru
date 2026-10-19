@@ -1276,6 +1276,7 @@ impl ConfigManager {
                 &published.clients,
                 &published.server,
                 zones,
+                &published.stubs,
             )
             .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))
         };
@@ -1657,10 +1658,15 @@ impl ConfigManager {
                 .map_err(|error| {
                     format!("the replayed zones break a rule of a set of zones: {error}")
                 })?;
-            crate::cross_file::check_zones(&self.roots.config.path, &unserved.server, &set)
-                .map_err(|error| {
-                    format!("the replayed zones break a check across the files: {error}")
-                })?;
+            crate::cross_file::check_zones(
+                &self.roots.config.path,
+                &unserved.server,
+                &set,
+                &unserved.stubs,
+            )
+            .map_err(|error| {
+                format!("the replayed zones break a check across the files: {error}")
+            })?;
             Ok(set)
         };
         let (set, kept) = match checked(&zones_after) {
@@ -1775,6 +1781,7 @@ impl ConfigManager {
                 &self.roots.config.path,
                 &snapshot.server,
                 &snapshot.zones,
+                &snapshot.stubs,
             )?;
             return Ok((snapshot, out));
         }
@@ -1870,7 +1877,12 @@ impl ConfigManager {
         // The checks of the zones across the files, every time, on the set as the next start
         // serves it. A zone stopped for its journal counts by its name alone, a zone held stopped
         // whose journal replays counts with its replay, and a listed zone with its files.
-        crate::cross_file::check_zones(&self.roots.config.path, &snapshot.server, &snapshot.zones)?;
+        crate::cross_file::check_zones(
+            &self.roots.config.path,
+            &snapshot.server,
+            &snapshot.zones,
+            &snapshot.stubs,
+        )?;
         Ok((snapshot, out))
     }
 
@@ -2205,8 +2217,13 @@ impl ConfigManager {
         // passes above kept no replay that breaks one, so a refusal here does not come from a
         // journal. A zone at its files, or a name, breaks it with every replayed zone stopped. The
         // start refuses that set, as a check of the files alone did.
-        crate::cross_file::check_zones(&self.roots.config.path, &snapshot.server, &snapshot.zones)
-            .map_err(|error| E::from(super::CommandError::Invalid(error)))?;
+        crate::cross_file::check_zones(
+            &self.roots.config.path,
+            &snapshot.server,
+            &snapshot.zones,
+            &snapshot.stubs,
+        )
+        .map_err(|error| E::from(super::CommandError::Invalid(error)))?;
         let live = self
             .live
             .as_ref()
@@ -16178,6 +16195,99 @@ mod tests {
         assert!(zone.stopped().is_none() && zone.cut_at_or_above(&iot).is_some());
     }
 
+    /// A generation that adds a stub zone at `iot.<apex>`, whose server is inside it.
+    fn stub_at_iot(apex: &str) -> Payload {
+        let file = |name: &str, content: String| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/iot-stub/{name}")),
+            content,
+        };
+        Payload::Batch(vec![
+            file(
+                "zone.toml",
+                format!("name = \"iot.{apex}\"\nkind = \"stub\"\n"),
+            ),
+            file(
+                "records.zone",
+                format!(
+                    "iot.{apex}. 300 IN NS ns.iot.{apex}.\nns.iot.{apex}. 300 IN A 192.0.2.53\n"
+                ),
+            ),
+        ])
+    }
+
+    /// A stub at a cut that an update added passes, as a forward there does: the check of the
+    /// generation reads the zones with their journals replayed, and a check of the files alone
+    /// refuses it. The checkpoint of the zone then lands, and the next start serves the stub and
+    /// the cut (STT1-002, ST1-001).
+    #[test]
+    fn a_stub_at_a_cut_that_an_update_added_passes() {
+        let (dir, manager, _live) = serving();
+        FILES_ALONE.with(|files_alone| files_alone.set(true));
+        let error = manager
+            .submit(
+                super::super::tests::command("files", stub_at_iot("example.test")),
+                150,
+            )
+            .expect_err("the files hold no cut at iot");
+        assert!(error.to_string().contains("inside the zone"), "{error}");
+        let mut cut = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
+        cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
+        manager
+            .submit_update(command("cut", update(&cut, b"\x03iot")), 200)
+            .unwrap();
+        generation(&manager, "stub", stub_at_iot("example.test"), 260);
+        assert!(matches!(
+            manager.checkpoint(&example_test(), 300).unwrap(),
+            crate::Checkpointed::Made(_)
+        ));
+        drop(manager);
+        let (_manager, live, _replayed) = restarted(&dir);
+        let snapshot = live.snapshot();
+        let iot = dns_proto::Name::from_text("www.iot.example.test").unwrap();
+        assert!(
+            snapshot.stubs.covering(&iot).is_some(),
+            "the stub is served"
+        );
+        let zone = snapshot.zones.covering(&iot).unwrap();
+        assert!(zone.cut_at_or_above(&iot).is_some(), "the cut is served");
+    }
+
+    /// An update that deletes the cut over a stub inside the zone is refused, because the zone
+    /// would then answer the names of the stub itself. The cut and the stub stay (ST1-001).
+    #[test]
+    fn an_update_that_removes_the_cut_over_a_stub_is_refused() {
+        let (_dir, manager, live) = serving();
+        add_cut_zone(&manager, "third", 121);
+        generation(&manager, "stub", stub_at_iot("third.test"), 130);
+        let command = Command {
+            id: id("cut-third"),
+            origin: ChangeOrigin::DynamicUpdate {
+                zone: String::from("third-test"),
+            },
+            revision: None,
+            payload: Payload::ZoneUpdate {
+                zone: zone::ZoneId::new("third-test").unwrap(),
+                update: update_in(
+                    b"\x05third\x04test\x00",
+                    &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0],
+                    b"\x03iot",
+                ),
+                sender: sender(),
+                transport: Transport::Tcp,
+            },
+        };
+        let refused = manager
+            .submit_update(command, 230)
+            .expect_err("the cut over a stub");
+        let said = format!("{refused:?}");
+        assert!(said.contains("inside the zone third-test"), "{said}");
+        let iot = dns_proto::Name::from_text("www.iot.third.test").unwrap();
+        let snapshot = live.snapshot();
+        assert!(snapshot.stubs.covering(&iot).is_some());
+        let zone = snapshot.zones.covering(&iot).unwrap();
+        assert!(zone.cut_at_or_above(&iot).is_some(), "the cut stays");
+    }
+
     /// The journal of the zone of such a forward is damaged. A change of `server.toml` still
     /// passes, because the check reads the zone that it stops by its name alone. The start then
     /// stops that zone, and serves `other.test`.
@@ -21110,6 +21220,7 @@ mod tests {
                         &published.clients,
                         &published.server,
                         &with,
+                        &published.stubs,
                     )
                 });
                 checked.expect("the set passes");

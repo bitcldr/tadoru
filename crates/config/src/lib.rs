@@ -174,7 +174,8 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     let parts = zones::parts_under(&roots.config.path)?;
     let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts)?;
     let zones = zones::assemble(&roots.config.path, parts, server.local_zones())?;
-    let stubs = zone::Stubs::new(stubs, &zones)
+    // Against each other here, and against the zones in the check across the files.
+    let stubs = zone::Stubs::without_zones(stubs)
         .map_err(|error| zones::stub_set_refused(&roots.config.path, &error))?;
     cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     let config = Config {
@@ -193,6 +194,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         &config.clients,
         &config.server,
         &config.zones,
+        &config.stubs,
     )?;
     let patterns = patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
     Ok(Config { patterns, ..config })
@@ -333,9 +335,9 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
     let (stubs, _) = zones::stubs_in(root, &zone_parts)?;
     let zones = zones::assemble(root, zone_parts, server.local_zones())?;
     let stubs =
-        zone::Stubs::new(stubs, &zones).map_err(|error| zones::stub_set_refused(root, &error))?;
+        zone::Stubs::without_zones(stubs).map_err(|error| zones::stub_set_refused(root, &error))?;
     cross_file::check_stubs(root, &server, &stubs)?;
-    cross_file::check(root, &blocking, &clients, &server, &zones)?;
+    cross_file::check(root, &blocking, &clients, &server, &zones, &stubs)?;
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
     // the restore rather than the start that follows it.

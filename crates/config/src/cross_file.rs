@@ -55,9 +55,10 @@ pub fn check(
     clients: &Checked,
     server: &Server,
     zones: &Zones,
+    stubs: &zone::Stubs,
 ) -> Result<(), ConfigError> {
     check_groups(root, blocking, clients)?;
-    check_zones(root, server, zones)
+    check_zones(root, server, zones, stubs)
 }
 
 /// Check `blocking.toml` and `clients.toml` against each other.
@@ -85,8 +86,20 @@ pub fn check_groups(
 /// A stopped zone takes part by its name alone. It answers SERVFAIL for every name in it. Its files
 /// can lack what its journal holds, so what it delegates and what its ANAMEs ask for are not known
 /// (`09-authoritative-zones/05-dynamic-updates.md`). So stopping a zone never adds a refusal.
-pub fn check_zones(root: &Path, server: &Server, zones: &Zones) -> Result<(), ConfigError> {
+///
+/// The stub zones `stubs` are checked against the zones here too ([`zone::Stubs::check_against`]),
+/// on every set as it is served: an update that removes the cut above a stub is refused, and one
+/// that adds a cut lets a revision add a stub at it (`09-authoritative-zones/07-zone-types.md`).
+pub fn check_zones(
+    root: &Path,
+    server: &Server,
+    zones: &Zones,
+    stubs: &zone::Stubs,
+) -> Result<(), ConfigError> {
     no_forward_lands_in_a_zone(root, server, zones)?;
+    stubs
+        .check_against(zones)
+        .map_err(|error| crate::zones::stub_set_refused(root, &error))?;
     no_negative_anchor_lands_where_nothing_validates(root, server, zones)?;
     every_aname_target_has_a_route(root, server, zones)?;
     no_aname_target_is_narrower_than_its_owner(root, server, zones)
@@ -95,8 +108,8 @@ pub fn check_zones(root: &Path, server: &Server, zones: &Zones) -> Result<(), Co
 /// Check `server.toml` against the stub zones of the set
 /// (`09-authoritative-zones/07-zone-types.md`).
 ///
-/// Apart from [`check_zones`], because the stubs are checked against the zones as they are written,
-/// where the set is read, and the zones as they are served take no stub.
+/// Apart from [`check_zones`], because these checks read `server.toml` and the stubs alone, and
+/// no update changes either.
 pub fn check_stubs(root: &Path, server: &Server, stubs: &zone::Stubs) -> Result<(), ConfigError> {
     no_forward_at_the_apex_of_a_stub(root, server, stubs)
 }
@@ -1398,8 +1411,15 @@ mod tests {
             let server = server(&format!(
                 "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
             ));
-            let error = check(root(), &blocking(""), &Checked::default(), &server, &zones)
-                .expect_err("the zone already answers it");
+            let error = check(
+                root(),
+                &blocking(""),
+                &Checked::default(),
+                &server,
+                &zones,
+                &zone::Stubs::default(),
+            )
+            .expect_err("the zone already answers it");
             assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
             assert_eq!(error.file, root().join(crate::server::FILE));
             let said = error.to_string();
@@ -1421,7 +1441,15 @@ mod tests {
                 "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
             ));
             assert!(
-                check(root(), &blocking(""), &Checked::default(), &server, &zones).is_ok(),
+                check(
+                    root(),
+                    &blocking(""),
+                    &Checked::default(),
+                    &server,
+                    &zones,
+                    &zone::Stubs::default()
+                )
+                .is_ok(),
                 "{suffix} is nothing the zone answers"
             );
         }
@@ -1457,7 +1485,14 @@ mod tests {
             let server = server(&format!(
                 "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
             ));
-            let checked = check(root(), &blocking(""), &Checked::default(), &server, &zones);
+            let checked = check(
+                root(),
+                &blocking(""),
+                &Checked::default(),
+                &server,
+                &zones,
+                &zone::Stubs::default(),
+            );
             assert!(checked.is_ok(), "{suffix} is below a cut: {checked:?}");
         }
         for suffix in [
@@ -1469,8 +1504,15 @@ mod tests {
             let server = server(&format!(
                 "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
             ));
-            let error = check(root(), &blocking(""), &Checked::default(), &server, &zones)
-                .expect_err("the zone answers it");
+            let error = check(
+                root(),
+                &blocking(""),
+                &Checked::default(),
+                &server,
+                &zones,
+                &zone::Stubs::default(),
+            )
+            .expect_err("the zone answers it");
             assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
             assert!(error.to_string().contains("example-com"), "{error}");
         }
@@ -1494,6 +1536,7 @@ mod tests {
             &Checked::default(),
             &server,
             &with_cuts(),
+            &zone::Stubs::default(),
         )
         .expect_err("nothing below the cut checks a signature");
         assert_eq!(
@@ -1528,6 +1571,7 @@ mod tests {
                 &Checked::default(),
                 &server(&entry(suffix)),
                 &zones,
+                &zone::Stubs::default(),
             )
             .expect_err("the zone answers it without validation");
             assert_eq!(
@@ -1548,7 +1592,8 @@ mod tests {
                     &blocking(""),
                     &Checked::default(),
                     &server(&entry(suffix)),
-                    &zones
+                    &zones,
+                    &zone::Stubs::default()
                 )
                 .is_ok(),
                 "{suffix} is nothing the zone answers"
@@ -1579,6 +1624,7 @@ mod tests {
                 &Checked::default(),
                 &server(&text(forward, suffix)),
                 &zones,
+                &zone::Stubs::default(),
             )
         };
 
@@ -1638,6 +1684,7 @@ mod tests {
             &Checked::default(),
             &server,
             &with_zone("in-addr.arpa"),
+            &zone::Stubs::default(),
         )
         .expect_err("the operator's reverse zone holds every name under it");
         assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
@@ -1661,6 +1708,7 @@ mod tests {
             &Checked::default(),
             &server,
             &with_zone("home.arpa"),
+            &zone::Stubs::default(),
         )
         .expect_err("the second entry is the zone's own name");
         assert_eq!(error.setting.as_deref(), Some("forward[1].suffix"));
@@ -1687,8 +1735,15 @@ mod tests {
         )
         .expect("two zones of the operator's own");
         let server = server("[[forward]]\nsuffix = \"a.iot.home.arpa\"\nto = [\"192.168.1.1\"]\n");
-        let error = check(root(), &blocking(""), &Checked::default(), &server, &zones)
-            .expect_err("both zones cover it");
+        let error = check(
+            root(),
+            &blocking(""),
+            &Checked::default(),
+            &server,
+            &zones,
+            &zone::Stubs::default(),
+        )
+        .expect_err("both zones cover it");
         let said = error.to_string();
         assert!(said.contains("inner"), "{said}");
         assert!(!said.contains("outer"), "{said}");
@@ -1834,6 +1889,7 @@ mod tests {
                 &Checked::default(),
                 &none,
                 &home_with(lines),
+                &zone::Stubs::default(),
             )
             .expect_err(lines);
             assert_eq!(
@@ -1869,7 +1925,8 @@ mod tests {
                     &blocking(""),
                     &Checked::default(),
                     route,
-                    &home_with(lines)
+                    &home_with(lines),
+                    &zone::Stubs::default()
                 )
                 .is_ok(),
                 "{lines}"
@@ -1886,7 +1943,8 @@ mod tests {
                     &blocking(""),
                     &Checked::default(),
                     &none,
-                    &home_with(lines)
+                    &home_with(lines),
+                    &zone::Stubs::default()
                 )
                 .is_ok(),
                 "{lines}"
@@ -1910,7 +1968,7 @@ mod tests {
 
     /// The checks of the zones alone, on a server that `text` writes.
     fn zones_with(text: &str, zones: &Zones) -> Result<(), ConfigError> {
-        check_zones(root(), &server(text), zones)
+        check_zones(root(), &server(text), zones, &zone::Stubs::default())
     }
 
     /// A `[[forward]]` at the apex of a stub zone that is on is refused, naming the suffix and the
@@ -2213,7 +2271,9 @@ mod tests {
         for text in &servers {
             let server = server(text);
             let passes: Vec<bool> = (0..all)
-                .map(|mask| check_zones(root(), &server, &with(mask)).is_ok())
+                .map(|mask| {
+                    check_zones(root(), &server, &with(mask), &zone::Stubs::default()).is_ok()
+                })
                 .collect();
             for (mask, passed) in passes.iter().enumerate() {
                 for (more, passes_too) in passes.iter().enumerate() {
