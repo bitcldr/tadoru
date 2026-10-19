@@ -439,6 +439,60 @@ impl ConfigManager {
     }
 }
 
+impl ConfigManager {
+    /// How a restore takes each frozen journal of the state root ([`crate::journal::frozen_zones`]):
+    /// held, where the running revision holds the zone, its journal reads whole and no thaw of the
+    /// running generation waits for it, and else an orphan, a damaged journal or a waiting thaw. An
+    /// error where the running revision has no record to read.
+    pub fn frozen_at_restore(
+        &self,
+    ) -> Result<Vec<(zone::ZoneId, crate::journal::FrozenAtRestore)>, CommandError> {
+        use crate::journal::{FrozenAtRestore, FrozenJournal};
+        let journals = crate::journal::frozen_zones(&self.roots.state.path);
+        if journals.is_empty() {
+            return Ok(Vec::new());
+        }
+        let held = match self.generations.current().map_err(CommandError::Invalid)? {
+            Some(revision) => {
+                self.recorded_generation(revision)?
+                    .ok_or_else(|| {
+                        CommandError::Invalid(ConfigError::invalid(
+                            self.control.path(),
+                            "generation",
+                            format!("the running revision {revision} has no record to read"),
+                        ))
+                    })?
+                    .manifest
+            }
+            None => Vec::new(),
+        };
+        let holds = |zone: &zone::ZoneId| {
+            let meta = std::path::Path::new(crate::zones::DIR)
+                .join(zone.as_str())
+                .join(crate::zones::META);
+            held.iter().any(|entry| entry.path == meta)
+        };
+        journals
+            .into_iter()
+            .map(|(zone, journal)| {
+                let at = match journal {
+                    FrozenJournal::Damaged(freeze) => FrozenAtRestore::Damaged(freeze),
+                    FrozenJournal::Whole(freeze) if !holds(&zone) => {
+                        FrozenAtRestore::Orphan(freeze)
+                    }
+                    FrozenJournal::Whole(freeze)
+                        if self.thawed_by_waiting(&zone, freeze.sequence, freeze.serial)? =>
+                    {
+                        FrozenAtRestore::Waiting(freeze)
+                    }
+                    FrozenJournal::Whole(freeze) => FrozenAtRestore::Held(freeze),
+                };
+                Ok((zone, at))
+            })
+            .collect()
+    }
+}
+
 /// The refusal of a freeze of `zone`, naming its `zone.toml` in the config root.
 fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(ConfigError::invalid(

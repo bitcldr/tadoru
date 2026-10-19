@@ -1357,6 +1357,91 @@ fn restore(
     )
 }
 
+/// What the dry run of a restore says of the frozen journals of the state root, from the journal
+/// files alone. It opens no database, so the preview writes nothing past the roots and the lock
+/// (review FR2-002). Which of them refuses the run with `--yes` takes the ledger
+/// ([`frozen_at_restore`]).
+fn frozen_preview(roots: &Roots) {
+    use config::journal::FrozenJournal;
+    for (zone, journal) in config::journal::frozen_zones(&roots.state.path) {
+        match journal {
+            FrozenJournal::Whole(freeze) => println!(
+                "with --yes, this restore is refused while zone {zone} is frozen at serial {}, \
+                 where the running configuration holds the zone and no thaw of it waits for the \
+                 start: thaw it first with tadoru zone thaw {zone}, then restore",
+                freeze.serial
+            ),
+            FrozenJournal::Damaged(freeze) => println!("{}", damaged(&zone, freeze.serial)),
+        }
+    }
+}
+
+/// The warning of a restore over the journal of `zone`, which ends in the freeze at `serial`
+/// before a damaged frame.
+fn damaged(zone: &zone::ZoneId, serial: u32) -> String {
+    format!(
+        "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
+         damaged frame, so the start stops the zone. The restore goes on"
+    )
+}
+
+/// What a restore with `--yes` says of the frozen journals of the state root: each one that no
+/// thaw takes is a warning on standard output, and the first one that a thaw takes is the
+/// refusal it gives back. It opens the state root beside its owner
+/// ([`ConfigManager::open_beside`]), so it sweeps no staging directory and records no first
+/// boot. The opening of `control.sqlite` can apply a migration, which the restore then replaces.
+fn frozen_at_restore(roots: &Roots) -> Option<String> {
+    use config::journal::FrozenAtRestore;
+    if config::journal::frozen_zones(&roots.state.path).is_empty() {
+        return None;
+    }
+    let classified = ConfigManager::open_beside(roots)
+        .map_err(|error| error.to_string())
+        .and_then(|manager| {
+            manager
+                .frozen_at_restore()
+                .map_err(|error| error.to_string())
+        });
+    let journals = match classified {
+        Ok(journals) => journals,
+        Err(why) => {
+            println!(
+                "warning: a journal here ends in a freeze, and the state root does not say which \
+                 zone it holds ({why}). The restore goes on, and the freeze stays in the journal"
+            );
+            return None;
+        }
+    };
+    let mut refusal = None;
+    for (zone, at) in journals {
+        match at {
+            FrozenAtRestore::Held(freeze) => {
+                refusal.get_or_insert_with(|| {
+                    format!(
+                        "zone {zone} is frozen at serial {}, and a restore would leave its files \
+                         apart from the revision it puts back: thaw it first with tadoru zone thaw \
+                         {zone}, then restore",
+                        freeze.serial
+                    )
+                });
+            }
+            FrozenAtRestore::Orphan(freeze) => println!(
+                "warning: the journal of zone {zone} ends in the freeze at serial {}, and the \
+                 running revision holds no such zone. The restore goes on, and a zone made again \
+                 at that id is frozen",
+                freeze.serial
+            ),
+            FrozenAtRestore::Damaged(freeze) => println!("{}", damaged(&zone, freeze.serial)),
+            FrozenAtRestore::Waiting(freeze) => println!(
+                "warning: a thaw of zone {zone} from the freeze at serial {} waits for the start. \
+                 The restore goes on",
+                freeze.serial
+            ),
+        }
+    }
+    refusal
+}
+
 /// [`restore`], with what it says of the records of DNS-01 challenges written to `report`.
 fn restore_reporting(
     roots: &Roots,
@@ -1415,12 +1500,23 @@ fn restore_reporting(
         "and it writes {} from the restored configuration",
         roots.config.path.display()
     );
+    // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
+    // projection would leave its files in the config root while the restored revision serves
+    // others, and a zone that the archive lacks would come back frozen with no files to thaw
+    // (`09-authoritative-zones/06-freeze-thaw.md`). A zone that a thaw can take refuses the
+    // restore before any file of the installation is replaced. Every other frozen journal is named,
+    // and the restore goes on, because no thaw takes it. A dry run names each frozen journal after
+    // its plan from the files alone, and opens no database (review FR2-002).
     if !yes {
+        frozen_preview(roots);
         // Replaced, rather than written. The roots and the lock file are there by now,
         // which review was right to call a write. Nothing of the installation was
         // touched, and that is what an operator is reading this line for.
         println!("nothing was replaced. Run it again with --yes to do it");
         return Ok(());
+    }
+    if let Some(problem) = frozen_at_restore(roots) {
+        return Err(problem);
     }
 
     // Before anything is replaced. A restore is several durability domains and
@@ -7462,6 +7558,106 @@ mod tests {
             !state::backup::unfinished(&roots.state.path),
             "a finished restore left the mark, so the server will not start"
         );
+    }
+
+    /// The sha-256 of each file under `root`, by its path, to show that nothing was written.
+    fn digests_under(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(at) = stack.pop() {
+            for entry in std::fs::read_dir(&at).unwrap().flatten() {
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    stack.push(path);
+                } else {
+                    found.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    /// A restore over a frozen zone that a thaw takes is refused before it replaces any file of the
+    /// installation, and names the zone and the thaw. The dry run shows its plan and names the
+    /// zone, and writes nothing but the roots and the lock. After the thaw, the restore goes
+    /// through.
+    #[test]
+    fn a_restore_over_a_frozen_zone_is_refused() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        freeze_zone(&roots, "home-arpa").unwrap();
+        // A staging directory that a run left, which the owner of the state root sweeps.
+        let staging = roots.state.path.join("generations").join(".staging.left");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("server.toml"), "# left\n").unwrap();
+        // The count first, because an open of the database can rewrite its pages.
+        let rows_before = state::ControlStore::open(&roots.state.path)
+            .unwrap()
+            .revisions(100)
+            .unwrap()
+            .len();
+        let state_before = digests_under(&roots.state.path);
+        let config_before = digests_under(&roots.config.path);
+        let without_lock = |set: std::collections::BTreeMap<PathBuf, Vec<u8>>| {
+            set.into_iter()
+                .filter(|(path, _)| !path.ends_with("lock"))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        // The dry run writes the roots and the lock, and nothing else: the staging directory and
+        // every octet of the databases stay (review FR2-002).
+        restore(&roots, &archive, None, false, "0.1.0").unwrap();
+        assert_eq!(
+            without_lock(digests_under(&roots.state.path)),
+            without_lock(state_before.clone())
+        );
+        assert_eq!(digests_under(&roots.config.path), config_before);
+        let error = restore(&roots, &archive, None, true, "0.1.0").expect_err("frozen");
+        assert!(
+            error.contains("zone home-arpa is frozen")
+                && error.contains("tadoru zone thaw home-arpa"),
+            "{error}"
+        );
+        assert_eq!(digests_under(&roots.config.path), config_before);
+        // The run with --yes reads the running revision beside the owner, which opens
+        // `control.sqlite` and can rewrite its own pages. Nothing else in the state root moves,
+        // the staging directory included, and the ledger keeps its rows.
+        let kept = |set: std::collections::BTreeMap<PathBuf, Vec<u8>>| {
+            set.into_iter()
+                .filter(|(path, _)| {
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("");
+                    name != "lock" && !name.starts_with("control.sqlite")
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(kept(digests_under(&roots.state.path)), kept(state_before));
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        assert_eq!(control.revisions(100).unwrap().len(), rows_before);
+        // A thawed journal stops no restore.
+        thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap();
+        let later = dir.path().join("later.tar.gz");
+        backup(&roots, Some(later.clone()), false, None, "0.1.0").unwrap();
+        restore(&roots, &later, None, true, "0.1.0").unwrap();
+    }
+
+    /// A journal that does not read says nothing of a freeze, as the start reads it, so it does not
+    /// stop a restore. The restore leaves the journal as it is.
+    #[test]
+    fn a_restore_over_a_journal_that_does_not_read_goes_through() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        freeze_zone(&roots, "home-arpa").unwrap();
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        std::fs::write(&journal, b"not a journal").unwrap();
+        restore(&roots, &archive, None, false, "0.1.0").unwrap();
     }
 
     /// The end of a restore holds the lines of the DNS-01 challenges and the held adds of the
