@@ -368,13 +368,20 @@ mod tests {
 
     /// A name server on loopback, over UDP and TCP on one port, that answers as `answering` says.
     async fn responder(answering: Arc<Mutex<Answering>>) -> u16 {
-        let udp = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let port = udp.local_addr().unwrap().port();
-        let tcp = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap();
+        // A port that the system gives for UDP can be taken for TCP, so another port is tried
+        // where it is.
+        let mut tries = 0;
+        let (udp, port, tcp) = loop {
+            let udp = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let port = udp.local_addr().unwrap().port();
+            match tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+                Ok(tcp) => break (udp, port, tcp),
+                Err(_) if tries < 50 => tries += 1,
+                Err(error) => panic!("no port is free for both UDP and TCP: {error}"),
+            }
+        };
         let by_udp = Arc::clone(&answering);
         tokio::spawn(async move {
             let mut buffer = vec![0; 4096];
