@@ -255,7 +255,8 @@ The binary runs one task, in `tadoru/src/aname.rs`. It holds a timer per owner:
    that the chain of that lookup reached, and the rule of a target behind a forward for every
    name of that chain that a `[[forward]]` or a stub answers. An outside alias can change after
    the configuration was checked, and point into a narrower zone or out to such a route. A lookup
-   that breaks either rule fails, and the set keeps its last good value.
+   that breaks either rule drops the set, because its last value came by a way that the rule
+   refuses now as well, and the owner answers Not Ready until a lookup passes.
 4. An answer from outside goes through the rebinding check, with the setting of the route that
    answered it (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). A target in a local zone
    is local data, and the check does not apply to it.
@@ -283,8 +284,9 @@ or a stub answers needs the `query_from` of the owner's zone inside `allow_recur
 `Node::encrypted_listener` gives it: DNS over TLS, HTTPS, QUIC or HTTP/3, or plain HTTP from a
 reverse proxy, on an address or on `doh.sock`. The ordinary upstream and the zones that this build
 serves itself need no rule. A zone of the owner that the running revision lacks fails the lookup
-too. A broken rule is `pipeline::Forbidden`, which names it. The task keeps the last good value of
-the set, and the warning of the streak names the rule. `flatten_lookup`, which the wait of DNS-01
+too. A broken rule is `pipeline::Forbidden`, which names it. The task drops the set of such a lookup
+(`Flattened::forbid`), where any other failed lookup marks the set failed and keeps it, and the
+warning of the streak names the rule. `flatten_lookup`, which the wait of DNS-01
 calls, keeps no owner and checks neither rule. The plan had one method with the owner as an
 argument. A second method leaves the DNS-01 wait as it was. Review found a name below a cut read
 as its zone alone, and a refusal that only a debug line named.
@@ -345,12 +347,23 @@ lookup carries the revision it started from, and one that ends under another wri
 lookup that panics counts as a failed one, so its owner keeps going. The task keeps no copy of a
 set: a failed lookup marks the set in `Flattened`.
 
-The `query_from` task adds one more rule to the hand-over, with the setting it reads
-(`08-zone-defaults.md`). Each set then records the zones of this server that its last lookup
-reached. The hand-over keeps a set where the `query_from` rule still holds under the new revision,
-for the owner's zone and for every zone that the set recorded, and drops every other set. So a zone
-that narrows its list, and an owner zone that widens its own, take effect with the revision. Until
-then a set records no zone, and the hand-over drops what the rules above name.
+The hand-over judges each set again. Each set records the chain of names that each of its
+lookups read, the target first, with the type it asked: the chain that `flatten_lookup_of`
+judged (`FlatSet::chains`). At the hand-over of a revision, the new policy runs
+`Policy::may_flatten` on each chain for the zone of the owner (`Policy::keeps_set`), before any
+query reads that policy, and a set whose chain fails is dropped. The publish of new zones after
+a dynamic update does the same, because an update can add a cut. So a narrower recursion list, an
+encrypted listener, a forward or a stub on the way, a wider `query_from` of the owner's zone,
+and a cut that makes an unchanged forward answer a name of the chain each drop the sets that
+they forbid, and only those. The drop of the rebinding settings and of changed ANAME records
+stays. A set holds 16 chains at most, one per target and type, of at most `zone::MAX_CHAIN` + 1
+names. A hand-over and a publish each move a fence (`flattened::Fence`), which a lookup of the
+task reads when it starts. A lookup writes its set only where the fence did not move
+(`Flattened::insert_read`), so a lookup across a publish of zones, which moves no revision, stores
+no set that the new zones forbid. Review found the first rule, a list of the settings to compare,
+missing a change in the shape of a zone, and then a set stored after the re-judge. The identity of
+a cached answer leaves `encrypted_listener` out, because it says who may ask, as the recursion
+lists do.
 
 Each reload hands its revision to `Flattened` before queries read it. `DnsService::reload` calls
 `Flattened::hand_over` just before it swaps the policy that queries read, and the commit step of the
@@ -426,7 +439,8 @@ its refusal with a design of its own. `11-zone-replication/00-phase.md` and
       operator that the local chain of the target reaches through a CNAME or a DNAME.
 - [x] The check of both rules again at each lookup, for every zone and route that the chain of the
       lookup reached (step 3 of "The flattening task" above), a name below a cut by the route of
-      a name that no zone holds: `DnsService::flatten_lookup_of`.
+      a name that no zone holds: `DnsService::flatten_lookup_of`. The hand-over, and the publish of
+      new zones, judge each set again, and drop a set whose chain the new policy refuses.
 - [ ] The refusal of a target behind a forward or a stub for a public owner, at the check of the
       set. It reads `node.toml`, so `cross_file::check_zones` takes the node.
 - [x] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
