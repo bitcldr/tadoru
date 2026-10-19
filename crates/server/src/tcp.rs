@@ -1,7 +1,7 @@
 //! The TCP transport.
 //!
 //! TCP is not a fallback. RFC 7766 section 5 requires it, DNS over TLS builds on
-//! it in phase 08, and zone transfers need it in phase 10. A client also arrives
+//! it in phase 08, and zone transfers need it in phase 11. A client also arrives
 //! here whenever a UDP answer came back truncated.
 //!
 //! Each message is framed by a two-byte length prefix (RFC 1035 section 4.2.2).

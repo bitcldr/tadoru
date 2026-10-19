@@ -166,9 +166,9 @@ zone is validated, which is where a zone with a mistake in it belongs.
 
 | Not here                    | Where    |
 | ---------------------------- | -------- |
-| Zone transfers and NOTIFY    | Phase 10 |
+| Zone transfers and NOTIFY    | Phase 11 |
 | Dynamic updates              | Phase 09 |
-| DNSSEC signing               | Phase 11 |
+| DNSSEC signing               | Phase 12 |
 | MX, SRV, NAPTR and the rest  | Phase 09 |
 
 Wildcards landed here, ahead of phase 09. ADR-056 found that this engine's own limits remove the
@@ -447,7 +447,7 @@ that task is ticked a zone is checked and answers nothing.
       which is RFC 1035 section 4.1.1: the server declines the operation as policy. Two reasons.
       This build holds no transfer of any zone, so "ask the server that has it" is not why it says
       no. And two codes tell an unauthenticated client which zones exist, which one code does not.
-      `10-zone-replication/` builds transfers, and that is where the second code earns its place.
+      `11-zone-replication/` builds transfers, and that is where the second code earns its place.
 - [x] The transfer branch inside `Answer::blocked` deleted, with the AXFR column of the mode table
       in `04-blocking-responses.md` and in `manual/blocking.md`. Once the policy step refuses a
       transfer, that branch was unreachable, and the column read as a mode decision. Its unit test

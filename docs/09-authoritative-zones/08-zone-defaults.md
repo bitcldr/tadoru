@@ -93,7 +93,7 @@ query_from = ["0.0.0.0/0", "::/0"]
 | `name_server` | none                 | No value is right for every network. See below                    |
 | `responsible` | `hostmaster`         | RFC 2142 section 7                                               |
 | `soa_ttl`     | 3600                 | The lifetime of the SOA record itself                            |
-| `refresh`     | 3600                 | NOTIFY of phase 10 carries a change at once. This is the fallback |
+| `refresh`     | 3600                 | NOTIFY of phase 11 carries a change at once. This is the fallback |
 | `retry`       | 900                  | A quarter of the refresh                                          |
 | `expire`      | 1209600 (two weeks)  | The low end of RFC 1912 section 2.2                               |
 | `minimum`     | 300                  | A name that a DHCP server adds later is not hidden for an hour    |
@@ -186,7 +186,7 @@ What is built (`crates/zone/src/serial.rs`):
   day count is an `i64`, so a time of any `u64` of seconds reads as its own day.
 - `is_ahead` is the comparison of RFC 1982 section 3.2, and a distance of exactly 2^31 is not ahead.
   It is the third such comparison in the workspace, beside `SerialTime` of `resolver` and the spans
-  of `cache`. A serial type in `dns-proto` that all three share waits for phase 10, where the
+  of `cache`. A serial type in `dns-proto` that all three share waits for phase 11, where the
   transfer of a zone compares serials too.
 - The property test checks the edges of the space and a million pairs of a seeded generator, because
   every old serial times every time is too many to check one by one. Each pair also tries a time
@@ -309,7 +309,7 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982): the addition of section 3.1 and the
   comparison of section 3.2, for the three schemes and for the update. Both are built, in
   `zone::serial`. A distance of exactly 2^31 is not ahead, where section 3.2 leaves it undefined.
-  The resolver and the cache keep comparisons of their own, and phase 10 uses the same rules for a
+  The resolver and the cache keep comparisons of their own, and phase 11 uses the same rules for a
   transfer.
 - [RFC 1912](https://datatracker.ietf.org/doc/html/rfc1912): only the values of the SOA in section
   2.2, as the defaults of the table. The rest of the RFC is advice on the content of a zone, which

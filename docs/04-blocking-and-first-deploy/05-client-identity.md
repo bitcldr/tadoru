@@ -33,9 +33,9 @@ television's subnet gets the television's rules, or worse, asserts the work lapt
 gets none.
 
 Phase 05 brings trusted inbound EDNS Client Subnet, phase 08 brings the PROXY protocol,
-and phase 13 brings MAC addresses from the lease table. Each one fills a part of a model
+and phase 14 brings MAC addresses from the lease table. Each one fills a part of a model
 that already keeps the three apart, rather than a rewrite of a model that does not. Phase 05
-and phase 08 fill the delegated part, and phase 13 fills the derived one.
+and phase 08 fill the delegated part, and phase 14 fills the derived one.
 
 ## Spec
 
@@ -76,7 +76,7 @@ different fields.
 | ----------- | ----------------------------------- | ----------------------- |
 | `observed`  | The packet and the socket            | This phase              |
 | `delegated` | An EDNS Client Subnet option, a PROXY protocol header | Phase 05, phase 08 |
-| `derived`   | The DHCP lease table                 | Phase 13                |
+| `derived`   | The DHCP lease table                 | Phase 14                |
 
 `Delegated` and `Derived` are structs with no fields in this phase. They are in the type so
 that the reader who adds one has to say which kind it is.
@@ -140,7 +140,7 @@ Three consequences, each stated rather than discovered:
   address does.
 - `clients.toml` is a shared file and a listening address belongs to one machine
   (`00-project/05-storage-layout.md`). In a cluster, a rule about `10.0.5.53` applies on
-  whichever node holds that address. That is what an operator means on one machine. Phase 12 is
+  whichever node holds that address. That is what an operator means on one machine. Phase 13 is
   where a per-node override belongs.
 
 Nothing here selects by port. A source port is a number the operating system picked, and a
@@ -201,7 +201,7 @@ keeps its prefix. So a `/64` selector is what catches that phone tomorrow.
 What a `/64` selects is the link rather than the phone. Every device on that link is in
 it, so the selector answers "the guest network" and not "the tablet". Review found the
 first draft calling it a client identity, which it is not. Per-device policy over IPv6
-needs a stable address, from a DHCPv6 reservation or a static one. Phase 13 is where the
+needs a stable address, from a DHCPv6 reservation or a static one. Phase 14 is where the
 lease table makes a device identity out of what the network already knows.
 
 ### The two empty parts, and the shape of the door
@@ -216,7 +216,7 @@ sender is trusted. That rule is phase 05's, and RFC 7871 section 11 says why it 
 
 A derived identity needs one thing more: a store to look it up in, and a statement about
 how stale an answer from it is allowed to be. A lease that expired an hour ago is not
-evidence about the machine at that address now. Phase 13 owns that, and it owns it in
+evidence about the machine at that address now. Phase 14 owns that, and it owns it in
 `Derived` rather than in `Observed`. So a reader never mistakes a lookup for a fact about
 the packet.
 
@@ -328,7 +328,7 @@ content is keyed by the source and its settings rather than by a revision number
 ## Tasks
 
 - [x] `Identity`, `Observed`, `Delegated` and `Derived` in `core`, with the last two empty and
-      documented as the doors phases 05, 08 and 13 come through.
+      documented as the doors phases 05, 08 and 14 come through.
 - [x] `Transport` moved from `pipeline` to `core`, and every user updated.
 - [x] `arrived_on` in `QueryContext`, and every transport filling it.
 - [x] `clients.toml` in `config`: `[[client]]` with `name`, `addresses`, `subnets` and

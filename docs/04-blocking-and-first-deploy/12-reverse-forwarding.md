@@ -15,7 +15,7 @@ the last section says what that costs.
 
 ## Why
 
-Until phase 13 this server does not run DHCP, so it does not know that `192.168.1.42` is the
+Until phase 14 this server does not run DHCP, so it does not know that `192.168.1.42` is the
 kitchen tablet. The router does. Forwarding the names the router owns is the difference between a
 house whose devices have names and a house where they have addresses.
 
@@ -269,7 +269,7 @@ list.
 
 Phase 04's scope control names this feature as the first thing to drop
 (`00-phase.md`). What a house loses without it is one thing: names for the machines the router
-knows about, until phase 13 makes this server the one that knows.
+knows about, until phase 14 makes this server the one that knows.
 
 What it does not lose is safety. The private reverse zones still answer NXDOMAIN here rather than
 leaking to the root, because that is `11-first-deploy-safety.md` and it does not depend on this.

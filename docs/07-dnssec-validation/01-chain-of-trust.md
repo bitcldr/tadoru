@@ -293,7 +293,7 @@ that name points it at the question, which carries the random case.
 
 NSEC, NSEC3 and NSEC3PARAM are typed by `03-denial-of-existence.md`. CDS and CDNSKEY
 ([RFC 7344](https://datatracker.ietf.org/doc/html/rfc7344)) have the layouts of DS and DNSKEY. They
-stay `Unknown` until phase 11 signs zones, because no reader here needs them.
+stay `Unknown` until phase 12 signs zones, because no reader here needs them.
 
 ### The states in `core`
 
@@ -1270,14 +1270,14 @@ named here.
   DO.
 - RFC 4033 sections 5 and 6 landed. Section 5 gives the four states. Section 6 is the allowance
   for a wrong clock, and `05-clock-sanity-gate.md` owns it. The row is `partial`. Sections 8 and 9
-  are about a signed zone and the server that serves it, and phase 11 owns them.
+  are about a signed zone and the server that serves it, and phase 12 owns them.
 - RFC 4034 sections 2, 3 and 5 landed: DNSKEY, RRSIG and DS on the wire and in the text form.
   Section 4 is `03-denial-of-existence.md`'s, and section 6 and appendix B are
   `02-signature-validation.md`'s. The row is `partial`, because the zone reader of `zone` does not
-  accept these records yet. Phase 11 signs a zone, and it needs them there.
+  accept these records yet. Phase 12 signs a zone, and it needs them there.
 - RFC 4035 sections 3.2, 4 and 5 landed. Section 3.2 is the DO, CD and AD bits of a recursive
   server. Section 4 is what the resolver sends and caches. Section 5 is the chain and a failed
-  validation. The row is `partial`. Sections 2 and 3.1 sign a zone and serve it, and phase 11 owns
+  validation. The row is `partial`. Sections 2 and 3.1 sign a zone and serve it, and phase 12 owns
   them. The grace names of `05-clock-sanity-gate.md` deviate from section 5, and that file owns
   the deviation.
 - RFC 6840 is `partial`. This file follows sections 4.2, 4.4, 5.2, 5.4 and 5.6 to 5.11. The other
@@ -1564,7 +1564,7 @@ The order is the build order. Each line is one commit.
 messages, signed once with keys kept in the test tree, and judged at a fixed time inside their
 signatures. The fixtures come from a real signer, `dnssec-signzone` or `ldns-signzone`, and the
 command that made each one sits beside it. A test never signs anything at run time, because
-signing is phase 11.
+signing is phase 12.
 
 **The records, in `dns-proto`.**
 

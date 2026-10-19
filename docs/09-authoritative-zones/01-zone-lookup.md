@@ -129,17 +129,17 @@ each row it touches, and what stays open.
 - [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034): the cut of section 4.2.1, and steps 3b
   and 6 of the lookup of section 4.3.2: the referral, the alias in front of it, and the additional
   section. The row stays `partial`. Zone transfers and secondary zones (section 4.3.5) come with
-  phase 10, `10-zone-replication/00-phase.md`.
+  phase 11, `11-zone-replication/00-phase.md`.
 - [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592): a wildcard does not answer at or below
   a cut, because the lookup meets the cut first. Section 4.2 discourages an NS set at a wildcard
   owner, section 4.4 leaves a DNAME there unspecified, and section 4.6 calls a DS there meaningless.
   This server refuses all three, which is stricter than the RFC. The row stays `partial`. The proof of
-  a wildcard answer in a signed zone comes with phase 11.
+  a wildcard answer in a signed zone comes with phase 12.
 - [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672): the DNAME record, its mapping and
   YXDOMAIN (sections 2 and 3), and the refusals of section 2.4. The row stays `partial`. The dynamic
   updates of section 5.2 come with `05-dynamic-updates.md`, which records its one deviation: an update
   that adds a DNAME above existing names is REFUSED rather than occluding them. The signatures of a
-  DNAME come with phase 11.
+  DNAME come with phase 12.
 - [RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471): every in-domain glue record, or TC where
   one does not fit (section 3.1), and the sibling glue where it fits (section 3.2). Phase 05 read
   glue. With the referral of this file, the row is `done`.
@@ -148,7 +148,7 @@ each row it touches, and what stays open.
   terms than these two.
 
 `manual/rfcs.md` carries the same states for the operator. RFC 3007 gains a row as well, `planned`,
-because `05-dynamic-updates.md` cites it and phase 10 builds it.
+because `05-dynamic-updates.md` cites it and phase 11 builds it.
 
 ## Design
 
@@ -401,14 +401,14 @@ trust. Each chain question goes through `Policy::chain_route`, which picks the o
 So `DS sub.example.com` reaches the local zone, and today that answer counts as no answer: the chain
 is unresolvable and the client gets SERVFAIL.
 
-The zones of this server are unsigned until phase 11, so no chain of trust passes through them. A
+The zones of this server are unsigned until phase 12, so no chain of trust passes through them. A
 chain question at or below the apex of a primary zone of this server reads as Insecure: the
 operator's own zone takes the place of a signed parent. A stub zone holds no data, so the rule is
 about primary zones alone. Under a stub with no primary zone above it, the chain questions go to the
 walk of the stub. The DS question at the apex of the stub goes to the route above it. For a stub
 such as `corp.example`, that is the public route. So `dnssec = "validate"` on such a stub checks signatures. A forward or a stub at a cut then answers without the AD
 bit, whatever its `dnssec` says. A negative trust anchor below such a cut stays refused by
-`no_negative_anchor_lands_where_nothing_validates`, because nothing there checks a signature. Phase 11 signs
+`no_negative_anchor_lands_where_nothing_validates`, because nothing there checks a signature. Phase 12 signs
 the zones and revisits this rule. The state is `Insecure(Unsigned::Operator)`, the state of a negative
 trust anchor. Both are an operator's choice, and neither is kept in the cache or a snapshot.
 

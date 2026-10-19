@@ -1,6 +1,6 @@
-# Phase 16: Ops Polish and Stretch Goals
+# Phase 17: Ops Polish and Stretch Goals
 
-Milestone: [16 Ops polish and stretch goals](https://github.com/bitcldr/tadoru/milestone/16). Its checklist is tracked in [#145](https://github.com/bitcldr/tadoru/issues/145).
+Milestone: [17 Ops polish and stretch goals](https://github.com/bitcldr/tadoru/milestone/16). Its checklist is tracked in [#145](https://github.com/bitcldr/tadoru/issues/145).
 
 ## Goal
 
@@ -37,7 +37,7 @@ Round out operational features and take on the deferred learning projects.
     LAN, which a common blocker added. Serving time is defensible; the rejected part
     was Tadoru setting the host clock (see phase 07). Decide with a fresh ADR.
 12. `12-raft-experiment.md` - the distributed-systems learning phase: Raft
-    (hand-rolled or openraft) behind the replication interface from phase 12; leader
+    (hand-rolled or openraft) behind the replication interface from phase 13; leader
     election replaces manual promote.
 13. `13-dhcp-lease-replication.md` - design doc for DHCP high availability (deferred
     hard problem; likely split scopes first, then failover protocol).

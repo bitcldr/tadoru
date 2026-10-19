@@ -99,7 +99,7 @@ Authority) registry names no code for an untrusted clock, so the extra text carr
 
 The gate is read-only. It reports on the health endpoint and in Extended DNS Errors, and it applies
 this grace policy rather than a validation against a wrong time. The server never sets the clock and
-never runs a time client. DHCP option 42, which hands clients the NTP servers, belongs to phase 13.
+never runs a time client. DHCP option 42, which hands clients the NTP servers, belongs to phase 14.
 
 ## Design
 
@@ -750,7 +750,7 @@ appears, or with `clock_grace_minutes = 0`, so that a known-bad zone fails as th
 - `00-phase.md` - the read-only gate, and the rejection of an embedded time client.
 - `06-advanced-cache/03-persistent-cache.md` - the snapshot load that waits for the gate.
 - `06-advanced-cache/01-serve-stale.md` - the stale window an entry the gate made does not get.
-- `16-ops-polish/00-phase.md` - where serving NTP is decided again, with a new ADR.
+- `17-ops-polish/00-phase.md` - where serving NTP is decided again, with a new ADR.
 - ADR-001 (crypto primitives), ADR-009 (a validation state on every entry), ADR-011 (an enum
   rather than a flag), ADR-030 and ADR-037 (what the foundation crates are) in
   `00-project/02-decisions.md`.

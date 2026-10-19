@@ -132,8 +132,8 @@ adds these:
 ### What the RFC leaves to other files
 
 - Section 5.4 asks for padding against traffic analysis. Feature 05 owns the padding policy.
-- Section 5.7 carries zone transfers over DoQ. Zone transfers wait for phase 10, so the RFC index
-  lists RFC 9250 for phases 08 and 10.
+- Section 5.7 carries zone transfers over DoQ. Zone transfers wait for phase 11, so the RFC index
+  lists RFC 9250 for phases 08 and 11.
 
 ## Design
 
@@ -446,7 +446,7 @@ The RFC index carries the status alone. This part says what each `partial` holds
 
 - RFC 9250 is `partial`. A DoQ server landed: the port, the token `doq`, one query per stream, the
   frame check, the error codes of section 4.3, and 0-RTT off. Zone transfers over DoQ (section
-  5.7) wait for phase 10. Padding (section 5.4) landed with feature 05: the EDNS padding option on
+  5.7) wait for phase 11. Padding (section 5.4) landed with feature 05: the EDNS padding option on
   an answer to a query with an OPT record, and padding of every datagram (ADR-064). The client side landed with
   feature 04: one stream per query with ID 0 and FIN, the protocol errors of section 4.3.3, which
   close the connection with `DOQ_PROTOCOL_ERROR`, and `DOQ_REQUEST_CANCELLED` on a query that
@@ -579,7 +579,7 @@ The RFC index carries the status alone. This part says what each `partial` holds
       messages were printed from the code, so each one in the page is the text the server writes.
       The page also names the clients, Alt-Svc, a check with kdig and curl, and the metrics.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 9250 moves to `partial` with the first DoQ answer. It
-      stays `partial` until phase 10 carries zone transfers. This file names the two deviations:
+      stays `partial` until phase 11 carries zone transfers. This file names the two deviations:
       the keepalive option and the stream limit error. RFC 9000, RFC 9001 and RFC 9114 gain rows
       where the index does not list them yet. RFC 7838 gains a row too, because the Alt-Svc header
       landed, and so does RFC 9204, which HTTP/3 uses. "The status of the RFCs" above says what each

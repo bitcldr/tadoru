@@ -2138,7 +2138,7 @@ mod tests {
             ),
             (&format!("{DIR}/home-arpa/{RECORDS}"), RECORDS_TEXT),
         ])
-        .expect_err("a kind phase 10 adds");
+        .expect_err("a kind phase 11 adds");
         assert_eq!(refused.setting.as_deref(), Some("kind"));
         assert!(refused.to_string().contains("secondary"), "{refused}");
     }

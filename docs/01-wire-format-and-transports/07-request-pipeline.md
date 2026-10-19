@@ -12,7 +12,7 @@ phase fills in.
 ## Why
 
 External review was explicit: the pipeline must not live inside the `server` crate or
-grow transport assumptions. Getting the interface right now means phases 02-15 add
+grow transport assumptions. Getting the interface right now means phases 02-16 add
 stages without touching transports, and transports (phase 08) add encryption without
 touching logic.
 
@@ -28,7 +28,7 @@ phase 01:
   that reflects untrusted client bits back out. A test asserts this
   (`response_template_does_not_reflect_client_bits`).
 - Opcode routing: QUERY handled; everything else NOTIMP (NOTIFY and UPDATE claim
-  their slots in phases 10 and 09).
+  their slots in phases 11 and 09).
 - Exactly one question supported (QDCOUNT != 1 gets FORMERR) - matches all major
   servers.
 - Truncation decision (see 04-edns.md): serialize under the transport-provided size

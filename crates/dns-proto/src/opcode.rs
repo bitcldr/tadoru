@@ -21,7 +21,7 @@ impl Opcode {
     pub const IQUERY: Self = Self(1);
     /// Server status request (RFC 1035). Rarely used.
     pub const STATUS: Self = Self(2);
-    /// Zone change notification (RFC 1996). Phase 10.
+    /// Zone change notification (RFC 1996). Phase 11.
     pub const NOTIFY: Self = Self(4);
     /// Dynamic update (RFC 2136). Phase 09.
     pub const UPDATE: Self = Self(5);

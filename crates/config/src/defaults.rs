@@ -352,7 +352,7 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: A server started with this set refuses to start, and says why. Authentication
 #: exists, and it is what makes a network listener possible rather than safe: a
 #: token or a session cookie sent over plain HTTP is one any machine on the path
-#: can read and reuse. The encrypted transports of phase 08 lift this (ADR-018).
+#: can read and reuse. Phase 10 lifts this with a listener that carries TLS (ADR-018).
 
 # api_listen = ""
 

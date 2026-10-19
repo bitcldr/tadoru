@@ -1,6 +1,6 @@
-# Phase 14: Authentication and Authorization
+# Phase 15: Authentication and Authorization
 
-Milestone: [14 Authentication and authorization](https://github.com/bitcldr/tadoru/milestone/14). Its checklist is tracked in [#143](https://github.com/bitcldr/tadoru/issues/143).
+Milestone: [15 Authentication and authorization](https://github.com/bitcldr/tadoru/milestone/14). Its checklist is tracked in [#143](https://github.com/bitcldr/tadoru/issues/143).
 
 ## Goal
 
@@ -43,6 +43,6 @@ sign-on.
   are the same on every node. Sessions are node-local, so a failover asks for the
   password again. The groups and the per-object permissions this phase adds are
   cluster-scoped for the reason a role is: one person cannot hold different powers on
-  two nodes of one cluster. `auth.sqlite` stays a node-local file, and phase 12 carries
+  two nodes of one cluster. `auth.sqlite` stays a node-local file, and phase 13 carries
   its content as a snapshot at join and ordered secret commands after that
-  (`12-clustering/08-auth-replication.md`).
+  (`13-clustering/08-auth-replication.md`).

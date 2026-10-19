@@ -7,13 +7,13 @@ Tracked in [#26](https://github.com/bitcldr/tadoru/issues/26).
 A REST interface at `/api` for reading and changing everything the server
 does, with a published OpenAPI schema. Resources are grouped the way the
 configuration is grouped, not flattened into one settings blob. It listens on a
-Unix domain socket, and on a TCP address once the encrypted transports of phase 08 can
-give that address TLS (ADR-018).
+Unix domain socket, and on a TCP address once phase 10, the web console, gives that
+address TLS (ADR-018, ADR-086).
 
 ## Why
 
 The command-line interface and hand editing both need somebody at a shell. An
-API is what lets a web interface exist in phase 08, what lets a deployment tool
+API is what lets a web interface exist in phase 10, what lets a deployment tool
 apply a configuration, and what lets a monitoring system ask a question without
 parsing log lines.
 
@@ -167,8 +167,8 @@ A TCP listener is configuration, and turning it on is refused rather than warned
 about. The failure mode being avoided is a management API on 0.0.0.0 that somebody
 meant to put behind a proxy. Authentication arrived in `10-auth-tokens.md` and the
 refusal stayed, with a new reason. A token or a session cookie on plain HTTP is one
-any machine on the path can read and reuse. The encrypted transports of phase 08 are
-what lift this (ADR-018).
+any machine on the path can read and reuse. Phase 10 lifts this with a listener that
+carries TLS (ADR-018, ADR-086).
 
 ### Behind a proxy, the client address comes from the proxy
 
@@ -407,8 +407,8 @@ history must not delay a configuration change.
       the part that is wrong. The size limit and the timeout are still the framework's
       bare statuses, because no extractor of ours sees them, and the manual says so.
 - [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
-      the TCP listener, and ADR-018 holds that until the encrypted transports of
-      phase 08 can give it TLS. Nothing reaches the socket through a proxy.
+      the TCP listener, and ADR-018 holds that until phase 10 gives it TLS
+      (ADR-086). Nothing reaches the socket through a proxy.
 - [x] A request body size limit and a request timeout, and a change that outlasts
       the write timeout answers that its outcome is unknown.
 - [x] An `ETag` on every read, carrying the revision to send back in `If-Match`.
