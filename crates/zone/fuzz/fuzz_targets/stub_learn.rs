@@ -246,7 +246,12 @@ fuzz_target!(|data: &[u8]| {
     .expect("an apex this target writes");
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_792_152_000);
 
-    let mut learning = Learning::new(&apex);
+    // Two primaries out of order, which the learned stub keeps sorted.
+    let primaries: [std::net::SocketAddr; 2] = [
+        std::net::SocketAddr::from(([192, 0, 2, 54], 53)),
+        std::net::SocketAddr::from(([192, 0, 2, 53], 53)),
+    ];
+    let mut learning = Learning::new(&apex, &primaries);
     let mut model = Model::new(&apex);
     let mut asked = 1;
     expected(&learning.question(), &apex, RecordType::SOA);
@@ -276,6 +281,7 @@ fuzz_target!(|data: &[u8]| {
             }
             (Ok(Learned::Done(stub)), Outcome::Done) => {
                 assert_eq!(stub.refreshed(), now, "the time of the refresh");
+                assert!(stub.from_primaries(&primaries), "the primaries of the stub");
                 let timers = stub.timers();
                 let model_timers = model.timers.expect("the timers of the SOA");
                 assert_eq!(

@@ -1,4 +1,4 @@
-0;refreshed=1970-01-01T00:00:00Z refresh=300 retry=60 expire=300
+0;refreshed=1970-01-01T00:00:00Z refresh=300 retry=60 expire=300 primaries=192.0.2.53:53
 $TTL 0
 home.arpa. IN NS dc1.home.arpa.
 home.arpa. IN NS ns.elsewhere.example.
