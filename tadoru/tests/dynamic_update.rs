@@ -375,3 +375,73 @@ fn a_frozen_zone_refuses_an_update_with_code_18() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Run `tadoru zone <verb> lab-test` against these roots, with these flags, and give whether it
+/// succeeded and what it said.
+fn zone_command(dir: &Path, runtime: &Path, verb: &str, flags: &[&str]) -> (bool, String) {
+    let output = Command::new(BINARY)
+        .args(["zone", verb, "lab-test"])
+        .args(flags)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(runtime)
+        .output()
+        .expect("the command runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), said)
+}
+
+/// `tadoru zone freeze` and `tadoru zone thaw` work against the running server, over its socket:
+/// the freeze refuses the next update with code 18, a second freeze is refused and says that the
+/// first can have landed, a thaw of an edit at the serial of the freeze is refused and one with
+/// `--serial-bump` takes it, the zone takes updates again, and a second thaw is refused the same way.
+#[test]
+fn a_zone_freezes_and_thaws_while_the_server_runs() {
+    let dir = std::env::temp_dir().join(format!("tadoru-online-freeze-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = lab_zone(&dir);
+    let (server, listen) = started(&dir, &runtime);
+    assert_eq!(update(&listen, 9), 0, "the update answers NOERROR");
+
+    let (ok, said) = zone_command(&dir, &runtime, "freeze", &[]);
+    assert!(ok, "the freeze: {said}");
+    assert!(said.contains("froze zone lab-test at serial"), "{said}");
+    let answer = update_answer(&listen, 10, true);
+    assert_eq!(answer[3] & 0x0f, 5, "REFUSED");
+    assert_eq!(
+        extended_errors(&answer),
+        [(18, String::from("zone frozen"))],
+        "code 18 with its text"
+    );
+    let (ok, said) = zone_command(&dir, &runtime, "freeze", &[]);
+    assert!(!ok, "a second freeze: {said}");
+    assert!(
+        said.contains("frozen already") && said.contains("can have landed"),
+        "{said}"
+    );
+
+    // An edit in the configuration root that keeps the serial: the thaw refuses it, and the thaw
+    // that asks for the bump takes it.
+    let records = dir.join("config/zones/lab-test/records.zone");
+    let text = std::fs::read_to_string(&records).expect("records.zone reads");
+    std::fs::write(&records, format!("{text}www IN A 192.0.2.80\n")).expect("the edit");
+    let (ok, said) = zone_command(&dir, &runtime, "thaw", &[]);
+    assert!(!ok, "a thaw at the serial of the freeze: {said}");
+    let (ok, said) = zone_command(&dir, &runtime, "thaw", &["--serial-bump"]);
+    assert!(ok, "the thaw: {said}");
+    assert!(said.contains("thawed zone lab-test as revision"), "{said}");
+    assert_eq!(update(&listen, 11), 0, "the thawed zone takes the update");
+    let (ok, said) = zone_command(&dir, &runtime, "thaw", &[]);
+    assert!(!ok, "a second thaw: {said}");
+    assert!(
+        said.contains("not frozen") && said.contains("can have landed"),
+        "{said}"
+    );
+    stop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
