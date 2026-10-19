@@ -434,7 +434,7 @@ impl Chase {
 
     /// A chain question whose route is a zone that this server holds as primary, which answers no
     /// chain question. The zone it is about reads Insecure rather than unresolvable: the zones of
-    /// this server are unsigned until phase 11, and the operator's zone takes the place of a signed
+    /// this server are unsigned until phase 12, and the operator's zone takes the place of a signed
     /// parent (`09-authoritative-zones/01-zone-lookup.md`).
     pub fn hear_local(&mut self, asked: &Question<'_>) {
         let key = (asked.name.clone().into_owned(), asked.qtype);

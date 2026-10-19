@@ -876,7 +876,7 @@ mod tests {
         // A sentence a citation came out of, so this proves the pass ran rather than
         // that the page is empty. Found by review of a test that counted nothing.
         assert!(
-            rendered.contains("keeps to its socket until the transports carry TLS."),
+            rendered.contains("keeps to its socket until a listener with TLS arrives in phase 10."),
             "the sentence a citation was taken out of is gone, so this proves nothing"
         );
     }

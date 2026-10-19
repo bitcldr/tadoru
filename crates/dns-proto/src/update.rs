@@ -167,7 +167,7 @@ impl<'a> Update<'a> {
         &self.updates
     }
 
-    /// The additional section, which this build does not read. TSIG arrives with phase 10.
+    /// The additional section, which this build does not read. TSIG arrives with phase 11.
     pub fn additionals(&self) -> &[Record<'a>] {
         &self.additionals
     }

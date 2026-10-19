@@ -32,8 +32,8 @@ use crate::open::{Durability, Migration, open};
 /// The file name inside the state root.
 pub const FILE: &str = "auth.sqlite";
 
-// There is no `totp_seed` column here. Phase 14 builds two-factor login
-// (`14-authn-authz/00-phase.md`), and a column nothing reads or writes is a shape that
+// There is no `totp_seed` column here. Phase 15 builds two-factor login
+// (`15-authn-authz/00-phase.md`), and a column nothing reads or writes is a shape that
 // phase has to guess right without a single caller to check it against. It arrives with
 // the code that uses it. Found by review.
 
