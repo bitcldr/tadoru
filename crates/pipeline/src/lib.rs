@@ -22,7 +22,9 @@ pub mod scoped;
 pub mod telemetry;
 mod update;
 
-pub use update::{Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateQueue, UpdateRequest, UpdateResult};
+pub use update::{
+    Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult,
+};
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -25123,6 +25125,7 @@ mod tests {
                 let applied = |result| UpdateAnswer {
                     rcode: Rcode::NOERROR,
                     result,
+                    extended: None,
                 };
                 for result in [UpdateResult::Applied, UpdateResult::Unchanged] {
                     let task = tokio::spawn(ask(&applying, "192.0.2.1"));

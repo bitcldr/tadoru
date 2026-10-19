@@ -59,11 +59,24 @@ impl UpdateResult {
     }
 }
 
-/// The answer of the command applier to an update: the code of the response, and what it did.
+/// The answer of the command applier to an update: the code of the response, what it did, and the
+/// Extended DNS Error that the response carries over a connection, where it carries one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateAnswer {
     pub rcode: Rcode,
     pub result: UpdateResult,
+    pub extended: Option<UpdateExtended>,
+}
+
+/// An Extended DNS Error that the command applier gives an update, as a case rather than the
+/// option, so that the answer stays a value that copies. The writer of the response makes the
+/// option of it, by the rule of every other code on this path: over a connection only, and only in
+/// an OPT record ([`write`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateExtended {
+    /// The zone was frozen when the applier took the update, after the query path let it in: code
+    /// 18 with the text [`FROZEN`], as the refusal before the queue (`06-freeze-thaw.md`).
+    Frozen,
 }
 
 impl UpdateAnswer {
@@ -72,6 +85,7 @@ impl UpdateAnswer {
         Self {
             rcode: Rcode::SERVFAIL,
             result: UpdateResult::Failed,
+            extended: None,
         }
     }
 }
@@ -828,7 +842,8 @@ fn flags() -> Flags {
 /// than the update: a zone section whose name points into the header reads longer than it was
 /// written, and then the answer goes without the zone section, with its OPT record where it has
 /// one. Review found an update of 18 bytes answered with 27. The REFUSED of a frozen zone carries
-/// code 18 with the text [`FROZEN`] by the same rule. The answer goes through the writer of every
+/// code 18 with the text [`FROZEN`] by the same rule, whether the query path or the command applier
+/// refused it ([`UpdateExtended::Frozen`]). The answer goes through the writer of every
 /// other answer, so it keeps the budget and the padding.
 pub(crate) fn write(
     query: &[u8],
@@ -854,7 +869,11 @@ pub(crate) fn write(
         response.set_rcode(verdict.rcode());
         let error = match verdict {
             Verdict::Prohibited => Some(ExtendedError::new(InfoCode::PROHIBITED)),
-            Verdict::Frozen => Some(ExtendedError::new(InfoCode::PROHIBITED).with_text(FROZEN)),
+            Verdict::Frozen
+            | Verdict::Applied(UpdateAnswer {
+                extended: Some(UpdateExtended::Frozen),
+                ..
+            }) => Some(ExtendedError::new(InfoCode::PROHIBITED).with_text(FROZEN)),
             _ => None,
         };
         if let Some(error) = error.filter(|_| !ctx.transport.is_datagram()) {
@@ -882,7 +901,27 @@ pub(crate) fn write(
             return verdict.rcode();
         }
     }
+    // One count per code that the answer carries, as the query path counts the codes it sends.
+    // Review found the update path counting none.
+    for code in sent_codes(out) {
+        counter!(crate::telemetry::EXTENDED_ERRORS, "code" => code.to_string()).increment(1);
+    }
     response.rcode()
+}
+
+/// The codes of the Extended DNS Errors that the written answer `out` carries, as the client reads
+/// them: none where it has no OPT record, as over UDP.
+fn sent_codes(out: &[u8]) -> Vec<u16> {
+    Message::parse(out)
+        .ok()
+        .and_then(|message| {
+            message.edns.map(|edns| {
+                edns.extended_errors()
+                    .filter_map(|error| error.ok().map(|error| error.code().value()))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// A response with nothing in it but a header: the identifier of `query`, the flags of
@@ -1361,6 +1400,7 @@ mod tests {
         UpdateAnswer {
             rcode,
             result: UpdateResult::Applied,
+            extended: None,
         }
     }
 
@@ -1754,6 +1794,76 @@ mod tests {
             answered_by(zones(), &with_edns, "192.0.2.1", Transport::Tcp).await;
         assert!(reached, "the thawed zone takes the update again");
         assert_eq!(rcode, Rcode::SERVFAIL, "the deadline, with no applier");
+    }
+
+    /// An update that the query path lets in, and that the command applier then refuses because
+    /// a freeze came first, carries code 18 and the text `zone frozen` over a connection, as the
+    /// refusal before the queue does, and no code over UDP. Its row of the query log holds the
+    /// code it was sent with.
+    #[tokio::test]
+    async fn an_update_that_the_applier_finds_frozen_gets_code_18() {
+        let query = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        for (transport, errors, codes) in [
+            (Transport::Tcp, vec![(18, String::from(FROZEN))], vec![18]),
+            (Transport::Tls, vec![(18, String::from(FROZEN))], vec![18]),
+            (Transport::Udp, vec![], vec![]),
+        ] {
+            let (channel, mut requests) = mpsc::unbounded_channel();
+            let service = DnsService::new().with_zones(zones()).with_updates(channel);
+            let asked = query.clone();
+            let task = tokio::spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&asked, context("192.0.2.1", transport), &mut out)
+                    .await;
+                out
+            });
+            let request: UpdateRequest = requests.recv().await.expect("a request");
+            request.reply.send(UpdateAnswer {
+                rcode: Rcode::REFUSED,
+                result: UpdateResult::Refused,
+                extended: Some(UpdateExtended::Frozen),
+            });
+            let out = task.await.unwrap();
+            let message = Message::parse(&out).unwrap();
+            assert_eq!(message.rcode(), Rcode::REFUSED, "{transport:?}");
+            let found: Vec<(u16, String)> = message
+                .edns
+                .as_ref()
+                .expect("an OPT record")
+                .extended_errors()
+                .map(|error| {
+                    let error = error.unwrap();
+                    (error.code().value(), error.text().to_owned())
+                })
+                .collect();
+            assert_eq!(found, errors, "{transport:?}");
+            let read = Update::parse(&query).unwrap();
+            let ctx = context("192.0.2.1", transport);
+            let logged = row(Some(&read), &out, &ctx, &crate::Settings::default());
+            assert_eq!(logged.extended_errors, Some(codes), "{transport:?}");
+        }
+    }
+
+    /// The codes that the answer to an update carries are the ones counted: code 18 once over a
+    /// connection, and none over UDP, where the answer has no Extended DNS Error.
+    #[tokio::test]
+    async fn the_codes_of_an_answer_to_an_update_are_the_ones_sent() {
+        let query = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        for (transport, codes) in [(Transport::Tcp, vec![18]), (Transport::Udp, vec![])] {
+            let (out, _, _, _) = answered_by(frozen(), &query, "192.0.2.1", transport).await;
+            assert_eq!(sent_codes(&out), codes, "{transport:?}");
+        }
     }
 
     /// The freeze answers after the zone section, the transport and the policy, in the order of

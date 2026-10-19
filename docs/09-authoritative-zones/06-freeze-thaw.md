@@ -250,7 +250,12 @@ connection only, and only in an OPT record, as every other code 18 on this path 
 source of a datagram can be forged. Over UDP the answer is REFUSED with no code.
 
 A freeze that lands while an update waits in the queue still reaches the applier, which refuses the
-update with REFUSED and no code. A task below records the code for that case.
+update with `UpdateFailed::Frozen`, REFUSED. The binary sets `UpdateAnswer::extended` from it, so
+the answer carries code 18 and the text `zone frozen` over a connection, by the same rule as the
+refusal before the queue. Over UDP it is REFUSED with no code. The update path counts each code it
+sends in `dns_extended_errors_total`, as the query path does. A test holds the codes that the answer
+carries (`sent_codes`), not the count itself, because the recorder that reads the counters in a test
+is private to the crate root of `pipeline`.
 
 ### The watcher as built
 
@@ -552,12 +557,9 @@ update between the two.
 - [x] `tadoru zone freeze` and `tadoru zone thaw` on the command line, with the server stopped. It
       lands after the start finishes a thaw, so no operator can freeze a zone with no way back.
 - [x] The query path answers an update of a frozen zone with REFUSED and Extended DNS Error 18.
-- [ ] An update that waits in the queue while its zone is frozen gets REFUSED from the command
-      applier with no code, because `UpdateAnswer` carries the answer code alone. Carry an optional
-      Extended DNS Error in `UpdateAnswer`, which `tadoru/src/updates.rs` sets from
-      `CommandError::Frozen`, so that this refusal also gets code 18 and the text `zone frozen` over
-      a connection. Test: an update that the query path lets in, then a freeze before the applier
-      takes it (needs `CommandError::Frozen` of the zone write routes).
+- [x] An update that waits in the queue while its zone is frozen gets REFUSED with code 18 and the
+      text `zone frozen` over a connection: the applier refuses it with `UpdateFailed::Frozen`, and
+      `UpdateAnswer::extended` carries the code.
 - [x] The watcher leaves every file of a frozen zone alone, and logs it once.
 - [x] The projection and the start check leave every file of a frozen zone alone.
 - [x] A frozen zone whose directory is renamed, with a new apex and every file edited, is paired
