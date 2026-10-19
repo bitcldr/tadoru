@@ -569,16 +569,22 @@ impl StubWalk {
     /// route judges each reply by the chain of trust, as it judges a walk
     /// (`07-dnssec-validation/04-trust-anchors.md`). A reply that holds an alias is
     /// [`ProbeReply::Alias`], because the probe follows none. Empty for a name outside the stub.
-    pub async fn probe(&self, name: &Name<'static>, deadline: Instant) -> Vec<ProbeReply> {
-        if !name.is_subdomain_of(&self.start.apex) || self.unexpired().is_err() {
-            return Vec::new();
+    /// [`IterationError::StubExpired`] past the expire of the servers, checked before and after
+    /// the probe as a walk checks it, so the caller reads a probe that could not ask apart from one
+    /// with nothing to ask. Review found the two read as one.
+    pub async fn probe(
+        &self,
+        name: &Name<'static>,
+        deadline: Instant,
+    ) -> Result<Vec<ProbeReply>, IterationError> {
+        if !name.is_subdomain_of(&self.start.apex) {
+            return Ok(Vec::new());
         }
+        self.unexpired()?;
         self.seed();
         let replies = self.iteration.probe_replies(name, deadline).await;
-        match self.unexpired() {
-            Ok(()) => replies,
-            Err(_) => Vec::new(),
-        }
+        self.unexpired()?;
+        Ok(replies)
     }
 
     /// Put the start in the store where it is gone. A bound walk writes nothing at the apex, so the
