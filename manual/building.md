@@ -44,8 +44,8 @@ cargo fmt --all -- --check
 ```
 
 The `RUSTFLAGS` value turns every warning into an error. The continuous integration (CI) job runs the same three
-commands. A newer toolchain adds lints, so a warning can pass on your machine and fail in CI. To match the CI runner,
-name its version, as in `cargo +1.98.0 clippy`.
+commands on Rust 1.98.0, which `.github/workflows/ci.yml` pins. Another toolchain adds or drops lints, so a warning
+can pass on your machine and fail in CI. To match CI, name that version, as in `cargo +1.98.0 clippy`.
 
 Two lints are denied in the whole workspace: `unsafe_code` and `clippy::unwrap_used`. Do not weaken them.
 
