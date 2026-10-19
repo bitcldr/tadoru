@@ -2388,10 +2388,12 @@ fn validate(
     let (stubs, stub_rules) = crate::zones::stubs_in(&roots.config.path, &zone_parts)?;
     let zones =
         crate::zones::assemble_unchecked(&roots.config.path, zone_parts, server.local_zones())?;
-    // The stub zones against the zones as they are written, and against `server.toml`
+    // The stub zones against each other and against `server.toml` here, and against the zones
+    // where the zones are checked, as they are served, with the journals replayed, as the
+    // checks of a `[[forward]]` against them are. An update can add the cut that a stub needs, so
+    // the zones at their files refuse a checkpoint of the state that serves
     // (`09-authoritative-zones/07-zone-types.md`).
-    let stubs = zones
-        .check_stubs(stubs)
+    let stubs = zone::Stubs::without_zones(stubs)
         .map_err(|error| crate::zones::stub_set_refused(&roots.config.path, &error))?;
     crate::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     let mut config = crate::Unserved {

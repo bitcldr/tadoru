@@ -374,8 +374,13 @@ impl ConfigManager {
             .with_zones(replays)
             .and_then(zone::UncheckedZones::check)
             .map_err(|error| refused(format!("break a rule of a set of zones: {error}")))?;
-        crate::cross_file::check_zones(&self.roots.config.path, &read.unserved.server, &set)
-            .map_err(|error| refused(format!("break a check across the files: {error}")))
+        crate::cross_file::check_zones(
+            &self.roots.config.path,
+            &read.unserved.server,
+            &set,
+            &read.unserved.stubs,
+        )
+        .map_err(|error| refused(format!("break a check across the files: {error}")))
     }
 
     /// The reading of the start of the zone of `read`, as `replay_one` gives it.
