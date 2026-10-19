@@ -385,7 +385,20 @@ thaw, a checkpoint and a rollback are no edit of this kind. A zone of the runnin
 files do not read refuses the edit, with the reason, because nothing says what it changes.
 
 An edit is refused where the zone of the running generation has an update policy, and the message
-holds `freeze the zone first: tadoru zone freeze <zone-id>`. The tests of the marks of a journal across a hand edit of a dynamic zone keep
+holds `freeze the zone first: tadoru zone freeze <zone-id>`. It is refused where the journal holds a
+change transaction past the point that the files hold, read as the freeze reads it
+(`ConfigManager::changes_in`). That message names the five minutes of the quiet checkpoint and the
+freeze. A journal that does not read refuses the edit, with its reason. A missing journal holds no
+change. A zone that the running generation lists in `unmarked`, and to which the ledger gives no
+anchor (`chain_of_zone`, ADR-079), takes the edit, because no replay crosses its files. A listed
+zone that a remake or a cut anchored replays from its anchor, so it is read as any other zone:
+review found a hand edit of such a zone after an update dropping the update. A zone that this
+process stops, and a zone whose journal does not read, take no freeze. So they are refused before
+the update policy is read, with the reason and `tadoru zone journal cut` or `tadoru zone journal
+remake` in the message, rather than the freeze. A stopped zone whose journal ends in a freeze, as
+after a damaged tail past the freeze, takes neither: the cut and the remake refuse a journal that
+ends in a freeze, and the thaw refuses a stopped zone. Its message names that dead end and the
+backup, and a task below lets a cut keep that freeze. The tests of the marks of a journal across a hand edit of a dynamic zone keep
 that path with `hand_edit::uncheck_hand_edits`, because a rollback, a restore and a static zone
 still reach it.
 

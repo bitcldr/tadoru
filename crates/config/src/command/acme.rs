@@ -1160,6 +1160,8 @@ mod tests {
     /// out after the apex of the zone moved. A checkpoint binds the files to the journal each time.
     #[test]
     fn a_removal_follows_the_lifetime_and_the_apex_of_the_zone() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
         let records = format!("{ZONE_RECORDS}_acme-challenge 300 IN TXT \"{VALUE}\"\n");
         let apex = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
                     ns IN A 192.0.2.1\n";

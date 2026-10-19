@@ -8449,6 +8449,182 @@ mod tests {
         );
     }
 
+    /// A zone with no update policy whose journal holds changes past the base of the running
+    /// generation takes no hand edit, and the refusal names the five minutes and the freeze. After
+    /// a checkpoint, the same edit passes. A journal that does not read refuses the edit with its
+    /// reason.
+    #[test]
+    fn a_hand_edit_in_the_quiet_minutes_is_refused() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        // The policy goes, and the change waits in the journal for the quiet checkpoint.
+        generation(
+            &manager,
+            "static",
+            super::super::tests::replace(
+                "zones/example-test/zone.toml",
+                "name = \"example.test\"\nkind = \"primary\"\n",
+            ),
+            210,
+        );
+        let edit = |name: &str| {
+            let text = std::fs::read_to_string(root_records(&dir)).unwrap();
+            super::super::tests::replace(
+                "zones/example-test/records.zone",
+                &format!("{text}{name} IN A 192.0.2.83\n"),
+            )
+        };
+        let text = refused_edit(&manager, "early", edit("early"));
+        assert!(
+            text.contains("five minutes")
+                && text.contains("freeze the zone first: tadoru zone freeze example-test"),
+            "{text}"
+        );
+        manager.checkpoint(&example_test(), 220).unwrap();
+        generation(&manager, "late", edit("late"), 230);
+
+        // A journal that does not read says nothing of what its zone holds.
+        std::fs::write(journal(&dir), b"not a journal").unwrap();
+        let text = refused_edit(&manager, "unread", edit("unread"));
+        assert!(text.contains("its journal does not read"), "{text}");
+    }
+
+    /// A zone that the running generation lists in `unmarked` serves its files with no replay, so
+    /// it takes a hand edit, update policy and all.
+    #[test]
+    fn a_listed_zone_takes_a_hand_edit() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        // The setup lists the zone through a hand edit that the check refuses, on a thread of its
+        // own, so this thread still checks.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                crate::command::hand_edit::uncheck_hand_edits();
+                with_records(&manager, "host IN A 192.0.2.80\n");
+            });
+        });
+        let revision = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        assert_eq!(record.unmarked, ["example-test"]);
+        let text = std::fs::read_to_string(root_records(&dir)).unwrap();
+        generation(
+            &manager,
+            "listed",
+            super::super::tests::replace(
+                "zones/example-test/records.zone",
+                &format!("{text}other IN A 192.0.2.84\n"),
+            ),
+            300,
+        );
+    }
+
+    /// A listed zone that a remake anchored replays its journal from the remake, so a hand edit
+    /// after an update of it is refused like that of any dynamic zone. With the policy gone, the
+    /// edit waits for the checkpoint, and passes after it.
+    #[test]
+    fn a_listed_zone_that_a_remake_anchored_takes_no_hand_edit_past_its_updates() {
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                crate::command::hand_edit::uncheck_hand_edits();
+                with_records(&manager, "host IN A 192.0.2.80\n");
+            });
+        });
+        assert_eq!(running_record(&manager).1, ["example-test"]);
+        drop(manager);
+        let RemakeDecision::Remake(_) = remake_lost(&dir, "remake-1", 5) else {
+            panic!("a listed zone takes a remake");
+        };
+        let (manager, _live, _replayed) = restarted(&dir);
+        manager
+            .submit_update(command("u2", add("b", 2)), 600)
+            .unwrap();
+        assert_eq!(running_record(&manager).1, ["example-test"]);
+        let edit = |name: &str| {
+            let text = std::fs::read_to_string(root_records(&dir)).unwrap();
+            super::super::tests::replace(
+                "zones/example-test/records.zone",
+                &format!("{text}{name} IN A 192.0.2.87\n"),
+            )
+        };
+        let text = refused_edit(&manager, "anchored", edit("anchored"));
+        assert!(
+            text.contains("freeze the zone first: tadoru zone freeze example-test"),
+            "{text}"
+        );
+        generation(
+            &manager,
+            "static",
+            super::super::tests::replace(
+                "zones/example-test/zone.toml",
+                "name = \"example.test\"\nkind = \"primary\"\n",
+            ),
+            610,
+        );
+        let text = refused_edit(&manager, "early", edit("early"));
+        assert!(text.contains("five minutes"), "{text}");
+        manager.checkpoint(&example_test(), 620).unwrap();
+        generation(&manager, "late", edit("late"), 630);
+    }
+
+    /// A zone with an update policy that the start stops, or whose journal does not read, takes no
+    /// freeze, so the refusal of its hand edit names the way back to a journal, not the freeze.
+    #[test]
+    fn a_stopped_zone_refuses_a_hand_edit_with_the_way_back_to_its_journal() {
+        let edit = super::super::tests::replace(
+            "zones/example-test/records.zone",
+            &format!("{ZONE_RECORDS}host IN A 192.0.2.88\n"),
+        );
+        let (dir, manager, _live) = serving();
+        update_n(&manager, 0, 200);
+        drop(manager);
+        std::fs::write(journal(&dir), b"not a journal").unwrap();
+        // A fresh process reads the journal itself.
+        let manager = ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
+        let text = refused_edit(&manager, "unread", edit.clone());
+        assert!(
+            text.contains("tadoru zone journal remake") && !text.contains("freeze the zone first"),
+            "{text}"
+        );
+        drop(manager);
+        // The start stops the zone for its journal.
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let text = refused_edit(&manager, "stopped", edit);
+        assert!(
+            text.contains("is stopped")
+                && text.contains("tadoru zone journal remake")
+                && !text.contains("freeze the zone first"),
+            "{text}"
+        );
+    }
+
+    /// A zone stopped for a damaged tail after its freeze takes no thaw, no freeze and no journal
+    /// command, so the refusal of its hand edit names the dead end and the backup rather than a
+    /// journal command that refuses it too.
+    #[test]
+    fn a_stopped_zone_whose_journal_ends_in_a_freeze_names_the_dead_end() {
+        let (dir, manager, _live, _frozen) = frozen_serving();
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(&dir), bytes).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let edit = super::super::tests::replace(
+            "zones/example-test/records.zone",
+            &format!("{ZONE_RECORDS}host IN A 192.0.2.89\n"),
+        );
+        let text = refused_edit(&manager, "dead-end", edit);
+        assert!(
+            text.contains("known dead end")
+                && text.contains("backup")
+                && !text.contains("tadoru zone journal cut"),
+            "{text}"
+        );
+    }
+
     /// A thaw of a zone that cannot take one is refused before anything is written: a zone that is
     /// not frozen, an edit that does not read, which names its line, an edit that turns the zone
     /// off, a directory with no `records.zone`, and an id that the ledger holds already.
