@@ -397,6 +397,10 @@ impl ProbeReply {
 pub struct StubWalk {
     iteration: Iteration,
     start: Arc<StubStart>,
+    /// Where the servers of the start were learned from primaries: the moment they expire, past
+    /// which the walk asks none of them, a walk of another stub that looks up a server through
+    /// this one and a probe included (`09-authoritative-zones/07-zone-types.md`).
+    expires: Option<std::time::SystemTime>,
     /// Whether the store refused the start once, which the log says once rather than at each walk.
     warned: Arc<AtomicBool>,
 }
@@ -439,10 +443,33 @@ impl StubWalk {
         let walk = Self {
             iteration,
             start,
+            expires: None,
             warned: Arc::default(),
         };
         walk.seed();
         Ok(walk)
+    }
+
+    /// The same walk, whose servers expire at `expires`, where they were learned from primaries.
+    /// Past it, every walk ends in [`IterationError::StubExpired`], and one that was under way
+    /// when it passed does too, so what it brought back answers nobody.
+    #[must_use]
+    pub fn with_expires(mut self, expires: Option<std::time::SystemTime>) -> Self {
+        self.expires = expires;
+        self
+    }
+
+    /// The refusal of a walk past the expire of the servers, or `Ok` before it.
+    fn unexpired(&self) -> Result<(), IterationError> {
+        match self
+            .expires
+            .is_some_and(|expires| std::time::SystemTime::now() >= expires)
+        {
+            true => Err(IterationError::StubExpired {
+                apex: self.start.apex.clone(),
+            }),
+            false => Ok(()),
+        }
     }
 
     /// The same walk with the store of `previous`, where both start at the same servers, so a
@@ -491,8 +518,11 @@ impl StubWalk {
         if !server.is_subdomain_of(&self.start.apex) {
             return Ok(Vec::new());
         }
+        self.unexpired()?;
         self.seed();
-        self.iteration.look_up(walk, None, server, until).await
+        let found = self.iteration.look_up(walk, None, server, until).await;
+        self.unexpired()?;
+        found
     }
 
     /// The start of the walk.
@@ -527,8 +557,11 @@ impl StubWalk {
         // sets DO the signatures of an `insecure` stub, as an `insecure` forward does. Review
         // found them cleared. A client without DO still gets the retry without OPT against a
         // server that does not know EDNS.
+        self.unexpired()?;
         self.seed();
-        self.iteration.resolve(request, deadline).await
+        let walked = self.iteration.resolve(request, deadline).await;
+        self.unexpired()?;
+        walked
     }
 
     /// The reply of each server of the zone that holds `name` to the SOA question at `name`, with
@@ -537,11 +570,15 @@ impl StubWalk {
     /// (`07-dnssec-validation/04-trust-anchors.md`). A reply that holds an alias is
     /// [`ProbeReply::Alias`], because the probe follows none. Empty for a name outside the stub.
     pub async fn probe(&self, name: &Name<'static>, deadline: Instant) -> Vec<ProbeReply> {
-        if !name.is_subdomain_of(&self.start.apex) {
+        if !name.is_subdomain_of(&self.start.apex) || self.unexpired().is_err() {
             return Vec::new();
         }
         self.seed();
-        self.iteration.probe_replies(name, deadline).await
+        let replies = self.iteration.probe_replies(name, deadline).await;
+        match self.unexpired() {
+            Ok(()) => replies,
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Put the start in the store where it is gone. A bound walk writes nothing at the apex, so the
