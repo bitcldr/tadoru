@@ -437,7 +437,8 @@ update between the two.
 - [x] The warning for a static zone whose records changed without its serial.
 - [ ] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
       The route of the freeze first waits until the queue of updates is empty, at most for the
-      deadline of an update, and the command line uses the routes while the server runs.
+      deadline of an update, and the command line uses the routes while the server runs. The zone
+      editor of the console waits for these routes (#349).
 - [ ] `manual/zones.md` gains a section on editing a dynamic zone, and `manual/cli.md` the two
       commands. `manual/troubleshooting.md` gains the refusals.
 
