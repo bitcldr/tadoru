@@ -51,6 +51,11 @@ pub(crate) fn peak_of(step: impl FnOnce()) -> Result<u64, String> {
     Ok(peak.saturating_sub(before))
 }
 
+/// How far the measure can read below what a step holds. The kernel adds the pages that a step
+/// touches to the resident count in batches, so `VmHWM` can trail them by a few hundred KiB. CI
+/// once read a control 68 KiB low. A control passes when it reaches what it holds, less this.
+pub(crate) const MISSED: u64 = 1024 * 1024;
+
 /// What a child prints, for the parent to read.
 pub(crate) fn report(measured: Result<u64, String>) {
     match measured {
