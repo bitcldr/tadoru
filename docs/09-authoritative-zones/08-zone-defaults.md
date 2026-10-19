@@ -130,7 +130,8 @@ through the reader of `records.zone`.
 - a name server that is no host name: the root, an address, a wildcard, or a label of other signs
   than letters, digits and hyphens. The name of a request goes through the checks of
   `zones.name_server`, so the NS set never names a wildcard;
-- more than `MAX_ADDRESSES` (16) addresses, checked before anything reads the list;
+- more than `MAX_ADDRESSES` (16) addresses. `POST /api/zones` checks the bound before the id, the
+  names and the defaults, and `new_zone_text` checks it again before anything reads the list;
 - a name server inside the zone, the apex included, with no address;
 - an address for a name server outside the zone, which would be data outside it;
 - an address named twice, found with a set;
@@ -341,8 +342,7 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
       server, and a `name_server` inside the new zone without its address in the request. BIND
       refuses to load a primary zone whose in-zone server has no address.
-- [ ] `POST /api/zones` writes that text, and turns each refusal into a problem (needs the routes
-      of 07).
+- [x] `POST /api/zones` writes that text, and turns each refusal into a problem.
 - [x] `query_from` of `[zones]` in `answer_in_zone`, for each zone of a chase, with REFUSED and
       code 18 over a connection alone. The test of the chase into another zone moved to the task
       of `zone.toml` above.
