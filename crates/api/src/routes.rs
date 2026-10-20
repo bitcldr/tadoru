@@ -176,8 +176,9 @@ pub struct Health {
     /// Each zone that takes no dynamic update as its journal says, with the reason, and each zone
     /// turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every
     /// name in it, a zone at its files answers from its files, and the answers of an unsettled zone
-    /// can hold an update that did not finish. None of them takes a dynamic update. Absent where
-    /// every zone takes updates.
+    /// can hold an update that did not finish. A frozen zone answers as before until its thaw, and
+    /// carries a note where it has been frozen for more than a day. None of them takes a dynamic
+    /// update. Absent where every zone takes updates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
 }
@@ -187,11 +188,17 @@ pub struct Health {
 pub struct ZoneHealth {
     /// The id of the zone, the name of its directory under `zones/`.
     pub zone: String,
-    /// What the zone answers, and why it takes no update: its journal, or `zone.toml` that turns it
-    /// off.
-    pub state: ZoneState,
+    /// What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
+    /// off, or a freeze.
+    pub state: ZoneHealthState,
     /// Why, in plain words.
     pub reason: String,
+    /// What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses
+    /// every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone
+    /// in another state that is frozen too carries it in that entry. The time of the freeze is on
+    /// `GET /api/zones`, which needs a credential, as `frozen_since`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// What a zone that takes no dynamic update as its journal says answers, and why, or a zone that
@@ -213,6 +220,29 @@ pub enum ZoneState {
     Unsettled,
 }
 
+/// What a zone of the health report answers, and why it takes no update: the states that
+/// `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
+/// says `frozen`: a zone row says that in its `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneHealthState {
+    /// No name: `zone.toml` turns the zone off, and a name of it goes to the zone above it, a
+    /// forward, a zone that this server holds itself, or the upstream.
+    Off,
+    /// SERVFAIL for every name in the zone: its files are known to be behind its journal.
+    Stopped,
+    /// Its files, as they are: nothing says which updates of its journal they hold, or a change of
+    /// the configuration served the files after an update.
+    AtFiles,
+    /// An append to its journal, or the publish after it, did not finish. The answers can hold that
+    /// update or not, and come from the files once a later change of the configuration served the
+    /// files.
+    Unsettled,
+    /// As before: a freeze stands, so the operator can edit its files, and it takes no update
+    /// until its thaw (`09-authoritative-zones/06-freeze-thaw.md`).
+    Frozen,
+}
+
 /// The `zones` list of the health answer, in the order given.
 fn zone_health<I: ToString>(
     statuses: Vec<(I, config::ZoneState, std::sync::Arc<str>)>,
@@ -222,14 +252,66 @@ fn zone_health<I: ToString>(
         .map(|(zone, status, reason)| ZoneHealth {
             zone: zone.to_string(),
             state: match status {
-                config::ZoneState::Off => ZoneState::Off,
-                config::ZoneState::Stopped => ZoneState::Stopped,
-                config::ZoneState::AtFiles => ZoneState::AtFiles,
-                config::ZoneState::Unsettled => ZoneState::Unsettled,
+                config::ZoneState::Off => ZoneHealthState::Off,
+                config::ZoneState::Stopped => ZoneHealthState::Stopped,
+                config::ZoneState::AtFiles => ZoneHealthState::AtFiles,
+                config::ZoneState::Unsettled => ZoneHealthState::Unsettled,
             },
             reason: reason.to_string(),
+            note: None,
         })
         .collect()
+}
+
+/// How long a zone can stay frozen before the health report notes it.
+const FROZEN_LONG: u64 = 24 * 60 * 60;
+
+/// `listed` with each zone of an operator in `zones` that a freeze holds: an entry `frozen` of its
+/// own, after those of `listed`, in the order of the zones, or the entry that `listed` gives it in
+/// another state. Either carries a note where the zone has been frozen for more than
+/// [`FROZEN_LONG`] at the time `now`, in seconds since the Unix epoch. A freeze whose time is
+/// before `floor`, the time that the build of this server cannot come before, was written under a
+/// clock that was wrong, so its age says nothing and it carries no note. The entry names no serial
+/// and no time, because this route needs no credential.
+fn with_frozen(
+    zones: &zone::Zones,
+    mut listed: Vec<ZoneHealth>,
+    now: u64,
+    floor: Option<u64>,
+) -> Vec<ZoneHealth> {
+    let note = |since: u64| {
+        (floor.is_none_or(|floor| since >= floor) && now.saturating_sub(since) > FROZEN_LONG).then(
+            || {
+                String::from(
+                    "frozen for more than a day: a freeze that was forgotten refuses every dynamic \
+                     update of the zone, such as those of a DHCP server. Thaw it",
+                )
+            },
+        )
+    };
+    let mut frozen = Vec::new();
+    for zone in zones.iter() {
+        if zone.origin() != zone::Origin::Operator {
+            continue;
+        }
+        let Some(freeze) = zone.frozen() else {
+            continue;
+        };
+        match listed
+            .iter_mut()
+            .find(|entry| entry.zone == zone.id().as_str())
+        {
+            Some(entry) => entry.note = note(freeze.since),
+            None => frozen.push(ZoneHealth {
+                zone: zone.id().to_string(),
+                state: ZoneHealthState::Frozen,
+                reason: String::from("frozen, so it takes no update until its thaw"),
+                note: note(freeze.since),
+            }),
+        }
+    }
+    listed.extend(frozen);
+    listed
 }
 
 /// What a client that asks for the encrypted endpoints of this node is told.
@@ -550,6 +632,15 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
     // One reading of each clock for the whole answer, so the state of an entry and the `clock`
     // object never disagree about the time.
     let (wall, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
+    let seconds = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    let floor = state
+        .clock
+        .as_ref()
+        .map(|gate| seconds(gate.report(wall, instant).floor));
+    let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
     tagged(
         snapshot.revision,
         Json(Health {
@@ -5250,6 +5341,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::RecordsPage,
         crate::zones::RecordLine,
         ZoneState,
+        ZoneHealthState,
     )),
     info(
         title = "Tadoru",
@@ -9248,5 +9340,125 @@ mod tests {
             );
         }
         assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// The health answer lists each frozen zone, and notes a zone frozen for more than a day,
+    /// because a freeze that was forgotten refuses the updates of a DHCP server with no other sign.
+    /// A zone frozen now carries no note. The route needs no credential, so the entry names no time
+    /// and no serial. A zone that the list names in another state and that is frozen too keeps
+    /// that one entry, with the note.
+    #[tokio::test]
+    async fn health_lists_the_frozen_zones() {
+        let (_dir, state, manager) =
+            crate::zones::tests::four_zones_state(tadoru_core::Role::Operator);
+        let live = std::sync::Arc::clone(&state.live);
+        let router = crate::router(state);
+        let freeze = Request::builder()
+            .method("POST")
+            .uri("/api/zones/static-zone/freeze")
+            .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&router, freeze).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The zone turned off, which the list names `off`, frozen in the snapshot too.
+        let mut snapshot = (*live.snapshot()).clone();
+        let frozen = manager
+            .zone_view()
+            .unwrap()
+            .snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "frozen-zone")
+            .and_then(|zone| zone.frozen())
+            .unwrap();
+        snapshot.zones = std::sync::Arc::new(
+            snapshot
+                .zones
+                .with_frozen(&[(zone::ZoneId::new("off-zone").unwrap(), frozen)]),
+        );
+        live.publish(snapshot);
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let zones = health["zones"].as_array().unwrap();
+        let entry = |id: &str| {
+            let named: Vec<_> = zones.iter().filter(|zone| zone["zone"] == id).collect();
+            assert_eq!(named.len(), 1, "{id} once in {body}");
+            named[0].clone()
+        };
+        let old = entry("frozen-zone");
+        assert_eq!(old["state"], "frozen", "{old}");
+        assert!(
+            old["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("more than a day")),
+            "{old}"
+        );
+        assert!(old.get("since").is_none(), "{old}");
+        assert!(!old["reason"].as_str().unwrap().contains("serial"), "{old}");
+        let new = entry("static-zone");
+        assert_eq!(new["state"], "frozen", "{new}");
+        assert!(new.get("note").is_none(), "{new}");
+        let off = entry("off-zone");
+        assert_eq!(off["state"], "off", "{off}");
+        assert!(off.get("note").is_some(), "{off}");
+        assert!(
+            zones.iter().all(|zone| zone["zone"] != "dynamic-zone"),
+            "{body}"
+        );
+    }
+
+    /// The states of a zone row's `serving` leave out `frozen`, which the row says in its `state`,
+    /// and the states of a health entry hold it. Review found `frozen` listed for `serving`.
+    #[test]
+    fn serving_never_says_frozen_and_the_health_entry_does() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let values = |name: &str| {
+            document["components"]["schemas"][name]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} is an enum"))
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            values("ZoneState"),
+            ["off", "stopped", "at_files", "unsettled"]
+        );
+        assert_eq!(
+            values("ZoneHealthState"),
+            ["off", "stopped", "at_files", "unsettled", "frozen"]
+        );
+    }
+
+    /// A day to the second is no note, and a second more is. A freeze before the floor of the
+    /// clock carries none, because the clock that wrote it was wrong. A zone that the list names
+    /// already, such as one at its files, keeps that entry alone, and takes the note.
+    #[test]
+    fn a_freeze_is_noted_after_a_day() {
+        let (_dir, _router, manager) =
+            crate::zones::tests::four_zones_as(tadoru_core::Role::Operator);
+        let view = manager.zone_view().unwrap();
+        let noted = |now: u64, floor: Option<u64>| {
+            let listed = super::with_frozen(&view.snapshot.zones, Vec::new(), now, floor);
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].zone, "frozen-zone");
+            listed[0].note.is_some()
+        };
+        assert!(!noted(300 + super::FROZEN_LONG, None));
+        assert!(noted(300 + super::FROZEN_LONG + 1, None));
+        assert!(noted(300 + super::FROZEN_LONG + 1, Some(300)));
+        assert!(!noted(300 + super::FROZEN_LONG + 1, Some(301)));
+        let at_files = super::ZoneHealth {
+            zone: String::from("frozen-zone"),
+            state: super::ZoneHealthState::AtFiles,
+            reason: String::from("r"),
+            note: None,
+        };
+        let listed = super::with_frozen(&view.snapshot.zones, vec![at_files], 1_000_000, None);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].state, super::ZoneHealthState::AtFiles);
+        assert!(listed[0].note.is_some(), "{listed:?}");
     }
 }

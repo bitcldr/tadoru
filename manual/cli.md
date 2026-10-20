@@ -722,8 +722,12 @@ ok, revision 12, 3 of 3 blocklists serving, 1 zone stopped
 A zone turned off answers no name, because its `zone.toml` sets `enabled = false`. A stopped zone
 answers SERVFAIL for every name in it. A zone that the line names as serving files
 answers from its files, and the answers of an unsettled zone can hold an update that did not
-finish. None of them takes a dynamic update. The `zones` list of `--json` names each
-zone and the reason. The exit code stays zero, because the rest of the server answers.
+finish. A frozen zone answers as before until its thaw. The line says how many frozen zones have
+been frozen for more than a day, because a freeze that was forgotten refuses every update of a DHCP
+server with no other sign. None of them takes a dynamic update. The `zones` list of `--json` names
+each zone and the reason. A zone frozen for more than a day also carries a `note`, in its own entry
+or in the entry of another state that it is in too. The time of the freeze is on `GET /api/zones`,
+as `frozen_since`. The exit code stays zero, because the rest of the server answers.
 [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
 says what each state means.
 
