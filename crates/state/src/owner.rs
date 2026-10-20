@@ -49,7 +49,54 @@ impl Owner {
         let path = state_root.join(FILE);
         let connection = rusqlite::Connection::open(&path)
             .map_err(|error| StoreError::unopenable(&path, &error))?;
+        Self::claim(path, connection)
+    }
 
+    /// Take the state root as [`Owner::take`] does, where its lock file exists, and make no file:
+    /// for a command line that reads under the lock and writes nothing, as `tadoru zone export`
+    /// with the server stopped (`09-authoritative-zones/04-zone-files.md`). Run as root, a lock
+    /// file that the open made would be root's, and the user of the server could not take it
+    /// again. Review found it. A missing lock file is refused: nothing took this state root yet.
+    pub fn take_existing(state_root: &Path) -> Result<Self, StoreError> {
+        let path = state_root.join(FILE);
+        // No `SQLITE_OPEN_CREATE`, so a missing file fails the open, and nothing looks for it
+        // first and finds it gone at the open.
+        let connection = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|error| match std::fs::symlink_metadata(&path) {
+            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                StoreError::Unopenable {
+                    path: path.clone(),
+                    problem: String::from(
+                        "does not exist, so no server took this state root yet, and this command \
+                         makes no file in it. Start the server once",
+                    ),
+                }
+            }
+            _ => StoreError::unopenable(&path, &error),
+        })?;
+        // The rollback journal in memory. The lock file of a start holds no page, so the lock
+        // writes the first page in its transaction, and a journal on the disk beside it would be
+        // a file of this command while it holds the lock. The test found it. The mode is this
+        // connection's alone, and the locks of the file are the same in each mode.
+        connection
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        connection
+            .query_row("PRAGMA journal_mode = MEMORY", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| match held_by_somebody(&error) {
+                true => StoreError::Owned { path: path.clone() },
+                false => StoreError::unopenable(&path, &error),
+            })?;
+        Self::claim(path, connection)
+    }
+
+    /// Hold the write lock of `connection`, the open lock file at `path`.
+    fn claim(path: PathBuf, connection: rusqlite::Connection) -> Result<Self, StoreError> {
         // No waiting at all. The default is already zero, and saying it here is
         // what makes "one attempt" a property of this code rather than of a
         // default somebody can change.
@@ -152,6 +199,42 @@ mod tests {
             !text.contains("is locked by another process"),
             "a malformed database was reported as a holder: {text}"
         );
+    }
+
+    /// The names under `dir`, each with its length, so a test sees a file that came or grew.
+    fn entries(dir: &Path) -> Vec<(std::ffi::OsString, u64)> {
+        let mut out: Vec<(std::ffi::OsString, u64)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), entry.metadata().unwrap().len())
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The lock with no create makes no file: a missing lock file is refused and stays missing,
+    /// and one that exists is taken, with no file beside it, and held as the lock of a start is.
+    #[test]
+    fn the_lock_with_no_create_makes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = Owner::take_existing(dir.path()).expect_err("no lock file");
+        assert!(refused.to_string().contains("no server took"), "{refused}");
+        assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
+
+        drop(Owner::take(dir.path()).unwrap());
+        let before = entries(dir.path());
+        let held = Owner::take_existing(dir.path()).expect("the lock file exists");
+        assert_eq!(entries(dir.path()), before);
+        let text = Owner::take(dir.path()).expect_err("it is held").to_string();
+        assert!(text.contains("is locked by another process"), "{text}");
+        let text = Owner::take_existing(dir.path())
+            .expect_err("it is held")
+            .to_string();
+        assert!(text.contains("is locked by another process"), "{text}");
+        drop(held);
+        assert_eq!(entries(dir.path()), before);
     }
 
     /// Two state roots are two claims. A server on one must not stop a server on
