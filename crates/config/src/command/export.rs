@@ -143,10 +143,13 @@ pub fn zone_at_head(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::super::tests::roots_of;
-    use super::super::updates::tests::{add_host, serving};
+    use super::super::tests::{ZONE_RECORDS, roots_of};
+    use super::super::updates::tests::{
+        add_host, generation, generation_of_files, journal, note, serving, thaw_not_appended,
+        update,
+    };
     use super::*;
 
     fn state_of(dir: &tempfile::TempDir) -> PathBuf {
@@ -266,5 +269,207 @@ mod tests {
         assert!(holds_new(head.zone.as_ref().unwrap()));
         assert_eq!(head.frozen, Some(frozen));
         assert_eq!(head.replayed_to, Some(frozen.sequence));
+    }
+
+    /// One entry as [`tree`] keeps it: its path, its bytes, its size, its mode, its owner and its
+    /// two times of change.
+    type Entry = (PathBuf, Vec<u8>, u64, u32, u32, i64, i64);
+
+    /// Every entry under `dir`, by its path, with its bytes, its size, its mode, its owner and its
+    /// times of change, which a read must leave as they were. The time of the last read is left
+    /// out.
+    fn tree(dir: &Path) -> Vec<Entry> {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut all = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(at) = todo.pop() {
+            for entry in std::fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                let metadata = std::fs::symlink_metadata(&path).unwrap();
+                if metadata.is_dir() {
+                    todo.push(path.clone());
+                }
+                let bytes = match metadata.is_file() {
+                    true => std::fs::read(&path).unwrap(),
+                    false => Vec::new(),
+                };
+                all.push((
+                    path,
+                    bytes,
+                    metadata.len(),
+                    metadata.mode(),
+                    metadata.uid(),
+                    metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
+                    metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec(),
+                ));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// Zone `id` at its head, with the state root of `dir` held to every entry before and after:
+    /// the export writes nothing and makes nothing, whether it reads or refuses. The lock is taken
+    /// once before, so its file is there.
+    fn at_head_untouched(
+        dir: &tempfile::TempDir,
+        id: &zone::ZoneId,
+    ) -> Result<Option<ZoneAtHead>, CommandError> {
+        drop(state::Owner::take(&state_of(dir)).unwrap());
+        let before = tree(&state_of(dir));
+        let read = at_head(dir, id);
+        assert_eq!(
+            tree(&state_of(dir)),
+            before,
+            "the export changed the state root"
+        );
+        read
+    }
+
+    /// With no server, the export writes no entry of the state root: over a zone with a journal,
+    /// over an older schema of `control.sqlite`, over a log that a crash left, and where
+    /// `control.sqlite` is missing, which stays missing.
+    #[test]
+    fn the_export_with_no_server_writes_nothing() {
+        let (dir, _journal) = updated();
+        assert!(at_head_untouched(&dir, &ours()).is_ok());
+
+        let (dir, _journal) = updated();
+        state::ControlStore::open(&state_of(&dir))
+            .unwrap()
+            .lock_for_tests()
+            .execute_batch("UPDATE schema_version SET version = version - 1")
+            .unwrap();
+        let refused = at_head_untouched(&dir, &ours()).expect_err("an older schema");
+        assert!(
+            refused.to_string().contains("Restart the server"),
+            "{refused}"
+        );
+
+        let (dir, _journal) = updated();
+        let control = state_of(&dir).join(state::control::FILE);
+        let kept = tempfile::tempdir().unwrap();
+        {
+            let store = state::ControlStore::open(&state_of(&dir)).unwrap();
+            let held = store.lock_for_tests();
+            held.execute_batch("PRAGMA wal_autocheckpoint = 0; UPDATE commands SET summary = 'x'")
+                .unwrap();
+            for side in ["", "-wal"] {
+                std::fs::copy(
+                    format!("{}{side}", control.display()),
+                    kept.path().join(format!("control{side}")),
+                )
+                .unwrap();
+            }
+        }
+        for side in ["", "-wal"] {
+            std::fs::copy(
+                kept.path().join(format!("control{side}")),
+                format!("{}{side}", control.display()),
+            )
+            .unwrap();
+        }
+        let refused = at_head_untouched(&dir, &ours()).expect_err("a log that a crash left");
+        assert!(
+            refused.to_string().contains("Start the server once"),
+            "{refused}"
+        );
+
+        let (dir, _journal) = updated();
+        std::fs::remove_file(state_of(&dir).join(state::control::FILE)).unwrap();
+        let refused = at_head_untouched(&dir, &ours()).expect_err("no control.sqlite");
+        assert!(refused.to_string().contains("does not exist"), "{refused}");
+        assert!(!state_of(&dir).join(state::control::FILE).exists());
+    }
+
+    /// A command that the last run left staged, before its pointer moved, is decided by the next
+    /// start, so the export refuses with that advice. So does a thaw that the running revision
+    /// commits and its journal does not hold.
+    #[test]
+    fn what_the_next_start_decides_is_refused() {
+        let (dir, _journal) = updated();
+        {
+            let store = state::ControlStore::open(&state_of(&dir)).unwrap();
+            let id = super::super::tests::id("left");
+            let origin = tadoru_core::ChangeOrigin::Api {
+                user: "operator".into(),
+            };
+            store.record(&id, &origin, "left staged", 300).unwrap();
+            store.stage(&id, b"a generation").unwrap();
+        }
+        let refused = at_head(&dir, &ours()).expect_err("a staged command");
+        assert!(
+            refused.to_string().contains("the next start decides"),
+            "{refused}"
+        );
+        let (dir, _frozen) = thaw_not_appended();
+        let refused = at_head(&dir, &ours()).expect_err("a thaw that waits");
+        assert!(
+            refused.to_string().contains("the next start decides"),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains("thaw"), "{refused}");
+    }
+
+    /// A replay that breaks a check across the files is refused, as the start stops the zone for
+    /// it: a forward that a build before the replay let in, after an update removed its cut.
+    #[test]
+    fn a_replay_that_the_set_refuses_is_refused() {
+        crate::command::hand_edit::uncheck_hand_edits();
+        let (dir, manager, _live) = serving();
+        let delegated =
+            format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
+        generation(
+            &manager,
+            "cut",
+            super::super::tests::replace("zones/example-test/records.zone", &delegated),
+            150,
+        );
+        let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
+        manager
+            .submit_update(super::super::updates::tests::command("u1", delete), 200)
+            .unwrap();
+        let forward = super::super::tests::replace(
+            "server.toml",
+            "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
+        );
+        generation_of_files(&manager, "forward", forward, 280);
+        drop(manager);
+        let refused = at_head(&dir, &ours()).expect_err("the start stops the zone");
+        assert!(
+            refused.to_string().contains("across the files"),
+            "{refused}"
+        );
+    }
+
+    /// A torn append is named whatever the zone serves, a zone at its files included.
+    #[test]
+    fn a_torn_append_is_named_at_the_files_too() {
+        let (dir, manager, _live) = serving();
+        let header = zone::journal::Header {
+            zone: ours(),
+            id: crate::journal::new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        crate::journal::Journal::create(&state_of(&dir).join(crate::zones::DIR), &header).unwrap();
+        let rename = |from: &str, to: &str| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        rename("journal_highest", "journal_highest_gone");
+        generation_of_files(&manager, "note", note(), 250);
+        rename("journal_highest_gone", "journal_highest");
+        drop(manager);
+        let mut torn = std::fs::read(journal(&dir)).unwrap();
+        torn.extend_from_slice(&[0, 0]);
+        std::fs::write(journal(&dir), &torn).unwrap();
+        let head = at_head(&dir, &ours()).unwrap().unwrap();
+        assert!(head.at_files.is_some(), "the zone is at its files");
+        assert!(head.torn, "the torn append of a zone at its files");
     }
 }
