@@ -277,7 +277,7 @@ mod updates;
 pub mod view;
 pub use checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
-    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed,
+    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, StoppedCheckpoint,
 };
 pub use cut::{Cut, CutDecision};
 pub use freeze::Freeze;
@@ -9228,6 +9228,77 @@ pub enum Overwrite {
 }
 
 impl ConfigManager {
+    /// The files of the config root that hold an edit that `generation` does not hold, read as
+    /// [`ConfigManager::project`] reads them, with nothing written. That is each file of the
+    /// generation whose text differs from it and from what this server last wrote there, and each
+    /// file that the generation does not hold and this server did not write. A file of a frozen
+    /// zone waits for its thaw, and is none of them. With no record of what this server wrote,
+    /// every file that differs is an edit. A command of the command line that writes a revision
+    /// with the server stopped refuses such a root, because its projection would write over an edit
+    /// that the next start imports (`tadoru zone checkpoint`).
+    pub(super) fn edits_in_root(
+        &self,
+        generation: &ConfigGeneration,
+    ) -> Result<Vec<PathBuf>, ConfigError> {
+        let root = &self.roots.config.path;
+        let usable = Record::read(&self.roots.state.path).usable();
+        let bumped = bound_by_thaws(generation, usable.as_ref());
+        let written = usable.unwrap_or_default();
+        let digests: crate::generation::Digests = generation
+            .manifest
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.digest))
+            .collect();
+        let mut waiting = Waiting::new(self, &digests, generation.revision);
+        let mut wanted = BTreeSet::new();
+        let mut edits = Vec::new();
+        for entry in &generation.manifest {
+            wanted.insert(entry.path.clone());
+            safe_to_write(root, &entry.path)?;
+            let target = root.join(&entry.path);
+            let existing = match std::fs::read(&target) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(ConfigError::unreadable(&target, &error)),
+            };
+            let digest = existing
+                .as_deref()
+                .map(|bytes| <[u8; 32]>::from(sha2::Sha256::digest(bytes)));
+            if digest == Some(entry.digest) || waiting.waits(&entry.path).is_some() {
+                continue;
+            }
+            let replaced = digest.is_some_and(|digest| bumped.get(&entry.path) == Some(&digest));
+            if !replaced && !written.matches(&entry.path, existing.as_deref()) {
+                edits.push(entry.path.clone());
+            }
+        }
+        let on_disk = read_set(root)?;
+        waiting.note_new(
+            on_disk
+                .iter()
+                .filter(|(path, _)| !wanted.contains(*path))
+                .map(|(path, (contents, _))| (path.as_path(), contents.as_slice())),
+        );
+        if waiting.has_new() {
+            waiting
+                .look_at_directories()
+                .map_err(|error| ConfigError::unreadable(&root.join(crate::zones::DIR), &error))?;
+        }
+        for (path, (contents, _)) in on_disk {
+            if wanted.contains(&path) {
+                continue;
+            }
+            let owned = written.matches(&path, Some(&contents)) && !waiting.holds_path(&path);
+            if !owned && waiting.waits(&path).is_some() {
+                continue;
+            }
+            if !written.matches(&path, Some(&contents)) {
+                edits.push(path);
+            }
+        }
+        Ok(edits)
+    }
+
     /// Write the running generation into the config root.
     ///
     /// The generation is what the server runs and the config root is a copy of

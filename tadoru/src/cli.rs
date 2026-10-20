@@ -247,6 +247,16 @@ pub enum ZoneCommand {
         #[arg(value_name = "FILE")]
         file: String,
     },
+    /// Write the updates of the journal of a zone into its files now, as a new revision.
+    ///
+    /// The server makes such a checkpoint on its own, but not of a zone that the configuration
+    /// lists as unmarked, which this binds to its files again, and not of a zone below its limits.
+    /// It needs the server stopped, because it writes the configuration and `control.sqlite`.
+    Checkpoint {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
     /// Freeze a zone: write the updates of its journal into its files, and take no change that
     /// does not come from them, so its files can be edited by hand.
     ///
@@ -424,6 +434,10 @@ pub fn zone(
         } => (
             "import",
             roots().and_then(|roots| import_zone(&roots, &zone, name.as_deref(), &file)),
+        ),
+        ZoneCommand::Checkpoint { zone } => (
+            "checkpoint",
+            roots().and_then(|roots| checkpoint_command(&roots, &zone)),
         ),
         ZoneCommand::Freeze { zone } => (
             "freeze",
@@ -962,6 +976,79 @@ fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), String> {
              before the next start, which writes the thaw. Start the server",
             applied.revision
         )),
+    }
+}
+
+/// What `zone checkpoint` says where nothing answers on the socket and another command holds the
+/// state root.
+const ZONE_CHECKPOINT_WAY_OUT: &str = "Nothing answers on the socket, so another command holds \
+                                       it. Wait for that command to finish, then run this again";
+
+/// `zone checkpoint`, by whether a server answers on the socket. This build checkpoints a zone with
+/// the server stopped alone, so a running server is a refusal.
+fn checkpoint_command(roots: &Roots, zone: &str) -> Result<(), String> {
+    match answering(roots)? {
+        Some(_) => Err(String::from(
+            "the server is running, and this build checkpoints a zone with the server stopped \
+             alone. Stop the server, run this again, and start it afterwards",
+        )),
+        None => checkpoint_zone(roots, zone),
+    }
+}
+
+/// `zone checkpoint`: write the updates of the journal of a zone into its files as a revision, with
+/// the server stopped (`09-authoritative-zones/05-dynamic-updates.md`).
+///
+/// It refuses a state root that a restore did not finish, and every state that
+/// [`config::ConfigManager::checkpoint_with_server_stopped`] refuses. That serves the running
+/// revision first, as the next start serves it and with nothing written, so the checkpoint counts
+/// the room that the other zones with updates leave, and keeps the layout of the file where it
+/// fits (ADR-096). The audit records the user who ran it.
+fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let _claim = claim(roots, ZONE_CHECKPOINT_WAY_OUT)?;
+    restore_finished(roots)?;
+    let live = std::sync::Arc::new(config::Live::starting());
+    let manager = open(roots)?.with_live(live);
+    let origin = config::ChangeOrigin::Api { user: whoami() };
+    let done = manager
+        .checkpoint_with_server_stopped(&id, origin, state::backup::now())
+        .map_err(|error| error.to_string())?;
+    for line in checkpoint_said(&id, &done) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// What `zone checkpoint` prints for `done`, line by line. A checkpoint that wrote the export says
+/// that the comments of the file are gone, and why where the running revision did not serve.
+fn checkpoint_said(id: &zone::ZoneId, done: &config::StoppedCheckpoint) -> Vec<String> {
+    match &done.checkpointed {
+        config::Checkpointed::Already { revision } => vec![format!(
+            "zone {id} is at its files already in revision {revision}, and this run wrote nothing"
+        )],
+        config::Checkpointed::Made(applied) => {
+            let mut lines = vec![format!(
+                "checkpointed zone {id} as revision {}. Its files hold the updates of its journal. \
+                 Start the server",
+                applied.revision
+            )];
+            if let Some(reason) = &done.unserved {
+                lines.push(format!(
+                    "The running revision did not serve here ({reason}), so the checkpoint did \
+                     not know the room that the other zones leave"
+                ));
+            }
+            if !done.layout_kept {
+                lines.push(format!(
+                    "The new records.zone of zone {id} is the export of the zone, so the comments \
+                     and the layout of the old file are gone. The revisions before {} keep the old \
+                     text",
+                    applied.revision
+                ));
+            }
+            lines
+        }
     }
 }
 
@@ -9598,26 +9685,24 @@ mod tests {
         assert_eq!(current(), before);
     }
 
-    /// A journal of three updates for the zone `id` of the name `name`, the last frame damaged.
-    /// A manager with a live pointer serves the zone, as a started server would.
-    fn damaged_journal(roots: &Roots, id: &str, name: &str) {
+    /// The zone `id` of the name `name`, with a policy and three updates in its journal, as a
+    /// started server would leave it.
+    fn journaled(roots: &Roots, id: &str, name: &str) {
         let live = std::sync::Arc::new(config::Live::starting());
         let manager = open(roots).unwrap().with_live(live);
         let files = |file: &str, content: &str| config::Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/{id}/{file}")),
             content: content.into(),
         };
-        let command_id = |text: &str| config::CommandId::new(format!("{id}-{text}")).unwrap();
         manager
             .submit(
                 config::Command {
-                    id: command_id("add-zone"),
+                    id: config::CommandId::new(format!("{id}-add-zone")).unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
                     revision: None,
                     payload: config::Payload::Batch(vec![
                         files(
                             "zone.toml",
-                            // A policy that lets the sender of the updates below change the zone.
                             &format!(
                                 "name = \"{name}\"\nkind = \"primary\"\n[[update.allow]]\n\
                                  from = [\"192.0.2.1\"]\nnames = [\"*.{name}\"]\ntypes = [\"A\"]\n"
@@ -9646,7 +9731,7 @@ mod tests {
             manager
                 .submit_update(
                     config::Command {
-                        id: command_id(text),
+                        id: config::CommandId::new(format!("{id}-{text}")).unwrap(),
                         origin: config::ChangeOrigin::DynamicUpdate { zone: id.into() },
                         revision: None,
                         payload: config::Payload::ZoneUpdate {
@@ -9660,6 +9745,139 @@ mod tests {
                 )
                 .unwrap();
         }
+    }
+
+    /// `zone checkpoint` writes the updates of a zone into its files with the server stopped: a
+    /// new revision whose `records.zone` holds them, the comment of the file kept, because the
+    /// command serves the running revision first and so knows the room that the other zones leave
+    /// (ADR-096). A second run writes nothing. It refuses a root that another process holds, with
+    /// the way out, a zone that the configuration does not hold, a zone with no journal, a frozen
+    /// zone, and a zone whose damaged journal stops it.
+    #[test]
+    fn a_zone_checkpoint_writes_the_updates_into_the_files_with_the_server_stopped() {
+        let (dir, roots) = adopted();
+        journaled(&roots, "home-arpa", "home.arpa");
+        let current = || {
+            open(&roots)
+                .unwrap()
+                .generations()
+                .current()
+                .unwrap()
+                .unwrap()
+        };
+
+        let held = claim(&roots, "x").unwrap();
+        let error = checkpoint_zone(&roots, "home-arpa").expect_err("the root is held");
+        assert!(error.contains(ZONE_CHECKPOINT_WAY_OUT), "{error}");
+        drop(held);
+        // A restore that did not finish leaves a mix of two installations, which the start
+        // refuses too.
+        let mark = state::backup::unfinished_path(&roots.state.path);
+        std::fs::write(&mark, b"").unwrap();
+        let before = current();
+        let error = checkpoint_zone(&roots, "home-arpa").expect_err("a restore did not finish");
+        assert!(error.contains("did not finish"), "{error}");
+        assert_eq!(current(), before, "nothing written");
+        std::fs::remove_file(&mark).unwrap();
+
+        checkpoint_zone(&roots, "home-arpa").unwrap();
+        assert_eq!(current(), before + 1, "a revision");
+        // The audit names the person who ran it.
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let rows = control.audit(0, 50).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.revision == Some(before + 1))
+            .expect("the row of the checkpoint");
+        assert_eq!(
+            row.origin,
+            tadoru_core::ChangeOrigin::Api { user: whoami() },
+            "{row:?}"
+        );
+        drop(control);
+        let records = held_text(&roots, "zones/home-arpa/records.zone");
+        assert!(records.contains("192.0.2.3"), "the updates: {records}");
+        assert!(
+            records.contains("; the house"),
+            "the layout kept: {records}"
+        );
+        let root_text =
+            std::fs::read_to_string(roots.config.path.join("zones/home-arpa/records.zone"))
+                .unwrap();
+        assert_eq!(root_text, records, "the configuration root holds it");
+
+        checkpoint_zone(&roots, "home-arpa").unwrap();
+        assert_eq!(current(), before + 1, "a second run writes nothing");
+
+        let missing = checkpoint_zone(&roots, "lab").expect_err("no such zone");
+        assert!(missing.contains("holds no such zone"), "{missing}");
+        let file = zone_file(&dir, "static.zone", ZONE);
+        import_zone(&roots, "static-arpa", Some("static.arpa"), &file).unwrap();
+        let none = checkpoint_zone(&roots, "static-arpa").expect_err("no journal");
+        assert!(none.contains("it has no journal"), "{none}");
+        journaled(&roots, "other-arpa", "other.arpa");
+        freeze_zone(&roots, "other-arpa").unwrap();
+        let frozen = checkpoint_zone(&roots, "other-arpa").expect_err("frozen");
+        assert!(frozen.contains("is frozen since the freeze"), "{frozen}");
+        damaged_journal(&roots, "lab-arpa", "lab.arpa");
+        let damaged = checkpoint_zone(&roots, "lab-arpa").expect_err("damaged");
+        assert!(damaged.contains("the zone is stopped"), "{damaged}");
+    }
+
+    /// `zone checkpoint` says that the new file is the export where the layout was lost, and why
+    /// where the running revision did not serve. It promises nothing where it wrote nothing.
+    #[test]
+    fn a_zone_checkpoint_says_when_the_layout_of_the_file_was_lost() {
+        let id = zone::ZoneId::new("home-arpa").unwrap();
+        let made = |layout_kept: bool, unserved: Option<&str>| config::StoppedCheckpoint {
+            checkpointed: config::Checkpointed::Made(config::Applied {
+                id: config::CommandId::new("checkpoint:home-arpa".to_string()).unwrap(),
+                revision: 9,
+            }),
+            layout_kept,
+            unserved: unserved.map(str::to_string),
+        };
+        let kept = checkpoint_said(&id, &made(true, None));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].starts_with("checkpointed zone home-arpa as revision 9"));
+        let lost = checkpoint_said(&id, &made(false, Some("no revision serves")));
+        assert_eq!(lost.len(), 3, "{lost:?}");
+        assert!(lost[1].contains("no revision serves"), "{lost:?}");
+        assert!(lost[2].contains("is the export of the zone"), "{lost:?}");
+        let already = config::StoppedCheckpoint {
+            checkpointed: config::Checkpointed::Already { revision: 9 },
+            layout_kept: true,
+            unserved: Some("no revision serves".to_string()),
+        };
+        let said = checkpoint_said(&id, &already);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("this run wrote nothing"), "{said:?}");
+    }
+
+    /// `zone checkpoint` against a server that answers on the socket is refused: this build
+    /// checkpoints a zone with the server stopped alone, and the server holds the files.
+    #[test]
+    fn a_zone_checkpoint_is_refused_while_the_server_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| http("200 OK", "", "{}"));
+        let error =
+            checkpoint_command(&fake_roots(dir.path()), "home-arpa").expect_err("a server answers");
+        assert!(error.contains("the server is running"), "{error}");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "nothing asked of the server"
+        );
+    }
+
+    /// The text of `path` in the running revision.
+    fn held_text(roots: &Roots, path: &str) -> String {
+        held(roots, path).unwrap_or_else(|| panic!("no {path} in the running revision"))
+    }
+
+    /// A journal of three updates for the zone `id` of the name `name`, the last frame damaged.
+    /// A manager with a live pointer serves the zone, as a started server would.
+    fn damaged_journal(roots: &Roots, id: &str, name: &str) {
+        journaled(roots, id, name);
         let journal = roots.state.path.join(format!("zones/{id}/updates.jnl"));
         let mut bytes = std::fs::read(&journal).unwrap();
         *bytes.last_mut().unwrap() ^= 1;

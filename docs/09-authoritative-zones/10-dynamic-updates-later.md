@@ -29,9 +29,12 @@ the design of each stays in `05-dynamic-updates.md`.
       build did not write, for a start and for a cut. An update is one transaction, so
       `Zone::update` and `Zones::with_zone` stay as they are. ADR-097 keeps the trigger of ADR-081
       with the reasons that remain.
-- [ ] `tadoru zone checkpoint <zone>`: a checkpoint by hand, with the server stopped or through the
-      socket, and its entry in `manual/cli.md`. A listed zone with no anchor, and a zone that the
-      triggers leave alone, need it. Today only `ConfigManager::checkpoint` makes one.
+- [x] `tadoru zone checkpoint <zone>` with the server stopped, and its entry in `manual/cli.md`. It
+      serves the running revision as a start would, with no write, so the room of the set is counted
+      as the server counts it. It binds a listed zone with no anchor to its files, records the
+      person who asked, and refuses an unfinished command, an unfinished restore, a config root that
+      holds an edit and a revision that does not verify.
+- [ ] `tadoru zone checkpoint <zone>` through the socket, `POST /api/zones/{id}/checkpoint` (ADR-098).
 - [ ] `bound` refuses an update onto an empty journal that the revision served does not mark and
       that the ledger does not hold as made under that revision, so the applier answers no update
       onto such a journal that the start would leave at the files (ADR-078). It reverses the rule

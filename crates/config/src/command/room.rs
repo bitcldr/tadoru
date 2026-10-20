@@ -200,8 +200,13 @@ fn room_problem(count: &GenerationCount, caps: Caps, then: &str) -> String {
     if !count.held.is_empty() {
         problem.push_str(&format!(
             " These zones count one whole master file, and no checkpoint comes for them on its own: \
-             {}. Each gives its room back once its journal binds to its files again, by a freeze \
-             and a thaw, or by a remake of its journal.",
+             {}. Each gives its room back once its journal binds to its files again. \
+             `tadoru zone checkpoint <zone-id>` binds a zone listed as unmarked whose journal is \
+             whole. `tadoru zone journal cut <zone-id>` binds a zone that the server stops for a \
+             damaged journal, where the ledger anchors the journal, and keeps its whole updates. \
+             `tadoru zone journal remake <zone-id>` binds a zone that the server stops for its \
+             journal or that serves its files, and drops the updates past its files. A zone whose \
+             last update did not settle binds at the next start.",
             names(&mut count.held.iter())
         ));
     }

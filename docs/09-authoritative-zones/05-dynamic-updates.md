@@ -1704,7 +1704,11 @@ of the running revision, and the count of each zone that the generation leaves a
 
 A refusal notes the zones with updates due for room, and names them. It also names each zone that
 counts a whole file, and promises no checkpoint for it: such a zone gives its room back once its
-journal binds to its files again, by a freeze and a thaw or by a remake. A frozen zone is not noted
+journal binds to its files again. A checkpoint by hand, `tadoru zone checkpoint`, binds a listed
+zone whose journal is whole. A cut binds a zone that the server stops for a damaged journal, where
+the ledger anchors the journal. A remake binds a zone that the server stops for its journal or that
+serves its files. A zone whose head did not settle binds at the next start. The
+plan named a freeze and a thaw here at first, but a freeze refuses each of these zones. A frozen zone is not noted
 due, because the tick never checkpoints it, and the refusal says that its room waits for its thaw.
 
 A rollback and an adoption, which a restore and a start submit, warn instead and activate, and so
@@ -1746,8 +1750,32 @@ more. The applier counts the transactions at each update, from the reading that 
 makes, with the size of the zone carried from the update before, so no update counts the records of
 the zone one by one. A start counts them for every zone that it serves and does not stop, from the
 size of the zone served. A listed zone with no anchor takes no update and no trigger, so its
-checkpoint is made by hand. A listed zone with the anchor of a remake under its revision takes
-updates, and keeps its trigger.
+checkpoint is made by hand: a person runs `tadoru zone checkpoint <zone-id>` with the server
+stopped (`ConfigManager::checkpoint_with_server_stopped`). The audit records the person, with the
+origin `api`. Under the lock of the applier, and before any write, the command refuses four
+states that a start settles first:
+- an unfinished command of a revision or of the zone, which the checkpoint overtakes
+- a running revision whose files do not match its record
+- a config root that holds an edit that the running revision lacks, which the projection writes
+  over
+- an `updates.jnl.new` of the zone, which the start finishes or moves aside
+
+It also runs the preflight of this machine on the running revision before the row of its command.
+The applier runs it on the generation only after that row. The short check of the fixes found the
+refusal after a write.
+
+The command then serves the running revision into a live pointer of its own, with nothing written
+(`ConfigManager::serve_without_writes`). It serves it as the next start does. It keeps the zones
+that the start stops, the zones at their files, the freezes and the checks across the files. The
+start repairs some journals first, such as a torn append that it cuts. Such a zone counts at its
+files, because that write can fail and stop the zone. So the checkpoint never counts more room than
+the start does, and keeps the layout of the file where it fits. Where the serve fails, the
+checkpoint writes the export, and the command says so. Where the new file is the export, the command
+says that too. The review of
+the first build found the serve dropping the zones at their files, and the command overtaking a
+staged command.
+
+A listed zone with the anchor of a remake under its revision takes updates, and keeps its trigger.
 
 A timer of the binary wakes once a minute and runs at most one due checkpoint, on a blocking thread
 of its own. The zone due longest goes first. The timer gives way while an update holds a place in
