@@ -528,6 +528,18 @@ record by the identity a set uses: its owner in any case, its type and its canon
 section 6.2), not its lifetime. A journal replay skips an add of a record that is off, as an update
 does. Records turned off count toward the record limit of a zone and the budget of a set.
 
+The replay reads the flags as built (`Zone::replay`). A record turned off leaves its set as
+written and joins the end of the records turned off. One turned on or deleted while off is taken
+from that list by the identity above, whatever its lifetime, or the replay refuses it. One turned
+on joins its set as the transaction writes it. One added off joins the list, and the zone refuses
+one that it serves or holds off already. No SOA is turned off. An add without a flag is read
+against the list as the removals of its transaction leave it. `Change` carries the records that
+leave and join the list (`off_removed`, `off_added`), and `journal::Transaction::change` writes
+the flags from it. The checkpoint adds or removes the mark in the line of the record and keeps
+the rest of the line (`04-zone-files.md`, rule 9). The frame of the journal is the one of its
+first form, so every journal reads as before. A build older than this one stops a zone whose
+journal turns a record off or on, until a checkpoint holds that history in the file.
+
 ### The routes
 
 | Route                                  | Does                                                         | Role     |
@@ -604,7 +616,7 @@ the change.
 - [x] A zone that is off: checked, not served, and its names routed to the next class.
 - [x] The `;off` line in the reader, the list of records turned off, and the rules they do not
       satisfy.
-- [ ] The flag of a removed record in the journal transaction, and the `;off` line in the checkpoint.
+- [x] The flag of a removed record in the journal transaction, and the `;off` line in the checkpoint.
 - [x] The static stub: the reader and the checks of its `records.zone` (`zone::StubServers`), read
       by `config` before the stub refusal.
 - [x] The learned stub: the timers and their bounds, its states, and the text of `stub.zone`

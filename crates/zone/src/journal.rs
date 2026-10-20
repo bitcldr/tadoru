@@ -188,6 +188,87 @@ impl Transaction {
         }
     }
 
+    /// The change at `sequence` that holds `change`, from the first serial of `serials` to the
+    /// second, made at `time` by the command whose digest is `command`.
+    ///
+    /// A record of `change` goes with the flag that says how it moved (`07-zone-types.md`). A
+    /// record removed and added off as written is turned off, because the replay moves the record
+    /// removed to the list. A record removed off and added with the same owner in any case, type
+    /// and canonical data is turned on, whatever its lifetime, because the replay takes a record of
+    /// the list by that identity and serves the one added. A record removed off alone is deleted
+    /// while off, and one added off alone is added off. The records removed come
+    /// first in the order of `change.removed`, then those deleted while off. The records added
+    /// come in the order of `change.added`, then those added off. No record has a refresh time.
+    pub fn change(
+        sequence: u64,
+        (serial_before, serial_after): (u32, u32),
+        time: u64,
+        command: [u8; 16],
+        change: &crate::Change,
+    ) -> Self {
+        let ids =
+            |records: &[Record<'static>]| -> std::collections::HashSet<crate::update::Identity> {
+                records.iter().map(crate::update::identity).collect()
+            };
+        let keys = |records: &[Record<'static>]| -> std::collections::HashSet<crate::RecordKey> {
+            records.iter().map(crate::record_key).collect()
+        };
+        let (removed, off_added) = (ids(&change.removed), ids(&change.off_added));
+        let (added, off_removed) = (keys(&change.added), keys(&change.off_removed));
+        let removals = change
+            .removed
+            .iter()
+            .map(|record| Removed {
+                record: record.clone(),
+                how: match off_added.contains(&crate::update::identity(record)) {
+                    true => Removal::TurnedOff,
+                    false => Removal::Deleted,
+                },
+            })
+            .chain(
+                change
+                    .off_removed
+                    .iter()
+                    .filter(|record| !added.contains(&crate::record_key(record)))
+                    .map(|record| Removed {
+                        record: record.clone(),
+                        how: Removal::DeletedWhileOff,
+                    }),
+            );
+        let additions = change
+            .added
+            .iter()
+            .map(|record| Added {
+                record: record.clone(),
+                refreshed: None,
+                how: match off_removed.contains(&crate::record_key(record)) {
+                    true => Addition::TurnedOn,
+                    false => Addition::New,
+                },
+            })
+            .chain(
+                change
+                    .off_added
+                    .iter()
+                    .filter(|record| !removed.contains(&crate::update::identity(record)))
+                    .map(|record| Added {
+                        record: record.clone(),
+                        refreshed: None,
+                        how: Addition::AddedOff,
+                    }),
+            );
+        Self {
+            kind: Kind::Change,
+            sequence,
+            serial_before,
+            serial_after,
+            time,
+            command,
+            removed: removals.collect(),
+            added: additions.collect(),
+        }
+    }
+
     /// The thaw at `sequence` of a zone frozen at `frozen`, whose file is at `serial`. It holds
     /// no record. It is a base: the file holds the zone at its mark, and no replay crosses it.
     pub fn thaw(sequence: u64, frozen: u32, serial: u32, time: u64, command: [u8; 16]) -> Self {
@@ -1355,8 +1436,8 @@ mod tests {
     /// and a flipped field, a journal of no transaction, the fields of a transaction to seal, the
     /// octets of valid transactions to build, the fields of a header to seal, the header of a
     /// remake as it is and as fields to seal, a frozen journal, a thawed one, a change after a
-    /// freeze, and the fields of a freeze that holds a record or moves its serial, to seal. Written
-    /// with
+    /// freeze, the fields of a freeze that holds a record or moves its serial, to seal, and a
+    /// change that holds each flag of a record turned off or on. Written with
     /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_journal_read_target() {
@@ -1413,6 +1494,27 @@ mod tests {
         };
         let freeze_with_records = fields_of(1, true);
         let freeze_moving = fields_of(1, false);
+        // A change that turns one record off and one on, deletes one while off and adds one off.
+        let host = |last: u8| {
+            dns_proto::Record::new(
+                dns_proto::Name::from_text(&format!("h{last}.home.arpa")).unwrap(),
+                dns_proto::Class::IN,
+                dns_proto::Ttl::new(300).unwrap(),
+                dns_proto::RData::A([192, 0, 2, last].into()),
+            )
+        };
+        let change = crate::Change {
+            removed: vec![host(1)],
+            added: vec![host(2)],
+            off_removed: vec![host(2), host(3)],
+            off_added: vec![host(1), host(4)],
+        };
+        let turning = Transaction::change(42, (7, 8), 1, [8; 16], &change);
+        let hows: Vec<Removal> = turning.removed.iter().map(|removed| removed.how).collect();
+        assert_eq!(hows, [Removal::TurnedOff, Removal::DeletedWhileOff]);
+        let hows: Vec<Addition> = turning.added.iter().map(|added| added.how).collect();
+        assert_eq!(hows, [Addition::TurnedOn, Addition::AddedOff]);
+        let flagged = marked(&[turning]);
         let seeds = [
             ("whole", raw(&whole)),
             ("torn", raw(&whole[..starts[2] - 5])),
@@ -1432,6 +1534,7 @@ mod tests {
             ("change-after-freeze", raw(&change_after)),
             ("sealed-freeze-with-records", freeze_with_records),
             ("sealed-freeze-moving", freeze_moving),
+            ("flagged", raw(&flagged)),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {

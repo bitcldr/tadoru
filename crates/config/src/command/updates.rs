@@ -12,7 +12,7 @@ use dns_proto::Rcode;
 use state::{JournalPlace, Outcome};
 use tadoru_core::CommandState;
 use zone::Origin;
-use zone::journal::{Added, Addition, Header, Kind, Removal, Removed, Transaction};
+use zone::journal::{Header, Transaction};
 
 use super::{Command, CommandError, ConfigManager, Payload};
 use crate::journal::chain::{Chain, Standing, chain, named_by, recorded};
@@ -4094,32 +4094,13 @@ impl OpenJournal {
         let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
             Append::Refused("the journal is at the highest sequence there is".to_string())
         })?;
-        let digest16 = journal_digest(command);
-        let transaction = Transaction {
-            kind: Kind::Change,
+        let transaction = Transaction::change(
             sequence,
-            serial_before,
-            serial_after,
-            time: u64::try_from(now).unwrap_or(0),
-            command: digest16,
-            removed: change
-                .removed
-                .iter()
-                .map(|record| Removed {
-                    record: record.clone(),
-                    how: Removal::Deleted,
-                })
-                .collect(),
-            added: change
-                .added
-                .iter()
-                .map(|record| Added {
-                    record: record.clone(),
-                    refreshed: None,
-                    how: Addition::New,
-                })
-                .collect(),
-        };
+            (serial_before, serial_after),
+            u64::try_from(now).unwrap_or(0),
+            journal_digest(command),
+            change,
+        );
         let checksum = self
             .journal
             .append(&transaction)
@@ -4151,6 +4132,7 @@ pub(super) mod tests {
     use crate::live::Live;
     use dns_proto::Update;
     use tadoru_core::{ChangeOrigin, Transport};
+    use zone::journal::Kind;
 
     /// An update to `example.test` that adds `new.example.test A 192.0.2.9`.
     pub(in crate::command) fn add_host() -> Update<'static> {
@@ -7252,10 +7234,10 @@ pub(super) mod tests {
             time: 1_791_374_500,
             command: [7; 16],
             removed: Vec::new(),
-            added: vec![Added {
+            added: vec![zone::journal::Added {
                 record,
                 refreshed: None,
-                how: Addition::New,
+                how: zone::journal::Addition::New,
             }],
         };
         append_marks(
@@ -7287,6 +7269,86 @@ pub(super) mod tests {
         );
         assert!(replayed.frozen.is_empty());
         assert_eq!(example_served(&live).frozen(), None);
+    }
+
+    /// A record turned off in the journal of a zone is off where the zone is served: after the
+    /// check of a generation, after a start, and in the `records.zone` that a checkpoint writes,
+    /// as an `;off` line. A record turned on again is served, and its line is a record again
+    /// (`07-zone-types.md`).
+    #[test]
+    fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
+        let (dir, manager, live) = serving();
+        update_n(&manager, 0, 200);
+        let owner = dns_proto::Name::from_text("h0.example.test").unwrap();
+        let served = example_served(&live);
+        let h0 = served
+            .holds()
+            .find(|record| record.name == owner)
+            .unwrap()
+            .clone();
+        let turn = |zone: &zone::Zone, sequence: u64, turning_off: bool| {
+            let before = zone
+                .holds()
+                .find(|record| record.record_type() == dns_proto::RecordType::SOA)
+                .unwrap()
+                .clone();
+            let mut after = before.clone();
+            if let dns_proto::RData::Soa(soa) = &mut after.rdata {
+                soa.serial += 1;
+            }
+            let serial = zone.soa().serial;
+            let change = match turning_off {
+                true => zone::Change {
+                    removed: vec![before, h0.clone()],
+                    added: vec![after],
+                    off_added: vec![h0.clone()],
+                    ..zone::Change::default()
+                },
+                false => zone::Change {
+                    removed: vec![before],
+                    added: vec![after, h0.clone()],
+                    off_removed: vec![h0.clone()],
+                    ..zone::Change::default()
+                },
+            };
+            Transaction::change(
+                sequence,
+                (serial, serial + 1),
+                1_791_374_500,
+                [8; 16],
+                &change,
+            )
+        };
+        append_marks(&dir, &manager, &[turn(&served, 2, true)]);
+        generation(&manager, "note", note(), 210);
+        let off = example_served(&live);
+        assert!(!serves(&live, "h0"));
+        assert_eq!(off.turned_off(), std::slice::from_ref(&h0));
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(!serves(&live, "h0"));
+        let applied = made(manager.checkpoint(&example_test(), 300));
+        let files = manager.files_of(applied.revision).unwrap();
+        let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
+        let text = String::from_utf8_lossy(text);
+        assert!(text.contains(";off h0 "), "{text}");
+
+        append_marks(&dir, &manager, &[turn(&example_served(&live), 3, false)]);
+        generation(
+            &manager,
+            "note-again",
+            super::super::tests::replace("notes/a.md", "y\n"),
+            310,
+        );
+        assert!(serves(&live, "h0"));
+        assert!(example_served(&live).turned_off().is_empty());
+        let applied = made(manager.checkpoint(&example_test(), 320));
+        let files = manager.files_of(applied.revision).unwrap();
+        let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
+        let text = String::from_utf8_lossy(text);
+        assert!(!text.contains(";off"), "{text}");
+        assert!(text.contains("h0 "), "{text}");
     }
 
     /// A generation keeps a frozen zone frozen, though it builds the zone from its files, and a

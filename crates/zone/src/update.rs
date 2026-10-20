@@ -43,16 +43,26 @@ pub struct Applied {
 ///
 /// Both lists are in a fixed order: `removed` in the order of the zone, owner by owner, and `added`
 /// in the order of the zone after the update.
+///
+/// `off_removed` and `off_added` are the records that leave and join the list of records turned
+/// off, each an `;off` line (ADR-069, `07-zone-types.md`), counted the same way. A record in
+/// `removed` and in `off_added` is turned off, and one in `off_removed` and in `added` is turned
+/// on. An update never turns a record off or on, so both lists of its change are empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
     pub removed: Vec<Record<'static>>,
     pub added: Vec<Record<'static>>,
+    pub off_removed: Vec<Record<'static>>,
+    pub off_added: Vec<Record<'static>>,
 }
 
 impl Change {
-    /// Whether the update changed nothing.
+    /// Whether the change changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.removed.is_empty() && self.added.is_empty()
+        self.removed.is_empty()
+            && self.added.is_empty()
+            && self.off_removed.is_empty()
+            && self.off_added.is_empty()
     }
 }
 
@@ -373,6 +383,16 @@ impl Zone {
     /// both change records and nothing else. A stopped zone never holds records again, so it stays
     /// as it is.
     pub(crate) fn with_records(&self, records: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
+        self.with_records_and_off(records, self.off.clone())
+    }
+
+    /// The same, with `off` as its records turned off ([`Zone::with_off`]), for a replay that
+    /// turns records off or on.
+    pub(crate) fn with_records_and_off(
+        &self,
+        records: Vec<Record<'static>>,
+        off: Vec<Record<'static>>,
+    ) -> Result<Zone, ZoneError> {
         if self.stopped.is_some() {
             return Ok(self.clone());
         }
@@ -387,8 +407,8 @@ impl Zone {
                 })
             })
             .collect();
-        let mut zone = Self::compile(self.id.clone(), self.apex.clone(), records, anames)?
-            .with_off(self.off.clone())?;
+        let mut zone =
+            Self::compile(self.id.clone(), self.apex.clone(), records, anames)?.with_off(off)?;
         // A warning about the files of the zone stays: the change is of records, not files.
         // `compile` makes the warnings about records again. Review found the others dropped.
         let about_files = self
@@ -1008,7 +1028,10 @@ fn sets_of<'z>(
 }
 
 /// A record as [`Change`] counts it: its owner as written, its type, its data and its lifetime.
-fn identity(record: &Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
+pub(crate) type Identity = (Vec<u8>, u16, Vec<u8>, u32);
+
+/// The [`Identity`] of `record`.
+pub(crate) fn identity(record: &Record<'_>) -> Identity {
     let mut data = Vec::new();
     record.rdata.write(&mut data);
     (
@@ -1171,34 +1194,13 @@ a.b.deep A     192.0.2.60
 
     /// The transaction of the journal that holds `applied`, made from `before`.
     fn transaction_of(before: &Zone, applied: &Applied) -> crate::journal::Transaction {
-        use crate::journal::{Added, Addition, Kind, Removal, Removed, Transaction};
-        Transaction {
-            kind: Kind::Change,
-            sequence: 1,
-            serial_before: before.soa().serial,
-            serial_after: applied.zone.soa().serial,
-            time: 1,
-            command: [0; 16],
-            removed: applied
-                .change
-                .removed
-                .iter()
-                .map(|record| Removed {
-                    record: record.clone(),
-                    how: Removal::Deleted,
-                })
-                .collect(),
-            added: applied
-                .change
-                .added
-                .iter()
-                .map(|record| Added {
-                    record: record.clone(),
-                    refreshed: None,
-                    how: Addition::New,
-                })
-                .collect(),
-        }
+        crate::journal::Transaction::change(
+            1,
+            (before.soa().serial, applied.zone.soa().serial),
+            1,
+            [0; 16],
+            &applied.change,
+        )
     }
 
     /// A record exactly as written: its owner in its case, its class, its type, its lifetime and
@@ -1474,14 +1476,31 @@ a.b.deep A     192.0.2.60
                 after: serial
             }
         );
-        assert!(matches!(
-            refused(&|t| t.removed[0].how = Removal::TurnedOff),
-            ReplayError::TurnedOffOrOn { .. }
-        ));
-        assert!(matches!(
-            refused(&|t| t.added[0].how = Addition::AddedOff),
-            ReplayError::TurnedOffOrOn { .. }
-        ));
+        // A SOA is never turned off or added off.
+        let soa = |records: &[Record<'static>]| {
+            records
+                .iter()
+                .position(|record| record.record_type() == RecordType::SOA)
+                .unwrap()
+        };
+        assert_eq!(
+            refused(&|t| {
+                let at = soa(&t
+                    .removed
+                    .iter()
+                    .map(|r| r.record.clone())
+                    .collect::<Vec<_>>());
+                t.removed[at].how = Removal::TurnedOff;
+            }),
+            ReplayError::OffSoa { sequence: 1 }
+        );
+        assert_eq!(
+            refused(&|t| {
+                let at = soa(&t.added.iter().map(|a| a.record.clone()).collect::<Vec<_>>());
+                t.added[at].how = Addition::AddedOff;
+            }),
+            ReplayError::OffSoa { sequence: 1 }
+        );
         assert_eq!(
             refused(&|t| t.added[0].refreshed = NonZeroU64::new(17)),
             ReplayError::Refreshed { sequence: 1 }
