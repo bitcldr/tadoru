@@ -743,6 +743,7 @@ impl NameEntry {
                 ttl,
                 stale,
                 validation: entry.validation,
+                stub: None,
             });
         }
         for (rtype, entry) in &self.failures {
@@ -754,6 +755,7 @@ impl NameEntry {
                     ttl: entry.remaining(now),
                     stale: false,
                     validation: entry.validation,
+                    stub: None,
                 });
             }
         }
@@ -980,6 +982,56 @@ pub struct Cache {
     spans: spans::Spans,
     /// The highest generation that [`Cache::next_generation`] gave.
     issued: AtomicU64,
+}
+
+/// The parts of the cache that a browse shows: the shared part of the current generation, and the
+/// part of each stub at its trust epoch (`09-authoritative-zones/07-zone-types.md`). Hashed by the
+/// apex of the stub, so a key is held to its part in one lookup while a shard is read.
+#[derive(Debug, Clone, Default)]
+pub struct Shown {
+    /// The generation of the shared part, apart, so the key of most names is held to its part with
+    /// no hash.
+    shared: Option<Generation>,
+    stubs: std::collections::HashMap<Name<'static>, (Generation, u64)>,
+}
+
+impl Shown {
+    /// The parts `parts`. A stub names one part: its generation and its trust epoch.
+    pub fn new(parts: &[Partition]) -> Self {
+        let mut shown = Self::default();
+        for part in parts {
+            match &part.stub {
+                Some(apex) => {
+                    shown
+                        .stubs
+                        .insert(apex.clone(), (part.generation, part.epoch));
+                }
+                None => shown.shared = Some(part.generation),
+            }
+        }
+        shown
+    }
+
+    /// Whether `key` is of one of the parts.
+    pub(crate) fn holds(&self, key: &CacheKey) -> bool {
+        match &key.stub {
+            None => key.epoch == 0 && self.shared == Some(key.generation),
+            Some(apex) => self.stubs.get(apex) == Some(&(key.generation, key.epoch)),
+        }
+    }
+
+    /// Whether the spans of a zone proven on `via` under `generation` are of one of the parts: the
+    /// shared part for every route but a stub's, and the part of the stub at its epoch.
+    pub(crate) fn holds_spans(&self, via: &tadoru_core::Via, generation: Generation) -> bool {
+        match via {
+            tadoru_core::Via::Stub(apex, epoch) => {
+                self.stubs.get(apex) == Some(&(generation, *epoch))
+            }
+            tadoru_core::Via::Upstream | tadoru_core::Via::Forward(_) => {
+                self.shared == Some(generation)
+            }
+        }
+    }
 }
 
 impl Cache {
@@ -1836,29 +1888,52 @@ impl Cache {
         flushed
     }
 
-    /// What the cache holds at `name` for `generation`, in the class IN, with each name below it
-    /// counted into `below` where the caller passes one (`06-advanced-cache/04-cache-api.md`).
-    ///
-    /// It touches nothing, so a browse does not make a name look used. The names below take each
-    /// shard's read lock in turn, because the shard of a name comes from a hash and the names below
-    /// one name are spread over all of them. The totals count every name of every generation.
+    /// [`Cache::survey_within`] of the shared part of `generation` alone, which no stub shares: a
+    /// name of a stub counts as older.
     pub fn survey(
         &self,
         name: &Name<'_>,
         generation: Generation,
+        now: Instant,
+        below: Option<&mut tadoru_core::cached::BelowNames>,
+    ) -> tadoru_core::cached::Answers {
+        let shared = Partition::from(generation);
+        let shown = Shown::new(std::slice::from_ref(&shared));
+        self.survey_within(name, &shared, &shown, now, below)
+    }
+
+    /// What the cache holds at `name` in `part`, the part of the route of the name, in the class
+    /// IN, with each name below it counted into `below` where the caller passes one
+    /// (`06-advanced-cache/04-cache-api.md`). A denial above is read in `part` too, and for the
+    /// part of a stub no higher than its apex, because the names above go to another route.
+    ///
+    /// The names below and the totals read every part of `shown`: the shared part and the part of
+    /// each stub at its trust epoch (`09-authoritative-zones/07-zone-types.md`). The totals count
+    /// each owner name once: `names` where a part of `shown` holds it, and `older` where another
+    /// part holds it, an older generation or an older trust epoch of a stub. The bytes are those of
+    /// the whole cache.
+    ///
+    /// It touches nothing, so a browse does not make a name look used. The names below take each
+    /// shard's read lock in turn, because the shard of a name comes from a hash and the names below
+    /// one name are spread over all of them.
+    pub fn survey_within(
+        &self,
+        name: &Name<'_>,
+        part: &Partition,
+        shown: &Shown,
         now: Instant,
         mut below: Option<&mut tadoru_core::cached::BelowNames>,
     ) -> tadoru_core::cached::Answers {
         let stale = self.stale_limits();
         let window = stale.span();
         let mut answers = tadoru_core::cached::Answers::default();
-        let key = CacheKey::new(name.clone().into_owned(), Class::IN, generation);
-        if let Some(entry) = reading(self.shard_for(&key)).entry(&key) {
-            (answers.entries, answers.does_not_exist) = entry.surveyed(now, stale);
-        }
-        let mut above = name.parent().map(Name::into_owned);
+        (answers.entries, answers.does_not_exist) = self.entries_within(name, part, now);
+        let mut above = match &part.stub {
+            Some(apex) if apex == name => None,
+            _ => name.parent().map(Name::into_owned),
+        };
         while let Some(owner) = above {
-            let key = CacheKey::new(owner, Class::IN, generation);
+            let key = CacheKey::within(owner, Class::IN, part);
             if reading(self.shard_for(&key))
                 .entry(&key)
                 .is_some_and(|entry| entry.denies(now))
@@ -1866,14 +1941,17 @@ impl Cache {
                 answers.denied_by = Some(key.name);
                 break;
             }
-            above = key.name.parent().map(Name::into_owned);
+            above = match &part.stub {
+                Some(apex) if *apex == key.name => None,
+                _ => key.name.parent().map(Name::into_owned),
+            };
         }
         for shard in &self.shards {
             let shard = reading(shard);
             if let Some(below) = below.as_deref_mut() {
-                shard.count_below(name, generation, now, window, below);
+                shard.count_below(name, shown, now, window, below);
             }
-            let (current, older) = shard.generations(generation);
+            let (current, older) = shard.generations(shown);
             answers.totals.names += current;
             answers.totals.older += older;
             answers.totals.bytes += shard.accounted_bytes();
@@ -1955,7 +2033,38 @@ impl Cache {
     /// How much the span store holds: the zones of `current`, the zones of the older generations,
     /// and the bytes of both.
     pub fn span_totals(&self, current: Generation) -> tadoru_core::cached::SpanTotals {
-        self.spans.totals(current)
+        self.span_totals_within(&Shown::new(&[Partition::from(current)]))
+    }
+
+    /// The entries at `name` in `part`, in the class IN, each marked with the stub of the part, and
+    /// the denial of the whole name there. One shard is read.
+    pub fn entries_within(
+        &self,
+        name: &Name<'_>,
+        part: &Partition,
+        now: Instant,
+    ) -> (
+        Vec<tadoru_core::cached::Entry>,
+        Option<tadoru_core::cached::NameDenied>,
+    ) {
+        let key = CacheKey::within(name.clone().into_owned(), Class::IN, part);
+        let Some(entry) = reading(self.shard_for(&key))
+            .entry(&key)
+            .map(|entry| entry.surveyed(now, self.stale_limits()))
+        else {
+            return (Vec::new(), None);
+        };
+        let (mut entries, denied) = entry;
+        for entry in &mut entries {
+            entry.stub.clone_from(&part.stub);
+        }
+        (entries, denied)
+    }
+
+    /// [`Cache::span_totals`] by the parts of `shown`: a zone of the walk of a stub counts as
+    /// current only at the trust epoch of the part of that stub, and as older at another epoch.
+    pub fn span_totals_within(&self, shown: &Shown) -> tadoru_core::cached::SpanTotals {
+        self.spans.totals(shown)
     }
 
     /// Bytes the span store accounts for, apart from [`Cache::accounted_bytes`].
@@ -2173,6 +2282,43 @@ mod tests {
             Generation::new(11)
         );
         assert_eq!(cache.next_generation(five), Generation::new(12));
+    }
+
+    /// The span totals classify each zone by the parts shown: a zone of the walk of a stub at the
+    /// trust epoch of its part is current, and one of an older epoch is older, though the
+    /// generation is the same. Review found the epoch left out.
+    #[test]
+    fn the_span_totals_follow_the_epoch_of_a_stub() {
+        let cache = cache();
+        let apex = name(b"\x07example\x00");
+        let rdata = RData::Nsec(dns_proto::Nsec {
+            next_domain_name: name(b"\x01d\x07example\x00"),
+            type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+        });
+        let record = Record::new(
+            name(b"\x01b\x07example\x00"),
+            Class::IN,
+            Ttl::new(3600).unwrap(),
+            rdata,
+        );
+        let set = signed(RecordSet::new(vec![record]).unwrap());
+        let now = Instant::now();
+        for epoch in [1, 2] {
+            let fill = Fill {
+                apex: &apex,
+                via: &tadoru_core::Via::Stub(apex.clone(), epoch),
+                sets: std::slice::from_ref(&set),
+                soa: None,
+                ttl: Ttl::new(3600).unwrap(),
+            };
+            cache.fill_spans(Generation::INITIAL, &fill, now, 1_790_000_000);
+        }
+        let shown = Shown::new(&[
+            Partition::from(Generation::INITIAL),
+            Partition::in_stub(Generation::INITIAL, apex.clone()).at_epoch(2),
+        ]);
+        let totals = cache.span_totals_within(&shown);
+        assert_eq!((totals.zones, totals.older), (1, 1), "{totals:?}");
     }
 
     #[test]
@@ -5186,8 +5332,9 @@ mod tests {
             .map(|shard| {
                 let held = Instant::now();
                 let lock = reading(shard);
-                lock.count_below(&parent, Generation::INITIAL, now, window, &mut below);
-                let _ = lock.generations(Generation::INITIAL);
+                let shown = Shown::new(&[Partition::from(Generation::INITIAL)]);
+                lock.count_below(&parent, &shown, now, window, &mut below);
+                let _ = lock.generations(&shown);
                 let _ = lock.accounted_bytes();
                 drop(lock);
                 held.elapsed()
@@ -5198,6 +5345,25 @@ mod tests {
         let mut below = tadoru_core::cached::BelowNames::new();
         cache.survey(&parent, Generation::INITIAL, now, Some(&mut below));
         let whole_browse = started.elapsed();
+        // The same browse with the shared part and the most stubs a revision holds shown.
+        let mut parts = vec![Partition::from(Generation::INITIAL)];
+        for n in 0..32 {
+            parts.push(Partition::in_stub(Generation::INITIAL, name(&host(n))).at_epoch(3));
+        }
+        let shown = Shown::new(&parts);
+        let longest_stubs = cache
+            .shards
+            .iter()
+            .map(|shard| {
+                let held = Instant::now();
+                let lock = reading(shard);
+                lock.count_below(&parent, &shown, now, window, &mut below);
+                let _ = lock.generations(&shown);
+                drop(lock);
+                held.elapsed()
+            })
+            .max()
+            .unwrap_or_default();
         let names = cache.len();
         // The same clear `Cache::flush` calls, with the lock timed apart from the freeing.
         let longest_flush = cache
@@ -5221,7 +5387,7 @@ mod tests {
         let whole_flush = started.elapsed();
         assert_eq!(flushed, names, "the refill held what the first fill did");
         println!(
-            "MEASURE names={names} shards={} browse={whole_browse:?} longest_browse_hold={longest_browse:?} flush={whole_flush:?} longest_flush_hold={longest_flush:?}",
+            "MEASURE names={names} shards={} browse={whole_browse:?} longest_browse_hold={longest_browse:?} longest_browse_hold_33_parts={longest_stubs:?} flush={whole_flush:?} longest_flush_hold={longest_flush:?}",
             cache.shards.len(),
         );
     }
@@ -5993,10 +6159,10 @@ mod tests {
             }
         }
 
-        /// The browse of a name lists the shared part alone: a name of a stub below it is not
-        /// counted, nor in the totals of the names.
+        /// A browse of the shared part alone, with no part of a stub shown, lists no name of a stub
+        /// below a name and counts it as older, as a name that no query of these parts reads.
         #[test]
-        fn a_browse_leaves_the_entries_of_a_stub_out() {
+        fn a_browse_of_the_shared_part_alone_leaves_the_stub_out() {
             let cache = stale_cache();
             let now = Instant::now();
             assert!(cache.insert(
@@ -6010,13 +6176,127 @@ mod tests {
             let mut counted = tadoru_core::cached::BelowNames::new();
             let answers = cache.survey(&apex(), Generation::INITIAL, now, Some(&mut counted));
             assert_eq!(answers.totals.names, 1);
-            assert_eq!(answers.totals.older, 0);
+            assert_eq!(answers.totals.older, 1);
             // The bytes are those of the whole cache, which the memory bound holds.
             assert_eq!(answers.totals.bytes, cache.accounted_bytes());
             let label = name(&only);
             let label = label.labels().next().expect("a label");
             let label = tadoru_core::cached::Label::new(label).expect("a label");
             assert_eq!(counted.names_under(&label), 0, "a name of a stub listed");
+        }
+
+        /// A browse that reads the part of a stub shows the entries at a name of the stub, counts
+        /// the names of the stub below a name, and counts them in the totals. A name of an older
+        /// trust epoch of the stub counts as older, as an older generation does, and the shared
+        /// entry at the same name is not shown in the part of the stub.
+        #[test]
+        fn a_browse_reads_the_part_of_a_stub() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+            let only = host(9);
+            let current = stub().at_epoch(2);
+            assert!(cache.insert(
+                current.clone(),
+                addresses(&only, 300, 2),
+                Kept::UNCHECKED,
+                now
+            ));
+            let old = host(10);
+            assert!(cache.insert(
+                stub().at_epoch(1),
+                addresses(&old, 300, 3),
+                Kept::UNCHECKED,
+                now
+            ));
+            let shown = Shown::new(&[Partition::from(Generation::INITIAL), current.clone()]);
+            let mut counted = tadoru_core::cached::BelowNames::new();
+            let answers = cache.survey_within(&apex(), &current, &shown, now, Some(&mut counted));
+            assert!(
+                answers.entries.is_empty(),
+                "the shared entry at the apex is shown"
+            );
+            assert_eq!(answers.totals.names, 2);
+            assert_eq!(answers.totals.older, 1);
+            let label = |wire: &[u8]| {
+                let owner = name(wire);
+                let first = owner.labels().next().expect("a label");
+                tadoru_core::cached::Label::new(first).expect("a label")
+            };
+            assert_eq!(
+                counted.names_under(&label(&only)),
+                1,
+                "the name of the stub"
+            );
+            assert_eq!(counted.names_under(&label(&old)), 0, "an older epoch");
+            let at = cache.survey_within(&name(&only), &current, &shown, now, None);
+            assert_eq!(at.entries.len(), 1, "{:?}", at.entries);
+            let shared = cache.survey_within(
+                &name(&only),
+                &Partition::from(Generation::INITIAL),
+                &shown,
+                now,
+                None,
+            );
+            assert!(shared.entries.is_empty(), "the shared part shows the stub");
+        }
+
+        /// A denial above a name of a stub is read in the part of the stub, up to its apex and no
+        /// higher: a denial at the apex answers the names below it, and one above the apex, in the
+        /// same part, belongs to no name of the route.
+        #[test]
+        fn a_denial_above_a_name_of_a_stub_stops_at_its_apex() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            let below = name(&host(9));
+            let deny = |wire: &[u8]| {
+                assert!(cache.deny(stub(), &negative(wire, None, 300), Kept::UNCHECKED, now));
+            };
+            deny(b"\x03com\x00");
+            let shown = Shown::new(&[Partition::from(Generation::INITIAL), stub()]);
+            let answers = cache.survey_within(&below, &stub(), &shown, now, None);
+            assert_eq!(answers.denied_by, None, "a denial above the apex");
+            deny(EXAMPLE);
+            let answers = cache.survey_within(&below, &stub(), &shown, now, None);
+            assert_eq!(answers.denied_by, Some(apex()));
+            let shared = cache.survey_within(
+                &below,
+                &Partition::from(Generation::INITIAL),
+                &shown,
+                now,
+                None,
+            );
+            assert_eq!(shared.denied_by, None, "the shared part reads the stub");
+        }
+
+        /// A name that the shared part and the part of a stub both hold, of two types, counts once
+        /// in the names of the totals. Review found it counted for each key.
+        #[test]
+        fn a_name_in_two_parts_counts_once() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(cache.insert(stub(), addresses(EXAMPLE, 300, 2), Kept::UNCHECKED, now));
+            assert!(cache.insert(
+                stub().at_epoch(1),
+                addresses(EXAMPLE, 300, 3),
+                Kept::UNCHECKED,
+                now
+            ));
+            let shown = Shown::new(&[Partition::from(Generation::INITIAL), stub()]);
+            let answers = cache.survey_within(&apex(), &stub(), &shown, now, None);
+            assert_eq!(answers.totals.names, 1, "{:?}", answers.totals);
+            assert_eq!(answers.totals.older, 1, "{:?}", answers.totals);
         }
 
         /// A key of a stub counts its apex in the bytes it owns.

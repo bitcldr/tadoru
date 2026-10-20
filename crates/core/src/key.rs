@@ -94,6 +94,13 @@ impl CacheKey {
         }
     }
 
+    /// Whether this key is of `partition`: its generation, its stub and its trust epoch.
+    pub fn is_in(&self, partition: &Partition) -> bool {
+        self.generation == partition.generation
+            && self.stub == partition.stub
+            && self.epoch == partition.epoch
+    }
+
     /// Bytes this key owns, for the memory bound.
     pub fn heap_size(&self) -> usize {
         self.name.wire_len() + self.stub.as_ref().map_or(0, Name::wire_len)

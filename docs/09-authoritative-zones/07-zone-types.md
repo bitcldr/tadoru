@@ -320,9 +320,25 @@ flight across a flush writes no cut back.
 The scoped store of tailored answers takes no answer that holds a set of a name of another route.
 `Policy::caches_at` keeps such a set out of the plain cache in the same way. The address in that
 answer still goes to the client, because an answer of the ordinary route that leads into a protected
-stub reads as the outside (below, "Rebinding"). The browse of the cache API reads the shared part
-alone. It lists no entry of a stub, and its counts of names leave them out. Its bytes stay those of
-the whole cache, which the memory bound holds.
+stub reads as the outside (below, "Rebinding").
+
+The browse of the cache API reads a name in the part of the cache of its route, as a query reads
+it (`DnsService::survey`, `Policy::stub_of`). A name at or below a cut of a zone of this server goes
+on past the cut, as a recursive query does. For a name that a stub routes, the browse reads the part
+of the stub at its trust epoch: the entries at the name, the denial above it up to the apex of the
+stub, and the cut at the name from the store of the walk of the stub. The walk holds the apex as a
+cut, so a denial at the apex answers no name below it, in the browse as in the walk. The answer
+names the apex in `stub`. Each entry names its part too, because the route depends on the type: at
+the apex of a stub, a DS question goes to the route above it, and the DS entry comes from that part.
+A stub without servers keeps its trust epoch, so the entries of the epoch before count as older.
+
+The names below a name and the totals read the shared part and the part of each stub at its trust
+epoch, and the cuts of every walk (`Policy::delegation_stores`). The totals count each owner name
+and each cut name once, and the bytes stay those of the whole cache, which the memory bound holds.
+A name of an older generation, or of an older trust epoch of a stub, counts as older, and so does a
+zone of spans. The parts shown are hashed by the apex of their stub, so a key is held to its part in
+one lookup while a shard is read. The browse shows the private names of a stub to a viewer. With
+`store_names` off it names neither the apex of a stub nor the servers of a cut.
 
 The spans of aggressive NSEC (ADR-049) are keyed by zone and `Via`. `Via` has three variants:
 `Upstream`, `Forward(suffix)` and `Stub(apex)`. Without the third, a span that the public root proves
@@ -722,8 +738,11 @@ says that the id can name a stub.
       `a_tailored_answer_into_a_stub_is_not_stored` hold it. The second takes the place of
       `a_tailored_answer_keeps_no_set_of_a_stub`, because the outside reading of an ordinary answer
       into a protected stub serves its address (below, "Rebinding").
-- [ ] The browse of the cache API reads the part of the stub of each name, so it lists the entries
-      and the cuts of a stub.
+- [x] The browse of the cache API reads the part of the stub of each name, so it lists the entries
+      and the cuts of a stub. `DnsService::survey` routes the name as a query does, reads the part
+      of its stub at its trust epoch and the cut from the store of the walk of the stub, and names
+      the apex in `stub`. The names below and the totals read every part and every store of cuts.
+      A denial of the whole name in the part of the DS set shows as a DS entry of kind `no-name`.
 - [x] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
 - [x] Each stub in `AnswerIdentity`, so a change of its servers, its `rebind_protection` or its
       `dnssec`, or a stub turned on or off, moves the cache generation, and the snapshot form moves

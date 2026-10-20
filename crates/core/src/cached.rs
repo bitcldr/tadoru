@@ -119,6 +119,11 @@ pub enum Kind {
     NoRecords { soa: Record<'static> },
     /// Asking did not work (RFC 9520 section 3.2).
     Failed,
+    /// The name does not exist, as the part of the entry holds it, for a question of this type
+    /// alone (RFC 2308 section 2.1): the part that this type is routed to is not the part of the
+    /// name, as for DS at the apex of a stub. The SOA carries what is left. The denial of the
+    /// part of the name is `does_not_exist`, apart from this.
+    NoName { soa: Record<'static> },
 }
 
 /// One value the answer cache holds at a name.
@@ -132,6 +137,10 @@ pub struct Entry {
     /// Past its time to live, and kept for serve-stale (`01-serve-stale.md`).
     pub stale: bool,
     pub validation: Validation,
+    /// The apex of the stub whose part of the cache holds this entry, and `None` for the shared
+    /// part. A query of this type for the name reads that part: at the apex of a stub, a DS
+    /// question goes to the route above it (`09-authoritative-zones/07-zone-types.md`).
+    pub stub: Option<Name<'static>>,
 }
 
 /// The denial of a whole name (RFC 2308 section 2.1).
@@ -146,15 +155,18 @@ pub struct NameDenied {
 
 /// How much the answer cache holds, whole.
 ///
-/// The names count the shared part alone, as the browse lists it. The bytes count the whole cache,
-/// the parts of the stubs included, because the memory bound holds the whole cache, and each shard
-/// measures its tables rather than tracking them per part (`09-authoritative-zones/07-zone-types.md`).
+/// The names count each owner once, over the shared part and the part of each stub at its trust
+/// epoch, as the browse lists them. The bytes count the whole cache, because the memory bound holds
+/// the whole cache, and each shard measures its tables rather than tracking them per part
+/// (`09-authoritative-zones/07-zone-types.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnswerTotals {
-    /// Names of the current generation in the shared part.
+    /// Owner names that the shared part of the current generation or the part of a stub at its
+    /// trust epoch holds, each once.
     pub names: usize,
-    /// Names of an older generation in the shared part. No query reaches them, and they stay until
-    /// eviction or their time to live removes them.
+    /// Owner names that another part holds, each once: an older generation, or an older trust
+    /// epoch of a stub. No query reaches them, and they stay until eviction or their time to live
+    /// removes them.
     pub older: usize,
     /// The bytes the whole cache accounts for, the parts of the stubs included.
     pub bytes: usize,
@@ -271,9 +283,11 @@ pub struct CutServer {
     pub addresses: Vec<IpAddr>,
 }
 
-/// How much the delegation store holds, whole.
+/// How much the delegation stores hold, whole: the store of the walk from the root and that of the
+/// walk of each stub.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CutTotals {
+    /// The names of the cuts, each once, though several stores hold it.
     pub cuts: usize,
     pub bytes: usize,
 }
@@ -320,10 +334,11 @@ pub struct Below {
 /// How much the span store holds, whole (`07-dnssec-validation/03-denial-of-existence.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SpanTotals {
-    /// Zones of the current generation, each the spans of one zone on one route.
+    /// Zones of the current generation, each the spans of one zone on one route, and for the walk
+    /// of a stub at its trust epoch.
     pub zones: usize,
-    /// Zones of an older generation. No lookup reaches them, and they stay until the bound of the
-    /// store removes them.
+    /// Zones of an older generation, or of an older trust epoch of a stub. No lookup reaches them,
+    /// and they stay until the bound of the store removes them.
     pub older: usize,
     /// The bytes that the zones of both kinds account for.
     pub bytes: usize,
@@ -343,11 +358,16 @@ pub struct Totals {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Survey {
     pub name: Name<'static>,
+    /// The apex of the stub whose part of the cache the name is read in, where a stub routes the
+    /// name, and `None` for the shared part (`09-authoritative-zones/07-zone-types.md`).
+    pub stub: Option<Name<'static>>,
     pub entries: Vec<Entry>,
     pub does_not_exist: Option<NameDenied>,
     pub denied_by: Option<Name<'static>>,
     pub tailored: Vec<TailoredAnswer>,
-    /// The cut at this exact name. `None` in the forwarding mode, which has no walk.
+    /// The cut at this exact name, from the store of the walk of its route: the walk of its stub,
+    /// or the walk from the root. `None` where neither holds one, as in the forwarding mode outside
+    /// every stub.
     pub delegation: Option<Cut>,
     /// The labels of this page, in the canonical order of RFC 4034 section 6.1. Empty where
     /// `names_hidden` is set.
