@@ -1295,6 +1295,27 @@ impl Policy {
         }
     }
 
+    /// The stub whose part of the cache a query of `qtype` for `name` reads, as the query path
+    /// routes it: a name at or below a cut of a zone of this server goes on past the cut, as
+    /// `route_kind` reads it. `None` for every other route.
+    fn stub_of(&self, name: &Name<'_>, qtype: RecordType) -> Option<&StubRoute> {
+        let question = Question {
+            name: name.clone().into_owned(),
+            qtype,
+            qclass: Class::IN,
+        };
+        let route = match self.route(&question, false) {
+            Route::Zone(zone) if matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) => {
+                self.elsewhere(name)
+            }
+            route => route,
+        };
+        match route {
+            Route::Stub(stub) => Some(stub),
+            Route::Zone(_) | Route::Forwarded(_) | Route::Upstream => None,
+        }
+    }
+
     /// The route of a name that no zone holds: the stub or the `[[forward]]` of the longest apex
     /// that covers `name`, and the ordinary route otherwise (ADR-067). A stub and a forward at one
     /// apex are refused where the revision is checked, so the two never tie. Never a zone.
@@ -1905,6 +1926,26 @@ enum Route<'p> {
     Stub(&'p StubRoute),
     /// The ordinary upstream list, which is every name nothing above covers.
     Upstream,
+}
+
+impl StubRoute {
+    /// The part of the cache of this route under `generation`: the part of its forwarder, at its
+    /// trust epoch, or the part of its apex at the trust epoch of the route where it has no servers
+    /// to ask, which a refresh that loses the servers moves.
+    fn partition(&self, generation: Generation) -> tadoru_core::Partition {
+        self.forwarder.as_ref().map_or_else(
+            || tadoru_core::Partition::in_stub(generation, self.apex.clone()).at_epoch(self.epoch),
+            |forwarder| forwarder.partition(generation),
+        )
+    }
+
+    /// The store of the cuts that the walk of this stub learned, where it has servers to start at.
+    fn delegations(&self) -> Option<&resolver::Delegations> {
+        match &self.forwarder.as_ref()?.walk {
+            Some(RouteWalk::Stub(walk)) => Some(&**walk.delegations()),
+            Some(RouteWalk::Root(_)) | None => None,
+        }
+    }
 }
 
 /// A stub zone that is on, with the client that walks from its servers.
@@ -3958,35 +3999,104 @@ impl DnsService {
     /// never names a name the caller did not send. With `store_clients` off no tailored answer
     /// names its network, because that network comes from a client's address. The totals count
     /// the span store as well, which holds nothing at one name that a browse can list.
+    ///
+    /// The name is read in the part of the cache of its route, as a query reads it, and a name at
+    /// or below a cut of a zone of this server is routed past the cut, as `route_kind` does. Each
+    /// entry names its part: the part of a stub where a stub routes the name, and for DS the part
+    /// of the route of a DS question, which at the apex of a stub is the route above it. The cut
+    /// comes from the store of the walk of the route of the name. The names below and the totals
+    /// read the shared part and the part of each stub at its trust epoch, and the cuts of every
+    /// walk, each owner and each cut name counted once (`09-authoritative-zones/07-zone-types.md`).
+    /// With `store_names` off, the apex of the stub and the servers of the cut are left out too,
+    /// because they are names the caller did not send.
     pub fn survey(&self, name: &Name<'_>, page: &cached::Page, now: Instant) -> cached::Survey {
         let policy = self.policy.load();
         let settings = &policy.settings;
+        let generation = policy.cache_generation;
         let mut counted = cached::BelowNames::new();
         let mut below = settings.store_names.then_some(&mut counted);
-        let answers = self
+        let stub = policy.stub_of(name, RecordType::A);
+        let part_of = |stub: Option<&StubRoute>| {
+            stub.map_or_else(
+                || tadoru_core::Partition::from(generation),
+                |stub| stub.partition(generation),
+            )
+        };
+        let part = part_of(stub);
+        let ds_part = part_of(policy.stub_of(name, RecordType::DS));
+        let shown: Vec<tadoru_core::Partition> = std::iter::once(generation.into())
+            .chain(policy.stubs.iter().map(|stub| stub.partition(generation)))
+            .collect();
+        let shown = cache::Shown::new(&shown);
+        let mut answers = self
             .cache
-            .survey(name, policy.cache_generation, now, below.as_deref_mut());
+            .survey_within(name, &part, &shown, now, below.as_deref_mut());
+        // A DS question for the name reads another part where the route of DS differs, as at the
+        // apex of a stub. Its entry comes from there, and the DS entry of the part of the name,
+        // which no query reads, is left out.
+        if ds_part != part {
+            answers
+                .entries
+                .retain(|entry| entry.rtype != RecordType::DS);
+            let (ds, ds_denied) = self.cache.entries_within(name, &ds_part, now);
+            let mut ds: Vec<cached::Entry> = ds
+                .into_iter()
+                .filter(|entry| entry.rtype == RecordType::DS)
+                .collect();
+            // A denial of the whole name that a DS question cached in its part answers DS alone,
+            // so it is an entry of type DS, marked with its part, and not `does_not_exist`.
+            if let Some(denied) = ds_denied.filter(|_| ds.is_empty()) {
+                ds.push(cached::Entry {
+                    rtype: RecordType::DS,
+                    kind: cached::Kind::NoName { soa: denied.soa },
+                    ttl: denied.ttl,
+                    stale: denied.stale,
+                    validation: denied.validation,
+                    stub: ds_part.stub.clone(),
+                });
+            }
+            answers.entries.extend(ds);
+            answers.entries.sort_by_key(|entry| entry.rtype.value());
+        }
         let (mut tailored, tailored_totals) =
             self.scoped
-                .survey(name, policy.cache_generation, now, below.as_deref_mut());
+                .survey(name, generation, now, below.as_deref_mut());
         if !settings.store_clients {
             for answer in &mut tailored {
                 answer.network = None;
             }
         }
-        let (delegation, delegation_totals) = match settings.recurse() {
-            Some(walk) => walk.delegations().survey(name, now, below),
-            None => (None, cached::CutTotals::default()),
+        // The cut at the name from the store of the walk of its route, and the cuts below from
+        // every store. A cut name that several stores hold counts once.
+        let route_store = match stub {
+            Some(stub) => stub.delegations(),
+            None => settings.recurse().map(|walk| &**walk.delegations()),
         };
-        // A denial above answers this name only where the walk answers the name, which is not in
-        // the forwarding mode and not under a `[[forward]]`. The walk reads the reach up to the
-        // first cut it knows (RFC 8020), and so does this.
-        let walked = settings
-            .recurse()
-            .filter(|_| policy.forward_for(name).is_none());
-        let denied_by = walked.and_then(|walk| {
+        let mut delegation = None;
+        let mut delegation_totals = cached::CutTotals::default();
+        let mut cut_names = std::collections::HashSet::new();
+        for store in policy.delegation_stores() {
+            let (cut, totals) = store.survey(name, now, below.as_deref_mut());
+            if route_store.is_some_and(|route| std::ptr::eq(route, store)) {
+                delegation = cut;
+            }
+            store.each_cut(|apex| {
+                cut_names.insert(apex.clone());
+            });
+            delegation_totals.bytes += totals.bytes;
+        }
+        delegation_totals.cuts = cut_names.len();
+        // A denial above answers this name only where a walk answers the name: the walk from the
+        // root, not under a `[[forward]]`, or the walk of its stub. The walk reads the reach up to
+        // the first cut it knows (RFC 8020), and so does this. The walk of a stub holds its apex as
+        // a cut, so a denial at the apex answers no name below it, as the walk reads it
+        // (`resolver::assemble`).
+        let walked = match stub {
+            Some(_) => route_store,
+            None => route_store.filter(|_| policy.forward_for(name).is_none()),
+        };
+        let denied_by = walked.and_then(|delegations| {
             let denier = answers.denied_by?;
-            let delegations = walk.delegations();
             let mut at = Some(name.clone().into_owned());
             while let Some(here) = at {
                 if delegations.is_cut(&here) {
@@ -4000,21 +4110,33 @@ impl DnsService {
             None
         });
         let (below, more) = counted.page(page);
+        let names = settings.store_names;
+        if !names {
+            for entry in &mut answers.entries {
+                entry.stub = None;
+            }
+        }
         cached::Survey {
             name: name.clone().into_owned(),
+            stub: stub.filter(|_| names).map(|stub| stub.apex.clone()),
             entries: answers.entries,
             does_not_exist: answers.does_not_exist,
-            denied_by,
+            denied_by: denied_by.filter(|_| names),
             tailored,
-            delegation,
+            delegation: delegation.map(|mut cut| {
+                if !names {
+                    cut.servers.clear();
+                }
+                cut
+            }),
             below,
             more,
-            names_hidden: !settings.store_names,
+            names_hidden: !names,
             totals: cached::Totals {
                 answers: answers.totals,
                 tailored: tailored_totals,
                 delegations: delegation_totals,
-                spans: self.cache.span_totals(policy.cache_generation),
+                spans: self.cache.span_totals_within(&shown),
             },
         }
     }
@@ -35033,6 +35155,13 @@ mod tests {
             assert_eq!(walked.rcode(), Rcode::NOERROR);
             assert_eq!(walked.answers.len(), 1);
             assert_eq!(asked.load(Ordering::SeqCst), 1);
+            // The browse routes the name past the cut as the query does, so it reads the part of
+            // the stub. Review found it reading the shared part, as for the zone of the cut.
+            let page = cached::Page::new(100, None).unwrap();
+            let browsed =
+                service.survey(&self::name("www.lab.example.test"), &page, Instant::now());
+            assert_eq!(browsed.stub, Some(self::name("lab.example.test")));
+            assert_eq!(browsed.entries.len(), 1, "{:?}", browsed.entries);
         }
 
         /// The longest apex wins between a stub and a forward: a forward inside a stub takes its
@@ -35769,6 +35898,13 @@ mod tests {
             service.reload_learned_stubs();
             assert!(service.policy.load().stubs[0].forwarder.is_none());
             assert_eq!(epoch(&service), first + 1);
+            // With no servers the part of the stub is at the new epoch, so the browse shows the
+            // answer of the epoch before as older, and not at the name. Review found it shown.
+            let page = cached::Page::new(100, None).unwrap();
+            let browsed = service.survey(&name("www.corp.example"), &page, Instant::now());
+            assert!(browsed.entries.is_empty(), "{:?}", browsed.entries);
+            assert_eq!(browsed.totals.answers.names, 0, "{:?}", browsed.totals);
+            assert_eq!(browsed.totals.answers.older, 1, "{:?}", browsed.totals);
             assert!(
                 !Arc::ptr_eq(&flights, &asking(&service)),
                 "the table stayed"
@@ -39570,6 +39706,263 @@ mod tests {
             assert!(service.cache().get(&shared, RecordType::A, now).is_none());
         }
 
+        /// The browse reads a name of a stub in the part of the cache of the stub, as the query
+        /// reads it: the answer that the walk of the stub stored is shown, with the apex of the
+        /// stub, and the name counts below the names above it and in the totals. Before this the
+        /// browse read the shared part alone and showed nothing of a stub.
+        #[tokio::test]
+        async fn a_browse_reads_the_part_of_a_stub() {
+            let (server, _asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            answer_from(&service, &query).await;
+            let now = Instant::now();
+            let page = cached::Page::new(100, None).unwrap();
+            let at = service.survey(&name("www.corp.example"), &page, now);
+            assert_eq!(at.stub, Some(name("corp.example")));
+            assert_eq!(at.entries.len(), 1, "{:?}", at.entries);
+            let apex = service.survey(&name("corp.example"), &page, now);
+            let labels: Vec<String> = apex.below.iter().map(|b| b.label.to_string()).collect();
+            assert!(labels.contains(&String::from("www")), "{labels:?}");
+            let root = service.survey(&Name::root(), &page, now);
+            assert_eq!(root.stub, None);
+            let labels: Vec<String> = root.below.iter().map(|b| b.label.to_string()).collect();
+            assert!(labels.contains(&String::from("example")), "{labels:?}");
+            assert_eq!(root.totals.answers.names, 1, "{:?}", root.totals);
+            assert_eq!(root.totals.answers.older, 0, "{:?}", root.totals);
+        }
+
+        /// At the apex of a stub, a DS question goes to the route above it, so its entry is in the
+        /// shared part, and every other type is in the part of the stub. The browse shows each
+        /// entry from the part that a query of its type reads, and marks it with that part. Review
+        /// found the DS entry left out.
+        #[tokio::test]
+        async fn a_browse_reads_each_type_in_the_part_of_its_route() {
+            let (server, _asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let now = Instant::now();
+            let generation = service.cache_generation();
+            let apex = name("corp.example");
+            let part = service.policy.load().stubs[0].partition(generation);
+            let set = tadoru_core::RecordSet::new(vec![record(
+                "corp.example",
+                RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+            )])
+            .unwrap();
+            assert!(
+                service
+                    .cache
+                    .insert(part, set, tadoru_core::Kept::UNCHECKED, now)
+            );
+            assert!(service.cache.fail(
+                generation,
+                apex.clone(),
+                Class::IN,
+                RecordType::DS,
+                Ttl::new(60).unwrap(),
+                now
+            ));
+            let page = cached::Page::new(100, None).unwrap();
+            let browsed = service.survey(&apex, &page, now);
+            let shown: Vec<(RecordType, Option<Name<'static>>)> = browsed
+                .entries
+                .iter()
+                .map(|entry| (entry.rtype, entry.stub.clone()))
+                .collect();
+            assert_eq!(
+                shown,
+                [(RecordType::A, Some(apex.clone())), (RecordType::DS, None)]
+            );
+        }
+
+        /// A denial of the whole name that a DS question cached at the apex of a stub, in the part
+        /// of the route above it, is shown as an entry of type DS marked with that part, beside the
+        /// entries of the part of the stub, and not as the denial of the name. Review found it
+        /// dropped.
+        #[tokio::test]
+        async fn a_browse_shows_a_denial_that_a_ds_question_reads_at_a_stub_apex() {
+            let (server, _asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let now = Instant::now();
+            let generation = service.cache_generation();
+            let apex = name("corp.example");
+            let part = service.policy.load().stubs[0].partition(generation);
+            let set = tadoru_core::RecordSet::new(vec![record(
+                "corp.example",
+                RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+            )])
+            .unwrap();
+            assert!(
+                service
+                    .cache
+                    .insert(part, set, tadoru_core::Kept::UNCHECKED, now)
+            );
+            let soa = record(
+                "example",
+                RData::Soa(dns_proto::Soa {
+                    mname: name("a.example"),
+                    rname: name("admin.example"),
+                    serial: 1,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86400,
+                    minimum: 300,
+                }),
+            );
+            assert!(service.cache.deny(
+                generation,
+                &NegativeAnswer {
+                    name: apex.clone(),
+                    class: Class::IN,
+                    rtype: None,
+                    denial: tadoru_core::Denial::new(soa),
+                    ttl: Ttl::new(300).unwrap(),
+                },
+                tadoru_core::Kept::UNCHECKED,
+                now
+            ));
+            let page = cached::Page::new(100, None).unwrap();
+            let browsed = service.survey(&apex, &page, now);
+            assert_eq!(
+                browsed.does_not_exist, None,
+                "the denial of the part of the name"
+            );
+            let shown: Vec<(RecordType, bool, Option<Name<'static>>)> = browsed
+                .entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.rtype,
+                        matches!(entry.kind, cached::Kind::NoName { .. }),
+                        entry.stub.clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    (RecordType::A, false, Some(apex.clone())),
+                    (RecordType::DS, true, None)
+                ]
+            );
+        }
+
+        /// A denial above a name of a stub is read in the part of the stub and up to its apex: a
+        /// denial at a name below the apex answers the names below it. The walk of the stub holds
+        /// its apex as a cut, so a denial at the apex answers no name below it, as the walk reads
+        /// it (`resolver::assemble`).
+        #[tokio::test]
+        async fn a_browse_reads_a_denial_above_a_name_of_a_stub() {
+            let (server, _asked) = dc1().await;
+            let service = DnsService::new().built_with(with_stubs(
+                server,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let now = Instant::now();
+            let part = service.policy.load().stubs[0].partition(service.cache_generation());
+            let soa = record(
+                "corp.example",
+                RData::Soa(dns_proto::Soa {
+                    mname: name("ns.corp.example"),
+                    rname: name("admin.corp.example"),
+                    serial: 1,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86400,
+                    minimum: 300,
+                }),
+            );
+            let deny = |owner: &str| NegativeAnswer {
+                name: name(owner),
+                class: Class::IN,
+                rtype: None,
+                denial: tadoru_core::Denial::new(soa.clone()),
+                ttl: Ttl::new(300).unwrap(),
+            };
+            assert!(service.cache.deny(
+                part.clone(),
+                &deny("corp.example"),
+                tadoru_core::Kept::UNCHECKED,
+                now
+            ));
+            let page = cached::Page::new(100, None).unwrap();
+            let below_apex = service.survey(&name("a.mid.corp.example"), &page, now);
+            assert_eq!(below_apex.denied_by, None, "a denial at the apex");
+            assert!(service.cache.deny(
+                part,
+                &deny("mid.corp.example"),
+                tadoru_core::Kept::UNCHECKED,
+                now
+            ));
+            let below_mid = service.survey(&name("a.mid.corp.example"), &page, now);
+            assert_eq!(below_mid.denied_by, Some(name("mid.corp.example")));
+        }
+
+        /// With `store_names` off, the browse names neither the apex of the stub, at the name and
+        /// at each entry, nor the servers of the cut, because they are names the caller did not
+        /// send.
+        #[tokio::test]
+        async fn a_browse_with_store_names_off_names_no_stub_and_no_server() {
+            let (server, _asked) = dc1().await;
+            let mut settings = with_stubs(server, vec![stub("corp.example")], Arc::default());
+            settings.store_names = false;
+            let service = DnsService::new().built_with(settings);
+            let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            answer_from(&service, &query).await;
+            let page = cached::Page::new(100, None).unwrap();
+            let now = Instant::now();
+            let at = service.survey(&name("www.corp.example"), &page, now);
+            assert_eq!(at.entries.len(), 1, "{:?}", at.entries);
+            assert_eq!(at.stub, None);
+            assert!(at.entries.iter().all(|entry| entry.stub.is_none()));
+            let apex = service.survey(&name("corp.example"), &page, now);
+            let cut = apex
+                .delegation
+                .expect("the cut that the walk of the stub starts at");
+            assert!(cut.servers.is_empty(), "{cut:?}");
+            // A denial above the name sent names an ancestor, which the caller did not send.
+            let part = service.policy.load().stubs[0].partition(service.cache_generation());
+            let soa = record(
+                "corp.example",
+                RData::Soa(dns_proto::Soa {
+                    mname: name("ns.corp.example"),
+                    rname: name("admin.corp.example"),
+                    serial: 1,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86400,
+                    minimum: 300,
+                }),
+            );
+            assert!(service.cache.deny(
+                part,
+                &NegativeAnswer {
+                    name: name("mid.corp.example"),
+                    class: Class::IN,
+                    rtype: None,
+                    denial: tadoru_core::Denial::new(soa),
+                    ttl: Ttl::new(300).unwrap(),
+                },
+                tadoru_core::Kept::UNCHECKED,
+                now
+            ));
+            let below = service.survey(&name("a.mid.corp.example"), &page, now);
+            assert_eq!(below.denied_by, None, "an ancestor named");
+        }
+
         /// A failure of a stub is held in the part of the cache of its stub, where the next question
         /// of the route reads it, and the shared part holds nothing at the name.
         #[tokio::test]
@@ -39677,6 +40070,79 @@ mod tests {
                     assert!(flushed.delegations >= 1, "{case}");
                     assert!(!cut(), "the cut flushed: {case}");
                 }
+            }
+        }
+
+        /// The browse shows a cut that the walk of a stub learned, from the store of that walk, in
+        /// the forwarding mode and in the recursive mode: at its name, below the names above it,
+        /// and in the totals of the cuts. Before this the browse read the store of the walk from
+        /// the root alone.
+        #[tokio::test]
+        async fn a_browse_shows_the_cuts_of_a_stub() {
+            let child = std::net::Ipv4Addr::new(192, 0, 2, 55);
+            for recursive in [false, true] {
+                let (parent, _) = answering(move |_, reply| {
+                    reply.flags = reply.flags.with_authoritative(false);
+                    reply.authorities.push(record(
+                        "sub.corp.example",
+                        RData::Ns(name("ns.sub.corp.example")),
+                    ));
+                    reply
+                        .additionals
+                        .push(record("ns.sub.corp.example", RData::A(child)));
+                })
+                .await;
+                let (server, _) = dc1().await;
+                let base = resolver::Iteration::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                    Arc::new(resolver::Delegations::default()),
+                    resolver::Limits::default(),
+                )
+                .with_hints(Vec::new())
+                .with_route(std::net::IpAddr::V4(DC1), parent)
+                .with_route(std::net::IpAddr::V4(child), server);
+                let stubs = zone::Stubs::new(vec![stub("corp.example")], &zone::Zones::default())
+                    .expect("a set of stubs");
+                let service = DnsService::new().built_with(Settings {
+                    walk: Some(match recursive {
+                        true => WalkBase::Root(base),
+                        false => WalkBase::Stubs(base),
+                    }),
+                    stubs: Arc::new(stubs),
+                    ..settings()
+                });
+                let query = query_for(b"\x03www\x03sub\x04corp\x07example\x00", RecordType::A);
+                assert_eq!(
+                    answer_from(&service, &query).await.rcode(),
+                    Rcode::NOERROR,
+                    "{recursive}"
+                );
+                let page = cached::Page::new(100, None).unwrap();
+                let now = Instant::now();
+                // The store of the walk the stubs are made from holds the same cut too, which the
+                // totals count once.
+                let policy = service.policy.load_full();
+                let mut stores = policy.delegation_stores();
+                let (root, of_stub) = (stores.next().unwrap(), stores.next().unwrap());
+                let learned = of_stub
+                    .closest(&name("www.sub.corp.example"), RecordType::A, now)
+                    .expect("the cut learned");
+                assert!(
+                    root.insert(learned, &name("corp.example"), now),
+                    "{recursive}"
+                );
+                let at = service.survey(&name("sub.corp.example"), &page, now);
+                let cut = at.delegation.expect("the cut of the stub");
+                assert_eq!(cut.servers.len(), 1, "{recursive}");
+                assert_eq!(cut.servers[0].name, name("ns.sub.corp.example"));
+                // The apex that the walk of the stub holds, and its cut below, each once.
+                assert_eq!(at.totals.delegations.cuts, 2, "{recursive} {:?}", at.totals);
+                let apex = service.survey(&name("corp.example"), &page, now);
+                let labels: Vec<String> = apex.below.iter().map(|b| b.label.to_string()).collect();
+                assert!(
+                    labels.contains(&String::from("sub")),
+                    "{recursive} {labels:?}"
+                );
             }
         }
 

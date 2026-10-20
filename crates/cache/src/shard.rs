@@ -534,39 +534,38 @@ impl Shard {
         self.names.get(key).map(|held| &held.entry)
     }
 
-    /// Add each name of `generation` in the class IN strictly below `name` that a browse shows.
+    /// Add each name in the class IN strictly below `name` that a browse shows: a name of one of
+    /// the parts of `shown`, the shared part and the part of each stub at its trust epoch
+    /// (`09-authoritative-zones/07-zone-types.md`).
     pub(crate) fn count_below(
         &self,
         name: &Name<'_>,
-        generation: tadoru_core::Generation,
+        shown: &crate::Shown,
         now: Instant,
         window: Duration,
         out: &mut BelowNames,
     ) {
-        // The entries of a stub are left out, as the snapshot leaves them out: the browse names a
-        // name of the shared part (`09-authoritative-zones/07-zone-types.md`).
         for (key, held) in &self.names {
-            if key.generation == generation
-                && key.stub.is_none()
-                && key.class == Class::IN
-                && held.entry.shows(now, window)
-            {
+            if key.class == Class::IN && shown.holds(key) && held.entry.shows(now, window) {
                 out.add(name, &key.name);
             }
         }
     }
 
-    /// How many names of the shared part are of `generation`, and how many of another. The
-    /// entries of a stub are left out, as the browse leaves them out.
-    pub(crate) fn generations(&self, generation: tadoru_core::Generation) -> (usize, usize) {
-        let shared = self.names.keys().filter(|key| key.stub.is_none());
-        let (current, older) = shared.fold((0, 0), |(current, older), key| {
-            match key.generation == generation {
-                true => (current + 1, older),
-                false => (current, older + 1),
-            }
-        });
-        (current, older)
+    /// How many owner names a part of `shown` holds, and how many another part holds: an older
+    /// generation, or an older trust epoch of a stub, which no query reads. Each owner counts once
+    /// on each side, though several parts and classes hold it. Every key of one name is in one
+    /// shard, because the shard comes from the name alone.
+    pub(crate) fn generations(&self, shown: &crate::Shown) -> (usize, usize) {
+        let mut current = std::collections::HashSet::new();
+        let mut older = std::collections::HashSet::new();
+        for key in self.names.keys() {
+            match shown.holds(key) {
+                true => current.insert(&key.name),
+                false => older.insert(&key.name),
+            };
+        }
+        (current.len(), older.len())
     }
 
     /// The entry under `rtype` at a name, live or not, for the prefetch claim.
