@@ -11,11 +11,15 @@
 //! The task keeps one rule about revisions: every running lookup started from the owners of the
 //! revision that the task follows. A new revision ends every running lookup, and every owner is
 //! looked up again at once, with its set kept until that lookup ends.
+//!
+//! The task publishes where each owner stands, for `GET /api/zones/{id}`
+//! (`tadoru_core::AnameReport`): at each revision that it follows, and at each sample of
+//! `dns_aname_sets`, so the route and the gauge agree.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
@@ -53,11 +57,19 @@ const REPORT_EVERY: Duration = Duration::from_secs(10);
 const IN_FLIGHT: usize = 16;
 
 /// Start the task. It follows the owners of the revision in force at each turn, so a revision that
-/// adds an owner starts its lookup at once, and one that takes an owner away drops its set.
-pub(crate) fn watch(service: DnsService, live: Arc<config::Live>) {
+/// adds an owner starts its lookup at once, and one that takes an owner away drops its set. It
+/// publishes where each owner stands into `published`.
+pub(crate) fn watch(
+    service: DnsService,
+    live: Arc<config::Live>,
+    published: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
+) {
     let mut revisions = live.changed();
     tokio::spawn(async move {
-        let mut task = Task::default();
+        let mut task = Task {
+            published,
+            ..Task::default()
+        };
         let mut report = tokio::time::interval(REPORT_EVERY);
         loop {
             task.follow(&service, Instant::now());
@@ -104,6 +116,31 @@ struct Task {
     /// the lookup is joined. A lookup that a revision ended stays here until then, so a panic still
     /// names its owner, and it no longer counts as running.
     lookups: HashMap<Id, (Started, AbortHandle)>,
+    /// Where each owner stands, for the API, which [`Task::report`] writes.
+    published: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
+    /// The latest wall time that the task published, a sample or a success, so a clock that steps
+    /// back moves no time of the report back. Apart from the time of each success, which a reset
+    /// clears, so a success after a reset and a step back still starts here. Review found the
+    /// floor cleared with the success (ZS2-003).
+    wall: Option<SystemTime>,
+    /// The wall clock the task reads, which a test steps back.
+    clock: WallClock,
+}
+
+/// The wall clock of the task: the clock of the system, or one that a test sets.
+#[derive(Debug, Clone, Copy)]
+struct WallClock(fn() -> SystemTime);
+
+impl Default for WallClock {
+    fn default() -> Self {
+        Self(SystemTime::now)
+    }
+}
+
+/// `now`, or `last` where the clock stepped back behind it, so a time that the task publishes
+/// never moves back.
+fn not_before(last: Option<SystemTime>, now: SystemTime) -> SystemTime {
+    last.map_or(now, |last| last.max(now))
 }
 
 /// Which owner a running lookup belongs to, the revision of the owners it started from, and the
@@ -130,6 +167,12 @@ impl Task {
             return;
         }
         let (revision, current) = service.aname_owners();
+        // Revisions that the task did not see one by one can have changed the targets of an owner
+        // and changed them back, so an owner that looks kept starts again with no success. Review
+        // found the time of a success kept across such a change.
+        let skipped = self
+            .revision
+            .is_some_and(|before| revision != before.saturating_add(1));
         self.revision = Some(revision);
         for (_, handle) in self.lookups.values() {
             handle.abort();
@@ -151,6 +194,9 @@ impl Task {
         // an edit of the operator, so a lookup per owner is cheap.
         for owner in self.owners.values_mut() {
             owner.due = now;
+            if skipped {
+                owner.succeeded = None;
+            }
         }
         for (key, aname) in current {
             if let Entry::Vacant(vacant) = self.owners.entry(key) {
@@ -158,6 +204,9 @@ impl Task {
                 vacant.insert(Owner::new(aname, now));
             }
         }
+        // The owners of the new revision, so the API and the gauge name a new owner and drop a
+        // gone one at once rather than at the next sample.
+        self.report(service, now);
     }
 
     /// The lookups that started from the owners of the revision that the task follows. A lookup
@@ -234,20 +283,39 @@ impl Task {
             .min()
     }
 
-    /// Set `dns_aname_sets`: the owners of the revision that the task follows, by the state of
-    /// their set at `now`. A set past its stale limit answers nothing, so it counts as missing.
-    fn report(&self, service: &DnsService, now: Instant) {
+    /// Set `dns_aname_sets`, and publish the report for the API, from one sample: the owners of the
+    /// revision that the task follows, by the state of their set at `now`, and when a lookup last
+    /// wrote each. A set past its stale limit answers nothing, so it counts as missing. Review
+    /// found the gauge and the report read from two samples.
+    fn report(&mut self, service: &DnsService, now: Instant) {
+        let flattened = service.flattened();
+        let sampled = not_before(self.wall, (self.clock.0)());
+        self.wall = Some(sampled);
         let (mut fresh, mut stale, mut missing) = (0_u32, 0_u32, 0_u32);
-        for key in self.owners.keys() {
-            match service
-                .flattened()
-                .get(key)
-                .and_then(|set| set.state_at(now))
-            {
-                Some(State::Fresh) => fresh += 1,
-                Some(State::Stale) => stale += 1,
-                None => missing += 1,
-            }
+        let mut owners = HashMap::with_capacity(self.owners.len());
+        for (key, owner) in &self.owners {
+            let state = match flattened.get(key).and_then(|set| set.state_at(now)) {
+                Some(State::Fresh) => {
+                    fresh += 1;
+                    tadoru_core::AnameSetState::Fresh
+                }
+                Some(State::Stale) => {
+                    stale += 1;
+                    tadoru_core::AnameSetState::Stale
+                }
+                None => {
+                    missing += 1;
+                    tadoru_core::AnameSetState::Missing
+                }
+            };
+            let report = tadoru_core::AnameOwnerReport {
+                state,
+                succeeded: owner.succeeded.map(|at| at.min(sampled)),
+            };
+            owners.insert(
+                (key.zone().as_str().to_owned(), owner.aname.name().clone()),
+                report,
+            );
         }
         for (state, count) in [
             (Some(State::Fresh), fresh),
@@ -257,6 +325,11 @@ impl Task {
             let state = State::label(state);
             gauge!(telemetry::ANAME_SETS, "state" => state).set(f64::from(count));
         }
+        self.published.store(Arc::new(tadoru_core::AnameReport {
+            revision: self.revision.unwrap_or_default(),
+            sampled: Some(sampled),
+            owners,
+        }));
     }
 
     /// Take a lookup that the set of running lookups gave back: settle it, and forget it in any
@@ -298,13 +371,19 @@ impl Task {
             return;
         }
         if let Some(owner) = self.owners.get_mut(&started.key) {
-            owner.settle(
+            let wrote = owner.settle(
                 service,
                 &started.key,
                 (started.revision, started.fence),
                 outcome,
                 now,
             );
+            // The time of the success, at the floor of every time the task published.
+            if wrote {
+                let at = not_before(self.wall, (self.clock.0)());
+                self.wall = Some(at);
+                owner.succeeded = Some(at);
+            }
         }
     }
 }
@@ -324,6 +403,9 @@ struct Owner {
     warned: bool,
     /// How many lookups in a row were skipped.
     skips: u32,
+    /// When a lookup last wrote the set of the owner, since the task took it up. The API reads it
+    /// as the time of the last success.
+    succeeded: Option<SystemTime>,
 }
 
 impl Owner {
@@ -335,6 +417,7 @@ impl Owner {
             failures: 0,
             warned: false,
             skips: 0,
+            succeeded: None,
         }
     }
 
@@ -360,7 +443,7 @@ impl Owner {
         (revision, fence): (u64, Fence),
         outcome: Outcome,
         now: Instant,
-    ) {
+    ) -> bool {
         let flattened = service.flattened();
         match outcome {
             Outcome::Read { set, read_at } => {
@@ -372,7 +455,7 @@ impl Owner {
                 // zones moved the fence: the set stays out and counts nothing.
                 if revision != flattened.revision() || !flattened.insert_read(key, fence, set) {
                     self.due = now;
-                    return;
+                    return false;
                 }
                 counter!(telemetry::ANAME_REFRESHES, "result" => "ok").increment(1);
                 if self.failures > 0 {
@@ -386,6 +469,7 @@ impl Owner {
                 self.warned = false;
                 self.skips = 0;
                 self.due = due;
+                true
             }
             Outcome::Failed(failure) => {
                 // The map marks the set failed, or drops it for a refusal by a rule, or refuses
@@ -396,7 +480,7 @@ impl Owner {
                 };
                 if !taken {
                     self.due = now;
-                    return;
+                    return false;
                 }
                 counter!(telemetry::ANAME_REFRESHES, "result" => "failed").increment(1);
                 if !self.warned {
@@ -405,16 +489,18 @@ impl Owner {
                 self.failures = self.failures.saturating_add(1);
                 self.skips = 0;
                 self.due = now + wait_after_failure(self.failures);
+                false
             }
             Outcome::Skipped => {
                 // Nothing to write, so the check of the revision stands alone.
                 if flattened.revision() != revision {
                     self.due = now;
-                    return;
+                    return false;
                 }
                 counter!(telemetry::ANAME_REFRESHES, "result" => "skipped").increment(1);
                 self.skips = self.skips.saturating_add(1);
                 self.due = now + wait_after_skip(self.skips);
+                false
             }
         }
     }
@@ -1305,6 +1391,202 @@ mod tests {
         assert_eq!(service.flattened().get(&key("example.test")), None);
     }
 
+    /// The report for the API names each owner of the revision that the task follows, with the
+    /// state of its set as the gauge counts it and the time of its last success. A revision is
+    /// published as the task follows it, so a new owner reads missing at once. The time stays
+    /// across a revision that keeps the owner, and goes with a change of its ANAME records.
+    #[tokio::test]
+    async fn the_report_gives_each_owner_its_state_and_its_last_success() {
+        let lines = "@ IN ANAME host.example.test.\na IN ANAME host.example.test.\n\
+                     host IN A 192.0.2.10\nother IN A 192.0.2.20\n";
+        let service = serving(lines, 30);
+        let mut task = Task::default();
+        let report = Arc::clone(&task.published);
+        let owner = |name: &str| {
+            let key = (String::from("example-test"), Name::from_text(name).unwrap());
+            report.load().owners.get(&key).copied()
+        };
+        task.follow(&service, Instant::now());
+        assert_eq!(report.load().owners.len(), 2);
+        assert_eq!(
+            owner("example.test"),
+            Some(tadoru_core::AnameOwnerReport {
+                state: tadoru_core::AnameSetState::Missing,
+                succeeded: None,
+            })
+        );
+
+        let before = SystemTime::now();
+        turn(&service, &mut task).await;
+        task.report(&service, Instant::now());
+        let apex = owner("example.test").unwrap();
+        assert_eq!(apex.state, tadoru_core::AnameSetState::Fresh);
+        let succeeded = apex.succeeded.expect("a lookup wrote the set");
+        assert!(succeeded >= before && succeeded <= SystemTime::now());
+        assert!(report.load().sampled.is_some_and(|at| at >= succeeded));
+        let flattened = service.flattened();
+        assert!(flattened.fail(&key("a.example.test"), service.revision(), Instant::now()));
+        task.report(&service, Instant::now() + Duration::from_secs(61));
+        assert_eq!(
+            owner("a.example.test").unwrap().state,
+            tadoru_core::AnameSetState::Stale
+        );
+
+        revise(
+            &service,
+            1,
+            "@ IN ANAME host.example.test.\na IN ANAME other.example.test.\n\
+             host IN A 192.0.2.10\nother IN A 192.0.2.20\nb IN ANAME host.example.test.\n",
+            30,
+        );
+        task.follow(&service, Instant::now());
+        assert_eq!(owner("example.test").unwrap().succeeded, Some(succeeded));
+        assert_eq!(owner("a.example.test").unwrap().succeeded, None);
+        assert_eq!(
+            owner("b.example.test").unwrap().state,
+            tadoru_core::AnameSetState::Missing
+        );
+    }
+
+    /// Revisions that the task did not follow one by one can change the targets of an owner and
+    /// change them back, so an owner that looks kept starts again with no success. The report
+    /// carries the revision that the task follows. Review found the time of the success kept
+    /// across such a change (ZS1-003).
+    #[tokio::test]
+    async fn revisions_that_the_task_skipped_clear_the_success() {
+        let lines = "@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\nother IN A 192.0.2.20\n";
+        let service = serving(lines, 30);
+        let mut task = Task::default();
+        let report = Arc::clone(&task.published);
+        let apex = || {
+            let key = (
+                String::from("example-test"),
+                Name::from_text("example.test").unwrap(),
+            );
+            report.load().owners.get(&key).copied().unwrap()
+        };
+        turn(&service, &mut task).await;
+        task.report(&service, Instant::now());
+        assert!(apex().succeeded.is_some());
+        revise(
+            &service,
+            1,
+            "@ IN ANAME other.example.test.\nhost IN A 192.0.2.10\nother IN A 192.0.2.20\n",
+            30,
+        );
+        revise(&service, 2, lines, 30);
+        task.follow(&service, Instant::now());
+        assert_eq!(report.load().revision, 2);
+        assert_eq!(
+            apex().succeeded,
+            None,
+            "a change and its undo that the task skipped"
+        );
+    }
+
+    /// The wall time of the test of ZS2-003, in seconds since 1970.
+    static STEPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The clock of [`STEPPED`].
+    fn stepped() -> SystemTime {
+        SystemTime::UNIX_EPOCH
+            + Duration::from_secs(STEPPED.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// A success after a reset of the time of the success and a clock that stepped back still
+    /// publishes no earlier time than the task published before, because the floor is kept apart
+    /// from the success (ZS2-003).
+    #[tokio::test]
+    async fn a_success_after_a_reset_and_a_step_back_moves_no_time_back() {
+        let lines = "@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\nother IN A 192.0.2.20\n";
+        let service = serving(lines, 30);
+        let mut task = Task {
+            clock: WallClock(stepped),
+            ..Task::default()
+        };
+        let report = Arc::clone(&task.published);
+        let apex = || {
+            let key = (
+                String::from("example-test"),
+                Name::from_text("example.test").unwrap(),
+            );
+            report.load().owners.get(&key).copied().unwrap()
+        };
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        STEPPED.store(2_000_000_000, std::sync::atomic::Ordering::SeqCst);
+        turn(&service, &mut task).await;
+        task.report(&service, Instant::now());
+        assert_eq!(apex().succeeded, Some(first));
+        // The clock steps back a day, and two revisions that the task skips clear the success.
+        STEPPED.store(2_000_000_000 - 86_400, std::sync::atomic::Ordering::SeqCst);
+        revise(
+            &service,
+            1,
+            "@ IN ANAME other.example.test.\nhost IN A 192.0.2.10\nother IN A 192.0.2.20\n",
+            30,
+        );
+        revise(&service, 2, lines, 30);
+        task.follow(&service, Instant::now());
+        assert_eq!(apex().succeeded, None);
+        turn(&service, &mut task).await;
+        task.report(&service, Instant::now());
+        assert_eq!(
+            apex().succeeded,
+            Some(first),
+            "a success after the step back"
+        );
+        assert_eq!(report.load().sampled, Some(first));
+    }
+
+    /// The times of the report never move back where the clock steps back: the time of the sample
+    /// stays at the latest one published, and no success is later than its sample (ZS1-005).
+    #[test]
+    fn the_times_of_the_report_never_move_back() {
+        let now = SystemTime::now();
+        let later = now + Duration::from_secs(3_600);
+        assert_eq!(not_before(Some(later), now), later);
+        assert_eq!(not_before(Some(now), later), later);
+        assert_eq!(not_before(None, now), now);
+        let service = serving("@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\n", 30);
+        let mut task = Task::default();
+        task.follow(&service, Instant::now());
+        let key = key("example.test");
+        task.owners.get_mut(&key).unwrap().succeeded = Some(later + Duration::from_secs(60));
+        task.wall = Some(later);
+        task.report(&service, Instant::now());
+        let report = task.published.load();
+        assert_eq!(
+            report.sampled,
+            Some(later),
+            "the clock is an hour behind the last sample"
+        );
+        let owner = (
+            String::from("example-test"),
+            Name::from_text("example.test").unwrap(),
+        );
+        assert_eq!(report.owners[&owner].succeeded, Some(later));
+    }
+
+    /// A revision that the task follows sets `dns_aname_sets` and the report from one sample, so
+    /// the gauge names a new owner as the report does (ZS1-004, ZSN1-05).
+    #[test]
+    fn a_revision_sets_the_gauge_and_the_report_together() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let service = serving(
+            "@ IN ANAME host.example.test.\na IN ANAME host.example.test.\nhost IN A 192.0.2.10\n",
+            30,
+        );
+        let mut task = Task::default();
+        metrics::with_local_recorder(&recorder, || task.follow(&service, Instant::now()));
+        let text = handle.render();
+        assert!(
+            text.contains(r#"dns_aname_sets{state="missing"} 2"#),
+            "{text}"
+        );
+        assert_eq!(task.published.load().owners.len(), 2);
+    }
+
     /// A new revision makes every owner due at once, rather than at the time its last set gave. A
     /// reload that keeps the sets keeps them until the lookup ends, and one where a rebinding
     /// setting changed drops them.
@@ -1479,7 +1761,7 @@ mod tests {
         let service = serving(&lines("192.0.2.10"), 2);
         let live = Arc::new(config::Live::starting());
         let before = Instant::now();
-        watch(service.clone(), Arc::clone(&live));
+        watch(service.clone(), Arc::clone(&live), Arc::default());
         let owner = key("example.test");
         let reads = |address: Ipv4Addr| read_by(&service, owner.clone(), address);
         // A set of two seconds keeps them: it is not of the class of lifetime zero.
@@ -1510,7 +1792,7 @@ host IN AAAA ::1
 ";
         let service = serving(first, 300);
         let live = Arc::new(config::Live::starting());
-        watch(service.clone(), Arc::clone(&live));
+        watch(service.clone(), Arc::clone(&live), Arc::default());
         read_by(&service, key("example.test"), Ipv4Addr::new(192, 0, 2, 10)).await;
 
         let second = format!(
