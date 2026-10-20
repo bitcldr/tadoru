@@ -38,6 +38,14 @@ tadoru config: ./data/config/zones/home/records.zone, setting configuration: is 
 | `one configuration file holds 4194304`                 | Make the file smaller                                                                                |
 | `the most that a file of its kind holds`               | The same two bounds, met while the server read the file                                              |
 | `bytes in total` or `what a whole configuration holds` | Make the configuration smaller, the largest zones first. Sixteen master files at their bound fill it |
+| `once each zone with updates is checkpointed`          | The change fits now, but not once the server writes the updates of its zones back to their files. Make the configuration smaller, or wait for the checkpoints of the zones that the message says are noted due. Then send the change again |
+| `their room comes back with the checkpoint after their thaw` | The zones named there are frozen. Run `tadoru zone thaw` for each once its edit is done, or make the configuration smaller |
+| `no checkpoint comes for them on its own`              | The zones named there count a whole master file each, because their journal is not bound to their files. Run `tadoru zone freeze` and `tadoru zone thaw` for each, or remake its journal, or make the configuration smaller |
+
+A rollback, a restore and the recovery of a staged revision are never refused for these reasons.
+They are the way out of a bad configuration. They take effect, and the log says
+`A rollback, a restore or the recovery of a staged revision activates all the same`, with the same
+names. Each update that grows a zone is then refused until there is room again.
 
 ## A blocklist this server will not take
 

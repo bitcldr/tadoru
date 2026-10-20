@@ -1658,8 +1658,38 @@ counts it again. The bound is kept under three
 things: the place of the head, the digest of the journal up to it, and the digests of the files of
 the zone. A revision that changes neither keeps
 it, and a checkpoint keeps it under the file it writes. A checkpoint writes a text that fits one file
-and what the other zones leave of the set, so every checkpoint fits. A generation does not count the
-room yet (`10-dynamic-updates-later.md`).
+and what the other zones leave of the set, so every checkpoint fits.
+
+A generation counts the room of the set too, as ADR-094 asks of a task of
+`10-dynamic-updates-later.md`, by the rules of ADR-096. `stage_and_flip` counts it after `replay_for_generation` and before
+anything is staged (`check_generation_room` in `command/room.rs`). The count takes every file of the
+new set. It adds the room past its file of each zone that the new marks record with a transaction
+past its base. A zone that the snapshot of the generation serves whole counts its bound. Some zones count
+one whole master file instead. The snapshot serves such a zone stopped, or the marks list it as
+unmarked. Or this process holds it stopped or at its files, or its head did not settle. A
+zone that the generation deletes counts nothing. The bound comes from the cache of the writers. Where
+the generation leaves a zone as it was, the digests of its files come from the running revision. So a generation that changes no zone counts no bound again.
+
+An edit of the operator and a thaw are refused where the count passes the whole configuration. The
+count must also be larger than the count of the running revision. A generation that does not raise
+the count passes, even past the cap, so an operator can always make the configuration smaller. The
+count of the running revision comes from the live snapshot where it serves that revision. Without
+one, as in the command line and at the reconcile of a start, it comes from a lower bound: the files
+of the running revision, and the count of each zone that the generation leaves as it was.
+
+A refusal notes the zones with updates due for room, and names them. It also names each zone that
+counts a whole file, and promises no checkpoint for it: such a zone gives its room back once its
+journal binds to its files again, by a freeze and a thaw or by a remake. A frozen zone is not noted
+due, because the tick never checkpoints it, and the refusal says that its room waits for its thaw.
+
+A rollback and an adoption, which a restore and a start submit, warn instead and activate, and so
+does the recovery of a staged revision. They warn whenever the count passes the whole, also where
+they lower it. They are the ways out of a bad revision, so they pass this
+check as they pass the refusals that read the clock. A revision that a build before this check
+staged is counted at its recovery. Each update that grows a zone is then refused by the room of the
+writers until there is room again. A checkpoint is not counted. It never leaves the count past the
+whole configuration: it keeps a text only where it fits what the others leave, and otherwise writes
+the export, which its bound holds.
 
 The zone at the head is the zone that this process serves, where its head proves it: `Head::At` at
 the last whole transaction of the journal, with the digest of that journal, under the running
