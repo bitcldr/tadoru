@@ -163,10 +163,19 @@ pub struct Node {
     /// installs a process-wide recorder that keeps one address for the life of the
     /// process.
     pub metrics_listen: Option<String>,
-    /// Where the management API listens on the network. Refused today, whatever it
-    /// says: the API keeps to its socket until a listener with TLS arrives in phase 10
-    /// (ADR-018, ADR-086).
-    pub api_listen: Option<String>,
+    /// Where to serve the web console and the management API, over TLS, on one origin. An address
+    /// with a port after it, or without one to default to 8443. The rules of `listen` apply, and
+    /// an address and port of another TCP listener cannot also be here. Empty by default. A
+    /// non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+    /// Refused today, whatever it says, until this server serves the console.
+    pub console_listen: Option<Vec<String>>,
+    /// Where to serve the management API alone, over TLS, for a script on another host. An
+    /// address with a port after it, or without one to default to 8453. The rules of
+    /// `console_listen` apply. Empty by default. The file also takes one address as a string, and
+    /// `""` as an empty list. Refused today, whatever it says: the API keeps to its socket until
+    /// a listener with TLS arrives in phase 10 (ADR-018, ADR-086).
+    #[schema(value_type = Option<Vec<String>>)]
+    pub api_listen: Option<AddressList>,
     /// How many UDP workers to run, each with its own socket. 0 to 256, and zero means
     /// one per core, which is the default.
     pub udp_workers: Option<u32>,
@@ -521,6 +530,48 @@ pub struct NegativeTrustAnchor {
     /// Whether a later release asks the suffix again from time to time, and ends the entry early
     /// once its answers validate. This release reads it and does nothing with it. On by default.
     pub probe: Option<bool>,
+}
+
+/// A list of addresses that the file can also write as one string, before anything is checked.
+///
+/// `api_listen` was one string, and it is a list now. A file of an older release still reads:
+/// `""` is an empty list, and one address is a list of one. It writes back as a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AddressList(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for AddressList {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = AddressList;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a list of addresses, such as [\"192.168.1.2:8453\"]")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<AddressList, E> {
+                Ok(AddressList(match text {
+                    "" => Vec::new(),
+                    address => vec![String::from(address)],
+                }))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<AddressList, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = seq.next_element::<String>()? {
+                    entries.push(entry);
+                }
+                Ok(AddressList(entries))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// A date and time as the file wrote it, before anything is checked.
