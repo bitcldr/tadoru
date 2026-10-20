@@ -28,6 +28,8 @@ because every setting in it is about this machine's own network.
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
 | `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Refused today |
 | `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS. Refused today          |
+| `api_trust`          | `[]`                 | Up to 16 entries   | Reverse proxies whose client header the two lists believe      |
+| `api_client_header`  | `"X-Forwarded-For"`  | A header name      | Where a proxy of `api_trust` names the client                  |
 | `udp_workers`        | `0`                  | 0 to 256           | UDP workers, each with its own socket. Zero means one per core |
 | `exclude_ports`      | `[]`                 | Ports and ranges   | Source ports no query goes out from, such as a port a VPN uses |
 | `rate_bypass`        | `[]`                 | Up to 64 entries   | Clients no rate limit applies to, such as a monitoring box     |
@@ -76,6 +78,11 @@ address in either list needs `tls_certificate_file` and `tls_private_key_file`, 
 
 Older releases wrote `api_listen` as one string. A file with `api_listen = ""` or one address in
 quotes still reads, as an empty list or a list of one.
+
+`api_trust` names the reverse proxies whose `api_client_header` the two doors believe. It takes
+addresses and subnets, up to 16. A list that holds every address of a family, such as
+`0.0.0.0/0`, is refused, because any machine could then choose the address that its failed logins
+count under.
 
 ### DNS over TLS
 
