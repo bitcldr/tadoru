@@ -997,6 +997,93 @@ fn zone_export_reads_the_running_server() {
     );
 }
 
+/// `zone import` beside a running server goes over the socket (ADR-150): `--name` makes the zone,
+/// which the server serves at once, `--replace` replaces its records, and the same `--name` again
+/// is refused with the note that no try of that run made it. The command sends a key, so the same
+/// file again is a revision of its own. An import whose standard output is gone still lands and
+/// ends well: it reports after the revision landed, and a broken pipe does not decide the outcome.
+#[test]
+fn zone_import_lands_while_the_server_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let records = |serial: u32, extra: &str| {
+        format!(
+            "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. ( {serial} 3600 600 604800 300 )\n\
+             @ IN NS ns.other.test.\nns IN A 127.0.0.1\n{extra}"
+        )
+    };
+    let file = dir.path().join("other.zone");
+    std::fs::write(&file, records(1, "www IN A 192.0.2.80\n")).expect("the file can be written");
+    let file = file.to_str().expect("a path of text");
+
+    let import = ["zone", "import", "other-test", "--name", "other.test", file];
+    let (ok, said) = run(dir.path(), &runtime, &import);
+    assert!(ok, "the import was refused: {said}");
+    assert!(said.contains("revision"), "{said}");
+    assert!(
+        !said.contains("holds the lock"),
+        "the import took the lock: {said}"
+    );
+    let (ok, exported) = run(dir.path(), &runtime, &["zone", "export", "other-test"]);
+    assert!(ok, "{exported}");
+    assert!(
+        exported.contains("192.0.2.80"),
+        "the server does not serve it: {exported}"
+    );
+
+    let (ok, said) = run(dir.path(), &runtime, &import);
+    assert!(!ok, "a second make went through: {said}");
+    assert!(said.contains("No try of this run made it"), "{said}");
+
+    std::fs::write(
+        dir.path().join("other.zone"),
+        records(2, "www IN A 192.0.2.81\n"),
+    )
+    .expect("the file can be written");
+    let replace = ["zone", "import", "other-test", "--replace", file];
+    let (ok, said) = run(dir.path(), &runtime, &replace);
+    assert!(ok, "the replace was refused: {said}");
+    let (ok, exported) = run(dir.path(), &runtime, &["zone", "export", "other-test"]);
+    assert!(ok, "{exported}");
+    assert!(
+        exported.contains("192.0.2.81") && !exported.contains("192.0.2.80"),
+        "{exported}"
+    );
+    let (ok, said) = run(dir.path(), &runtime, &replace);
+    assert!(ok, "the same file again was refused: {said}");
+    assert!(said.contains("revision"), "{said}");
+
+    std::fs::write(
+        dir.path().join("other.zone"),
+        records(3, "www IN A 192.0.2.82\n"),
+    )
+    .expect("the file can be written");
+    let mut closed = Command::new(BINARY)
+        .args(replace)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(&runtime)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the command runs");
+    drop(closed.stdout.take());
+    let status = closed.wait().expect("the command ends");
+    let mut stderr = String::new();
+    if let Some(mut pipe) = closed.stderr.take() {
+        let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+    }
+    assert!(
+        status.success(),
+        "a closed standard output failed it: {stderr}"
+    );
+    let (ok, exported) = run(dir.path(), &runtime, &["zone", "export", "other-test"]);
+    assert!(ok, "{exported}");
+    assert!(exported.contains("192.0.2.82"), "{exported}");
+}
+
 /// `zone export` beside a server that stops the zone for its journal gives the server's answer,
 /// 503, and reads nothing else. The journal is damaged while the server is stopped, so the next
 /// start stops the zone.

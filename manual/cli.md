@@ -57,7 +57,7 @@ one command's own.
 | `zone disable`      | Needs it. The server turns the zone off                         |
 | `zone export`       | Works. It asks the server for the zone at its head              |
 | `zone checkpoint`   | Refused. This build checkpoints a zone with the server stopped alone |
-| `zone import`       | Refused. Nothing takes a master file over the socket yet        |
+| `zone import`       | Works. The server imports the master file                       |
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
@@ -69,10 +69,10 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Seven commands need the server stopped. `restore` replaces the files the server is reading, so it
-takes the state root's lock. `blocklist import` and `zone import` write configuration files that no
-route of the socket takes yet, `blocking.toml` and a master file, so they take the lock as well. `acme
-rotate-account-key` writes the account key, which the running server writes too. `zone journal
+Six commands need the server stopped. `restore` replaces the files the server is reading, so it
+takes the state root's lock. `blocklist import` writes `blocking.toml`, which no route of the socket
+takes yet, so it takes the lock as well. `acme rotate-account-key` writes the account key, which the
+running server writes too. `zone journal
 remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
 holds. `zone checkpoint` writes a revision of the configuration and `control.sqlite`, and the server
 holds both. `zone freeze` and `zone thaw` write them too, and while the server runs they go to it over
@@ -492,12 +492,28 @@ a state root that a restore did not finish.
 `--name` makes a new zone that answers for that name, with its `zone.toml` and its `records.zone`.
 `--replace` replaces the records of a zone that exists, and takes out the other master files of
 that zone. The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. The
-command keeps the text of the file as it is, with its comments. It needs the server stopped,
-because no route of the server takes a master file yet. While the server runs, write the files of
-the zone into the config root instead, and the server applies them. Where the files of the zone in
-the config root differ from the running configuration, the import refuses: the root holds an edit
-that the server has not applied, or misses a revision that the server has not written into it.
-Start the server, which settles the two, and import again.
+command keeps the text of the file as it is, with its comments. The file is up to 16 MiB, the bound
+of one master file.
+
+While the server runs, the import goes to it over the socket, as the user of the server or as root,
+and the server checks the file and applies it. `--replace` reads the zone first, and sends the
+entity tag of that read, so a change that lands between the two is not written over. Each run sends
+one key of its own with the import. Where an answer is lost, or the server says that it has not
+settled, the command sends the same import again with the same key, up to four times. The server
+answers a try after one that landed with the answer of that one. So a retry never writes over a
+change that landed after it, and a zone that exists for `--name` is never one this run made. With
+the key, the same file again is a revision of its own, with the same files. The command waits 40
+seconds for each answer, past the 35 seconds that the server gives a request.
+
+A zone that takes updates takes no import, in any state. The server refuses a hand edit of it, and
+a frozen zone takes its records from the configuration root alone. Run `tadoru zone freeze`, copy
+the file to `zones/<id>/records.zone` in the configuration root, then run `tadoru zone thaw`. The
+refusal says so.
+
+With the server stopped, the import takes the lock of the state root. Where the files of the zone in
+the config root differ from the running configuration, it refuses: the root holds an edit that the
+server has not applied, or misses a revision that the server has not written into it. Start the
+server, which settles the two, and import again.
 
 ```bash
 tadoru zone export home-arpa > home.arpa.zone

@@ -360,10 +360,22 @@ What is built until the zone routes of `07-zone-types.md` exist:
 - The ANAME warning and every note go to standard error, so standard output is the file alone.
   The owners of the warning come from the lines of the export, so an export past the bound of the
   reader of a zone keeps its warning.
-- `zone import` takes the lock of the state root, as `tadoru blocklist import` does, and sends its
-  change through the command write path. A running server holds the lock, so the import refuses and
-  names two ways out: stop the server, or write the files of the zone into the config root, which
-  the watcher applies as one revision. The socket serves `server.toml` and `node.toml` alone.
+- `zone import` asks a running server first, and sends `PUT /api/zones/{id}/import` over the
+  socket (ADR-150). `--name` sends no `If-Match`. `--replace` reads the zone first and sends the
+  entity tag of that read as `If-Match`.
+- Each run makes one random `Idempotency-Key`, and sends the import with it, with the same body and
+  the same `If-Match`, at each try. Where an answer is lost, or is a 503, it tries again, up to four
+  times, a second apart, and it does not read the zone again. A try after one that landed gets the
+  answer of that one, so no retry writes over a change that landed after it, and a zone that exists
+  for `--name` is never one this run made. The client waits 40 seconds for an answer, past the 35
+  seconds that the server gives a request. Review found a retry that read the zone again and wrote
+  an import whose answer was lost over a newer change. A run that ends between two tries takes its
+  key with it, so the next run is a new import, which reads the zone again.
+- A frozen zone, and a zone that takes updates, take no import. The refusal names the way: the
+  freeze, a copy of the file to `records.zone` in the configuration root, and the thaw.
+- With no server, `zone import` takes the lock of the state root, as `tadoru blocklist import`
+  does, and sends its change through the command write path. A lock held with no server answering
+  is another command, and the import says to wait for it.
 - `PUT /api/zones/{id}/import` takes the text of the file as its body (ADR-150). With the query
   `name`, it makes the zone, and with none it replaces its records. It sends the `Batch` that the
   command sends, which `config::zone_import` builds for both, and so it gives the same refusals:
@@ -394,7 +406,9 @@ What is built until the zone routes of `07-zone-types.md` exist:
   `CreateFile`. A zone that exists is refused, and the message names `--replace`.
 - `--replace` sends `ReplaceFile` for `records.zone` and `DeleteFile` for each other master file of
   the zone, in one `Batch`. The imported file holds every record, so a file it does not include is a
-  file nobody reads. The same text again with no other file is no change, and makes no revision.
+  file nobody reads. The same text again with no other file is no change, and makes no revision,
+  with the server stopped. Against a running server, the key of the run makes it a revision of its
+  own, with the same files.
 - The file keeps its text, comments included. It is read to 16 MiB, the bound of one master file.
   An `$INCLUDE` in it is refused with its own message.
 - What runs is the active generation, or the config root before the first one, which is the base
@@ -522,9 +536,8 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [ ] `Zone::export` writes the `;refreshed=` comments (needs the aging of
       `10-dynamic-updates-later.md`).
 - [x] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
-- [ ] `tadoru zone import` against a running server, through the zone routes of `07-zone-types.md`
-      (needs a route that takes a master file and replaces the records of a zone that exists. No
-      route of ADR-087 does, so that route decides on the socket in an ADR of its own).
+- [x] `tadoru zone import` against a running server, through `PUT /api/zones/{id}/import`
+      (ADR-150), with one key for each run, and `manual/cli.md`.
 - [x] `tadoru zone export` with no server writes the zone at its head: it takes the lock of the
       state root with no create and gives the zone that the next start serves, with the
       journals applied and nothing written (`config::command::export::zone_at_head`).

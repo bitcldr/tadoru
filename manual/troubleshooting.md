@@ -1395,8 +1395,8 @@ of 35 seconds answers 503.
 
 ## The command line refuses
 
-Four commands are refused while the server runs: `restore`, `blocklist import`, `zone import`
-and `acme rotate-account-key`. Each takes the state root's own lock. The message is two lines,
+Three commands are refused while the server runs: `restore`, `blocklist import` and `acme
+rotate-account-key`. Each takes the state root's own lock. The message is two lines,
 and the second one is the way out. Here it is for `restore`, quoted as the binary prints it, one
 line each:
 
@@ -1408,9 +1408,9 @@ this needs the state root to itself. Stop the process that holds it, which is us
 Usually the server holds it. Another command line under the lock holds it the same way,
 such as an offline `config apply` in a script that is still running. A `tadoru zone export` with
 the server stopped holds it too, while it reads, so a start in that moment fails with this
-refusal. Start the server again once the export ends. The second line of
-`zone import` names one more way: write the files of the zone into the config root, and the
-server applies them.
+refusal. Start the server again once the export ends. `zone import` goes to a server that answers
+on the socket, and takes the lock only where nothing answers. Its second line then says that
+another command holds the lock: wait for that command to finish, and run the import again.
 
 [The command line](cli.md) has the table of which command needs what.
 

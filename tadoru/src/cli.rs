@@ -231,8 +231,8 @@ pub enum ZoneCommand {
     },
     /// Make a zone from a master file, or replace the records of a zone.
     ///
-    /// The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. It needs
-    /// the server stopped, because no route of the server takes a master file yet.
+    /// The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. A running
+    /// server imports it over the socket. With no server, it takes the lock of the state root.
     Import {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -733,13 +733,10 @@ fn zone_exported(zone: &zone::Zone, notes: Vec<String>) -> Exported {
     }
 }
 
-/// What `zone import` says when it holds neither the socket nor the lock.
-///
-/// No API route serves a zone yet, so the way out is a stopped server, or the files written
-/// into the config root, which the watcher applies as one revision.
-const ZONE_IMPORT_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards. Or \
-                                   write the files of the zone into the config root, and the \
-                                   server applies them";
+/// What `zone import` says where nothing answers on the socket and another command holds the
+/// state root. A running server is asked over its socket instead (`import_online`).
+const ZONE_IMPORT_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
+                                   Wait for that command to finish, then run this again";
 
 /// `zone import`: a new zone from a master file, or new records for a zone that exists, as one
 /// revision.
@@ -748,9 +745,12 @@ const ZONE_IMPORT_WAY_OUT: &str = "Stop the server, run this again, and start it
 /// and every other master file of the zone goes, because the file holds all the records.
 fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Result<(), String> {
     let id = zone_id(zone)?;
+    if let Some(server) = answering(roots)? {
+        return import_online(&server, &id, name, from);
+    }
     // A file is read before the lock is taken, and standard input after it, for the reasons
     // `import` of a blocklist gives.
-    let limit = config::MAX_ZONE_FILE_BYTES;
+    let limit = config::zone_import::MAX_IMPORT_BYTES;
     let (body, claim) = match from {
         "-" => {
             let claim = claim(roots, ZONE_IMPORT_WAY_OUT)?;
@@ -802,7 +802,6 @@ fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Res
     }
     let directory = PathBuf::from(config::zones::DIR).join(id.as_str());
     let meta_path = directory.join(config::zones::META);
-    let records_path = directory.join(config::zones::RECORDS);
     let held = running.contains_key(&meta_path);
 
     let payload = match name {
@@ -814,23 +813,16 @@ fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Res
             }
             let apex = dns_proto::Name::from_text(name)
                 .ok_or_else(|| format!("{name} is not a domain name"))?;
-            let meta = format!(
-                "name = {}\nkind = \"{}\"\n",
-                toml::Value::String(name.to_owned()),
-                config::zones::KIND
-            );
-            config::check_file(&meta_path, &meta).map_err(|error| error.to_string())?;
+            let import = config::zone_import::Import::Make {
+                name: name.to_owned(),
+            };
+            config::check_file(&meta_path, &config::zone_import::meta_text(name))
+                .map_err(|error| error.to_string())?;
             imported(&id, apex, &text, from)?;
-            Payload::Batch(vec![
-                Payload::CreateFile {
-                    path: meta_path,
-                    content: meta,
-                },
-                Payload::CreateFile {
-                    path: records_path,
-                    content: text,
-                },
-            ])
+            let digest = config::zone_import::digest(text.as_bytes());
+            let none = config::generation::Digests::new();
+            let made = config::zone_import::payload(&id, &import, text, &digest, &none);
+            made.ok_or_else(|| format!("the import of zone {id} makes no change"))?
         }
         None => {
             let Some((meta, _)) = running.get(&meta_path) else {
@@ -848,74 +840,206 @@ fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Res
                 .clone();
             imported(&id, apex, &text, from)?;
             // The other master files of the zone go, because the file holds every record and no
-            // line of it reads them.
-            let mut changes: Vec<Payload> = running
-                .keys()
-                .filter(|path| {
-                    matches!(
-                        config::zones::placement_of(path),
-                        Ok(config::zones::Placement::Part(owner, config::zones::Part::Included(_)))
-                            if owner == id
-                    )
-                })
-                .map(|path| Payload::DeleteFile { path: path.clone() })
+            // line of it reads them. The files of the zone alone, with their digests.
+            let held: config::generation::Digests = running
+                .iter()
+                .filter(|(path, _)| path.starts_with(&directory))
+                .map(|(path, (bytes, _))| (path.clone(), config::zone_import::digest(bytes)))
                 .collect();
-            let same = running
-                .get(&records_path)
-                .is_some_and(|(held, _)| held.as_slice() == text.as_bytes());
-            if !same {
-                changes.push(Payload::ReplaceFile {
-                    path: records_path,
-                    content: text,
-                });
-            }
-            match changes.len() {
-                0 => {
-                    println!("zone {id} is unchanged");
+            let digest = config::zone_import::digest(text.as_bytes());
+            let replace = config::zone_import::Import::Replace;
+            match config::zone_import::payload(&id, &replace, text, &digest, &held) {
+                Some(payload) => payload,
+                None => {
+                    say(format_args!("zone {id} is unchanged"));
                     return Ok(());
                 }
-                1 => changes.remove(0),
-                _ => Payload::Batch(changes),
             }
         }
     };
     let applied = submit_payload(&manager, payload, None)?;
     drop(claim);
-    println!("revision {applied}");
+    // After the revision landed, so a closed standard output does not report it as a failure.
+    say(format_args!("revision {applied}"));
     Ok(())
 }
 
 /// Read `text` as the records of zone `id` at `apex`, and say what is wrong where it does not
-/// read. An `$INCLUDE` gets its own refusal: the file it names is on the machine the zone came
-/// from, and an imported file holds all its records.
+/// read, after `from`. An `$INCLUDE` gets its own refusal: the file it names is on the machine the
+/// zone came from, and an imported file holds all its records (`config::zone_import::checked`).
 fn imported(
     id: &zone::ZoneId,
     apex: dns_proto::Name<'static>,
     text: &str,
     from: &str,
 ) -> Result<(), String> {
-    use zone::Problem;
-    match zone::Zone::read(id.clone(), apex, text) {
-        Ok(_) => Ok(()),
-        Err(zone::ZoneError::Line {
-            line,
-            problem:
-                Problem::IncludeName { .. }
-                | Problem::IncludeMissing { .. }
-                | Problem::IncludeLoop { .. }
-                | Problem::IncludeDepth { .. }
-                | Problem::TooManyFiles { .. },
-            ..
-        }) => Err(format!(
-            "{from}, line {line}: an $INCLUDE names a file on the machine this zone came from. \
-             An imported file holds all the records of its zone, so write the records of that \
-             file in place of the line"
-        )),
-        Err(zone::ZoneError::Line { line, problem, .. }) => {
-            Err(format!("{from}, line {line}: {problem}"))
+    config::zone_import::checked(id, apex, text).map_err(|refused| format!("{from}, {refused}"))
+}
+
+/// How many times `zone import` sends its import to a running server, with its one key, where the
+/// answer is lost or is a 503, which says that nothing is decided yet or that nothing was recorded.
+const IMPORT_TRIES: usize = 4;
+
+/// How long `zone import` waits before it sends its import again.
+const IMPORT_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `zone import` against a running server: `PUT /api/zones/{id}/import` with the text of the file
+/// over the socket (ADR-150). With `name`, it makes the zone, and sends no `If-Match`. With no
+/// `name`, it reads the zone first, and sends the entity tag of that read as `If-Match`, so the
+/// records are not written over a change between the two.
+///
+/// Each run makes one random `Idempotency-Key`, and sends the import with it, with the same body
+/// and the same `If-Match`, at each try. Where an answer is lost, or is a 503, it tries again, up
+/// to `IMPORT_TRIES` times. A try after one that landed gets the answer of that one, so no try
+/// writes over a change that landed after it, and a zone that exists is never this run's own.
+/// Review found a retry that read the zone again, and wrote an import whose answer was lost over a
+/// newer change.
+fn import_online(
+    server: &crate::socket::Running,
+    id: &zone::ZoneId,
+    name: Option<&str>,
+    from: &str,
+) -> Result<(), String> {
+    let limit = config::zone_import::MAX_IMPORT_BYTES;
+    let body = match from {
+        "-" => bounded_to(&mut std::io::stdin().lock(), "standard input", limit)?,
+        path => {
+            let mut file =
+                std::fs::File::open(Path::new(path)).map_err(|error| format!("{path}: {error}"))?;
+            bounded_to(&mut file, path, limit)?
         }
-        Err(other) => Err(format!("{from}: {other}")),
+    };
+    let text = String::from_utf8(body)
+        .map_err(|_| format!("{from} is not text, so it is no zone file"))?;
+    let route = format!("/api/zones/{id}/import");
+    let (route, against) = match name {
+        Some(name) => {
+            dns_proto::Name::from_text(name)
+                .ok_or_else(|| format!("{name} is not a domain name"))?;
+            (format!("{route}?name={}", query_text(name)), None)
+        }
+        None => {
+            let read = asking(server.read(&format!("/api/zones/{id}")))?;
+            if !read.ok() {
+                return Err(import_refused(&read, id, from));
+            }
+            let Some(before) = read.tag else {
+                return Err(format!(
+                    "the server did not say which revision it read zone {id} at, so this cannot \
+                     send the records against it"
+                ));
+            };
+            (route, Some(before))
+        }
+    };
+    let key = import_key()?;
+    let mut last = String::new();
+    for attempt in 0..IMPORT_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(IMPORT_PAUSE);
+        }
+        match asking(server.change_keyed("PUT", &route, &text, against.as_deref(), &key)) {
+            Ok(answer) if answer.status == 503 => {
+                last = answer.problem();
+                eprintln!(
+                    "tadoru zone import: {last}. Sending it again with the same key, which answers \
+                     what a try that landed got"
+                );
+            }
+            Ok(answer) if !answer.ok() => return Err(import_refused(&answer, id, from)),
+            Ok(answer) => {
+                let revision = landed(&answer, "the zone was imported")?;
+                say(format_args!("revision {revision}"));
+                return Ok(());
+            }
+            Err(lost) => {
+                eprintln!(
+                    "tadoru zone import: {lost}. Sending it again with the same key, which answers \
+                     what a try that landed got"
+                );
+                last = lost;
+            }
+        }
     }
+    Err(format!(
+        "the server gave no settled answer in {IMPORT_TRIES} tries, so the import can have landed. \
+         `tadoru zone records {id}` shows what the zone serves. The last answer: {last}"
+    ))
+}
+
+/// The `Idempotency-Key` of one run of `zone import`: 16 random bytes as hex digits, so no other
+/// run, and no other caller, shares it.
+fn import_key() -> Result<String, String> {
+    use ring::rand::SecureRandom as _;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| String::from("this system gave no random bytes for the key of the import"))?;
+    Ok(format!(
+        "zone-import-{}",
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
+}
+
+/// What `zone import` says of a refusal of the server, with the note of what to do next. Each try
+/// of a run sends one key, and a try after one that landed gets the answer of that one, so a
+/// refusal is never of an import of this run that landed.
+fn import_refused(answer: &crate::socket::Answer, id: &zone::ZoneId, from: &str) -> String {
+    let said = answer.problem();
+    let note = match (problem_type(answer).as_deref(), answer.status) {
+        (Some("/problems/zone-exists"), _) => format!(
+            "No try of this run made it. `tadoru zone records {id}` shows what it serves. Where it \
+             is the zone you meant, give --replace rather than --name to replace its records"
+        ),
+        (Some("/problems/invalid-import"), _) => return format!("{from}, {}", answer.problem()),
+        (Some("/problems/stale-revision"), _) => format!(
+            "The configuration moved after this read zone {id}, and no try of this run landed. \
+             Run this again, which reads the zone again"
+        ),
+        (Some("/problems/zone-frozen"), _) => format!(
+            "A frozen zone takes its records from the configuration root: {}, then run `tadoru \
+             zone thaw {id}`",
+            put_in_root(id, from, "there")
+        ),
+        (_, 422) if said.contains("freeze the zone first") => format!(
+            "No import replaces the records of a zone that takes updates. Run `tadoru zone freeze \
+             {id}`, {}, then run `tadoru zone thaw {id}`",
+            put_in_root(id, from, "in the configuration root")
+        ),
+        (_, 404) => format!(
+            "There is no zone {id} to replace. Give --name with the name it answers for to make \
+             it. Or {id} names a stub zone, which an import does not change"
+        ),
+        _ => return said,
+    };
+    format!("{said}. {note}")
+}
+
+/// How the file of an import goes into the configuration root as `zones/<id>/records.zone`,
+/// `where`: a copy of the file, or, for `-`, the text that standard input gave, which this run read
+/// and kept nowhere. Review found the way out saying to copy `-`.
+fn put_in_root(id: &zone::ZoneId, from: &str, place: &str) -> String {
+    let source = match from {
+        "-" => "write the text that you sent on standard input",
+        path => return format!("copy {path} to zones/{id}/records.zone {place}"),
+    };
+    format!("{source} to zones/{id}/records.zone {place}")
+}
+
+/// `text` as a value of a query: each octet that is not a letter, a digit, `.`, `-` or `_` as `%`
+/// and two hex digits.
+fn query_text(text: &str) -> String {
+    text.bytes()
+        .map(|octet| match octet {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
+                char::from(octet).to_string()
+            }
+            _ => format!("%{octet:02X}"),
+        })
+        .collect()
 }
 
 /// What `zone journal remake` says where the root is held.
@@ -6761,6 +6885,210 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1, "only the read went");
     }
 
+    /// The `Idempotency-Key` of a request the fake server kept, lowercased.
+    fn key_of(request: &str) -> Option<String> {
+        request
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("idempotency-key: ").map(str::to_owned))
+    }
+
+    /// `zone import --name` beside a running server sends the text of the file as the body of
+    /// `PUT /api/zones/{id}/import?name=`, as text, with a key of its run and no `If-Match`. A zone
+    /// that exists is refused with the note that no try of this run made it, because a try after
+    /// one that landed gets its answer (ADR-150).
+    #[test]
+    fn an_import_with_a_name_sends_the_file_and_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lab.zone");
+        std::fs::write(&file, "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n").unwrap();
+        let seen = fake_server(dir.path(), |_| {
+            problem("409 Conflict", "zone-exists", "zone lab exists")
+        });
+        let from = file.to_str().unwrap();
+        let said = super::import_zone(&fake_roots(dir.path()), "lab", Some("lab.test"), from)
+            .expect_err("a zone that exists");
+        assert!(
+            said.contains("No try of this run made it")
+                && said.contains("tadoru zone records lab")
+                && said.contains("--replace"),
+            "{said}"
+        );
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let put = requests[0].to_ascii_lowercase();
+        assert!(
+            put.starts_with("put http://localhost/api/zones/lab/import?name=lab.test "),
+            "{put}"
+        );
+        assert!(put.contains("content-type: text/plain"), "{put}");
+        assert!(!put.contains("if-match"), "{put}");
+        let key = key_of(&put).expect("a key");
+        assert!(key.starts_with("zone-import-") && key.len() == 44, "{key}");
+        assert!(
+            put.ends_with("@ in soa ns admin 1 3600 600 604800 300\n"),
+            "{put}"
+        );
+    }
+
+    /// `zone import --replace` beside a running server reads the zone, and sends the entity tag of
+    /// that read as `If-Match`, as it came. A text that is no zone is the refusal of the server,
+    /// after the name of the file.
+    #[test]
+    fn an_import_that_replaces_sends_the_tag_it_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lab.zone");
+        std::fs::write(&file, "printer IN A 300.1.1.1\n").unwrap();
+        let seen = fake_server(dir.path(), |method| match method {
+            "GET" => http(
+                "200 OK",
+                "ETag: \"5.00112233445566778899aabbccddeeff\"\r\nContent-Type: application/json\r\n",
+                r#"{"id": "lab", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "static", "serial": 1}"#,
+            ),
+            _ => problem(
+                "422 Unprocessable Entity",
+                "invalid-import",
+                "line 1: the address 300.1.1.1 does not read",
+            ),
+        });
+        let from = file.to_str().unwrap();
+        let said = super::import_zone(&fake_roots(dir.path()), "lab", None, from)
+            .expect_err("a text that is no zone");
+        assert!(said.starts_with(&format!("{from}, line 1:")), "{said}");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(
+            requests[0].starts_with("GET http://localhost/api/zones/lab "),
+            "{requests:?}"
+        );
+        let put = requests[1].to_ascii_lowercase();
+        assert!(
+            put.starts_with("put http://localhost/api/zones/lab/import "),
+            "{put}"
+        );
+        assert!(
+            put.contains("if-match: \"5.00112233445566778899aabbccddeeff\""),
+            "{put}"
+        );
+    }
+
+    /// An import whose answer is lost, and whose next answer says that it has not settled, is sent
+    /// again, with the same key, the same `If-Match` and the same body each time, and the zone is
+    /// not read again. So a try after one that landed gets the answer of that one, and no try
+    /// writes over a change that landed after it. Review found a retry that read the zone again
+    /// and sent the old import against the tag of a newer change.
+    #[test]
+    fn an_import_whose_answer_is_lost_is_sent_again_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lab.zone");
+        std::fs::write(&file, "$TTL 300\n@ IN SOA ns admin 2 3600 600 604800 300\n").unwrap();
+        let puts = std::sync::atomic::AtomicUsize::new(0);
+        let seen = fake_server_of(dir.path(), move |request| {
+            if request.starts_with("GET") {
+                return http(
+                    "200 OK",
+                    "ETag: \"5.00112233445566778899aabbccddeeff\"\r\nContent-Type: application/json\r\n",
+                    r#"{"id": "lab", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "static", "serial": 1}"#,
+                );
+            }
+            match puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                // The answer is lost: the connection closes with nothing sent.
+                0 => String::new(),
+                1 => problem(
+                    "503 Service Unavailable",
+                    "still-writing",
+                    "the write path has held this for 20 seconds",
+                ),
+                _ => http(
+                    "200 OK",
+                    "Content-Type: application/json\r\n",
+                    r#"{"revision": 9, "command": "api:first"}"#,
+                ),
+            }
+        });
+        let from = file.to_str().unwrap();
+        super::import_zone(&fake_roots(dir.path()), "lab", None, from).expect("the third try");
+        let requests = seen.lock().unwrap().clone();
+        let gets = requests.iter().filter(|r| r.starts_with("GET")).count();
+        assert_eq!(gets, 1, "the zone is read once: {requests:?}");
+        let puts: Vec<&String> = requests.iter().filter(|r| r.starts_with("PUT")).collect();
+        assert_eq!(puts.len(), 3, "{requests:?}");
+        let key = key_of(puts[0]).expect("a key");
+        for put in &puts {
+            assert_eq!(key_of(put).as_deref(), Some(key.as_str()), "{put}");
+            assert!(
+                put.to_ascii_lowercase()
+                    .contains("if-match: \"5.00112233445566778899aabbccddeeff\""),
+                "{put}"
+            );
+            assert!(put.ends_with("2 3600 600 604800 300\n"), "{put}");
+        }
+    }
+
+    /// Each run makes a key of its own, at random.
+    #[test]
+    fn each_import_makes_a_key_of_its_own() {
+        let first = super::import_key().unwrap();
+        let second = super::import_key().unwrap();
+        assert_ne!(first, second);
+        assert!(
+            first.starts_with("zone-import-") && first.len() == 44,
+            "{first}"
+        );
+    }
+
+    /// A frozen zone, and a zone that takes updates, are refused with the way to put the file in
+    /// place: the freeze, a copy of the file into the configuration root, and the thaw.
+    #[test]
+    fn an_import_refused_for_a_zone_with_updates_names_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lab.zone");
+        std::fs::write(&file, "$TTL 300\n@ IN SOA ns admin 2 3600 600 604800 300\n").unwrap();
+        let from = file.to_str().unwrap();
+        let frozen = crate::socket::Answer {
+            status: 409,
+            tag: None,
+            body: serde_json::json!({"type": "/problems/zone-frozen", "title": "t", "detail": "zone lab is frozen"}).to_string(),
+        };
+        let id = zone::ZoneId::new("lab").unwrap();
+        let said = super::import_refused(&frozen, &id, from);
+        assert!(
+            said.contains(&format!("copy {from} to zones/lab/records.zone"))
+                && said.contains("tadoru zone thaw lab"),
+            "{said}"
+        );
+        let updates = crate::socket::Answer {
+            status: 422,
+            tag: None,
+            body: serde_json::json!({"type": "/problems/invalid-configuration", "title": "t", "detail": "zone lab takes updates: freeze the zone first"}).to_string(),
+        };
+        let said = super::import_refused(&updates, &id, from);
+        assert!(
+            said.contains("tadoru zone freeze lab")
+                && said.contains(&format!("copy {from} to zones/lab/records.zone"))
+                && said.contains("tadoru zone thaw lab"),
+            "{said}"
+        );
+        // Standard input is read and gone, so the way names its text, not `-`.
+        for answer in [&frozen, &updates] {
+            let said = super::import_refused(answer, &id, "-");
+            assert!(
+                said.contains(
+                    "write the text that you sent on standard input to zones/lab/records.zone"
+                ) && !said.contains("copy -"),
+                "{said}"
+            );
+        }
+    }
+
+    /// A name of a query keeps letters, digits, `.`, `-` and `_`, and writes every other octet as
+    /// `%` and two hex digits.
+    #[test]
+    fn a_name_is_written_as_a_value_of_a_query() {
+        assert_eq!(super::query_text("lab.example-1_x"), "lab.example-1_x");
+        assert_eq!(super::query_text("a b&c=d"), "a%20b%26c%3Dd");
+    }
+
     /// `zone create` sends the zone as the body of `POST /api/zones`, with no `If-Match` and no
     /// key, and a zone that exists is refused with the note that a create sent before can have
     /// landed, or that the id names a stub zone. Review found no test of the headers.
@@ -10235,17 +10563,20 @@ mod tests {
         assert!(refused.contains("not-an-address"), "{refused}");
     }
 
-    /// The state root held by somebody else, as a running server holds it, refuses the import with
-    /// the two ways out.
+    /// The state root held by another command, with nothing that answers on the socket, refuses
+    /// the import with the way out: a running server would have taken it over the socket.
     #[test]
-    fn an_import_beside_a_running_server_names_the_way_out() {
+    fn an_import_beside_a_held_root_names_the_way_out() {
         let (dir, roots) = adopted();
         let file = zone_file(&dir, "home.zone", ZONE);
         let _held = Owner::take(&roots.state.path).unwrap();
         let refused = import_zone(&roots, "home-arpa", Some("home.arpa"), &file)
             .expect_err("the lock is taken");
-        assert!(refused.contains("Stop the server"), "{refused}");
-        assert!(refused.contains("config root"), "{refused}");
+        assert!(
+            refused.contains("Nothing answers on the socket"),
+            "{refused}"
+        );
+        assert!(refused.contains("Wait for that command"), "{refused}");
     }
 
     /// Before the first start, the config root is what runs, so a zone there exists to both forms.
