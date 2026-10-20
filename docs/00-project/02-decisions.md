@@ -3305,3 +3305,59 @@ console ADR-004, which says that the server records it in an ADR of its own.
     workspace. `api` depends on it only with its feature `console`.
   - The image holds the console. A release binary holds it once a release workflow exists. A build
     from source holds it only where the builder asks for the feature.
+
+## ADR-091: A session reads back its own forgery token
+
+Decided 2026-10-19, with `10-web-console/02-session-and-node.md`.
+
+- **Context:** A browser session is an `HttpOnly` cookie and a forgery token
+  (`03-config-store-and-api/10-auth-tokens.md`). Only the answer of `POST /api/session` carries the
+  token, and a change made with the cookie must echo it in `x-csrf-token`. The web console keeps
+  the token in the memory of the page and nothing secret in web storage (console ADR-003). So a
+  reload or a new tab loses the token. Every change then answers 403 until the user logs in again,
+  and an edit that was not saved is lost (gap E3). The console needs a way to get the token back
+  with the cookie alone.
+- **Decision:**
+  1. `GET /api/session` answers the identity of the session of the cookie, with its forgery token
+     and its `expires_at`. It is the shape of the login answer, `Identity`.
+  2. It takes a session cookie alone. A bearer token gets 400. With no usable session, the answer is
+     401. The socket proves nobody here, because the route is not a configuration route or a
+     revisions route of ADR-025.
+  3. The answer, and the answer of the login, send `Cache-Control: no-store` and `Vary: Cookie`.
+  4. The read does not move the end of the session. A session lasts eight hours from the login.
+  5. No listener of the API sends a CORS header that admits another origin. This was true by
+     construction on the socket. It is now a rule that `console_listen` and `api_listen` keep
+     (`01-console-listener.md`), and a test holds it.
+- **What this gives away:** the read widens what two attackers can do, and the decision accepts
+  it.
+  - *A stolen cookie.* Today a cookie without its forgery token can read and cannot change
+    anything. With the read, the cookie alone gets the token, so a stolen cookie is a whole session
+    that writes, until it ends.
+  - *A script in a page of the console.* Today such a script has the token only in the tab that
+    logged in, and `frame-ancestors 'none'` keeps it from framing that tab. With the read, a script
+    in any page load of the console has the token.
+  The OWASP cheat sheet on forgery says that a script in the page defeats every defence against
+  forgery. So the second cost follows from a cost that is already there. Both costs rest on the
+  controls that keep the cookie and the script out, not on the token:
+  - The cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` on a listener with TLS.
+  - The session ends eight hours after the login. A logout or a new password ends it at once.
+  - The content security policy of feature 01 runs no script that the console build did not hash.
+    The console writes no HTML from data.
+  - Point 5 keeps a page of another origin from reading the answer.
+  - Point 3 keeps the token out of every cache.
+- **Why not the alternatives:**
+  - *The token in `sessionStorage`.* Console ADR-003 refuses it: any script in the page reads web
+    storage, and the token then outlives the memory of the page. It also does not cover a new tab.
+  - *A cookie the page can read, the double-submit pattern.* It needs a second cookie that is not
+    `HttpOnly`. Any script of the page reads it, and a stolen cookie jar holds both cookies.
+  - *A token that the server derives from the cookie, such as an HMAC of the session id.* It gives
+    the same answer to the same question, with a key to keep, and the same two costs.
+  - *A new login after each reload.* That is the state today, and it loses the unsaved edits that
+    the console exists to keep.
+- **Consequences:**
+  - A reload keeps the session, and a new tab shares it.
+  - Tests hold the controls of this server: the flags of the cookie, no CORS header on any answer,
+    and `no-store` on both answers that carry the token. Feature 01 holds `Secure` and the policy.
+  - A proxy that ignores `no-store` keeps one copy per cookie, because of `Vary: Cookie`. Whoever
+    runs such a proxy in front of the console runs a proxy that stores secrets. The manual says so.
+  - A session that grows with each request stays a separate decision. This one does not make it.
