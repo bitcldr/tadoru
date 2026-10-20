@@ -57,6 +57,30 @@ bearer token needs no forgery token, because a browser does not send one by itse
 A session stays on the server that issued it. A restore ends the sessions the archive
 carried, and a failover in a later release asks for the password again.
 
+### Failed attempts
+
+The server counts failed attempts in a window of one minute. A wrong password, a wrong setup
+token and a wrong current password count as logins. A bad API token and a bad session count as
+credentials. The two have separate budgets, so bad tokens never use up the budget of a login.
+
+| What is counted                                       | Limit a minute |
+| ----------------------------------------------------- | -------------- |
+| Failed logins of one name from one address            | 10             |
+| Every failed login from one address                   | 30             |
+| Every failed login from one IPv6 `/48`                | 120            |
+| Failed tries of one token or one session              | 10             |
+| Every failed token or session from one address        | 30             |
+| Every failed token or session from one IPv6 `/48`     | 120            |
+
+An address is the whole IPv4 address, or the first 64 bits of an IPv6 address. The rows of an
+address apply to a network listener, which this release does not serve yet. On the socket, the
+server counts the first row and the fourth: a login counts under the uid of the caller and the
+name, and a setup token or a change of your own password under its token or its account. Past a
+limit, the answer is 429 and says
+how many seconds to wait. A good password or token clears the count of its name or token. The
+count of the address stays until its minute ends. So a stranger who guesses at your name from
+another address does not lock you out.
+
 ## Names and passwords
 
 A name is lower case letters, digits, and `-` `_` `.` at most 64 characters. Anything else
