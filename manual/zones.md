@@ -903,8 +903,10 @@ BIND and Knot read the export. An ANAME line is the exception: this server alone
 command names such lines on standard error. Each record turned off goes out as its `;off` line, after
 the records of its owner and type. A file to import holds all the records of its zone, so
 an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <zone> <file>` writes
-the zone as one file first. The import needs the server stopped. [The command line](cli.md) has both
-commands and their options.
+the zone as one file first. While the server runs, the import goes to it over the socket, and with
+the server stopped the command writes the revision itself. A zone that takes updates takes no
+import: freeze it, copy the file to its `records.zone` in the configuration root, and thaw it.
+[The command line](cli.md) has both commands and their options.
 
 ## What is refused
 

@@ -20,11 +20,12 @@ pub const SOCKET: &str = "api.sock";
 
 /// How long one request may take.
 ///
-/// Longer than the server's own write timeout, which answers that a change did not
-/// settle rather than hanging. This is for the case the server does not answer at all:
-/// a command that waits for ever is worse than one that says it gave up. Found by
-/// review.
-const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// Longer than the server's own timeout of a request, 35 seconds, so a server that answers
+/// always answers inside it, with the problem document that says what happened. This is for
+/// the case the server does not answer at all: a command that waits for ever is worse than one
+/// that says it gave up. Found by review, twice: 30 seconds gave up on an import that the
+/// server could still land.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(40);
 
 /// Where a caller's request went and what came back.
 #[derive(Debug)]
@@ -111,7 +112,7 @@ impl Running {
 
     /// Read something, with the revision it was read at.
     pub async fn read(&self, route: &str) -> Result<Answer, String> {
-        self.send("GET", route, None, None).await
+        self.send("GET", route, None, None, None).await
     }
 
     /// Change something.
@@ -135,7 +136,24 @@ impl Running {
         body: &str,
         against: Option<&str>,
     ) -> Result<Answer, String> {
-        self.send(method, route, Some(body), against).await
+        self.send(method, route, Some(body), against, None).await
+    }
+
+    /// Change something under `key`, which goes as `Idempotency-Key`, with `against` as
+    /// `If-Match`. For a command that sends one change more than once, with one key, its body and
+    /// its `If-Match` each time: the server answers a try after one that landed with what that one
+    /// got, so a retry after a lost answer never lands twice. The key is the command's own, made
+    /// once for each run, never from the change, for the reason [`Running::change`] gives.
+    pub async fn change_keyed(
+        &self,
+        method: &str,
+        route: &str,
+        body: &str,
+        against: Option<&str>,
+        key: &str,
+    ) -> Result<Answer, String> {
+        self.send(method, route, Some(body), against, Some(key))
+            .await
     }
 
     async fn send(
@@ -144,8 +162,10 @@ impl Running {
         route: &str,
         body: Option<&str>,
         against: Option<&str>,
+        key: Option<&str>,
     ) -> Result<Answer, String> {
-        match tokio::time::timeout(DEADLINE, self.sending(method, route, body, against)).await {
+        match tokio::time::timeout(DEADLINE, self.sending(method, route, body, against, key)).await
+        {
             Ok(answer) => answer,
             // What to say next depends on whether this asked the server to change anything. A read
             // that timed out changed nothing, so telling its caller to go and check what was
@@ -176,6 +196,7 @@ impl Running {
         route: &str,
         body: Option<&str>,
         against: Option<&str>,
+        key: Option<&str>,
     ) -> Result<Answer, String> {
         let stream = tokio::net::UnixStream::connect(&self.path)
             .await
@@ -206,6 +227,9 @@ impl Running {
         if let Some(against) = against {
             request = request.header(hyper::header::IF_MATCH, against);
         }
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
         let request = request
             .body(body.unwrap_or_default().to_string())
             .map_err(|error| format!("this request cannot be built: {error}"))?;
@@ -234,10 +258,11 @@ impl Running {
 
 /// What a body of this kind is.
 ///
-/// `PUT` of a configuration file carries the file's own text, and everything else here
-/// carries JSON.
+/// `PUT` of a configuration file and the import of a zone carry the text of a file, and everything
+/// else here carries JSON.
 fn content_type(route: &str) -> &'static str {
-    if route == "/api/server" || route == "/api/node" {
+    let path = route.split('?').next().unwrap_or(route);
+    if path == "/api/server" || path == "/api/node" || path.ends_with("/import") {
         "text/plain"
     } else {
         "application/json"
@@ -248,6 +273,14 @@ fn content_type(route: &str) -> &'static str {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The command waits longer than the server's own timeout of a request, so a server that
+    /// answers always answers first, and a change it can still land is never given up on before
+    /// its answer. Review found 30 seconds against the server's 35.
+    #[test]
+    fn the_deadline_is_past_the_timeout_of_the_server() {
+        assert!(DEADLINE > api::REQUEST_TIMEOUT, "{DEADLINE:?}");
+    }
 
     /// Nobody there is not an error, and an unreachable socket is.
     #[tokio::test]
