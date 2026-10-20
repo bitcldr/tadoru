@@ -201,18 +201,41 @@ pub fn reader_or_socket(
 /// session, and the credential path then refuses it. Review found a session in a second `Cookie`
 /// header passed over for the kernel's word.
 pub(crate) fn presented(headers: &HeaderMap) -> bool {
-    headers.contains_key(axum::http::header::AUTHORIZATION)
-        || headers
-            .get_all(axum::http::header::COOKIE)
-            .iter()
-            .any(|value| match value.to_str() {
-                // The name with no `=` counts too: a session cookie with no value is a credential
-                // that arrived, and the credential path refuses it. Review found it passed over.
-                Ok(text) => text.split(';').any(|pair| {
-                    pair.split_once('=').map_or(pair, |(name, _)| name).trim() == COOKIE
-                }),
-                Err(_) => true,
-            })
+    headers.contains_key(axum::http::header::AUTHORIZATION) || carries_session(headers)
+}
+
+/// Whether this request carries a session cookie, live, dead or unreadable.
+///
+/// The name with no `=` counts too: a session cookie with no value is a credential that arrived,
+/// and the credential path refuses it. Review found it passed over. It reads the header as bytes,
+/// as [`cookie`] does, so another cookie with a byte that is not ASCII neither hides the session
+/// nor stands for one. Found by review.
+pub fn carries_session(headers: &HeaderMap) -> bool {
+    session_values(headers).next().is_some()
+}
+
+/// The value of each session cookie in the `Cookie` headers, as bytes, in order. A cookie with
+/// no `=` has an empty value.
+fn session_values(headers: &HeaderMap) -> impl Iterator<Item = &[u8]> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b';'))
+        .filter_map(|pair| {
+            let (name, value) = match pair.iter().position(|byte| *byte == b'=') {
+                Some(at) => (&pair[..at], &pair[at + 1..]),
+                None => (pair, &pair[pair.len()..]),
+            };
+            (name.trim_ascii() == COOKIE.as_bytes()).then_some(value.trim_ascii())
+        })
+}
+
+/// Whether the credential that this request is judged by is its session cookie: it carries one,
+/// and no bearer token that reads as one, which `caller` would judge first. An `Authorization`
+/// header that is not a bearer token is not in front of the cookie, because `caller` passes over
+/// it to the cookie as well.
+pub fn judged_by_session(headers: &HeaderMap) -> bool {
+    bearer(headers).is_none() && carries_session(headers)
 }
 
 /// Who is calling, for a request that reads.
@@ -303,7 +326,8 @@ pub(crate) fn caller(
 
 /// Which account a bearer token acts as.
 fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<String, Problem> {
-    // No address yet: the socket is the only door until `Remote` reads the client of a TCP door.
+    // No address yet. Until `Remote` reads the client of a TCP door, a token that `/api/health`
+    // reads there counts under its identifier alone, from every address.
     let attempt = state
         .attempts
         .allow(&Key::of(Class::Credential, None, &presented.id))?;
@@ -344,7 +368,8 @@ fn from_session(
     now: i64,
     changes: Changes,
 ) -> Result<String, Problem> {
-    // No address yet: the socket is the only door until `Remote` reads the client of a TCP door.
+    // No address yet. Until `Remote` reads the client of a TCP door, a session that `/api/health`
+    // reads there counts under its identifier alone, from every address.
     let attempt = state
         .attempts
         .allow(&Key::of(Class::Credential, None, &presented.id))?;
@@ -405,23 +430,19 @@ fn bearer(headers: &HeaderMap) -> Option<Presented> {
 /// Parsed by hand rather than with a cookie library: this reads one name out of
 /// one header, and the library would arrive with a middleware stack for it.
 fn cookie(headers: &HeaderMap) -> Option<Presented> {
-    for value in headers.get_all(header::COOKIE) {
-        let Ok(text) = value.to_str() else { continue };
-        for pair in text.split(';') {
-            let Some((name, value)) = pair.split_once('=') else {
-                continue;
-            };
-            if name.trim() == COOKIE {
-                return Presented::parse(value.trim());
-            }
-        }
-    }
-    None
+    let value = session_values(headers).next()?;
+    Presented::parse(std::str::from_utf8(value).ok()?)
 }
 
 /// The identifier of the session in the cookie, when there is one.
 pub fn session_id(headers: &HeaderMap) -> Option<String> {
     cookie(headers).map(|presented| presented.id)
+}
+
+/// The `Set-Cookie` value that ends the session cookie in the browser, so it stops sending a
+/// cookie that is dead.
+pub fn cleared_cookie() -> String {
+    format!("{COOKIE}=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0")
 }
 
 /// The one answer every failure to authenticate gives.

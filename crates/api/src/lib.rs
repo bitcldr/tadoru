@@ -193,6 +193,34 @@ pub fn router(state: ApiState, door: Door) -> Router {
             REQUEST_TIMEOUT,
         ))
         .layer(axum::Extension(door))
+        // Outermost, so every answer gets them: the 503 of the timeout and the fallbacks too.
+        .layer(axum::middleware::map_response(answer_headers))
+}
+
+/// The headers of every answer of every door (`10-web-console/01-console-listener.md`, "What
+/// an answer carries"). The socket gets them too, because a store must not keep a forgery token
+/// whichever door it came through. A JSON answer opened as a page runs nothing.
+async fn answer_headers(mut answer: axum::response::Response) -> axum::response::Response {
+    use axum::http::{HeaderValue, header};
+    let headers = answer.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        axum::http::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    answer
 }
 
 /// The answer for a path this server does not serve.
