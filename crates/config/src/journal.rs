@@ -1574,6 +1574,7 @@ mod tests {
             journals,
             unmarked,
             thaws: Vec::new(),
+            nonce: None,
         };
         let empty_parent = generation(Vec::new(), Vec::new());
         let listed = generation(Vec::new(), vec!["home-arpa".into()]);
@@ -1874,6 +1875,7 @@ mod tests {
             journals: Vec::new(),
             unmarked,
             thaws: Vec::new(),
+            nonce: None,
         };
         let known = |_: [u8; 16]| None;
         let ledger = |_: [u8; 16], _: u64| false;

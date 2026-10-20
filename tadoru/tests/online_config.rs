@@ -1186,3 +1186,106 @@ fn a_start_with_a_lost_pointer_adopts_nothing() {
         assert!(!store.join("current").exists(), "a pointer was written");
     }
 }
+
+/// One request to the API of the server over `api.sock`, as HTTP/1.0 so the answer is not chunked:
+/// the status, the entity tag and the body.
+fn over_the_socket(runtime: &Path, path: &str) -> (u16, Option<String>, String) {
+    use std::io::Read as _;
+    let mut stream = std::os::unix::net::UnixStream::connect(runtime.join("api.sock"))
+        .expect("the socket answers");
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").expect("the request goes");
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .expect("the answer reads");
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("a status");
+    let tag = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("etag")
+            .then(|| value.trim().to_owned())
+    });
+    (status, tag, body.to_owned())
+}
+
+/// A version of the records from before a restore is a conflict after it, where the restore
+/// brings the same revision number back for other records. A restore puts the ledger of the
+/// archive back, so the revision that records it is the one after the last of the archive, a
+/// number that the server gave before to records of the zone that the archive does not hold. The
+/// restore runs in place, over the state root with its later generation. The version names the
+/// record of the revision by its nonce, so the page of a cursor from before is refused rather than
+/// read as the same records (RC1-002, RCN1-01, RV1-003).
+#[test]
+fn a_version_from_before_a_restore_is_a_conflict_after_it() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let archive = dir.path().join("backup.tar.gz");
+    let stop = |mut server: Server| {
+        let stopped = Command::new("kill")
+            .args(["-TERM", &server.process.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(stopped.success());
+        server.process.wait().expect("the server ends");
+        let _ = std::fs::remove_file(runtime.join("api.sock"));
+    };
+    let server = start(dir.path(), &runtime);
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["backup", "--output", archive.to_str().expect("a path")],
+    );
+    assert!(ok, "the backup was refused: {said}");
+    let (status, _, archived) = over_the_socket(&runtime, "/api/zones/example-test/records");
+    assert_eq!(status, 200, "{archived}");
+    stop(server);
+
+    // Other records of the zone after the backup. The start takes the edit as a revision.
+    let records = config.join("zones/example-test/records.zone");
+    let mut text = std::fs::read_to_string(&records).expect("records.zone");
+    text.push_str("www IN A 127.0.0.2\n");
+    std::fs::write(&records, text).expect("records.zone can be written");
+    let server = start(dir.path(), &runtime);
+    let (status, before, body) = over_the_socket(&runtime, "/api/zones/example-test");
+    assert_eq!(status, 200, "{body}");
+    let (status, _, edited) = over_the_socket(&runtime, "/api/zones/example-test/records");
+    assert_eq!(status, 200, "{edited}");
+    assert!(edited.contains("www.example.test."), "{edited}");
+    let version_of = |body: &str| {
+        let page: serde_json::Value = serde_json::from_str(body).expect("a page");
+        page["version"].as_str().expect("a version").to_owned()
+    };
+    let (status, _, body) = over_the_socket(&runtime, "/api/zones/example-test/records?limit=1");
+    assert_eq!(status, 200, "{body}");
+    let old = version_of(&body);
+    stop(server);
+
+    // The archive back in place, over the state root with the later generation.
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["restore", archive.to_str().expect("a path"), "--yes"],
+    );
+    assert!(ok, "the restore was refused: {said}");
+    let _restarted = start(dir.path(), &runtime);
+
+    let (status, after, body) = over_the_socket(&runtime, "/api/zones/example-test");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(after, before, "the restore gave the revision number again");
+    let (status, _, restored) = over_the_socket(&runtime, "/api/zones/example-test/records");
+    assert_eq!(status, 200, "{restored}");
+    assert!(!restored.contains("www.example.test."), "{restored}");
+    let stale = format!("/api/zones/example-test/records?limit=1&from=1&version={old}");
+    let (status, _, body) = over_the_socket(&runtime, &stale);
+    assert_eq!(
+        status, 409,
+        "a page of the records from before the restore: {body}"
+    );
+    let (status, _, body) = over_the_socket(&runtime, "/api/zones/example-test/records?limit=1");
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(version_of(&body), old);
+}

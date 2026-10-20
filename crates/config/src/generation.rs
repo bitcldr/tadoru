@@ -118,6 +118,18 @@ pub struct ConfigGeneration {
     /// before thaws existed reads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thaws: Vec<ThawRecord>,
+    /// 16 random bytes of this record alone, which the version of the records of a zone names
+    /// (`09-authoritative-zones/07-zone-types.md`). A restore rolls the count of revisions back,
+    /// so a revision number can come again for other files, and its record then has another
+    /// nonce. A record that an older build wrote has none, and the version names it by the digest
+    /// of its bytes instead ([`ConfigGeneration::identity`]). A value that is not 16 bytes does
+    /// not read, so no record carries an empty or a short one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "exactly_sixteen"
+    )]
+    pub nonce: Option<[u8; 16]>,
 }
 
 /// The thaw of one zone that a generation commits: every field of its journal transaction, so the
@@ -203,7 +215,45 @@ pub struct ZoneMarks {
     pub head: JournalMark,
 }
 
+/// A nonce as the record holds it: exactly 16 bytes. The reader of a fixed array of serde takes
+/// a longer list without a word, so the length is checked here. The test found a list of 17 read.
+fn exactly_sixteen<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<[u8; 16]>, D::Error> {
+    let bytes: Vec<u8> = Vec::deserialize(reader)?;
+    <[u8; 16]>::try_from(bytes.as_slice())
+        .map(Some)
+        .map_err(|_| serde::de::Error::invalid_length(bytes.len(), &"a nonce of 16 bytes"))
+}
+
+/// A new nonce of a generation record: 16 random bytes.
+fn new_nonce() -> [u8; 16] {
+    rand::random()
+}
+
 impl ConfigGeneration {
+    /// What names this record, `stored` as its bytes in the ledger: a digest of its nonce, or for
+    /// a record with none, a digest of `stored`. A record with no nonce is one that an older build
+    /// wrote, before an upgrade or after a downgrade. Its stored bytes hold its revision, its
+    /// parent, the path and the digest of every file and the marks of the journals, and no code
+    /// writes a stored record again. So two such records with one identity hold the same files
+    /// under the same revision, from the same journal places. Review found the argument of the
+    /// time of an upgrade, which a downgrade breaks.
+    pub fn identity(&self, stored: &[u8]) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        match &self.nonce {
+            Some(nonce) => {
+                hasher.update(b"tadoru/record/nonce");
+                hasher.update(nonce);
+            }
+            None => {
+                hasher.update(b"tadoru/record/bytes");
+                hasher.update(stored);
+            }
+        }
+        hasher.finalize().into()
+    }
+
     /// Write this down for a restart to read back.
     ///
     /// TOML because this crate already reads and writes it, and because a
@@ -424,6 +474,7 @@ impl Generations {
                     journals: marks.zones,
                     unmarked: marks.unmarked,
                     thaws: marks.thaws,
+                    nonce: Some(new_nonce()),
                 };
                 // Read back what was written. A full disk truncates without
                 // saying so, and a generation checked only at startup is one
@@ -1240,6 +1291,7 @@ mod tests {
             }],
             unmarked: vec!["lab".into()],
             thaws: Vec::new(),
+            nonce: None,
         };
         let bytes = generation.to_bytes().unwrap();
         assert_eq!(ConfigGeneration::from_bytes(&bytes).unwrap(), generation);
@@ -1269,6 +1321,7 @@ mod tests {
             journals: Vec::new(),
             unmarked: Vec::new(),
             thaws: vec![thaw],
+            nonce: None,
         };
         let bytes = generation.to_bytes().unwrap();
         assert_eq!(ConfigGeneration::from_bytes(&bytes).unwrap(), generation);
@@ -1640,6 +1693,87 @@ mod tests {
         let (_dir, store) = store();
         assert_eq!(store.current().unwrap(), None);
         assert!(store.revisions().is_empty());
+    }
+
+    /// Each record that a stage writes has a nonce of its own: the same revision with the same
+    /// files in two stores, as after a restore that brings a revision number back, has two
+    /// identities. A record of an older build has no nonce, reads back with none, and is named
+    /// by the digest of its bytes.
+    #[test]
+    fn each_record_has_a_nonce_of_its_own() {
+        let (_one, first) = store();
+        let (_two, second) = store();
+        let a = first.stage(1, None, &files("same"), Vec::new()).unwrap();
+        let b = second.stage(1, None, &files("same"), Vec::new()).unwrap();
+        let (a, b) = (a.generation(), b.generation());
+        assert!(a.nonce.is_some() && b.nonce.is_some(), "{a:?}");
+        assert_ne!(a.nonce, b.nonce);
+        assert_eq!(a.manifest, b.manifest);
+        let (bytes_a, bytes_b) = (a.to_bytes().unwrap(), b.to_bytes().unwrap());
+        assert_ne!(a.identity(&bytes_a), b.identity(&bytes_b));
+        assert_eq!(ConfigGeneration::from_bytes(&bytes_a).unwrap(), *a);
+        // A record read twice has one identity.
+        let again = ConfigGeneration::from_bytes(&bytes_a).unwrap();
+        assert_eq!(again.identity(&bytes_a), a.identity(&bytes_a));
+    }
+
+    /// Two records with no nonce, as an older build wrote them, under one revision and with other
+    /// files, have two identities: the digest of the stored bytes covers every file. The same
+    /// stored record, read twice, has one (RVN1-03, RVN1-06).
+    #[test]
+    fn records_with_no_nonce_are_named_by_their_files() {
+        let entry = |digest: u8| {
+            format!(
+                "revision = 4\ndeletions = []\n\n[[manifest]]\npath = \"server.toml\"\nbytes = 3\n\
+                 digest = [{}]\nscope = \"shared\"\n",
+                [digest; 32].map(|byte| byte.to_string()).join(", ")
+            )
+        };
+        let (one, other) = (entry(1), entry(2));
+        let first = ConfigGeneration::from_bytes(one.as_bytes()).unwrap();
+        let second = ConfigGeneration::from_bytes(other.as_bytes()).unwrap();
+        assert_eq!((first.nonce, second.nonce), (None, None));
+        assert_eq!(first.revision, second.revision);
+        assert_ne!(first.manifest, second.manifest);
+        assert_ne!(
+            first.identity(one.as_bytes()),
+            second.identity(other.as_bytes())
+        );
+        let again = ConfigGeneration::from_bytes(one.as_bytes()).unwrap();
+        assert_eq!(
+            again.identity(one.as_bytes()),
+            first.identity(one.as_bytes())
+        );
+    }
+
+    /// A nonce that is not 16 bytes does not read, so no record carries an empty or a short one
+    /// (RV1-004, RVN1-05).
+    #[test]
+    fn a_nonce_that_is_not_sixteen_bytes_does_not_read() {
+        let record =
+            |nonce: &str| format!("revision = 1\nmanifest = []\ndeletions = []\nnonce = {nonce}\n");
+        let sixteen = format!("[{}]", ["7"; 16].join(", "));
+        assert_eq!(
+            ConfigGeneration::from_bytes(record(&sixteen).as_bytes())
+                .unwrap()
+                .nonce,
+            Some([7; 16])
+        );
+        for bad in [
+            "[]",
+            "[1, 2]",
+            "\"00112233445566778899aabbccddeeff\"",
+            "\"\"",
+        ] {
+            assert!(
+                ConfigGeneration::from_bytes(record(bad).as_bytes()).is_err(),
+                "{bad} read"
+            );
+        }
+        let long = format!("[{}]", ["7"; 17].join(", "));
+        assert!(ConfigGeneration::from_bytes(record(&long).as_bytes()).is_err());
+        let wide = format!("[{}, 256]", ["7"; 15].join(", "));
+        assert!(ConfigGeneration::from_bytes(record(&wide).as_bytes()).is_err());
     }
 
     #[test]

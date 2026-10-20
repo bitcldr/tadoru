@@ -627,7 +627,11 @@ so the answer carries `Cache-Control: no-store`, and its entity tag stays the re
 `GET /api/zones/{id}/records` gives the records in pages, with a version of the records. The version
 is opaque to a client, and only the cursor of the pages reads it: a page after the first names the
 version of the page before, and a version that moved is a `409`. It promises nothing else. A new
-revision moves it, though the records stay. The entity tag carries the same value, and no route
+revision moves it, though the records stay. It names the zone, the record of the revision by its
+nonce, and the place in the journal that the records follow. A restore can give a revision number
+again for other records, and its record then has another nonce, so a version from before a restore
+never matches the records after it. A record that an older build wrote has no nonce, and the version
+names it by the digest of its stored bytes. The entity tag carries the same value, and no route
 takes it as a condition.
 
 What a zone directory holds depends on the kind. A primary and a static stub hold `zone.toml` and
@@ -650,8 +654,8 @@ follows the revisions of the configuration (`03-aname.md`). An ANAME changes thr
 the file.
 
 `If-Match` carries the revision for the routes that change files, as for every other file. A record
-change carries the version of the records instead: the revision and the journal sequence of the
-head, which `GET /api/zones/{id}/records` returns. The serial is not that version, because a hand edit
+change carries the version of the records instead: the version of the records that `GET /api/zones/{id}/records`
+returns. The serial is not that version, because a hand edit
 of a static zone can change records and keep the serial. A change against a version that is no longer
 current is a `409`, because the records it started from moved.
 
@@ -774,12 +778,18 @@ says that the id can name a stub.
       of the pages reads, and `GET /api/zones/{id}/export` as a master file.
 - [x] A strict mode of the apply of an update in `zone`, which names each record that an update
       ignores and its rule, with a property test against the mode of RFC 2136.
-- [ ] The record change of `POST /api/zones/{id}/records`, under its own ADR. Its ADR is parked
-      (2026-10-19), and takes a new number when it comes back. Drafts 1 to 4 are in `/tmp/tadoru-review/routes/adr-draft.md` and
-      `adr-draft2.md` to `adr-draft4.md`, and their reviews in `/tmp/tadoru-review/routes/adrr/`.
+- [ ] The record change of `POST /api/zones/{id}/records`, under its own ADR, which takes the number
+      ADR-095. Review of draft 5 (2026-10-20) found that it needs four things first: the room of a
+      checkpoint (ADR-094), a rollback that moves the serial forward, a version of the records that
+      never comes back, and the highest serial of a zone (ADR-096). Drafts 1 to 4 are in
+      `/tmp/tadoru-review/routes/adr-draft.md` and `adr-draft2.md` to `adr-draft4.md`, and their
+      reviews in `/tmp/tadoru-review/routes/adrr/`.
       A record change moves the serial by the scheme of the zone (`08-zone-defaults.md`), and it
       answers `409 Conflict` on a frozen zone (`06-freeze-thaw.md`). Turning a record off and on
       through the route comes with it.
+- [x] The version of the records names the zone and the nonce of the record of the generation, so a
+      version from before a restore never matches the records after it (review of the record
+      change, RC1-002).
 - [x] The stub zones in `GET /api/zones` and `GET /api/zones/{id}`, with the kind `stub` and an
       optional `serial`, and one 404 that names a stub on `/records`, `/export`, the freeze, the
       thaw, `PATCH` and `DELETE`.

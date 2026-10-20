@@ -4057,13 +4057,33 @@ impl ConfigManager {
     /// carrying revision 7's manifest verified directory 7 and reported 8 as intact.
     /// Found by review.
     fn recorded_generation(&self, revision: u64) -> Result<Option<ConfigGeneration>, CommandError> {
+        Ok(self
+            .recorded_with_bytes(revision)?
+            .map(|(generation, _)| generation))
+    }
+
+    /// What names the record of `revision` for the version of the records of a zone
+    /// ([`ConfigGeneration::identity`]), or `None` where [`ConfigManager::recorded_generation`]
+    /// gives no record.
+    pub(super) fn record_identity(&self, revision: u64) -> Result<Option<[u8; 32]>, CommandError> {
+        Ok(self
+            .recorded_with_bytes(revision)?
+            .map(|(generation, bytes)| generation.identity(&bytes)))
+    }
+
+    /// The record of `revision` and its bytes in the ledger, as
+    /// [`ConfigManager::recorded_generation`] reads it.
+    fn recorded_with_bytes(
+        &self,
+        revision: u64,
+    ) -> Result<Option<(ConfigGeneration, Vec<u8>)>, CommandError> {
         let Some(row) = self.control.by_revision(revision)? else {
             return Ok(None);
         };
-        let Some(bytes) = &row.generation else {
+        let Some(bytes) = row.generation else {
             return Ok(None);
         };
-        let generation = ConfigGeneration::from_bytes(bytes)?;
+        let generation = ConfigGeneration::from_bytes(&bytes)?;
         if generation.revision != revision {
             tracing::error!(
                 revision,
@@ -4073,7 +4093,7 @@ impl ConfigManager {
             );
             return Ok(None);
         }
-        Ok(Some(generation))
+        Ok(Some((generation, bytes)))
     }
 
     /// Delete the old generations, keeping the count and the parent chain of the

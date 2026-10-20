@@ -44,6 +44,9 @@ pub struct ZoneView {
     /// What the states were built from, or `None` where a writer panicked under the lock. The
     /// next writer then builds the view again, whatever changed.
     built: Option<Built>,
+    /// What names the record of the revision of the snapshot, which the version of the records of
+    /// each zone names ([`ZoneView::records_version`]). `None` where the record does not read.
+    identity: Option<[u8; 32]>,
 }
 
 /// The zones at their files that one read of the record of `revision` gave.
@@ -55,6 +58,8 @@ struct Listed {
     /// again.
     at_files: u64,
     zones: Arc<AtFiles>,
+    /// What names the record of `revision` ([`crate::ConfigGeneration::identity`]).
+    identity: [u8; 32],
 }
 
 /// The counts of changes that a view was built from.
@@ -76,27 +81,28 @@ impl ZoneView {
     pub fn zones(&self) -> Result<&BTreeMap<zone::ZoneId, ZoneStatus>, &str> {
         self.zones.as_ref().map_err(|why| why.as_ref())
     }
-}
 
-/// The state of one zone of an operator at one moment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ZoneStatus {
-    /// What the zone answers where it is not served as usual, and why.
-    pub serving: Option<(ZoneState, Arc<str>)>,
-    /// The place in the journal of the zone that its records follow.
-    pub head: ZoneHead,
-}
-
-impl ZoneStatus {
-    /// A version of the records of the zone at `revision`, opaque to a client, or `None` where
-    /// the records the zone serves are not known: an append or a publish did not finish. Only the
-    /// cursor of the pages of records reads it, to tell that a later page comes from the same
-    /// records. It promises nothing else: a new revision moves it, though the records stay.
-    pub fn records_version(&self, revision: u64) -> Option<String> {
+    /// A version of the records of zone `id` in this view, opaque to a client, or `None` where
+    /// the records that the zone serves are not known: the states do not read, or an append or a
+    /// publish did not finish. Only the cursor of the pages of records reads it, to tell that a
+    /// later page comes from the same records. A new revision moves it, though the records stay.
+    ///
+    /// It names the zone, the record of the revision by its nonce, and the place in the journal
+    /// that the records follow. A restore rolls the count of revisions back, so a revision number
+    /// can come again for other files. Its record then has another nonce, so a version from
+    /// before the restore never matches the records after it. Two zones of one revision have two
+    /// versions. Review found both: the version was the revision and the head alone.
+    pub fn records_version(&self, id: &zone::ZoneId) -> Option<String> {
+        let identity = self.identity?;
+        let status = self.zones.as_ref().ok()?.get(id)?;
         let mut hasher = sha2::Sha256::new();
-        hasher.update(b"tadoru/records-version/provisional");
-        hasher.update(revision.to_le_bytes());
-        match self.head {
+        hasher.update(b"tadoru/records-version/2");
+        hasher.update(identity);
+        hasher.update(self.snapshot.revision.to_le_bytes());
+        let name = id.as_str().as_bytes();
+        hasher.update(u64::try_from(name.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(name);
+        match status.head {
             ZoneHead::Files => hasher.update([0]),
             ZoneHead::At(place) => {
                 hasher.update([1]);
@@ -113,6 +119,15 @@ impl ZoneStatus {
                 .collect(),
         )
     }
+}
+
+/// The state of one zone of an operator at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneStatus {
+    /// What the zone answers where it is not served as usual, and why.
+    pub serving: Option<(ZoneState, Arc<str>)>,
+    /// The place in the journal of the zone that its records follow.
+    pub head: ZoneHead,
 }
 
 /// Where the records of a zone stand against its journal.
@@ -150,6 +165,7 @@ impl ConfigManager {
             zones: Err(Arc::from(LOST)),
             listed: last.listed.clone(),
             built: None,
+            identity: None,
         })));
     }
 
@@ -191,21 +207,27 @@ impl ConfigManager {
             .as_ref()
             .map(|listed| self.statuses(&snapshot, &listed.zones))
             .map_err(Arc::clone);
+        let identity = listed.as_ref().ok().map(|listed| listed.identity);
         self.view.store(Some(Arc::new(ZoneView {
             snapshot,
             zones,
             listed: listed.ok(),
             built: Some(built),
+            identity,
         })));
     }
 
     /// The zones that the record of `revision` lists at their files, or why it does not read.
     fn read_listed(&self, revision: u64, at_files: u64) -> Result<Listed, Arc<str>> {
-        match self.listed_at_files(revision, true) {
-            Ok(Some(zones)) => Ok(Listed {
+        let read = self
+            .listed_at_files(revision, true)
+            .and_then(|zones| Ok(zones.zip(self.record_identity(revision)?)));
+        match read {
+            Ok(Some((zones, identity))) => Ok(Listed {
                 revision,
                 at_files,
                 zones: Arc::new(zones),
+                identity,
             }),
             Ok(None) => Err(Arc::from(format!(
                 "revision {revision} has no record that reads, so the state of its zones is not \
@@ -268,6 +290,7 @@ impl ZoneView {
             zones,
             listed: None,
             built: None,
+            identity: Some([0; 32]),
         }
     }
 }
@@ -391,7 +414,49 @@ mod tests {
         let status = zones.get(&example_test()).expect("the zone");
         assert_eq!(status.serving, None);
         assert_eq!(status.head, ZoneHead::Files);
-        assert!(status.records_version(revision).is_some());
+        assert!(view.records_version(&example_test()).is_some());
+    }
+
+    /// The version of the records names the record of the revision: the same view of the same
+    /// record gives the same version, a record of the same revision with another nonce, as after
+    /// a restore that brings the revision number back, gives another, and a record of an older
+    /// build with no nonce gives one of its own, the same at each view. A zone that the view does
+    /// not hold has none (RC1-002, RCN1-01).
+    #[test]
+    fn the_version_names_the_record_of_its_revision() {
+        let (_dir, manager) = serving();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let version = |manager: &ConfigManager| {
+            manager.view.store(None);
+            manager.publish_view();
+            manager
+                .zone_view()
+                .unwrap()
+                .records_version(&example_test())
+                .expect("a version")
+        };
+        let first = version(&manager);
+        assert_eq!(version(&manager), first, "the same record");
+        let mut record = manager.recorded_generation(revision).unwrap().unwrap();
+        record.nonce = Some([0x5a; 16]);
+        set_record(&manager, revision, Some(record.to_bytes().unwrap()));
+        let other = version(&manager);
+        assert_ne!(other, first, "another nonce under the same revision");
+        record.nonce = None;
+        set_record(&manager, revision, Some(record.to_bytes().unwrap()));
+        let older = version(&manager);
+        assert_ne!(older, first);
+        assert_ne!(older, other);
+        assert_eq!(
+            version(&manager),
+            older,
+            "a record of an older build, read again"
+        );
+        let view = manager.zone_view().unwrap();
+        assert_eq!(
+            view.records_version(&zone::ZoneId::new("no-such-zone").unwrap()),
+            None
+        );
     }
 
     /// Point the generation of the record of `revision` at `generation`, or at nothing.
