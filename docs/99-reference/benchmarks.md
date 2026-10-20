@@ -1070,7 +1070,49 @@ its deadline in both cases, and answers SERVFAIL. The time grows by about 1.6 se
 transaction of the journal, (170.6 - 10.7) / 99. The checkpoint replays the journal from its base
 to read the zone at its head (`replay_one`), one transaction at a time. It builds the files once to
 check them and once more to stage them (`crates/config/src/command/checkpoint.rs`). These runs do
-not split the time between those steps.
+not split the time between those steps. Since the fold, the replay of the journal costs about one
+build of the zone on the journals measured, and a checkpoint of this zone took about 7 to 8 s after
+1 and after 100 transactions of one record each (the replay of a journal, below).
 
 A zone of 1,000 records costs 1.9 ms per update in `Zone::update`. The numbers above concern the
 largest zones and sets that this server takes. The numbers of the Raspberry Pi are still open.
+
+## The replay of a journal: one by one against the fold
+
+Measured 2026-10-20 on commit `3a700e61` (the code of the commit that records it, before it landed), in release mode, on the machine of the sections above: an AMD
+EPYC 9R14 virtual machine with 16 cores and Linux 5.10. Other builds ran on it, at a load average
+between 3 and 7. The replay is the one of `09-authoritative-zones/05-dynamic-updates.md`. The
+benchmark is `crates/zone/benches/replay.rs`: `cargo bench -p zone --bench replay`. Each run gives
+the median estimate of criterion. The table gives the three runs and their median, in milliseconds.
+
+The zone holds 100,000 records, `zone::MAX_RECORDS`: the SOA, the NS of the apex, its address, and
+the hosts. Each transaction gives one host a new address and moves the serial on by one, so the zone
+keeps its size. `one_by_one` is `Zone::replay` of each transaction in turn, and `fold` is
+`Zone::replay_all` of the same journal. `fold_off` folds 100 transactions on a zone that holds every
+host from the 40,000th on turned off, about 60,000 records. The benchmark checks the zone of every
+case before it times anything: the zone of the replay one by one for 1 and 10, and the zone with
+each host moved, read from its text, for every length. A journal of 100 one by one is left out,
+because ten samples of it take more than ten minutes.
+
+| Case                   | Run 1 | Run 2 | Run 3 | Median |
+| ---------------------- | ----- | ----- | ----- | ------ |
+| `replay/one_by_one/1`  | 653   | 630   | 667   | 653    |
+| `replay/fold/1`        | 596   | 663   | 623   | 623    |
+| `replay/one_by_one/10` | 7,665 | 7,670 | 7,765 | 7,670  |
+| `replay/fold/10`       | 617   | 614   | 609   | 614    |
+| `replay/fold/100`      | 609   | 622   | 713   | 622    |
+| `replay/fold_off/100`  | 261   | 278   | 283   | 278    |
+
+One by one, each transaction costs about 0.77 s, so a journal of 100 costs about 77 s. On these
+journals of 1, 10 and 100 transactions of one record each, the fold costs about 0.6 s: one build of
+the zone, and a cost for each changed record that these runs do not show. A journal of larger
+transactions costs more for its records. The zone of `fold_off` serves about 40,000 records, so its
+build costs less. The fold builds the index of its list of records turned off once, and again after
+a compaction of the list, and the build of the zone at the head reads the list once more.
+
+`measure_a_checkpoint` of the section above ran once on the same commit, while other builds ran. A
+checkpoint of a journal of 100 took 7.87 s, against 170.6 s on `ee76a22`. A checkpoint after one
+update took a median of 6.84 s over its 3 checkpoints, the slowest 7.08 s, against 10.68 s. The first
+update after a checkpoint took 1.90 s, against 1.85 s. The commits since `ee76a22` changed the
+checkpoint too, such as ADR-094, and this one run does not show the cause of the change after one
+update.

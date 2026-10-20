@@ -1588,8 +1588,10 @@ impl ConfigManager {
     /// its journal would lose answered updates at every restart.
     ///
     /// Each operator's zone reads its journal after the base of its marks, or after the base of the
-    /// header where the revision marks no journal, and replays each whole transaction past it with
-    /// [`zone::Zone::replay`]. History that no revision marked replays only where the ledger says
+    /// header where the revision marks no journal, and replays the whole transactions past it
+    /// together with [`zone::Zone::replay_all`], which builds the zone once and judges the run one
+    /// by one on any refusal. A run that breaks a rule and mends it serves the mended zone where the
+    /// whole run folds (`05-dynamic-updates.md`). History that no revision marked replays only where the ledger says
     /// the journal was made while this revision was served (ADR-076). An empty journal needs no
     /// such witness, but nothing must know a sequence of it past its base (ADR-077). A short last
     /// frame that nothing knows past is a torn append, and a header cut short in a zone that the
@@ -2782,18 +2784,16 @@ impl ConfigManager {
                  knows a transaction past its end",
             ));
         }
-        let mut zone = served.clone();
-        let mut count = 0;
-        for (transaction, _) in reading
+        // The whole run past the base, folded, with the zone built once (`Zone::replay_all`).
+        let past = reading
             .transactions
             .iter()
-            .filter(|(transaction, _)| transaction.sequence > base)
-        {
-            zone = zone
-                .replay(transaction)
-                .map_err(|error| Stop::of_replay(&error, chain_unread))?;
-            count += 1;
-        }
+            .map(|(transaction, _)| transaction)
+            .filter(|transaction| transaction.sequence > base);
+        let count = past.clone().count();
+        let zone = served
+            .replay_all(past)
+            .map_err(|error| Stop::of_replay(&error, chain_unread))?;
         // A torn append is cut once the whole frames before it replayed.
         let cut = match (tail, &mut journal) {
             (Tail::Short, Some(journal)) => {
@@ -16599,6 +16599,167 @@ pub(super) mod tests {
             assert!(error.to_string().contains(&words), "{case}: {error}");
             drop(manager);
             cut_starts_and_takes_updates(&dir, bad - 1, case);
+        }
+    }
+
+    /// The first bad frame is the first in the order of the journal, whatever makes it bad: a frame
+    /// 2 that does not replay comes before a frame 3 that differs from the head mark. The cut folds
+    /// the frames before the first that differs, and the fold gives the error of the walk of the
+    /// frames one by one.
+    #[test]
+    fn a_cut_names_the_first_bad_frame_in_the_order_of_the_journal() {
+        let (dir, first) = three("whole");
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let mut frames: Vec<Transaction> = reading
+            .transactions
+            .iter()
+            .map(|(transaction, _)| transaction.clone())
+            .collect();
+        frames[1].serial_before = frames[1].serial_before.wrapping_add(7);
+        frames[1].serial_after = frames[1].serial_after.wrapping_add(7);
+        frames[2].time += 1;
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let mut again = Journal::create(&zones, &reading.header).unwrap();
+        for transaction in &frames {
+            again.append(transaction).unwrap();
+        }
+        drop(again);
+        let manager = stopped(&dir);
+        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+            panic!("a cut is decided");
+        };
+        assert_eq!((cut.from(), cut.at(), cut.gone()), (first, 1, 2));
+        let error = manager
+            .decide_cut(&example_test(), Some(3))
+            .expect_err("past the first bad frame");
+        assert!(
+            error.to_string().contains("transaction 2 does not replay"),
+            "{error}"
+        );
+    }
+
+    /// A journal of four frames, of which the second adds an alias where the first added an
+    /// address, the third removes the address, and the fourth differs from the head mark of the
+    /// running revision. Gives the directory and the id of the journal.
+    fn mended_four() -> (tempfile::TempDir, [u8; 16]) {
+        let (dir, manager, _live) = serving();
+        for (name, label, last) in [
+            ("u1", "a", 1),
+            ("u2", "b", 2),
+            ("u3", "c", 3),
+            ("u4", "d", 4),
+        ] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        generation(&manager, "note", note(), 250);
+        let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
+        drop(manager);
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let mut frames: Vec<Transaction> = reading
+            .transactions
+            .iter()
+            .map(|(transaction, _)| transaction.clone())
+            .collect();
+        let address = frames[0]
+            .added
+            .iter()
+            .find(|added| added.record.record_type() == dns_proto::RecordType::A)
+            .unwrap()
+            .record
+            .clone();
+        let alias = dns_proto::Record {
+            rdata: dns_proto::RData::Cname(dns_proto::Name::from_text("b.example.test").unwrap()),
+            ..address.clone()
+        };
+        frames[1]
+            .added
+            .retain(|added| added.record.record_type() == dns_proto::RecordType::SOA);
+        frames[1].added.push(zone::journal::Added {
+            record: alias,
+            refreshed: None,
+            how: zone::journal::Addition::New,
+        });
+        frames[2].removed.push(zone::journal::Removed {
+            record: address,
+            how: zone::journal::Removal::Deleted,
+        });
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let mut again = Journal::create(&zones, &reading.header).unwrap();
+        for transaction in &frames {
+            again.append(transaction).unwrap();
+        }
+        drop(again);
+        set_marks(&stopped(&dir), first, (0, [0; 32]), (4, [9; 32]));
+        (dir, first)
+    }
+
+    /// A run that breaks a rule and mends it is good for a cut too, as for a start (option (a) of
+    /// `05-dynamic-updates.md`), where the whole prefix that the cut keeps folds. The cut keeps
+    /// frames 1 to 3 of [`mended_four`] and drops frame 4: the walk one by one cut at 1. A point
+    /// inside the repair, at 2, is refused, because the prefix up to it ends at the break. The cut
+    /// is made, whole or after a crash past its step 2 and a second run, and a start serves the
+    /// mended zone: the alias at `a`, and no address there.
+    #[test]
+    fn a_cut_keeps_a_run_that_breaks_a_rule_and_mends_it() {
+        for last in [5, 2] {
+            let case = format!("the cut through step {last}");
+            let (dir, first) = mended_four();
+            let manager = stopped(&dir);
+            let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+                panic!("{case}: a cut is decided");
+            };
+            assert_eq!((cut.from(), cut.at(), cut.gone()), (first, 3, 1), "{case}");
+            let error = manager
+                .decide_cut(&example_test(), Some(2))
+                .expect_err("a point inside the repair");
+            assert!(
+                error
+                    .to_string()
+                    .contains("transaction 2 of zone example-test does not replay"),
+                "{case}: {error}"
+            );
+            drop(manager);
+            assert!(matches!(
+                cut_at(&dir, None, "cut-1", last),
+                CutDecision::Cut(_)
+            ));
+            if last < 5 {
+                let finished = cut_at(&dir, None, "cut-2", 5);
+                assert!(
+                    matches!(finished, CutDecision::Finished { at: 3, .. }),
+                    "{case}: {finished:?}"
+                );
+            }
+            let (_manager, live, replayed) = restarted(&dir);
+            assert!(
+                replayed.stopped.is_empty(),
+                "{case}: {:?}",
+                replayed.stopped
+            );
+            assert_eq!(replayed.replayed, [(example_test(), 3)], "{case}");
+            let a = dns_proto::Name::from_text("a.example.test").unwrap();
+            let served = live.load();
+            let zone = served
+                .zones
+                .iter()
+                .find(|zone| zone.id() == &example_test())
+                .unwrap();
+            assert!(
+                matches!(
+                    zone.look_up(&a, dns_proto::RecordType::A),
+                    zone::Found::Alias(_)
+                ),
+                "{case}: a is the alias"
+            );
+            assert!(
+                zone.holds().all(|record| record.name != a
+                    || record.record_type() == dns_proto::RecordType::CNAME),
+                "{case}: a holds no address"
+            );
         }
     }
 

@@ -584,9 +584,11 @@ pub const CHECKPOINT_TRANSACTIONS: u64 = 1_000;
 pub const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A zone whose replay work past its base passes this is due for a checkpoint (ADR-081). The work
-/// is the size of the zone, in records, at each transaction after the base, summed: a start and
-/// the check of a generation rebuild the whole zone for each transaction. The bound is about 28 s
-/// of replay per zone, at the 7 µs a record that a benchmark measured, and it is soft.
+/// is the size of the zone, in records, at each transaction after the base, summed. A replay folds
+/// the journal and builds the zone once (`zone::Zone::replay_all`), so the work bounds what a
+/// replay that is refused costs, the fold and then the replay one by one, about 28 s per zone at
+/// the 7 µs a record that a benchmark measured, and the rate of generations (ADR-097). It is
+/// soft.
 pub const CHECKPOINT_REPLAY: u64 = 4_000_000;
 
 /// The transactions of a journal past the base of its zone, as the triggers of a checkpoint count
