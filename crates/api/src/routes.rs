@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
@@ -86,6 +86,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/zones/{id}/records", get(crate::zones::records))
         .route("/zones/{id}/export", get(crate::zones::export))
+        .route("/zones/{id}/import", put(crate::zone_import::import))
         .route("/zones/{id}/freeze", post(crate::zone_freeze::freeze))
         .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw));
     // A probe that answers the door of its request, so a test of the real router can see it.
@@ -125,6 +126,7 @@ pub const PATHS: &[&str] = &[
     "/api/zones/{id}",
     "/api/zones/{id}/records",
     "/api/zones/{id}/export",
+    "/api/zones/{id}/import",
     "/api/zones/{id}/freeze",
     "/api/zones/{id}/thaw",
 ];
@@ -5503,6 +5505,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_changes::create,
         crate::zone_changes::patch,
         crate::zone_changes::delete,
+        crate::zone_import::import,
         crate::zones::records,
         crate::zones::export,
         crate::zone_freeze::freeze,

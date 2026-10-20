@@ -1044,6 +1044,59 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### PUT /api/zones/{id}/import
+
+Make a primary zone from the text of a master file, or replace the records of a zone that
+exists, in one revision.
+
+With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary`, and its
+`records.zone` with the text. With no `name`, `records.zone` takes the text, and every other
+master file of the zone goes, because the file holds every record. Without an
+`Idempotency-Key`, the same text again is no change. With a key, every request is recorded, so
+the same text again is a revision of its own, with the same files. The text must hold all the
+records of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine
+that the zone came from. The body is read as UTF-8 text, whatever its `Content-Type` says.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| query | `name` | string | no | The apex of a new zone. With it, the import makes the zone. Without it, the zone exists and its records are replaced. |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409, before the master file is parsed |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `text/plain` | string | yes | The text of the master file, up to 1 MiB, with every record of the zone. It is read as UTF-8 text, whatever the `Content-Type` says |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Applied`](#schema-applied) as `application/json` | Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a query this route does not take, a body that is not UTF-8, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body is larger than 1 MiB. Or: The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: text/plain' \
+  --data-binary $'$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n' \
+  "http://localhost/api/zones/{id}/import?name=home.arpa"
+```
+
+```json
+{
+  "command": "api:9f31c0a7de54b18e2b7ac641",
+  "revision": 7
+}
+```
+
 ### GET /api/zones/{id}/records
 
 The records of a zone at its head, in pages.

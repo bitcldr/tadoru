@@ -145,10 +145,10 @@ pub async fn create(
 
 /// How many times a route checks the zones and submits, where each time another revision landed
 /// between its check and its submit.
-const ATTEMPTS: usize = 3;
+pub(crate) const ATTEMPTS: usize = 3;
 
 /// The answer before the applier published its first view of the zones.
-fn unpublished() -> axum::response::Response {
+pub(crate) fn unpublished() -> axum::response::Response {
     Problem::unavailable("the state of the zones is not published yet").into_response()
 }
 
@@ -262,7 +262,7 @@ fn new_zone_refused(error: &config::zone_defaults::NewZoneError) -> Problem {
 }
 
 /// The answer to a zone of id `id` that exists.
-fn zone_exists(id: &str) -> Problem {
+pub(crate) fn zone_exists(id: &str) -> Problem {
     Problem::new(
         StatusCode::CONFLICT,
         "zone-exists",
@@ -272,7 +272,7 @@ fn zone_exists(id: &str) -> Problem {
 }
 
 /// The id of the zone of `file`, a path under `zones/`, as text, or the path where it is none.
-fn zone_of(file: &FilePath) -> String {
+pub(crate) fn zone_of(file: &FilePath) -> String {
     let mut parts = file.components().rev().skip(1);
     parts
         .next()
@@ -282,7 +282,7 @@ fn zone_of(file: &FilePath) -> String {
 
 /// The first answer of the command that `identity` names under the key of the request, where the
 /// request has a key and the ledger holds that command.
-async fn repeated(
+pub(crate) async fn repeated(
     state: &ApiState,
     headers: &HeaderMap,
     identity: &config::Payload,
@@ -417,7 +417,7 @@ pub async fn delete(
 }
 
 /// Whether `snapshot` holds `id` as a zone of an operator.
-fn operator_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn operator_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot
         .zones
         .iter()
