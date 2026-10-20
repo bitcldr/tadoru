@@ -123,8 +123,9 @@ already runs, the API read of a file and the held zones of an update read one fi
 time. The stage step links an unchanged master file of a zone, so the kept generations share a zone that did not change. A zone
 that changes in each revision is still one copy per revision, and the configuration files, 4 MiB
 each at most, are copied. One million records of about 50 octets each fit in 256 MiB, with room for
-the rest of the configuration. The API bounds a request body at 8 MiB. The routes that carry a zone
-will take a body of 32 MiB, and they come with `07-zone-types.md`.
+the rest of the configuration. The API bounds a request body at 8 MiB. A route that carries the text
+of a zone will take a body of 32 MiB. None does yet: the record change and the import over the API
+come with `07-zone-types.md`.
 
 ## Design
 
@@ -310,10 +311,42 @@ Both commands run against the running server through the socket, as `tadoru conf
 
 What is built until the zone routes of `07-zone-types.md` exist:
 
-- `zone export` reads the active generation, as `tadoru config show` does, and compiles the zone
-  alone with `config::zones::zone_of`. It takes no lock and needs no server. While no journal
-  exists, the active generation is the head of the zone. The ANAME warning goes to standard error,
-  so standard output is the file alone.
+- `zone export` asks a running server first. It reads `GET /api/zones/{id}/export` over the
+  socket, which admits the user of the server and root (ADR-087), and prints the zone at its head
+  as the server serves it, with every update that the server accepted. A refusal of the server is
+  the refusal of the command, with its answer: 404 for a zone that it does not hold, 503 for a zone
+  that it stops. Nothing else is read then.
+- With no server, `zone export` takes the lock of the state root before it reads any state, so no
+  append, no command and no restore lands while it reads, and a start in that moment fails.
+  Standard error says that it holds the lock. It opens the lock file with no create
+  (`Owner::take_existing`), because a lock file that root made would be root's, and the user of the
+  server could not take it again. A state root with no lock file is refused. A state root that a
+  restore did not finish is refused. A lock that is held while no server answers is another command
+  line, and the export refuses.
+- Under the lock, the export gives the zone that the next start serves
+  (`config::command::export::zone_at_head`). It holds every file of the revision to its record
+  (`verified_base`), as the start does, because the rules of the set and the checks across the
+  files read every zone, so a damaged file of any zone stops it, as it stops the start. It builds
+  the start's snapshot, and replays the journal of every zone as the check of a generation replays
+  it, which writes nothing, with the rules of the set and the checks across the files. A zone that
+  the start stops, for its journal or for the set, is refused with the reason. A command that the
+  last run left unfinished, and a thaw that waits for its append, are decided by the next start, so
+  the export refuses with the advice to start the server once. A torn append is read up to and not
+  cut, and standard error says so. A frozen zone gives the zone at its freeze, because the freeze
+  made a checkpoint first and changes no record. An edit of its files in the config root is not in
+  it until the thaw.
+- The export with no server writes no file of the state root and makes none. It reads
+  `control.sqlite` as a file that nothing changes (`ControlStore::open_read_only`, `immutable=1`),
+  so a missing database is refused and stays missing. A `-wal` that is not empty is a log that the
+  last run left, which only an owner folds in, and it is refused with the advice to start the
+  server once. The ledger is read whole, so the schema must be the newest of the build, and an
+  older one is refused with the advice to restart the server with this build.
+- `zone export` runs as the user of the server or as root, as the maintainer chose on 2026-10-19,
+  because the socket, `control.sqlite` and the lock admit them alone. A user who cannot take the
+  lock gets a refusal that names the user to run as.
+- The ANAME warning and every note go to standard error, so standard output is the file alone.
+  The owners of the warning come from the lines of the export, so an export past the bound of the
+  reader of a zone keeps its warning.
 - `zone import` takes the lock of the state root, as `tadoru blocklist import` does, and sends its
   change through the command write path. A running server holds the lock, so the import refuses and
   names two ways out: stop the server, or write the files of the zone into the config root, which
@@ -381,16 +414,22 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       config root. Review found both while it read the API task.
 - [x] A dynamic update that holds zones reads the files of those zones alone, rather than the
       whole running set.
-- [ ] `tadoru zone export` reads the files of its zone alone, held to the recorded manifest,
-      rather than the whole active generation. It reads the generation with no `ConfigManager`
-      today, and the manifest is only in `control.sqlite`, so the change also decides what the
-      export opens while a server runs.
+- [x] `tadoru zone export` holds every file that it reads to the recorded manifest, rather than
+      reading the active generation unchecked. The plan was to read the files of its zone
+      alone, and it changed. Beside a running server the export reads through the server's
+      own view (`GET /api/zones/{id}/export`). With no server it reads as the start reads,
+      under the lock: every file of the revision held to its record, because the rules of the
+      set and the checks across the files need them. So a damaged file of another zone stops
+      it, as it stops the start. A reader of one zone alone had no caller left, so it went.
 - [x] The cap of a generation at 256 MiB, with a test at its edge. It waits for the three tasks
       above, which review found: at 256 MiB each of them held a whole set or two for each command,
       request or update. The `sha2` crate builds optimized in a debug build, so the test hashes
       256 MiB in seconds.
-- [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs the zone routes of
-      `07-zone-types.md`).
+- [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs a route that carries
+      the text of a zone: the record change of `POST /api/zones/{id}/records`, or a route that
+      imports a master file for `tadoru zone import` against a running server; and the
+      credential before the body, ZW1-06 of `03-config-store-and-api/09-http-api.md`, so the
+      larger limit is not one that a caller with no credential can fill).
 - [x] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
       four timer fields of the SOA, through one reader in `dns_proto::text`.
 - [x] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.
@@ -438,8 +477,11 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [ ] `tadoru zone import` against a running server, through the zone routes of `07-zone-types.md`
       (needs a route that takes a master file and replaces the records of a zone that exists. No
       route of ADR-087 does, so that route decides on the socket in an ADR of its own).
-- [ ] `tadoru zone export` writes the zone at its head, with the journal applied (needs the journal
-      of `05-dynamic-updates.md`).
+- [x] `tadoru zone export` with no server writes the zone at its head: it takes the lock of the
+      state root with no create and gives the zone that the next start serves, with the
+      journals applied and nothing written (`config::command::export::zone_at_head`).
+- [x] `tadoru zone export` beside a running server writes the zone at its head through
+      `GET /api/zones/{id}/export` over the socket (ADR-087).
 - [x] The differential test serves BIND the export of each zone, so `named` reads the export and
       answers each question the same way (needs `tadoru zone export`).
 - [x] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
