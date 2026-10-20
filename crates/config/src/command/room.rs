@@ -354,13 +354,15 @@ impl ConfigManager {
     /// past its base. With no `id`, the room of the whole set. Each such zone that the snapshot serves whole counts its bound. A zone held
     /// stopped or at its files, one whose head did not settle, and one that the snapshot does not
     /// serve can lack part of its journal in the zone served, so it counts one whole master file.
-    /// With it, the zones that a checkpoint can free.
+    /// With it, the zones by how their room comes back, as [`room_problem`] names them: the zones
+    /// that a checkpoint of the tick frees, the frozen ones, which wait for their thaw, and the
+    /// ones held back or with a head that did not settle, for which no checkpoint comes.
     fn others_room(
         &self,
         id: Option<&zone::ZoneId>,
         index: &Index<'_>,
         caps: Caps,
-    ) -> Result<(u64, Vec<(zone::ZoneId, state::JournalPlace)>), UpdateFailed> {
+    ) -> Result<GenerationCount, UpdateFailed> {
         let own = id.map_or(0, |id| index.file(id));
         let mut others = index.total.checked_sub(own).ok_or_else(|| {
             UpdateFailed::failed(
@@ -397,16 +399,27 @@ impl ConfigManager {
                 .iter()
                 .filter_map(|listed| zone::ZoneId::new(listed).ok()),
         );
-        let mut due = Vec::new();
+        let (mut due, mut frozen, mut held) = (Vec::new(), Vec::new(), Vec::new());
         for (zone, head) in &heads {
             if Some(zone) == id || held_back.contains(zone) {
                 continue;
             }
             let file = index.file(zone);
             let room = match *head {
-                Head::Unsettled { .. } => past_file(caps.file, file),
+                Head::Unsettled { .. } => {
+                    held.push(zone.clone());
+                    past_file(caps.file, file)
+                }
                 Head::At { place, history, .. } if index.past_base(zone, place) => {
-                    due.push((zone.clone(), place));
+                    // The tick checkpoints no frozen zone, so its room waits for its thaw.
+                    let is_frozen = index
+                        .zones
+                        .get(zone)
+                        .is_some_and(|served| served.frozen().is_some());
+                    match is_frozen {
+                        true => frozen.push(zone.clone()),
+                        false => due.push((zone.clone(), place)),
+                    }
                     match index
                         .zones
                         .get(zone)
@@ -425,8 +438,16 @@ impl ConfigManager {
         }
         for zone in held_back.iter().filter(|zone| Some(*zone) != id) {
             others = others.saturating_add(past_file(caps.file, index.file(zone)));
+            held.push(zone.clone());
         }
-        Ok((others, due))
+        held.sort();
+        Ok(GenerationCount {
+            total: others,
+            due,
+            frozen,
+            held,
+            parent_floor: None,
+        })
     }
 
     /// The bound of the text of zone `id` after `change`, and why the change leaves no room for a
@@ -464,7 +485,8 @@ impl ConfigManager {
             )));
         };
         let caps = self.room_caps();
-        let (others, due) = self.others_room(Some(id), &index, caps)?;
+        let count = self.others_room(Some(id), &index, caps)?;
+        let others = count.total;
         let set = others.saturating_add(bound_after.max(index.file(id)));
         let no_room = if bound_after > caps.file {
             Some(NoRoom::File(format!(
@@ -474,14 +496,22 @@ impl ConfigManager {
                 caps.file
             )))
         } else if set > caps.set {
+            // The zones that free room, and how, so the refusal promises a checkpoint only for
+            // the zones that the tick takes. Review found the checkpoints promised where none
+            // was due.
+            let count = GenerationCount {
+                total: set,
+                ..count
+            };
+            let then = format!(
+                "This update of zone {id} needs that room. Remove records, or make the \
+                 configuration smaller."
+            );
             Some(NoRoom::Set {
-                reason: format!(
-                    "the configuration needs up to {set} octets once each zone with updates is \
-                     checkpointed, after this update of zone {id}, and a whole configuration \
-                     holds {}. Remove records, or make the configuration smaller",
-                    caps.set
-                ),
-                due,
+                reason: room_problem(&count, caps, &then)
+                    .trim_end_matches('.')
+                    .to_string(),
+                due: count.due,
             })
         } else {
             None
@@ -517,7 +547,7 @@ impl ConfigManager {
         let record = self.record_of(published.revision)?;
         let index = Index::of(&record, published);
         let caps = self.room_caps();
-        let (others, _) = self.others_room(Some(id), &index, caps)?;
+        let others = self.others_room(Some(id), &index, caps)?.total;
         // Where the others take the whole set already, the kept text has no room, and the
         // checkpoint writes the export, which their count leaves space for.
         Ok(match caps.set.checked_sub(others) {
@@ -760,7 +790,7 @@ impl ConfigManager {
         let index = Index::of(parent, &live);
         self.others_room(None, &index, self.room_caps())
             .ok()
-            .map(|(total, _)| total)
+            .map(|count| count.total)
     }
 
     /// Refuse a generation of an operator, or a thaw, that raises the room of the set past the

@@ -363,7 +363,19 @@ memory, as the backoff does, so a restart forgets both.
 - [ ] The ACME run retries an add that the applier answers `RefusedRetry`, rather than failing
       the order: it keeps the line of the challenge, waits, and sends the add again under a
       fresh id while the order lives. A full set (ADR-094) and a frozen zone answer `Waits`,
-      and `publish_dns01` in `crates/acme/src/run.rs` fails the order on both today.
+      and `publish_dns01` in `crates/acme/src/run.rs` fails the order on both today. (Parked on
+      2026-10-20: the maintainer kept the rule of ADR-082 that a refused add fails the order,
+      with a problem that names the zone, the reason and the way out, the task below. The
+      draft ADR of the retry is parked with it.)
+- [x] An add refused for a frozen zone or a full set fails its order with a problem that names
+      the zone, the reason and the way out. A frozen zone says to thaw it with `tadoru zone thaw
+      <zone-id>`. A full set (ADR-094) names the zones that free room and how, as a refusal of a
+      generation does: the zones noted due at their checkpoint, a frozen zone after its thaw, and a
+      zone that counts a whole master file once its journal binds again, as the problem names. Each says that
+      the next order puts the record in. The problem reads `the record of <name> cannot go in
+      now`, and the log line, the health report and `manual/troubleshooting.md` carry it. The
+      other reasons of a refusal for now, a stopped zone, a zone turned off and a failure of the
+      server, keep their text.
 - [x] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
       of candidate records, with `manual/backup.md`.
 - [x] The CNAME of `_acme-challenge` into another zone of this server.
