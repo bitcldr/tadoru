@@ -434,7 +434,13 @@ many ANAME owners cannot starve the clients.
   it is a bug, so each panic logs an error with its owner, also for a lookup that a revision ended,
   and it does not stand for the warning of the streak.
 - `GET /api/zones/{id}` lists each ANAME owner with its state and the time of the last success
-  (`07-zone-types.md` owns the route).
+  (`07-zone-types.md` owns the route). As built, the task publishes `tadoru_core::AnameReport` with
+  the revision it follows, at each revision and at each sample of the gauge, from the sample that
+  sets the gauge. So a state is at most ten seconds old and agrees with `dns_aname_sets`. The time
+  of the last success is that of the last lookup that wrote the set since the start, or since a
+  revision changed the ANAME records of the owner. Revisions that the task did not follow one by
+  one clear it too, because they can change the targets and change them back. The times of the
+  report never move back where the clock steps back.
 
 ### Transfers and signing (ADR-068)
 

@@ -5549,6 +5549,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::StubState,
         crate::zones::StubTimersRow,
         crate::zones::StubServerRow,
+        crate::zones::AnameRow,
+        crate::zones::AnameState,
         crate::zones::RecordsPage,
         crate::zones::RecordLine,
         ZoneState,

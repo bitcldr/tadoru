@@ -127,6 +127,11 @@ pub struct ApiState {
     /// the route shows the servers that the walk starts at, of the revision it names. Empty where
     /// nothing publishes, as in a state built by hand.
     pub stubs_in_force: Published<zone::StubsInForce>,
+    /// Where each ANAME owner stands, which the flattening task of the binary publishes at each
+    /// revision it follows and every ten seconds, for `GET /api/zones/{id}`
+    /// (`09-authoritative-zones/03-aname.md`). Empty where nothing flattens, as in a state built
+    /// by hand.
+    pub anames: Published<tadoru_core::AnameReport>,
 }
 
 /// A value that a task beside the API publishes, which a route reads and never writes.
@@ -838,6 +843,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             stubs_in_force: Published::default(),
+            anames: Published::default(),
         };
         (dir, state, manager, token)
     }
@@ -1028,6 +1034,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             stubs_in_force: Published::default(),
+            anames: Published::default(),
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }
