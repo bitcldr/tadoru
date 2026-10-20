@@ -118,10 +118,12 @@ a host.
 refused, for the reasons of `04-blocking-and-first-deploy/11-first-deploy-safety.md`. Port 53 is
 refused as well, by RFC 7858 section 3.1. One TCP port cannot be plain and encrypted at once. So an
 address and port in both `listen` and `tls_listen` is refused. The same address on another port is
-another socket, and it stays. `metrics_listen` and `api_listen` cannot take an address of
-`tls_listen`, for the reason they cannot take one of `listen`. Either of the two can be a wildcard,
-and a wildcard holds its port on every address. So a wildcard on the port of a DNS listener is
-refused as well, for `listen` and `tls_listen` alike.
+another socket, and it stays. `metrics_listen`, `console_listen` and `api_listen` cannot take an
+address of `tls_listen`, for the reason they cannot take one of `listen`. `metrics_listen` can be a
+wildcard. `0.0.0.0` holds its port on every IPv4 address, and `[::]` holds it on every address of
+both families. So a wildcard on the port
+of a DNS listener is refused as well, for `listen` and `tls_listen` alike. The two doors of the API
+refuse a wildcard (`10-web-console/01-console-listener.md`).
 
 A non-empty `tls_listen` needs both files. A revision that names one file without the other, or
 `tls_listen` without the files, is refused. Feature 06 relaxes the second rule, because ACME then
