@@ -1,13 +1,10 @@
 //! Who is calling, and what they are allowed to do.
 //!
-//! One place, called in the first lines of every handler. A handler that decided for
-//! itself would be a handler somebody could add without deciding, and the one that
-//! forgets is the one that matters.
-//!
-//! Not before the handler, and the difference is worth being exact about: axum parses the
-//! path, the query and the body first, so a request nothing can parse is refused for that
-//! before this runs. The order discloses nothing, because the routes are in a schema
-//! document anybody can read. Found by review.
+//! One place, called twice. The guard of the role (`crate::guard::role`) calls it before the
+//! handler, after the route matched and before axum reads the path, the query or the body. So a
+//! caller who is not allowed gets 401 or 403 and never a 400 about a body they had no right to
+//! send. Each handler calls it again in its first lines, so a handler that decided for itself
+//! would still have to decide, and its caller is the one it acts for.
 //!
 //! Two ways in. A program sends `Authorization: Bearer <id>.<secret>`. A browser
 //! sends a session cookie and, for anything that changes something, a header
