@@ -1,0 +1,385 @@
+# Hourly Stats
+
+
+## What
+
+The statistics routes gain what the overview of the console waits for:
+
+- `GET /api/stats/top-blocked`: the names that were blocked most, across a range, with a flag that
+  says whether the list is exact.
+- Each hour of `GET /api/stats/hourly` gains the count of active devices, the queries by record
+  type, by response code, by transport and by source, and an exact count of failed answers.
+- `GET /api/stats/hourly`, `GET /api/stats/top` and `GET /api/stats/top-blocked` count the hour
+  that is going on, and an hour that the folding has not reached yet, from the rows.
+
+Each row of the query log gains the transport that the query came over, and whether the answer was
+authoritative. The counts by transport and by source need them.
+
+This file covers the console requests D7, D8 and D9 of `docs/99-reference/admin-portal-gaps.md`,
+the count by transport, the count by source, and the current hour. It closes D11 too: a stale
+answer gets a count of its own.
+
+## Why
+
+The overview of the console keeps five panels waiting (console ADR-013): the top blocked names,
+the active devices, the record types, the transports, and three parts of "How answered":
+authoritative, resolved and forwarded. Each one needs a number that the hourly buckets do not hold.
+
+- `/api/stats/top` ranks names by their queries. Each hour keeps its 1000 busiest names, so a
+  blocked name outside them is in `other`, and no later list finds it (gap D7).
+- `stats_clients` counts addresses, and the API has no count of the devices of an hour (gap D8).
+- The API has no split by record type. Of the response codes, it counts SERVFAIL alone, as
+  `failed` (gap D9). The console calls every code other than NOERROR and NXDOMAIN a failure, and no
+  count holds that.
+- No row holds the transport, so nothing counts queries over DNS over TLS or DNS over HTTPS.
+- `cached` counts `cache`, and `blocked` counts `blocked`. Forwarded, recursed, stale and
+  synthesized answers have no count of their own. A stale answer counts in `queries` alone (gap
+  D11).
+- `source = 'local'` is not "authoritative". `Answer::code` in `pipeline` writes `Source::Local`
+  for every answer that the server writes itself, such as a REFUSED or a SERVFAIL, and the row
+  keeps no sign of the AA bit.
+
+The folding runs every five minutes (`AGGREGATE_EVERY`). So the newest hour of a bucket is up to
+five minutes behind the query log (gap D1). An overview opened after a start shows "No queries in
+this range" while the query log shows rows. The console notes this in its phase 02.
+
+## Spec
+
+No RFC. The record types and the response codes are the numbers of the
+[IANA DNS parameters](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml)
+registry. The names are the names that `dns-proto` writes, and `TYPE65280` or `RCODE23` for a
+number with no name.
+
+An answer is authoritative where its AA bit is set
+([RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 4.1.1): the server answered from
+a zone that it holds.
+
+The transports are the five of `tadoru_core::Transport`:
+
+| Word    | Transport                                                                  |
+| ------- | -------------------------------------------------------------------------- |
+| `udp`   | DNS over UDP                                                               |
+| `tcp`   | DNS over TCP                                                               |
+| `tls`   | DNS over TLS ([RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858))   |
+| `https` | DNS over HTTPS ([RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484)) |
+| `quic`  | DNS over QUIC ([RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250))  |
+
+## Design
+
+Crates: `state` for the columns, the tables, the folding and the reads. `pipeline` for the two new
+facts of a row. `api` for the fields and the route.
+
+The migration numbers below follow the three of `06-query-log.md`. When its task lands, each one
+takes the next free number. This file changes types of the OpenAPI document. `info.version` moves
+once for the phase, at the last task of the phase that changes a type.
+
+### Two new facts of a row
+
+Migration 13 adds two columns to `queries`:
+
+- `transport TEXT`: `row_for` writes `ctx.transport.label()`, and `update::row` writes the transport
+  of the update. A query on `doh.sock` is `https`, the transport that it came over.
+- `authoritative INTEGER`: 1 where the response that the client got has the AA bit, and 0 where it
+  has not. `row_for` reads it from the response it is given. An update writes 0.
+
+Both name a protocol fact, and neither a machine nor a name. So neither privacy switch covers them.
+A row of an older build has neither. `Query` of `GET /api/queries` gains `transport` and
+`authoritative`, absent for such a row.
+
+### The new counts of an hour
+
+Migration 14 adds these columns to `stats_hourly`, each nullable:
+
+| Column                               | Counts the questions of the hour                     |
+| ------------------------------------ | ---------------------------------------------------- |
+| `devices`                            | The distinct devices that asked                      |
+| `authoritative`                      | `authoritative = 1`, not blocked                     |
+| `forwarded`                          | `source = 'forwarded'`                               |
+| `recursed`                           | `source = 'recursed'`                                |
+| `local`                              | `source = 'local'`: any answer that the server wrote |
+| `stale`                              | `source = 'stale'`                                   |
+| `synthesized`                        | `source = 'synthesized'`                             |
+| `failures`                           | Not blocked, with `rcode NOT IN (0, 3)`              |
+| `udp`, `tcp`, `tls`, `https`, `quic` | `transport` of each kind                             |
+
+`authoritative`, `recursed` and `forwarded` are the three parts of "How answered" that the console
+names: authoritative, resolved and forwarded. `local` stays, because it is a source of the log.
+
+`failures` is the predicate of `failure=true` in `06-query-log.md`, so the count of an hour and the
+rows that the filter finds agree. `failed` keeps its meaning of today, SERVFAIL alone, so a caller
+of today reads what it read before. The schema text of each says which is which.
+
+`devices` counts `COALESCE(NULLIF(client_name, 'default'), client)`, distinct, over the rows of the
+hour that carry either. A device that `clients.toml` names counts once, whatever addresses it used
+in the hour. A device that it does not name counts once for each address. A phone with temporary
+IPv6 addresses ([RFC 8981](https://datatracker.ietf.org/doc/html/rfc8981)) can then count more than
+once, and the manual says so. Where no row of the hour carries either column, which is an hour of
+`store_clients = false`, `devices` is NULL. A count of 0 there says that nobody asked, which is not
+true.
+
+The count names no machine, so it follows neither switch, and a purge of `client` keeps it. It
+reads only columns that the switch covers, so an hour with the switch off has no count to keep.
+
+Every count is of questions alone (`kind = 'query'`), as every bucket is today.
+
+### Three new tables
+
+Migration 15 adds three tables in one migration, in one task:
+
+```sql
+CREATE TABLE stats_qtypes (
+    hour    INTEGER NOT NULL,
+    -- The type, or -1 for every type past the top of the hour.
+    qtype   INTEGER NOT NULL,
+    queries INTEGER NOT NULL,
+    PRIMARY KEY (hour, qtype)
+) STRICT;
+
+CREATE TABLE stats_rcodes (
+    hour    INTEGER NOT NULL,
+    -- The code, or -1 for every code past the top of the hour.
+    rcode   INTEGER NOT NULL,
+    queries INTEGER NOT NULL,
+    PRIMARY KEY (hour, rcode)
+) STRICT;
+
+CREATE TABLE stats_blocked (
+    hour    INTEGER NOT NULL,
+    name    TEXT    NOT NULL,
+    blocked INTEGER NOT NULL,
+    PRIMARY KEY (hour, name)
+) STRICT;
+```
+
+A type is any of 65 536 numbers, and a client chooses it. So an hour keeps its 32 most frequent
+types, `TOP_TYPES_PER_HOUR`, and one row with `-1` for the rest. Codes keep 16,
+`TOP_CODES_PER_HOUR`. The remainder row keeps the sum equal to `queries`, for the reason
+`13-stats.md` gives for `other`. `-1` is no type and no code, so it cannot collide with one.
+
+For each hour, the folding keeps the 1000 names with the most blocked queries in `stats_blocked`
+(`TOP_PER_HOUR`). One `other` row holds the rest of `blocked`. It is ranked by `blocked`, not by
+`queries`, which is why `stats_domains` cannot hold it: a name blocked 50 times in an hour of busier
+names is in `other` there. The rows are names, so the list follows `store_names` as `stats_domains`
+does. With the switch off, the folding builds no list for the hour. A purge of `name` drops the
+table with `stats_domains` (`03-config-store-and-api/12-privacy-levels.md`).
+
+An hour with no question, only dynamic updates, has no bucket today. `fold_hours` deletes the rows
+of such an hour in `stats_hourly`, `stats_domains` and `stats_clients`. It deletes the rows of the
+three new tables too. `prune_buckets` prunes the three new tables at `BUCKET_DAYS`, with the others.
+
+### Top blocked names
+
+A list per hour cannot give an exact list across a range in every case. A name can be 1001st in each
+of many hours. Its total over the range can then be the largest, while every hour put it in `other`.
+So the answer says whether it is exact. It is exact where no hour of the range has a remainder: no
+`other` row in `stats_blocked` for a folded hour, and no remainder in the list that `top_of` gives
+for a live hour. Then every blocked name of the range is in the lists. A home network blocks tens or
+hundreds of distinct names in an hour, so the lists hold all of them in the normal case. A list that
+keeps every name holds the rows of the query log again, which `13-stats.md` refuses.
+
+`GET /api/stats/top-blocked`, whole:
+
+- **Role:** `reader`, any role, as `/api/stats/top`. The socket proves nobody.
+- **Request:** no body. The parameters:
+
+| Parameter | Holds                                             |
+| --------- | ------------------------------------------------- |
+| `from`    | From this moment, in milliseconds. 0 by default   |
+| `to`      | To this moment, in milliseconds. Now by default   |
+| `limit`   | How many at most, 100 by default and 1000 at most |
+
+- **200, `application/json`:** `TopBlocked { names: Vec<BlockedRank>, exact: bool }`. `BlockedRank`
+  holds `key` and `blocked`, the most blocked first. One `other` row holds what the answer left
+  out, as `top` builds its own remainder. No `ETag`.
+- **400, `application/problem+json`:** a range or a limit that this cannot read.
+- **401, 429, `application/problem+json`:** as on every route.
+- **500, `application/problem+json`:** reading the buckets failed.
+- **503, `application/problem+json`:** the query log is off, or `query-log-starting`.
+- **OpenAPI:** `#[utoipa::path(get, path = "/api/stats/top-blocked", tag = "statistics")]`, with
+  `PATHS` and `routes::router` gaining the path.
+
+The path is the probe of the console as it is. The existing route chooses the key with `kind`: a
+name or a client. This list ranks by another count, which is a second axis, so a route of its own
+keeps `kind` about one thing.
+
+### `GET /api/stats/hourly`, whole
+
+- **Role, request and failures:** as today: `reader`, `from` and `to`, 400, 401, 429, 500, and 503
+  with `query-log-starting` added.
+- **200, `application/json`:** `Vec<Hour>`, oldest first, no `ETag`. `Hour` gains:
+
+| Field           | Type                                   | Absent where                  |
+| --------------- | -------------------------------------- | ----------------------------- |
+| `devices`       | integer                                | Old, or no row names a client |
+| `authoritative` | integer                                | Old                           |
+| `forwarded`     | integer                                | Old                           |
+| `recursed`      | integer                                | Old                           |
+| `local`         | integer                                | Old                           |
+| `stale`         | integer                                | Old                           |
+| `synthesized`   | integer                                | Old                           |
+| `failures`      | integer                                | Old                           |
+| `transports`    | `{ udp, tcp, tls, https, quic }`       | Old                           |
+| `qtypes`        | An object: a name of a type to a count | Old                           |
+| `rcodes`        | An object: a name of a code to a count | Old                           |
+| `counting`      | `true` or `false`                      | Never                         |
+
+"Old" is an hour that an older build folded and that no new row reaches. The folding does not fold
+old hours again on purpose. The oldest hour of the rows lost some of its rows to pruning. A new fold
+of it from the rows that are left lowers counts that are right today.
+
+`qtypes` and `rcodes` key the remainder as `other`. A name of a type or a code is upper case, so
+`other` cannot collide with one. The console probes `devices`, `qtypes`, `transports` and
+`forwarded` (`lib/overview/waiting.ts` in the console repository). This file takes the four names
+as they are. `authoritative`, `recursed`, `rcodes` and `failures` have no probe.
+
+A row of an older build has no transport, so the sum of `transports` can be less than `queries` in
+the hour of the upgrade. The same holds for `authoritative`. The schema text says so.
+
+`GET /api/stats/top` keeps its shape, and gains the live hours below and the 503
+`query-log-starting`.
+
+### The current hour
+
+The reads count the hours that the folding has not reached, from the rows, on the read connection.
+The writer stays the one writer, and nothing is written for a read.
+
+The read is the same code as the folding:
+
+- `bucket_of(connection, hour, reading) -> Bucket` computes every count of one hour from the rows:
+  the totals, the percentiles, the sources, the transports, `devices`, `failures`, `qtypes` and
+  `rcodes`. `reading` is one `Reading` of the privacy switches.
+- `top_of(connection, hour, which, reading) -> Vec<Ranked>` computes one top list of one hour, with
+  its remainder row, for names, clients and blocked names.
+- `fold_hours` calls both and writes what they give. So the folding of today becomes a call and a
+  write, and the read and the folding cannot drift.
+
+A live read runs inside one read transaction of the reader connection, as `between` does today. In
+that one snapshot, it reads the buckets of the range, the watermark, and the rows of the live hours.
+A fold that lands during the read cannot then give an old bucket beside a watermark that hides its
+rows. It takes one `Reading` of the switches for the whole read, so every hour of one answer follows
+the same switches.
+
+The steps:
+
+1. Read the buckets of the range.
+2. Read the watermark, and the hours of the rows with `id` past it, newest first, at most
+   `LIVE_HOURS` of them. `id` is the identifier of `06-query-log.md`, so the read is a range of the
+   primary key.
+3. For each of those hours that is in the range, compute the hour with `bucket_of` and `top_of`,
+   and use that in place of its bucket.
+4. Mark `counting` on each hour that was counted from the rows, and on the hour that holds now.
+
+The reads follow the privacy switches as the folding does. `top_of` builds no list of names where
+`store_names` is off, and no list of clients where `store_clients` is off. The read then uses the
+list of the hour as the last fold left it, as the next fold leaves it too.
+
+#### The work of a live read is bounded
+
+`LIVE_HOURS` is 2: the current hour, and the hour before it in the minutes after it ended. Time is
+not work, so three more bounds hold:
+
+- **Rows.** A live hour whose span of `id` holds more than `LIVE_ROWS`, 200 000 rows, is not counted
+  from the rows. The read takes its bucket and marks it `counting`. The span runs from the smallest
+  to the largest `id` of the hour. It takes two reads of the time index, and it is never less than
+  the count of rows.
+- **One at a time.** `TelemetryStore` holds `Live`, the result of the last live count: the hours,
+  their buckets and their three top lists. Its key is the watermark, the largest `id`, the
+  `Reading`, and `epoch`. A read takes the lock of `Live` with `try_lock`. Where another read holds
+  it, the read uses the last result where its key matches and it is newer than `LIVE_EVERY`.
+  Where it is not, the read uses the buckets. So two polls at once cost one count.
+- **No value after a redaction.** A redaction can clear a column and drop the lists of a purge
+  while the watermark, the largest `id` and the switches stay the same. So `TelemetryStore` holds
+  `epoch`, an `AtomicU64`. The writer thread adds one to it after a redaction commits, before it
+  answers the caller. Every read after the 200 of the route misses the old result.
+  `Live` also empties at that point, so the old result is not kept in memory either.
+- **Reuse.** A result newer than `LIVE_EVERY`, 10 seconds, with the same key, answers the hourly
+  read and both top reads with no new count. One poll of the overview then reads the rows once,
+  where it asks three routes.
+
+A folding that is far behind, after a long stop, has more hours past the watermark. Those come from
+their buckets, or are absent, until the folding reaches them. It runs one pass after the other in
+that case (`13-stats.md`).
+
+A task measures the live read on a database at the default bound of 512 MiB, over its busiest
+hour. It records the time in `docs/99-reference/benchmarks.md`. Where the time is past 200 ms,
+`LIVE_ROWS` comes down to fit.
+
+## Tasks
+
+Tasks 3 to 10 are what an exit criterion of the phase needs: "Each request of features 02 to 07 is
+a route or a field of the OpenAPI document". Each task that adds a route or a field writes
+`manual/api.md` again, in the same commit: `TADORU_WRITE_API_REFERENCE=1 cargo test -p api
+reference`. It changes `manual/query-log.md`, where the statistics are, for what it adds too.
+
+- [ ] Migration 13: `transport` and `authoritative`, written by `row_for` and `update::row`.
+      `Query` gains both.
+- [ ] `bucket_of` and `top_of`, read-only, and `fold_hours` rebuilt on them. The tests of
+      `13-stats.md` pass unchanged, which is the proof that the folding did not move.
+- [ ] Migration 14: `devices`, `authoritative`, the five sources, `failures` and the five transports
+      in `stats_hourly`, folded.
+- [ ] The fields of `Hour` for migration 14: `devices`, `authoritative`, the five sources,
+      `failures` and `transports`.
+- [ ] Migration 15: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
+      rows, cleared for an hour of updates alone, pruned, and dropped by a purge of `name` for
+      `stats_blocked`.
+- [ ] `qtypes` and `rcodes` of `Hour`.
+- [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`.
+- [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
+      rows, and `counting`, in `hourly`.
+- [ ] The live read in `top` and `top-blocked`, `Live`, `LIVE_ROWS`, `LIVE_EVERY` and `epoch`, with
+      the test of a purge and the live `exact`.
+- [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`.
+      `03-config-store-and-api/13-stats.md` names the new tables and the live hours.
+- [ ] The console fills its five waiting panels from the fields, and the pin of
+      `01-console-listener.md` moves to a console release that has them (needs the release
+      workflow).
+
+## Testing
+
+- **The folding did not move.** Every test of `13-stats.md` passes after task 2. A test that two
+  folds give the same buckets covers the new columns too.
+- **The remainder makes the sums add up.** 40 distinct types in one hour give 32 rows and `other`,
+  and their sum is `queries`. The same for 20 codes and for 2000 blocked names.
+- **A blocked name outside the busiest names is ranked.** 1500 busy names and one name blocked 50
+  times in one hour: `top-blocked` ranks it first, and `top?kind=domains` puts it in `other`.
+- **`exact` names a list that can be wrong.** A range that holds a folded hour with 1200 blocked
+  names answers `exact: false`. So does the current hour with 1200 blocked names and no fold yet. A
+  range of hours with 10 blocked names each answers `exact: true`.
+- **A purge reaches the live read at once.** Fill the live hour, read `top` and `top-blocked` so
+  that `Live` holds them, purge `name`, and read again within `LIVE_EVERY`: no name of the purge is
+  in the answer. The same for a purge of `client` and `top?kind=clients`.
+- **Authoritative is the AA bit.** A local zone answer, a REFUSED that the server writes, and a
+  forwarded answer: `authoritative` counts the first alone, and `local` counts the first two.
+- **`failures` matches the filter.** For a set of rows of each kind, `failures` of the hour equals
+  the count of `failure=true` over the same hour. `failed` still counts SERVFAIL alone.
+- **Devices count names once.** One named client with three addresses and two unnamed addresses
+  give `devices = 3`. An hour of rows with `store_clients` off has no `devices`, and an hour with no
+  questions has no bucket.
+- **An hour of updates clears the new tables.** An hour whose question rows were removed, with
+  updates left, keeps no row in the three new tables.
+- **Each source and each transport counts once.** One row of each `source` and each `transport`
+  gives 1 in each field, and `cached` and `blocked` keep their meaning.
+- **The current hour is in the answer.** Rows written now, with no fold: `hourly` answers the hour
+  with `counting: true`, and `top` and `top-blocked` list its names. After a fold, the same read
+  gives the same counts. Without the live read, the first answer is empty, which is the control.
+- **One snapshot.** A fold forced between the read of the buckets and the read of the rows, by a
+  hook in the test, does not change the answer: the read sees the database of its start.
+- **A live read follows the switch.** With `store_names` off, `top` for the live hour answers the
+  list that the last fold left for the hour. It builds no list from the rows.
+- **The bounds hold.** A live hour with more rows than `LIVE_ROWS` answers its bucket. Two reads at
+  once count the rows once. Two reads ten seconds apart with no new row count once.
+- **A live read writes nothing.** The file and the watermark do not move across a read.
+- **An old bucket keeps NULL.** A bucket from before migration 14, with no new row in its hour,
+  answers no `forwarded`, and its `queries` is unchanged.
+- **A viewer reads `top-blocked`**, and a caller with no credential does not.
+
+## References
+
+- `03-config-store-and-api/13-stats.md` - the buckets, the folding and the watermark.
+- `03-config-store-and-api/12-privacy-levels.md` - what the lists skip and what a purge drops.
+- `06-query-log.md` - the identifier of a row, which the live read walks, and `failure=true`.
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) - the AA bit.
+- [RFC 8981](https://datatracker.ietf.org/doc/html/rfc8981) - temporary IPv6 addresses.
+- [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858),
+  [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) and
+  [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) - the encrypted transports.
