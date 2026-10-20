@@ -1574,6 +1574,18 @@ impl ConfigManager {
         &self,
         unserved: crate::Unserved,
     ) -> Result<(crate::live::Snapshot, Replayed), super::CommandError> {
+        self.replay_journals_as(unserved, ReadFor::Start)
+    }
+
+    /// [`ConfigManager::replay_journals`] with the journals read by `reader`. The export of a
+    /// zone at its head reads them as the check of a generation does, which writes nothing, and
+    /// gets the set as the next start serves it, with its checks across the files
+    /// (`09-authoritative-zones/04-zone-files.md`).
+    pub(super) fn replay_journals_as(
+        &self,
+        unserved: crate::Unserved,
+        reader: ReadFor,
+    ) -> Result<(crate::live::Snapshot, Replayed), super::CommandError> {
         let revision = unserved.revision;
         let record = self.recorded_generation(revision)?.ok_or_else(|| {
             super::CommandError::Invalid(crate::ConfigError::invalid(
@@ -1598,7 +1610,7 @@ impl ConfigManager {
                 served,
                 ZoneRecord::in_generation(&record, &id),
                 revision,
-                ReadFor::Start,
+                reader,
             ) {
                 Ok(one) => {
                     if let Some(reason) = one.at_files {
@@ -4122,13 +4134,13 @@ pub(super) mod tests {
     use tadoru_core::{ChangeOrigin, Transport};
 
     /// An update to `example.test` that adds `new.example.test A 192.0.2.9`.
-    fn add_host() -> Update<'static> {
+    pub(in crate::command) fn add_host() -> Update<'static> {
         update(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 9], b"\x03new")
     }
 
     /// An update to `example.test` with one record of class IN at `owner`, then the rest of the
     /// record from the type on.
-    fn update(rest: &[u8], owner: &[u8]) -> Update<'static> {
+    pub(in crate::command) fn update(rest: &[u8], owner: &[u8]) -> Update<'static> {
         let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
         bytes.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
         bytes.extend_from_slice(owner);
@@ -4189,7 +4201,7 @@ pub(super) mod tests {
     }
 
     /// A manager that serves `example.test`, with its live pointer.
-    fn serving() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    pub(in crate::command) fn serving() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         let (dir, manager) = manager();
         let live = Arc::new(Live::starting());
         let manager = manager.with_live(Arc::clone(&live));
@@ -4578,7 +4590,7 @@ pub(super) mod tests {
         assert!(!journal.exists());
     }
 
-    fn journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    pub(in crate::command) fn journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
         dir.path()
             .join("state")
             .join(crate::zones::DIR)
@@ -4610,7 +4622,12 @@ pub(super) mod tests {
         update(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last], &owner)
     }
 
-    fn generation(manager: &ConfigManager, name: &str, payload: Payload, now: i64) {
+    pub(in crate::command) fn generation(
+        manager: &ConfigManager,
+        name: &str,
+        payload: Payload,
+        now: i64,
+    ) {
         manager
             .submit(super::super::tests::command(name, payload), now)
             .unwrap();
@@ -4618,12 +4635,17 @@ pub(super) mod tests {
 
     /// A generation checked against its files alone, as a build before the replay of the check
     /// made one ([`FILES_ALONE`]).
-    fn generation_of_files(manager: &ConfigManager, name: &str, payload: Payload, now: i64) {
+    pub(in crate::command) fn generation_of_files(
+        manager: &ConfigManager,
+        name: &str,
+        payload: Payload,
+        now: i64,
+    ) {
         FILES_ALONE.with(|files_alone| files_alone.set(true));
         generation(manager, name, payload, now);
     }
 
-    fn note() -> Payload {
+    pub(in crate::command) fn note() -> Payload {
         Payload::CreateFile {
             path: std::path::PathBuf::from("notes/a.md"),
             content: "x\n".into(),
@@ -9664,7 +9686,7 @@ pub(super) mod tests {
 
     /// A thaw whose generation is active and whose append failed, so its journal ends in its
     /// freeze, as a crash between the flip and the append leaves it.
-    fn thaw_not_appended() -> (tempfile::TempDir, zone::journal::Frozen) {
+    pub(in crate::command) fn thaw_not_appended() -> (tempfile::TempDir, zone::journal::Frozen) {
         let (dir, manager, _live, frozen) = frozen_serving();
         super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
         manager
@@ -16819,7 +16841,8 @@ pub(super) mod tests {
     /// A link in place of the directory of a held zone, or of `zones` itself, fails the update
     /// with SERVFAIL before its row. Each link leads to a copy of what it replaced, outside the
     /// generation, so every file read through it matches its record. The walk of the whole set
-    /// refused a link, and the first reader of one zone followed it. Review found it.
+    /// refused a link, and the first read of the files of one held zone (`zone_files_in`)
+    /// followed it. Review found it.
     #[cfg(unix)]
     #[test]
     fn a_held_zone_behind_a_link_fails_the_update_before_its_row() {
