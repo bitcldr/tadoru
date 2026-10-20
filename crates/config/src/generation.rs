@@ -147,7 +147,9 @@ pub struct ThawRecord {
     pub serial_after: u32,
     /// Seconds since 1970 in UTC.
     pub time: u64,
-    /// The first 16 octets of the `blake3` digest of the id of the thaw command.
+    /// The first 16 octets of the `blake3` digest of the id of the thaw command, read at its
+    /// length ([`exactly`]).
+    #[serde(deserialize_with = "exactly")]
     pub command: [u8; 16],
     /// The SHA-256 digest of the text of `records.zone` that `--serial-bump` replaced, as the
     /// thaw read it from the configuration root. `None` where the thaw moved no serial. The
@@ -198,8 +200,12 @@ pub struct Marks {
 /// base of a new journal, with no transaction before it, has a checksum of zeros.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalMark {
+    /// The id of the journal, read at its length ([`exactly`]).
+    #[serde(deserialize_with = "exactly")]
     pub journal: [u8; 16],
     pub sequence: u64,
+    /// The checksum of the transaction, read at its length ([`exactly`]).
+    #[serde(deserialize_with = "exactly")]
     pub checksum: [u8; 32],
 }
 
@@ -215,15 +221,22 @@ pub struct ZoneMarks {
     pub head: JournalMark,
 }
 
-/// A nonce as the record holds it: exactly 16 bytes. The reader of a fixed array of serde takes
-/// a longer list without a word, so the length is checked here. The test found a list of 17 read.
+/// A field of `N` bytes as the record holds it: exactly `N`, each a byte. The reader of a fixed
+/// array of serde takes a longer list without a word and keeps its first `N`, so the length is
+/// checked here. The test of the nonce found a list of 17 read.
+fn exactly<'de, D: serde::Deserializer<'de>, const N: usize>(
+    reader: D,
+) -> Result<[u8; N], D::Error> {
+    let bytes: Vec<u8> = Vec::deserialize(reader)?;
+    <[u8; N]>::try_from(bytes.as_slice())
+        .map_err(|_| serde::de::Error::invalid_length(bytes.len(), &format!("{N} bytes").as_str()))
+}
+
+/// A nonce as the record holds it: exactly 16 bytes ([`exactly`]).
 fn exactly_sixteen<'de, D: serde::Deserializer<'de>>(
     reader: D,
 ) -> Result<Option<[u8; 16]>, D::Error> {
-    let bytes: Vec<u8> = Vec::deserialize(reader)?;
-    <[u8; 16]>::try_from(bytes.as_slice())
-        .map(Some)
-        .map_err(|_| serde::de::Error::invalid_length(bytes.len(), &"a nonce of 16 bytes"))
+    exactly::<D, 16>(reader).map(Some)
 }
 
 /// A new nonce of a generation record: 16 random bytes.
@@ -1744,6 +1757,64 @@ mod tests {
             again.identity(one.as_bytes()),
             first.identity(one.as_bytes())
         );
+    }
+
+    /// Each field of a fixed length in a record reads at its length alone: the id of a journal and
+    /// the command of a thaw at 16 bytes, the checksum of a mark at 32. A list of one byte less or
+    /// more, or a value past a byte, does not read. The reader of a fixed array of serde took a
+    /// longer list and kept its start.
+    #[test]
+    fn each_field_of_a_fixed_length_reads_at_its_length() {
+        let mark = JournalMark {
+            journal: [11; 16],
+            sequence: 3,
+            checksum: [22; 32],
+        };
+        let generation = ConfigGeneration {
+            revision: 2,
+            parent_revision: Some(1),
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: vec![ZoneMarks {
+                zone: "home-arpa".into(),
+                base: mark,
+                head: mark,
+            }],
+            unmarked: Vec::new(),
+            thaws: vec![ThawRecord {
+                zone: "home-arpa".into(),
+                sequence: 4,
+                serial_before: 7,
+                serial_after: 9,
+                time: 1_700_000_000,
+                command: [33; 16],
+                bumped_from: None,
+            }],
+            nonce: None,
+        };
+        let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            ConfigGeneration::from_bytes(text.as_bytes()).unwrap(),
+            generation
+        );
+        let list = |value: &str, count: usize| format!("[{}]", vec![value; count].join(", "));
+        for (value, length) in [("11", 16), ("22", 32), ("33", 16)] {
+            let whole = list(value, length);
+            assert!(text.contains(&whole), "{whole} in {text}");
+            let mut wide = vec![value; length - 1];
+            wide.push("256");
+            for bad in [
+                list(value, length - 1),
+                list(value, length + 1),
+                format!("[{}]", wide.join(", ")),
+            ] {
+                let changed = text.replacen(&whole, &bad, 1);
+                assert!(
+                    ConfigGeneration::from_bytes(changed.as_bytes()).is_err(),
+                    "{bad} read in place of {whole}"
+                );
+            }
+        }
     }
 
     /// A nonce that is not 16 bytes does not read, so no record carries an empty or a short one

@@ -647,6 +647,11 @@ recovery in one command. Found by review.
 - [x] Verification refuses a file the manifest does not name, as well as checking every
       file it does. The loader reads the whole directory, so an unrecorded file was
       configuration no command adopted. Found by review.
+- [x] The 16-byte fields of a generation record are read at their length. `ThawRecord::command`
+      and `JournalMark::journal` are `[u8; 16]`, and the reader of a fixed array of serde took a
+      list of 17 or more without a word, keeping the first 16. Each now reads through `exactly`,
+      which refuses another length or a value past a byte, and so does `JournalMark::checksum`,
+      `[u8; 32]`, and the nonce. Found while the nonce of the records version was built.
 
 ## Testing
 
