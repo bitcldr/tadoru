@@ -176,6 +176,16 @@ behind it goes. It flushes each directory that stays once its entries are settle
 A removal that a run made before a crash is then made durable by the next run, which no longer
 finds it, before the mark goes.
 
+A directory that the archive does not carry goes too, once its files are gone, the deepest
+first, and the preview names it. Such a directory is mostly that of a generation after the
+archive's revision. Left empty, it kept the number that the restored ledger gives next, and the
+revision that records the restore was refused as one that already exists, each time the archive
+ran again.
+
+An entry that is neither a file nor a directory, such as a link, in a directory that would go,
+would stop the sweep halfway. So the restore refuses before it writes its mark, and the preview
+names the entry. The way out is to remove it, as `manual/troubleshooting.md` says.
+
 Each file is copied to a name beside its target, flushed, and renamed on, so a
 reader never sees half a file. A database's write-ahead log and shared-memory file
 are removed with it: left beside a restored database, the next open can replay pages
@@ -383,6 +393,20 @@ Review was right that the layout and the first version of this file disagreed.
 - [x] `tadoru restore <archive>`: stage, verify, refuse a newer version, activate.
 - [x] A restore becomes a new revision in the history, by adopting the restored
       configuration files.
+- [x] A restore removes the directories that it owns and that the archive does not carry: in the
+      generation store, and in each secret directory that the archive carries and opens. It goes
+      deepest first, and the preview names them after the files. It removes relative to the
+      directories it opened, with no link followed, and it flushes each directory that stays at
+      each run. An entry that is neither a file nor a directory, in a directory that would go,
+      refuses the restore before its mark and before anything is removed. So a restore of an older
+      archive over a state root with later generations records itself as the revision after the
+      archive's last, and the same archive finishes a restore that stopped. Review of the records
+      version found the directories left empty, and review of the fix found the removal by path,
+      the flush that a crash could lose, and the stop after the sweep.
+- [ ] The restore writes the restored files relative to the state root it opened too, so a swap of
+      the state root for a link after its last check writes nothing into the target of the link.
+      The writes go by path today, after the restore makes sure that the path still names the root
+      it opened (review of the fix of the sweep, RRC1-001).
 - [x] Say what will be replaced, and require `--yes`.
 - [x] Mark the state root while a restore is replacing files, and refuse a start
       that finds the mark. A mixture of two installations starts and looks like a
