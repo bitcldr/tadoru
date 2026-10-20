@@ -505,6 +505,9 @@ and an unknown path keep their 405 and 404.
    today, so no call site of `auth` changes. That check reads one indexed row a second time. Its
    attempt counts nothing where it succeeds, because a success gives its reservation back. A
    credential revoked between the two reads gets 401 from the handler, which is the right answer.
+   The layer is `guard::role`, and `guard::row` finds the row, with `GET` standing for `HEAD`. A
+   matched route with no row answers 500, and so does a router built without its door. Both are
+   defects of this build, and failing closed keeps the route from serving with no check.
 2. **The body is bounded twice.** A declared `Content-Length` past the limit of the row answers
    413 at once, before the request takes anything from a budget. The layer wraps every other body
    in `http_body_util::Limited` at the limit of the row. So a body with no length that runs past it
@@ -1026,7 +1029,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       from 200 `/64`s of one `/48` to the limit of the `/48`. A test holds that bad tokens leave the
       login budget whole. `manual/accounts.md` says how the count works. This ticks the
       per-address task of `10-auth-tokens.md`. Exit criterion 3 needs it.
-- [ ] The guard of the role, as a layer that reads `ROUTES` and is not yet on any router. Unit
+- [x] The guard of the role, as a layer that reads `ROUTES` and is not yet on any router. Unit
       tests run it through a small router of its own. They hold the 401, the 429 and the 403. They
       hold the socket's word for a row that takes it, and a credential that wins over that word.
       Exit criterion 3 needs it.
@@ -1035,7 +1038,9 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       403. Both hold that the server read the head alone. A test on the socket holds that the uid of
       the server still writes. The OpenAPI document declares the 401, the 403 and the 429 on every
       protected route, and the order before 400 and 415. This ticks the body task of
-      `09-http-api.md`. Exit criterion 3 needs it.
+      `09-http-api.md`. The probe route `/door` of the tests gets an open row under `cfg(test)`,
+      and the module comment of `auth` stops saying that axum reads the body first. Exit
+      criterion 3 needs it.
 - [ ] The limits of a body and the two budgets of bodies in flight. A test holds a head that
       declares one byte past the limit of its row to 413, with nothing taken from a budget. A test
       holds a body with no length that runs past the limit to 413. A test fills the open budget with
