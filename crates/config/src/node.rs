@@ -31,6 +31,10 @@ const CONSOLE_PORT: u16 = 8443;
 /// Where `api_listen` listens when an address names no port. Not 8053, the port of `http_listen`.
 const API_PORT: u16 = 8453;
 
+/// How many addresses and subnets `api_trust` can hold. A home network has one reverse proxy, or
+/// two.
+pub const MAX_API_TRUST: usize = 16;
+
 /// Where DNS over TLS listens when an address names no port (RFC 7858 section 3.1).
 const TLS_PORT: u16 = 853;
 
@@ -145,6 +149,8 @@ pub struct Node {
     metrics_listen: Option<SocketAddr>,
     console_listen: Vec<SocketAddr>,
     api_listen: Vec<SocketAddr>,
+    api_trust: Vec<dns_proto::IpNet>,
+    api_client_header: String,
     udp_workers: Workers,
     exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
     outbound_addresses: Vec<IpAddr>,
@@ -404,6 +410,16 @@ impl Node {
         &self.api_listen
     }
 
+    /// The proxies whose client header `console_listen` and `api_listen` believe.
+    pub fn api_trust(&self) -> &[dns_proto::IpNet] {
+        &self.api_trust
+    }
+
+    /// The header a proxy of [`Node::api_trust`] names the client in, as the file writes it.
+    pub fn api_client_header(&self) -> &str {
+        &self.api_client_header
+    }
+
     /// How many UDP workers can be asked for. Past the top the sockets cost
     /// more than the parallelism returns, and a typed-in 10000 is a mistake
     /// either way. Zero is the file's way of writing "one per core".
@@ -619,6 +635,14 @@ impl Node {
                 ],
                 "TCP",
             )?,
+        };
+        let api_trust = match raw.api_trust {
+            None => defaults.api_trust,
+            Some(entries) => trusted_proxies(file, &entries)?,
+        };
+        let api_client_header = match raw.api_client_header {
+            None => defaults.api_client_header,
+            Some(name) => header_name(file, "api_client_header", name)?,
         };
         // One UDP port serves one protocol as well. `listen` holds UDP on every entry, and the two
         // QUIC lists hold UDP alone, so they meet `listen` and each other, never `tls_listen`.
@@ -989,6 +1013,8 @@ impl Node {
             metrics_listen,
             console_listen,
             api_listen,
+            api_trust,
+            api_client_header,
             udp_workers,
             exclude_ports,
             outbound_addresses,
@@ -1046,6 +1072,8 @@ impl Default for Node {
             // a certificate.
             console_listen: Vec::new(),
             api_listen: Vec::new(),
+            api_trust: Vec::new(),
+            api_client_header: String::from(HTTP_CLIENT_HEADER),
             udp_workers: Workers::PerCore,
             exclude_ports: Vec::new(),
             // The kernel chooses, by the rules of RFC 6724, which is right on a machine with one
@@ -1497,6 +1525,38 @@ fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<dns_proto::IpNet
     Ok(ranges)
 }
 
+/// `api_trust`, read and checked: the rules of a list of clients, 16 entries at most, and no list
+/// that holds every address of a family. Such a list lets any machine choose the address that its
+/// failed logins count under.
+fn trusted_proxies(file: &Path, entries: &[String]) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
+    let setting = "api_trust";
+    if entries.len() > MAX_API_TRUST {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "holds {} entries, and it takes {MAX_API_TRUST} at most",
+                entries.len()
+            ),
+        ));
+    }
+    let ranges = client_ranges(file, setting, entries)?;
+    for (family, v4) in [("IPv4", true), ("IPv6", false)] {
+        if holds_every_address(&ranges, v4) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!(
+                    "the entries together hold every {family} address, so any machine could name \
+                     its own client address. Name the reverse proxies, by address or by their own \
+                     subnet"
+                ),
+            ));
+        }
+    }
+    Ok(ranges)
+}
+
 /// Whether the entries of `ranges` of one family, IPv4 where `v4` holds, together hold every
 /// address of it. Each entry is a span of numbers, and the sorted spans must leave no gap from the
 /// first address to the last.
@@ -1656,6 +1716,8 @@ impl From<&Node> for raw::Node {
             api_listen: Some(raw::AddressList(
                 node.api_listen.iter().map(ToString::to_string).collect(),
             )),
+            api_trust: Some(node.api_trust.iter().map(ToString::to_string).collect()),
+            api_client_header: Some(node.api_client_header.clone()),
             udp_workers: Some(match node.udp_workers {
                 Workers::PerCore => 0,
                 Workers::Fixed(n) => u32::try_from(n.get()).unwrap_or(u32::MAX),
@@ -2848,6 +2910,8 @@ mod tests {
             udp_workers = 7
             console_listen = ["10.0.0.1", "[2001:db8::1]:9443"]
             api_listen = ["10.0.0.2:8453", "2001:db8::2"]
+            api_trust = ["10.0.0.9", "2001:db8::/64"]
+            api_client_header = "X-Real-IP"
             {CERTIFICATE}"#
         );
 
@@ -2874,6 +2938,8 @@ mod tests {
         let node = parse("").unwrap();
         assert!(node.console_listen().is_empty());
         assert!(node.api_listen().is_empty());
+        assert!(node.api_trust().is_empty());
+        assert_eq!(node.api_client_header(), "X-Forwarded-For");
 
         let node = parse(&format!(
             r#"
@@ -3090,6 +3156,65 @@ mod tests {
                 error.problem
             );
         }
+    }
+
+    /// `api_trust` is a list of clients of 16 entries at most that cannot hold every address of a
+    /// family, and `api_client_header` is a header name.
+    #[test]
+    fn api_trust_names_a_few_proxies_by_a_header() {
+        let node = parse(
+            r#"
+            api_trust = ["192.168.1.10", "fd00::/64"]
+            api_client_header = "X-Real-IP"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(node.api_trust().len(), 2);
+        assert_eq!(node.api_client_header(), "X-Real-IP");
+
+        let refused = |text: &str, setting: &str, words: &str| {
+            let error = parse(text).expect_err(text);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
+            assert!(error.problem.contains(words), "{text}: {}", error.problem);
+        };
+        let many: Vec<String> = (1..=17).map(|n| format!("\"192.168.1.{n}\"")).collect();
+        refused(
+            &format!("api_trust = [{}]", many.join(", ")),
+            "api_trust",
+            "16 at most",
+        );
+        assert!(parse(&format!("api_trust = [{}]", many[..16].join(", "))).is_ok());
+        refused(
+            r#"api_trust = ["0.0.0.0/0"]"#,
+            "api_trust",
+            "every IPv4 address",
+        );
+        refused(
+            r#"api_trust = ["0.0.0.0/1", "128.0.0.0/1"]"#,
+            "api_trust",
+            "every IPv4",
+        );
+        refused(r#"api_trust = ["::/0"]"#, "api_trust", "every IPv6 address");
+        refused(
+            r#"api_trust = ["::ffff:0:0/96"]"#,
+            "api_trust",
+            "IPv4 address as an IPv6",
+        );
+        refused(
+            r#"api_trust = ["proxy.home.lan"]"#,
+            "api_trust",
+            "not an address",
+        );
+        refused(
+            r#"api_client_header = "X Forwarded""#,
+            "api_client_header",
+            "not a header name",
+        );
+        refused(
+            r#"api_client_header = """#,
+            "api_client_header",
+            "not a header name",
+        );
     }
 
     #[test]

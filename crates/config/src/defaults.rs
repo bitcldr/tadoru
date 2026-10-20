@@ -364,6 +364,16 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # api_listen = []
 
+#: The reverse proxies whose client header console_listen and api_listen
+#: believe. An address or a subnet per entry. Up to 16 entries. Empty by
+#: default, and a list that holds every address is refused.
+
+# api_trust = []
+
+#: The header a proxy of api_trust names the client in.
+
+# api_client_header = "X-Forwarded-For"
+
 #: }}}
 
 #: Workers {{{
@@ -1594,9 +1604,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file` and `tls_server_name` are not among the
-        // 38, for the reason `root_hints` gives below: they have no default, so the file names them
+        // 40, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 38);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 40);
         // `root_hints` is not among the 42. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
