@@ -1185,6 +1185,12 @@ fuzz_target!(|data: &[u8]| {
         policy_explained(&update, &apex, change);
     }
     replay_explained(&zone, after, change);
+    // The bound of the text after is the bound before, carried by the change (ADR-094).
+    assert_eq!(
+        change.text_bound_after(zone.text_bound()),
+        Some(after.text_bound()),
+        "the change carries another bound of the text"
+    );
 
     // The change accounts for every record: before, less what it removed, plus what it added.
     let mut expected = counted(zone.holds());
@@ -1309,6 +1315,12 @@ fuzz_target!(|data: &[u8]| {
 
     // The export is the text an operator takes to another server and back.
     let exported = after.export();
+    assert!(
+        exported.len() as u64 <= after.text_bound(),
+        "an export of {} octets over its bound of {}",
+        exported.len(),
+        after.text_bound()
+    );
     if exported.len() <= MAX_TEXT_BYTES {
         let again = Zone::read(
             ZoneId::new("fuzzed").expect("an id this target writes"),
