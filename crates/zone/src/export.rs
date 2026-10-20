@@ -44,6 +44,43 @@ impl Zone {
 }
 
 impl Zone {
+    /// An upper bound of the octets of [`Zone::export`], which adds up record by record (ADR-094).
+    ///
+    /// The export itself does not add up: `$TTL` and the widths of its columns follow the whole
+    /// zone. This bound takes each line at the widest that the export lays it out: the master line
+    /// of the record ([`Zone::record_text_bound`]), the lines of `$ORIGIN` and `$TTL`, and each
+    /// ANAME target. So the bound of a zone after a change is the bound before with the records of
+    /// the change taken away and added ([`crate::Change::text_bound_after`]), and no update counts
+    /// the records of its zone one by one.
+    pub fn text_bound(&self) -> u64 {
+        let records = self
+            .holds()
+            .chain(self.turned_off())
+            .map(Self::record_text_bound);
+        let anames = self.anames.values().flat_map(|owner| {
+            let name = text_length(owner.name());
+            owner
+                .targets()
+                .iter()
+                .map(move |target| name + text_length(target) + ANAME_SLACK)
+        });
+        let head = text_length(&self.apex) + HEAD_SLACK;
+        records
+            .chain(anames)
+            .fold(head, |total, line| total.saturating_add(line))
+    }
+
+    /// The most octets that `record` takes in [`Zone::export`], served or turned off: its master
+    /// line and [`LINE_SLACK`], and a SOA with [`SOA_SLACK`] more for the lines of its numbers.
+    pub fn record_text_bound(record: &Record<'_>) -> u64 {
+        let line = u64::try_from(Self::master_line(record).len()).unwrap_or(u64::MAX);
+        let soa = match record.record_type() {
+            RecordType::SOA => SOA_SLACK,
+            _ => 0,
+        };
+        line.saturating_add(LINE_SLACK).saturating_add(soa)
+    }
+
     /// `record` as one line of a master file with its owner absolute: the owner, the lifetime,
     /// the class, the type and the data. The data is in the text form where the reader of a zone
     /// file takes it, and in the generic form of RFC 3597 section 5 otherwise, as the export
@@ -60,6 +97,47 @@ impl Zone {
         let _ = write_data(&mut out, record);
         out
     }
+}
+
+/// What a line of the export takes at most past the master line of its record. The master line
+/// holds the owner whole, one space, the lifetime of one digit or more, the class `IN`, the type
+/// and the data, eight octets past the owner and the data at least. The export pads the owner to
+/// [`OWNER_WIDTH`] where it is shorter, the lifetime to ten digits, and the type to
+/// [`TYPE_WIDTH`], and ends the line: 33, 11, 3, 17 and 1 octets past the owner and the data, 65 in
+/// all. An `;off` line pads nothing, and a relative owner is never longer than the whole name.
+const LINE_SLACK: u64 = 64;
+
+/// What the numbers of a SOA take past [`LINE_SLACK`]. The export writes the SOA in 559 octets at
+/// most past its owner and its two names: the padded columns, the two names and the parenthesis,
+/// five lines of an indent of up to 64 columns, ten digits and the comment of the number, and the
+/// line of the closing parenthesis. Its master line takes 19 octets past them at least, with the
+/// five numbers. So the SOA takes 540 octets at most past its master line.
+const SOA_SLACK: u64 = 512;
+
+/// The lines of `$ORIGIN` and `$TTL` past the apex: 9 octets, and 6 with ten digits.
+const HEAD_SLACK: u64 = 25;
+
+/// An ANAME line past its owner and its target: the padded columns of [`LINE_SLACK`] and the
+/// type word `ANAME`, 65 octets at most.
+const ANAME_SLACK: u64 = 80;
+
+/// The longest type word: a mnemonic of `dns-proto`, or `TYPE65535`. A test holds every value of a
+/// type to it.
+const TYPE_WIDTH: usize = 16;
+
+// The sums of the three comments above, so a wider column cannot leave a bound short.
+const _: () = {
+    let columns = OWNER_WIDTH as u64 + 1 + 11 + 3 + TYPE_WIDTH as u64 + 1 + 1;
+    assert!(columns <= LINE_SLACK + 8);
+    assert!(columns <= ANAME_SLACK);
+    let indent = OWNER_WIDTH as u64 + 1 + 10 + 1 + 4 + TYPE_WIDTH as u64;
+    let soa = columns - 1 + 4 + 5 * (indent + 10 + 3 + 7 + 1) + indent + 2;
+    assert!(soa <= LINE_SLACK + SOA_SLACK + 19);
+};
+
+/// The octets of the text of `name`, as the export writes it whole.
+fn text_length(name: &Name<'_>) -> u64 {
+    u64::try_from(name.to_string().len()).unwrap_or(u64::MAX)
 }
 
 /// One line of the export before it is laid out: an owner and the rest of its record.
@@ -605,6 +683,84 @@ MiXeD    IN A     192.168.1.33
         assert!(text.contains("\n$TTL 60\n"), "{text}");
     }
 
+    /// The bound of a zone holds its export: the rich zone, a zone at the widest of every column,
+    /// and many zones that a seeded generator writes, with long and escaped owners, long lifetimes,
+    /// generic data, records turned off and ANAME sets (ADR-094).
+    #[test]
+    fn the_text_bound_holds_the_export() {
+        let holds = |zone: &Zone| {
+            let (export, bound) = (zone.export(), zone.text_bound());
+            assert!(
+                u64::try_from(export.len()).unwrap() <= bound,
+                "{} octets over a bound of {bound}:\n{export}",
+                export.len()
+            );
+        };
+        holds(&zone("home.arpa", RICH));
+
+        let long = "l".repeat(63);
+        let widest = format!(
+            "@ 2147483647 IN SOA {long}.{long}.{long}. {long}.{long}.{long}. \
+             ( 4294967295 4294967295 4294967295 4294967295 4294967295 )\n\
+             @ 2147483647 IN NS ns\n\
+             ns 1 IN A 192.0.2.1\n\
+             {long}.{long} 2147483647 IN TYPE65534 \\# 0\n\
+             ;off a 7 IN TYPE65000 \\# 1 00\n"
+        );
+        holds(&zone("home.arpa", &widest));
+
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for _ in 0..300 {
+            let mut text = String::from(
+                "$TTL 300\n@ IN SOA ns admin ( 1 2 3 4 5 )\n@ IN NS ns\nns IN A 192.0.2.1\n",
+            );
+            for at in 0..next(40) {
+                let label = match next(4) {
+                    0 => "x".repeat(usize::try_from(1 + next(58)).unwrap()),
+                    1 => String::from("sp\\032a\\.ce"),
+                    2 => format!(
+                        "h{at}.{}",
+                        "y".repeat(usize::try_from(1 + next(40)).unwrap())
+                    ),
+                    _ => format!("h{at}"),
+                };
+                let ttl = [0, 1, 300, 86_400, 2_147_483_647][usize::try_from(next(5)).unwrap()];
+                let data = match next(6) {
+                    0 => format!("A 192.0.2.{}", next(250)),
+                    1 => String::from("AAAA 2001:db8::1"),
+                    2 => format!(
+                        "TXT \"{}\" \"\\200\\\\\"",
+                        "t".repeat(usize::try_from(next(255)).unwrap())
+                    ),
+                    3 => format!("MX {} mail.example.", next(65_535)),
+                    4 => format!("TYPE{} \\# 2 ABCD", 65_000 + next(500)),
+                    _ => format!("ANAME target{at}.example."),
+                };
+                let off = match next(5) {
+                    0 if !data.starts_with("ANAME") => ";off ",
+                    _ => "",
+                };
+                text.push_str(&format!("{off}{label}-{at} {ttl} IN {data}\n"));
+            }
+            holds(&zone("home.arpa", &text));
+        }
+    }
+
+    /// Every type word fits the column of the bound, the numbers no mnemonic names included.
+    #[test]
+    fn every_type_word_fits_its_column() {
+        for value in 0..=u16::MAX {
+            let word = RecordType::new(value).to_string();
+            assert!(word.len() <= TYPE_WIDTH, "{word}");
+        }
+    }
+
     /// Every zone of the fixture that BIND serves in the differential test reads back from its
     /// export.
     #[test]
@@ -622,6 +778,7 @@ MiXeD    IN A     192.168.1.33
             let text = std::fs::read_to_string(directory.join("records.zone")).expect("records");
             let first = zone(apex, &text);
             let exported = first.export();
+            assert!(u64::try_from(exported.len()).unwrap() <= first.text_bound());
             let second = zone(apex, &exported);
             assert_eq!(content(&second), content(&first), "{exported}");
             assert_eq!(second.export(), exported);
