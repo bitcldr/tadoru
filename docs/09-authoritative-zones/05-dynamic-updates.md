@@ -522,6 +522,24 @@ What is built (`crates/zone/src/update.rs`):
   says, and the replay refuses a flag that does not fit the zone (`ReplayError::NotOff`,
   `OffSoa`). A refresh time waits for the task that writes it. `Zone::with_records` rebuilds a zone from records for both,
   with its ANAME sets, the warnings about its files and its policy.
+- `Zone::replay_all` (`crates/zone/src/replay.rs`) replays a run of the journal and builds the zone
+  once. Each transaction gets every check of `Zone::replay` but the rules of a zone, in the same
+  order, at the cost of its records. The sets (`Replaying`) and the list of records turned off carry
+  over the run. A set drops the gaps of its removals where they outnumber its records, and an empty
+  set or owner goes, so a long run holds the zone and not its history. The list keeps the index of
+  its keys for the run, built again after a compaction of the list, and the build of the zone at the
+  head reads the list once more. The serial comes from the SOA at the apex of the sets
+  (`Replaying::serial_at`). The rules of a zone, the compile, `with_off` and `check_targets`, run
+  once, on the zone at the head. On any refusal, on an apex with no SOA or two, and on a zone at the
+  head that breaks a rule, it replays one by one, so every error is the error of `Zone::replay` at
+  the same transaction. There is one difference, for a journal that this build did not write. A run
+  where one transaction breaks a rule, and a later one mends it, replays to the mended zone, which
+  keeps every rule. The replay one by one refuses the first transaction. An update builds the zone
+  after it with the rules, so a journal of this build never holds such a transaction. Such a journal
+  comes from a build with looser rules, after an upgrade, or from another writer: a checksum guards
+  the frames, and nothing authenticates them. The mended zone comes only where the whole run folds.
+  Any refusal judges the run one by one, which stops at the first break. The maintainer chose this
+  on 2026-10-20 over a second copy of the rules, which would check what each transaction touches.
 
 `update` builds a new `Zone` from the old one and the change. A zone of 100,000 records costs a copy
 of its maps per update. The benchmark of this task measures that cost, and a persistent map is the

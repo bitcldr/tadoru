@@ -6,8 +6,13 @@
 //! [`Zone::update`] made, and the update builds the zone after by replaying that change, so a
 //! replay of the journal gives the zone that the update served. A transaction that does not fit
 //! gives no zone at all, so a caller cannot serve half of one.
+//!
+//! [`Zone::replay_all`] replays a whole journal and builds the zone once, at the end. Each
+//! transaction is checked against the sets as it comes, at the cost of its records, and the rules
+//! of a zone run on the zone at the head alone. On any refusal it replays one by one, so every
+//! error is the error of [`Zone::replay`] at the same transaction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use dns_proto::{Class, Name, Record, RecordType};
 
@@ -168,7 +173,94 @@ impl Zone {
     /// record and records the serial of the zone. A thaw and a base are refused, because no
     /// replay crosses a base.
     pub fn replay(&self, transaction: &Transaction) -> Result<Zone, ReplayError> {
+        self.takes_transactions()?;
+        if !Self::alone(transaction, self.soa().serial)? {
+            return Ok(self.clone());
+        }
+        // The records removed, in order, then the records added. A record turned off leaves the
+        // served set as written and joins the end of the list of records turned off, and a record
+        // turned on goes the other way. A record of the list is taken by the identity of a record
+        // of a set, as the reader holds the list (`07-zone-types.md`). Review found it taken as
+        // written, so a record turned on with another lifetime stopped the zone.
+        let mut replaying = Replaying::of_zone(self);
+        let mut off = Off::of(self.turned_off());
+        Self::onto(transaction, &mut replaying, &mut off)?;
         let sequence = transaction.sequence;
+        let zone = self
+            .with_records_and_off(replaying.into_records(), off.into_records())
+            .map_err(|error| ReplayError::Broken { sequence, error })?;
+        let after = zone.soa().serial;
+        if after != transaction.serial_after {
+            return Err(ReplayError::SerialAfter {
+                sequence,
+                transaction: transaction.serial_after,
+                zone: after,
+            });
+        }
+        Ok(zone)
+    }
+
+    /// The zone after `transactions`, a run of the journal in order, as [`Zone::replay`] of each
+    /// in turn gives it, with the zone built once.
+    ///
+    /// Each transaction is checked as it comes against the sets, the records turned off and the
+    /// serial that the transactions before it left: every check of [`Zone::replay`] but the rules
+    /// of a zone, at the cost of its records. The serial is the one of the SOA record at the apex.
+    /// After the last transaction, the zone is built once, and the rules of a zone run on it. Where
+    /// any check refuses, where the apex holds no SOA or two, or where the zone at the end breaks
+    /// a rule, the transactions are replayed one by one, so the error is the error of
+    /// [`Zone::replay`] at the same transaction, and a fold that fails costs what the replay one by
+    /// one costs.
+    ///
+    /// One difference stands. The rules of a zone run on the zone at the end, not on the zone after
+    /// each transaction. So a journal where one transaction breaks a rule, and a later one mends
+    /// it, replays here to the mended zone, where [`Zone::replay`] refuses the first. This build
+    /// never writes such a journal: an update builds the zone after it with the rules. Such a
+    /// journal comes from a build with looser rules, or from another writer. The mended zone comes
+    /// only where the whole run folds. Any refusal judges the run one by one, which stops at the
+    /// first break.
+    pub fn replay_all<'t, I>(&self, transactions: I) -> Result<Zone, ReplayError>
+    where
+        I: IntoIterator<Item = &'t Transaction>,
+        I::IntoIter: Clone,
+    {
+        let mut transactions = transactions.into_iter();
+        match self.folded(transactions.clone()) {
+            Some(zone) => Ok(zone),
+            None => {
+                transactions.try_fold(self.clone(), |zone, transaction| zone.replay(transaction))
+            }
+        }
+    }
+
+    /// The fold of [`Zone::replay_all`], or `None` where it gives way to the replay one by one.
+    fn folded<'t>(&self, transactions: impl Iterator<Item = &'t Transaction>) -> Option<Zone> {
+        let mut transactions = transactions.peekable();
+        transactions.peek()?;
+        self.takes_transactions().ok()?;
+        let mut serial = self.soa().serial;
+        let mut sets: Option<(Replaying, Off)> = None;
+        for transaction in transactions {
+            if !Self::alone(transaction, serial).ok()? {
+                continue;
+            }
+            let (replaying, off) =
+                sets.get_or_insert_with(|| (Replaying::of_zone(self), Off::of(self.turned_off())));
+            Self::onto(transaction, replaying, off).ok()?;
+            serial = replaying
+                .serial_at(&self.apex)
+                .filter(|after| *after == transaction.serial_after)?;
+        }
+        let Some((replaying, off)) = sets else {
+            return Some(self.clone());
+        };
+        self.with_records_and_off(replaying.into_records(), off.into_records())
+            .ok()
+            .filter(|zone| zone.soa().serial == serial)
+    }
+
+    /// Refuse a zone that takes no transaction: one this build serves itself, and a stopped zone.
+    fn takes_transactions(&self) -> Result<(), ReplayError> {
         if self.origin != Origin::Operator {
             return Err(ReplayError::BuiltIn {
                 apex: self.apex.clone(),
@@ -180,6 +272,14 @@ impl Zone {
                 reason: reason.to_owned(),
             });
         }
+        Ok(())
+    }
+
+    /// The checks of `transaction` that read it alone and `serial`, the serial of the zone before
+    /// it, in the order of [`Zone::replay`]. Whether it changes records: a freeze that fits
+    /// changes none.
+    fn alone(transaction: &Transaction, serial: u32) -> Result<bool, ReplayError> {
+        let sequence = transaction.sequence;
         if transaction.kind.is_mark()
             && !(transaction.removed.is_empty() && transaction.added.is_empty())
         {
@@ -198,9 +298,8 @@ impl Zone {
                         after: transaction.serial_after,
                     });
                 }
-                let serial = self.soa().serial;
                 return if transaction.serial_before == serial {
-                    Ok(self.clone())
+                    Ok(false)
                 } else {
                     Err(ReplayError::FreezeSerial {
                         sequence,
@@ -272,7 +371,6 @@ impl Zone {
                 after: transaction.serial_after,
             });
         }
-        let serial = self.soa().serial;
         if transaction.serial_before != serial {
             return Err(ReplayError::SerialBefore {
                 sequence,
@@ -280,13 +378,17 @@ impl Zone {
                 zone: serial,
             });
         }
-        // The records removed, in order, then the records added. A record turned off leaves the
-        // served set as written and joins the end of the list of records turned off, and a record
-        // turned on goes the other way. A record of the list is taken by the identity of a record
-        // of a set, as the reader holds the list (`07-zone-types.md`). Review found it taken as
-        // written, so a record turned on with another lifetime stopped the zone.
-        let mut replaying = Replaying::of_zone(self);
-        let mut off = Off::of(self.turned_off());
+        Ok(true)
+    }
+
+    /// The removals of `transaction`, in order, then its adds, onto the sets of `replaying` and
+    /// the records turned off of `off`, as [`Zone::replay`] makes them.
+    fn onto(
+        transaction: &Transaction,
+        replaying: &mut Replaying,
+        off: &mut Off,
+    ) -> Result<(), ReplayError> {
+        let sequence = transaction.sequence;
         for removed in &transaction.removed {
             let record = &removed.record;
             match removed.how {
@@ -307,32 +409,32 @@ impl Zone {
         }
         // An add of a record that is turned off changes nothing, as in an update
         // (`07-zone-types.md`, ADR-069): the record stays off, and only turning it on brings it
-        // back. The list is read as the removals left it, and for the types that the adds hold
-        // alone, so the check costs the records and not their pairs. A SOA is never turned off,
-        // so the serial still moves.
-        let types: HashSet<RecordType> = transaction
-            .added
-            .iter()
-            .map(|added| added.record.record_type())
-            .collect();
-        let mut keys: HashSet<_> = off
-            .records()
-            .filter(|record| types.contains(&record.record_type()))
-            .map(record_key)
-            .collect();
+        // back. The list is read as the removals left it, through its index, and a turn-on or an
+        // add off of this transaction decides its key from then on. So the check costs the records
+        // of the transaction, and a fold of a journal builds the index once. Review found the
+        // list read again for each transaction.
+        let mut decided: HashMap<RecordKey, bool> = HashMap::new();
         for added in &transaction.added {
             let record = &added.record;
+            let key = record_key(record);
             match added.how {
-                Addition::New if keys.contains(&record_key(record)) => continue,
-                Addition::New => {}
+                Addition::New => {
+                    let held_off = match decided.get(&key) {
+                        Some(off) => *off,
+                        None => off.holds(&key),
+                    };
+                    if held_off {
+                        continue;
+                    }
+                }
                 Addition::TurnedOn => {
                     if !off.take(record) {
                         return Err(not_off(sequence, record));
                     }
-                    keys.remove(&record_key(record));
+                    decided.insert(key, false);
                 }
                 Addition::AddedOff => {
-                    keys.insert(record_key(record));
+                    decided.insert(key, true);
                     off.push(record.clone());
                     continue;
                 }
@@ -341,29 +443,21 @@ impl Zone {
                 return Err(held(sequence, record));
             }
         }
-        let zone = self
-            .with_records_and_off(replaying.into_records(), off.into_records())
-            .map_err(|error| ReplayError::Broken { sequence, error })?;
-        let after = zone.soa().serial;
-        if after != transaction.serial_after {
-            return Err(ReplayError::SerialAfter {
-                sequence,
-                transaction: transaction.serial_after,
-                zone: after,
-            });
-        }
-        Ok(zone)
+        Ok(())
     }
 }
 
 /// The records turned off while a replay changes them, each taken by its [`record_key`], the
 /// identity of a record of the list: its owner in any case, its type and its canonical data, and
 /// not its lifetime (`07-zone-types.md`). Through an index, so a transaction costs its records and
-/// not their pairs with the list.
+/// not their pairs with the list. A fold keeps one list, and its index, for a whole journal.
 struct Off {
     records: Vec<Option<Record<'static>>>,
-    /// The places of each key, built at the first take, as most transactions take none.
+    /// The places of each key, lowest last, built at the first look, as most transactions take
+    /// none.
     index: Option<HashMap<RecordKey, Vec<usize>>>,
+    /// The records of the list that are not taken.
+    live: usize,
 }
 
 impl Off {
@@ -371,13 +465,13 @@ impl Off {
         Self {
             records: records.iter().cloned().map(Some).collect(),
             index: None,
+            live: records.len(),
         }
     }
 
-    /// Whether the list held a record of the key of `record`, which it no longer does.
-    fn take(&mut self, record: &Record<'static>) -> bool {
+    fn index(&mut self) -> &mut HashMap<RecordKey, Vec<usize>> {
         let records = &self.records;
-        let index = self.index.get_or_insert_with(|| {
+        self.index.get_or_insert_with(|| {
             let mut index: HashMap<RecordKey, Vec<usize>> = HashMap::new();
             for (at, held) in records.iter().enumerate().rev() {
                 if let Some(held) = held {
@@ -385,25 +479,46 @@ impl Off {
                 }
             }
             index
-        });
-        let Some(at) = index.get_mut(&record_key(record)).and_then(Vec::pop) else {
+        })
+    }
+
+    /// Whether the list holds a record of `key`.
+    fn holds(&mut self, key: &RecordKey) -> bool {
+        self.index()
+            .get(key)
+            .is_some_and(|places| !places.is_empty())
+    }
+
+    /// Whether the list held a record of the key of `record`, which it no longer does.
+    fn take(&mut self, record: &Record<'static>) -> bool {
+        let Some(at) = self.index().get_mut(&record_key(record)).and_then(Vec::pop) else {
             return false;
         };
-        self.records.get_mut(at).and_then(Option::take).is_some()
+        let taken = self.records.get_mut(at).and_then(Option::take).is_some();
+        if taken {
+            self.live -= 1;
+            self.compact();
+        }
+        taken
     }
 
     fn push(&mut self, record: Record<'static>) {
+        let at = self.records.len();
         if let Some(index) = &mut self.index {
-            index
-                .entry(record_key(&record))
-                .or_default()
-                .insert(0, self.records.len());
+            index.entry(record_key(&record)).or_default().insert(0, at);
         }
         self.records.push(Some(record));
+        self.live += 1;
     }
 
-    fn records(&self) -> impl Iterator<Item = &Record<'static>> {
-        self.records.iter().flatten()
+    /// Drop the gaps that takes left, where they outnumber the records, so a long fold holds the
+    /// list and not its history. Each record keeps its place in the order, and the index is built
+    /// again at the next look, which the takes since the last compaction pay for.
+    fn compact(&mut self) {
+        if self.records.len() > 2 * self.live + 16 {
+            self.records.retain(Option::is_some);
+            self.index = None;
+        }
     }
 
     fn into_records(self) -> Vec<Record<'static>> {
@@ -734,5 +849,493 @@ mod tests {
         let after = zone.replay(&both).unwrap();
         assert!(served(&after, "www 60 IN A 192.0.2.80"));
         assert!(!off(&after, "www 60 IN A 192.0.2.80"));
+    }
+
+    /// A generator of numbers for the property test of the fold, seeded so that a failure runs
+    /// again the same.
+    struct Draw(u64);
+
+    impl Draw {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 >> 33).unwrap() % bound.max(1)
+        }
+
+        /// One line of a zone at home.arpa: a record at one of a few owners, served or turned off.
+        fn line(&mut self) -> String {
+            let (owner, last) = (self.below(12), self.below(250));
+            match self.below(5) {
+                0 => format!("h{owner} IN A 192.0.2.{last}"),
+                1 => format!("g{owner} 60 IN A 192.0.2.{last}"),
+                2 => format!("h{owner} IN TXT \"t{last}\""),
+                3 => format!("h{owner} IN AAAA 2001:db8::{last:x}"),
+                _ => format!(";off h{owner} IN A 198.51.100.{last}"),
+            }
+        }
+    }
+
+    /// A zone at home.arpa of up to 200 drawn lines past its SOA, its NS and the address of `ns`.
+    fn drawn_zone(draw: &mut Draw) -> Zone {
+        let mut lines = std::collections::BTreeSet::new();
+        for _ in 0..draw.below(201) {
+            lines.insert(draw.line());
+        }
+        let text = lines.into_iter().fold(
+            String::from("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n"),
+            |text, line| text + &line + "\n",
+        );
+        Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &text,
+        )
+        .unwrap()
+    }
+
+    /// A drawn change of `zone`: removals, adds, records turned off and on, deletions while off
+    /// and adds off, with the serial moved on by one. It can break a rule, which the caller sees.
+    fn drawn_change(draw: &mut Draw, zone: &Zone, sequence: u64) -> Transaction {
+        let served: Vec<Record<'static>> = zone
+            .holds()
+            .filter(|record| {
+                !matches!(record.record_type(), RecordType::SOA | RecordType::NS)
+                    && record.name != Name::from_text("ns.home.arpa").unwrap()
+            })
+            .cloned()
+            .collect();
+        let pick = |draw: &mut Draw, records: &[Record<'static>]| {
+            (!records.is_empty()).then(|| records[draw.below(records.len())].clone())
+        };
+        let new = |draw: &mut Draw| record(draw.line().trim_start_matches(";off "));
+        let mut change = Change::default();
+        for _ in 0..=draw.below(3) {
+            match draw.below(6) {
+                0 => change.removed.extend(pick(draw, &served)),
+                1 => change.added.push(new(draw)),
+                2 => {
+                    if let Some(record) = pick(draw, &served) {
+                        change.removed.push(record.clone());
+                        change.off_added.push(record);
+                    }
+                }
+                3 => {
+                    if let Some(record) = pick(draw, zone.turned_off()) {
+                        change.off_removed.push(record.clone());
+                        change.added.push(record);
+                    }
+                }
+                4 => change.off_removed.extend(pick(draw, zone.turned_off())),
+                _ => change.off_added.push(new(draw)),
+            }
+        }
+        let mut transaction = moving(zone, change);
+        transaction.sequence = sequence;
+        transaction
+    }
+
+    /// A journal of up to 40 drawn transactions onto `zone`, each of which replays onto the zone
+    /// before it, as a journal of this server does, with a freeze now and then. Gives the
+    /// journal and the zone at its head.
+    fn drawn_journal(draw: &mut Draw, start: &Zone) -> (Vec<Transaction>, Zone) {
+        let mut zone = start.clone();
+        let mut journal = Vec::new();
+        for sequence in 1..=u64::try_from(draw.below(41)).unwrap() {
+            if draw.below(8) == 0 {
+                let freeze = Transaction::freeze(sequence, zone.soa().serial, 1, [1; 16]);
+                journal.push(freeze);
+                continue;
+            }
+            for _ in 0..8 {
+                let transaction = drawn_change(draw, &zone, sequence);
+                if let Ok(after) = zone.replay(&transaction) {
+                    journal.push(transaction);
+                    zone = after;
+                    break;
+                }
+            }
+        }
+        (journal, zone)
+    }
+
+    /// The replay one by one of `journal` onto `zone`.
+    fn one_by_one(zone: &Zone, journal: &[Transaction]) -> Result<Zone, ReplayError> {
+        journal
+            .iter()
+            .try_fold(zone.clone(), |zone, transaction| zone.replay(transaction))
+    }
+
+    /// The fold of a journal gives what the replay one by one gives. On journals of drawn zones
+    /// whose every state keeps the rules, as this server writes them, it is the same zone: the
+    /// same sets in their order, the same records turned off and the same SOA. With one
+    /// transaction made wrong, it is the same error at the same transaction: a removal that the
+    /// zone does not hold, a serial before or after off by one, a thaw, a record of another class,
+    /// a SOA turned off, and a freeze at another serial.
+    #[test]
+    fn a_fold_gives_what_the_replay_one_by_one_gives() {
+        let mut draw = Draw(0x5eed_f01d_0bad_cafe);
+        let mut changes = 0;
+        for round in 0..300 {
+            let start = drawn_zone(&mut draw);
+            let (journal, head) = drawn_journal(&mut draw, &start);
+            changes += journal.iter().filter(|t| t.kind == Kind::Change).count();
+            assert_eq!(start.replay_all(&journal), Ok(head), "round {round}");
+            if journal.is_empty() {
+                continue;
+            }
+            let at = draw.below(journal.len());
+            let mut wrong = journal.clone();
+            let transaction = &mut wrong[at];
+            match draw.below(7) {
+                0 => transaction.removed.push(Removed {
+                    record: record("nowhere IN A 203.0.113.1"),
+                    how: Removal::Deleted,
+                }),
+                1 => transaction.serial_before = transaction.serial_before.wrapping_add(1),
+                2 => transaction.serial_after = transaction.serial_after.wrapping_add(1),
+                3 => transaction.kind = Kind::Thaw,
+                4 => transaction.added.push(Added {
+                    record: Record {
+                        class: Class::CH,
+                        ..record("chaos IN A 203.0.113.2")
+                    },
+                    refreshed: None,
+                    how: Addition::New,
+                }),
+                5 => {
+                    if let Some(soa) = transaction
+                        .removed
+                        .iter_mut()
+                        .find(|removed| removed.record.record_type() == RecordType::SOA)
+                    {
+                        soa.how = Removal::TurnedOff;
+                    }
+                }
+                _ => {
+                    let serial = transaction.serial_before.wrapping_add(5);
+                    *transaction = Transaction::freeze(transaction.sequence, serial, 1, [1; 16]);
+                }
+            }
+            assert_eq!(
+                start.replay_all(&wrong),
+                one_by_one(&start, &wrong),
+                "round {round}"
+            );
+        }
+        // The generator makes long journals, not empty ones: about 4,900 changes on this seed.
+        assert!(changes > 3_000, "{changes} changes");
+    }
+
+    /// A journal whose zone breaks a rule after one transaction, and a later one mends, replays
+    /// with the fold to the mended zone, where the replay one by one refuses the first. This is the
+    /// one difference of the fold, which `05-dynamic-updates.md` names. A zone at its head that
+    /// breaks a rule is refused as the replay one by one refuses it.
+    #[test]
+    fn a_fold_checks_the_rules_of_a_zone_at_the_head() {
+        let start = zone();
+        let alias = record("www 60 IN CNAME mail");
+        let mut broken = moving(
+            &start,
+            Change {
+                added: vec![alias.clone()],
+                ..Change::default()
+            },
+        );
+        broken.sequence = 1;
+        let refused = start.replay(&broken).unwrap_err();
+        assert!(
+            matches!(refused, ReplayError::Broken { sequence: 1, .. }),
+            "{refused}"
+        );
+        let soa = |serial: u32| {
+            let mut soa = start
+                .holds()
+                .find(|record| record.record_type() == RecordType::SOA)
+                .unwrap()
+                .clone();
+            if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
+                fields.serial = serial;
+            }
+            soa
+        };
+        let mended = Change {
+            removed: vec![soa(2), record("www 60 IN A 192.0.2.80")],
+            added: vec![soa(3)],
+            ..Change::default()
+        };
+        let mended = Transaction::change(2, (2, 3), 1, [0; 16], &mended);
+        let journal = [broken.clone(), mended];
+        assert_eq!(one_by_one(&start, &journal), Err(refused.clone()));
+        let head = start.replay_all(&journal).unwrap();
+        assert_eq!(head.soa().serial, 3);
+        assert!(served(&head, "www 60 IN CNAME mail"));
+        assert!(!served(&head, "www 60 IN A 192.0.2.80"));
+        assert_eq!(start.replay_all([&broken]), Err(refused));
+        assert_eq!(start.replay_all(&[] as &[Transaction]), Ok(start.clone()));
+    }
+
+    /// The SOA of [`zone`] at `serial`.
+    fn soa_at(serial: u32) -> Record<'static> {
+        let mut soa = zone()
+            .holds()
+            .find(|record| record.record_type() == RecordType::SOA)
+            .unwrap()
+            .clone();
+        if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
+            fields.serial = serial;
+        }
+        soa
+    }
+
+    /// A long fold holds the zone and not its history: 4,000 transactions that each move the
+    /// serial and give `www` another address leave the sets a few places long, and the list of
+    /// records turned off as long as it is. Review found the gaps of each removal kept, so the
+    /// SOA set that every transaction changes grew with the journal, and the read of the serial
+    /// with it.
+    #[test]
+    fn a_long_fold_holds_the_zone_and_not_its_history() {
+        // A second address at `www` that stays, so its set is never empty and keeps its gaps.
+        let start = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &format!("{TEXT}www 60 IN A 192.0.2.81\n"),
+        )
+        .unwrap();
+        let www = |last: u32| record(&format!("www 60 IN A 192.0.2.{}", 100 + last % 2));
+        let mut journal = Vec::new();
+        let (mut sets, mut off) = (Replaying::of_zone(&start), Off::of(start.turned_off()));
+        let places = sets.places();
+        for at in 0..4_000u32 {
+            let old = if at == 0 {
+                record("www 60 IN A 192.0.2.80")
+            } else {
+                www(at - 1)
+            };
+            let change = Change {
+                removed: vec![soa_at(at + 1), old],
+                added: vec![soa_at(at + 2), www(at)],
+                ..Change::default()
+            };
+            let transaction =
+                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change);
+            Zone::onto(&transaction, &mut sets, &mut off).unwrap();
+            assert_eq!(sets.serial_at(&start.apex), Some(at + 2));
+            assert!(
+                sets.places() <= places + 2 * 9,
+                "{} places at {at}",
+                sets.places()
+            );
+            journal.push(transaction);
+        }
+        // A record turned off and on again, 2,000 times, leaves no history in the list either.
+        let (mut sets, mut off) = (Replaying::of_zone(&start), Off::of(start.turned_off()));
+        let stays = record("www 60 IN A 192.0.2.81");
+        for at in 0..2_000u32 {
+            let mut change = Change {
+                removed: vec![soa_at(at + 1)],
+                added: vec![soa_at(at + 2)],
+                ..Change::default()
+            };
+            if at % 2 == 0 {
+                change.removed.push(stays.clone());
+                change.off_added.push(stays.clone());
+            } else {
+                change.added.push(stays.clone());
+                change.off_removed.push(stays.clone());
+            }
+            let transaction =
+                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change);
+            Zone::onto(&transaction, &mut sets, &mut off).unwrap();
+        }
+        assert!(
+            off.records.len() <= 2 * off.live + 16,
+            "{}",
+            off.records.len()
+        );
+        let head = start.replay_all(&journal).unwrap();
+        assert_eq!(head.soa().serial, 4_001);
+        assert!(served(&head, "www 60 IN A 192.0.2.101"));
+    }
+
+    /// The records turned off are read once for a fold, through the index of the list, and not
+    /// once for each transaction: a fold of 20 adds onto a zone of 200 records turned off computes
+    /// a few hundred keys, and not 20 times 200. Review found the list read again for each
+    /// transaction.
+    #[test]
+    fn a_fold_reads_the_records_turned_off_once() {
+        let off: String = (0..200)
+            .map(|at| format!(";off off{at} IN A 198.51.100.{}\n", at % 250))
+            .collect();
+        let start = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &format!("{TEXT}{off}"),
+        )
+        .unwrap();
+        let mut zone = start.clone();
+        let mut journal = Vec::new();
+        for at in 0..20 {
+            let mut transaction = moving(
+                &zone,
+                Change {
+                    added: vec![record(&format!("new{at} IN A 192.0.2.{at}"))],
+                    ..Change::default()
+                },
+            );
+            transaction.sequence = at + 1;
+            zone = zone.replay(&transaction).unwrap();
+            journal.push(transaction);
+        }
+        crate::RECORD_KEYS.with(|count| count.set(0));
+        let folded = start.replay_all(&journal).unwrap();
+        let keys = crate::RECORD_KEYS.with(core::cell::Cell::get);
+        assert_eq!(folded, zone);
+        // The index of the list, and the build of the zone at the head, which reads the list again.
+        assert!(keys < 3 * 200 + 20 * 10, "{keys} keys");
+    }
+
+    /// Each check that the fold shares with the replay one by one gives its own error, with its
+    /// fields, from both: a removal not held, a serial before that is not the serial of the zone
+    /// while the serial after is ahead of it, a SOA turned off, a record of class CH, a meta type, which
+    /// a zone does not hold, an add with a refresh time, a serial that does not move ahead, a thaw, a
+    /// freeze with a record, a freeze at another serial, and a serial after that the SOA does not
+    /// hold. Review found the serial before never reached, because the case moved the serial
+    /// before onto the serial after.
+    #[test]
+    fn each_check_of_a_fold_gives_its_own_error() {
+        let start = zone();
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let plain = || moving(&start, Change::default());
+        let mut cases: Vec<(Transaction, ReplayError)> = Vec::new();
+        let mut not_held = plain();
+        not_held.removed.push(Removed {
+            record: record("nowhere IN A 203.0.113.1"),
+            how: Removal::Deleted,
+        });
+        cases.push((
+            not_held,
+            ReplayError::NotHeld {
+                sequence: 1,
+                name: name("nowhere.home.arpa"),
+                rtype: RecordType::A,
+            },
+        ));
+        let mut before = plain();
+        (before.serial_before, before.serial_after) = (2, 3);
+        cases.push((
+            before,
+            ReplayError::SerialBefore {
+                sequence: 1,
+                transaction: 2,
+                zone: 1,
+            },
+        ));
+        let mut off_soa = plain();
+        off_soa.removed[0].how = Removal::TurnedOff;
+        cases.push((off_soa, ReplayError::OffSoa { sequence: 1 }));
+        let mut chaos = plain();
+        chaos.added.push(Added {
+            record: Record {
+                class: Class::CH,
+                ..record("chaos IN A 203.0.113.2")
+            },
+            refreshed: None,
+            how: Addition::New,
+        });
+        cases.push((
+            chaos,
+            ReplayError::Class {
+                sequence: 1,
+                name: name("chaos.home.arpa"),
+                rtype: RecordType::A,
+                class: Class::CH,
+            },
+        ));
+        let mut signed = plain();
+        signed.added.push(Added {
+            record: Record {
+                rdata: dns_proto::RData::Unknown(
+                    dns_proto::UnknownRdata::new(RecordType::new(200), &[0; 4]).unwrap(),
+                ),
+                ..record("sig IN A 203.0.113.3")
+            },
+            refreshed: None,
+            how: Addition::New,
+        });
+        cases.push((
+            signed,
+            ReplayError::NotZoneData {
+                sequence: 1,
+                name: name("sig.home.arpa"),
+                rtype: RecordType::new(200),
+            },
+        ));
+        let mut refreshed = plain();
+        refreshed.added[0].refreshed = std::num::NonZeroU64::new(1);
+        cases.push((refreshed, ReplayError::Refreshed { sequence: 1 }));
+        let mut back = plain();
+        back.serial_after = 1;
+        cases.push((
+            back,
+            ReplayError::SerialNotAhead {
+                sequence: 1,
+                before: 1,
+                after: 1,
+            },
+        ));
+        let mut thaw = Transaction::thaw(1, 1, 2, 1, [1; 16]);
+        cases.push((
+            thaw.clone(),
+            ReplayError::Kind {
+                sequence: 1,
+                kind: Kind::Thaw,
+            },
+        ));
+        thaw = Transaction::freeze(1, 1, 1, [1; 16]);
+        thaw.removed.push(Removed {
+            record: record("www 60 IN A 192.0.2.80"),
+            how: Removal::Deleted,
+        });
+        cases.push((
+            thaw,
+            ReplayError::MarkHoldsRecords {
+                sequence: 1,
+                kind: Kind::Freeze,
+            },
+        ));
+        cases.push((
+            Transaction::freeze(1, 9, 1, [1; 16]),
+            ReplayError::FreezeSerial {
+                sequence: 1,
+                transaction: 9,
+                zone: 1,
+            },
+        ));
+        let mut after = plain();
+        after.serial_after = 5;
+        cases.push((
+            after,
+            ReplayError::SerialAfter {
+                sequence: 1,
+                transaction: 5,
+                zone: 2,
+            },
+        ));
+        for (transaction, error) in cases {
+            assert_eq!(start.replay(&transaction), Err(error.clone()), "{error}");
+            assert_eq!(
+                start.replay_all([&transaction]),
+                Err(error.clone()),
+                "{error}"
+            );
+            let journal = [moving(&start, Change::default()), transaction];
+            let first = start.replay(&journal[0]).unwrap();
+            let mut second = journal[1].clone();
+            second.sequence = 2;
+            let each = first.replay(&second);
+            assert!(each.is_err(), "{error}: the second transaction replays");
+            assert_eq!(start.replay_all([&journal[0], &second]), each, "{error}");
+        }
     }
 }
