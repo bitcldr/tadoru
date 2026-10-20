@@ -199,19 +199,43 @@ The scheme moves the serial for every change that the server makes: an update, a
 through the API, an aging sweep, an ACME challenge, a rollback and `thaw --serial-bump`. A hand edit
 keeps the serial that the operator wrote.
 
-What is built: the update, the ACME record of DNS-01, which goes through the path of an update, and
-`thaw --serial-bump` are the producers so far. The thaw reads the scheme of the zone, and else of
-`[zones]` of the running revision, at the time of the thaw. `ConfigManager::apply_update` reads the
-scheme from `[zones]` in the snapshot that the active generation published, once per update, so a
-generation that changes `serial` counts from the next update with no restart. It reads the time of
-the serial under the lock of the applier, from the clock that `submit_update_while` takes, and not
-the moment the update arrived, which the ledger keeps. An update that waited for the lock across a
-midnight gets the new date. A transaction records its serial before and after, and the replay of the
-start checks them and computes none, so a scheme changed later does not change what a journal
-replays to. Each later producer reads the scheme the same way. The key of `zone.toml` adds the value
-of the zone in front of the table. A rollback puts back the files of the generation that it
-restores, with their serial, until the rollback task of `10-dynamic-updates-later.md` moves it
-forward.
+What is built: the update, the ACME record of DNS-01, which goes through the path of an update,
+`thaw --serial-bump` and a rollback are the producers so far. The thaw reads the scheme of the zone,
+and else of `[zones]` of the running revision, at the time of the thaw.
+`ConfigManager::apply_update` reads the scheme from `[zones]` in the snapshot that the active
+generation published, once per update, so a generation that changes `serial` counts from the next
+update with no restart. It reads the time of the serial under the lock of the applier, from the
+clock that `submit_update_while` takes, and not the moment the update arrived, which the ledger
+keeps. An update that waited for the lock across a midnight gets the new date. A transaction records
+its serial before and after, and the replay of the start checks them and computes none, so a scheme
+changed later does not change what a journal replays to. Each later producer reads the scheme the
+same way. The key of `zone.toml` adds the value of the zone in front of the table.
+
+A rollback moves the serial of each zone that it puts back behind a serial that the zone serves now
+(`command/rollback.rs`). The served serials are those that a secondary can hold:
+
+- the serial of the zone in the live snapshot, whatever revision it serves
+- the serial of the files of the running revision
+
+The rollback reads those files zone by zone, each file against the record of the revision, so a
+damaged file hides no other zone. The new serial is the next one after the served serial that is
+ahead of the others by RFC 1982. It comes from the scheme of the zone in the revision put back: its
+`zone.toml`, and else its `[zones]`, at the time of the rollback. Only the SOA line of
+`records.zone` changes, through `Document::apply`, as for `thaw --serial-bump`.
+
+The serial put back stays where it is ahead of every served serial, and where it is the served
+serial with the same records. It also stays, with a warning, in four cases:
+
+- no served serial is ahead of the others
+- the next serial is not ahead of each served serial
+- an `$INCLUDE` line splits `records.zone`, so the text does not take the serial
+- the text with the new serial passes the bound of one file or of the whole configuration
+
+The warnings go to the log before the generation is active, so a crash past the flip keeps them. A
+serial never refuses a rollback, because a rollback is the way out of a bad revision. This is case
+A. A zone that the running revision does not hold, such as one deleted since, keeps the serial of
+the revision put back. It is case B, with every zone after a restore, and is parked until phase 11,
+where zone transfers are designed. No secondary follows a serial before then.
 
 ### `query_from`
 
@@ -347,9 +371,13 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [ ] A record change and the turning of a record off or on through the record route move the
       serial by the scheme (needs the record change of `07-zone-types.md`).
 - [ ] An aging sweep moves the serial by the scheme (needs aging of `10-dynamic-updates-later.md`).
-- [ ] A rollback moves the serial forward from the last serial that the zone served, by the scheme
-      of the zone (needs the rollback task of `10-dynamic-updates-later.md`). Until then, a rollback
-      serves the serial of the generation that it restores, which is older.
+- [x] A rollback moves the serial forward from the serials that the zone serves now, by the scheme
+      of the zone, for each zone that the running revision holds (case A). A serial never refuses
+      it: a serial that no step can order, or whose text does not take it or does not fit, stays
+      with a warning.
+- [ ] Case B: the serial of a zone that a rollback brings back after the running revision deleted
+      it, and of every zone after a restore, ahead of the highest serial that it served. Parked
+      until phase 11, where zone transfers are designed: no secondary follows a serial before then.
 - [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
       server, and a `name_server` inside the new zone without its address in the request. BIND
       refuses to load a primary zone whose in-zone server has no address.

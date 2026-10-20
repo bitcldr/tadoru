@@ -270,6 +270,7 @@ pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
 mod remake;
+mod rollback;
 mod room;
 mod thaw;
 mod updates;
@@ -1471,16 +1472,16 @@ impl ConfigManager {
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
         // A checkpoint builds its file from the journal of its zone, which no payload carries.
-        let (files, checkpoint) = match &command.payload {
+        let (files, checkpoint, serial_notes) = match &command.payload {
             Payload::Checkpoint { zone, head } => {
                 let built = self.checkpointed(zone, *head, current)?;
-                (built.files, Some((built.zone, built.head)))
+                (built.files, Some((built.zone, built.head)), Vec::new())
             }
             // A change of a frozen zone meets the freeze first, even where its files do not build,
             // such as a `Set` of a key that the file cannot hold (`06-freeze-thaw.md`). Review found
             // such a change answered as a configuration that does not validate.
-            _ => match self.next_files(command, current) {
-                Ok(files) => (files, None),
+            _ => match self.next_files(command, current, now) {
+                Ok((files, notes)) => (files, None, notes),
                 Err(error) => {
                     self.check_frozen_touched(&command.payload, current)?;
                     return Err(error);
@@ -1763,7 +1764,14 @@ impl ConfigManager {
         //    here and step 5 leaves a generation active and a command reading
         //    `staged`. The recovery sees that the pointer already names the
         //    revision, and finishes the command as activated, without the checks.
+        // The warnings of the serials of a rollback come first, because a recovery that finishes
+        // the command after a crash past the flip does not make them again. Review found them lost.
+        for note in &serial_notes {
+            note.log();
+        }
         self.generations.activate(staged)?;
+        #[cfg(test)]
+        crash_point(CrashBefore::UnmovedWarning);
         for (zone, before, after) in unmoved {
             tracing::warn!(
                 zone = %zone,
@@ -1926,8 +1934,14 @@ impl ConfigManager {
         })
     }
 
-    /// The file set this command produces.
-    fn next_files(&self, command: &Command, current: Option<u64>) -> Result<FileSet, CommandError> {
+    /// The file set this command produces, and what a rollback logs of the serials that it moved
+    /// or kept, once its generation is active.
+    fn next_files(
+        &self,
+        command: &Command,
+        current: Option<u64>,
+        now: i64,
+    ) -> Result<(FileSet, Vec<rollback::SerialNote>), CommandError> {
         if let Payload::Rollback { to } = command.payload {
             // The content of an older revision, as a **new** one. The history
             // stays append-only, so the audit log can say "revision 9 restored
@@ -1956,7 +1970,9 @@ impl ConfigManager {
             })?;
             let files = self.files_of(to)?;
             verify_against(&generation, &files, &self.generations.directory(to))?;
-            return Ok(files);
+            // The serial of each zone goes forward from the serials that it served, so a secondary
+            // takes the zone that the rollback puts back (`08-zone-defaults.md`).
+            return Ok(self.rollback_serials(files, current, now));
         }
 
         // This command's content is the current generation's content plus a change, so
@@ -1973,7 +1989,7 @@ impl ConfigManager {
 
         let mut files = self.current_files(current)?;
         apply_payload(&command.payload, &mut files, &self.roots)?;
-        Ok(files)
+        Ok((files, Vec::new()))
     }
 
     /// Refuse a generation that is not what was recorded for it.
@@ -4424,6 +4440,8 @@ impl ConfigManager {
 pub(crate) enum CrashBefore {
     Record,
     Flip,
+    /// Past the flip, before the warnings of a hand edit whose serial did not move.
+    UnmovedWarning,
     Projection,
 }
 
