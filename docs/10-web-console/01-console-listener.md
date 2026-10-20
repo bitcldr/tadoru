@@ -1020,13 +1020,26 @@ The doors follow `07-hot-reload.md`, as every listener does.
   `std::net::TcpListener`. A held port refuses the revision, and the old doors keep serving.
 - The commit serves each new address and stops each address that the revision drops. A dropped
   address closes its listening socket. Each open connection on it then gets the bounded graceful
-  shutdown. So the answer to the request that dropped the address still arrives.
-- `api_trust` and `api_client_header` are one `ArcSwap` that each commit stores. A new list needs no
-  new listener, and it counts from the next request. A connection that was exempt as a proxy and
-  is no longer trusted closes at its next request.
+  shutdown. So the answer to the request that dropped the address still arrives. Until the task
+  "The doors drain", a dropped door is aborted as every other listener is. Unlike a DNS listener,
+  whose connections live in tasks of their own, the abort cuts the open connections of the door
+  too. No build meets it, because `node_refusals` still refuses `api_listen`, and the task "The
+  doors drain" fixes it.
+- `api_trust` and `api_client_header` are read from the active generation, the snapshot of
+  `config::Live`, at each request. The guard of `Remote` and the test of an exempt peer that the
+  binary gives a door read the list through one function, `api::guard::trusts`, from the same
+  `Live`. Each takes its own snapshot, so one request at the moment of a commit can meet two
+  generations, and the next request reads the new one. The plan was one `ArcSwap` that each commit
+  stores, a second copy that review found could disagree with the guard for longer. A new list
+  needs no new listener, and it counts from the next request. A connection that was exempt as a
+  proxy and is no longer trusted closes at its next request.
 - A change of certificate needs no new listener either, because each handshake reads the slot.
 - A start binds the doors in the preflight of the start, and a bind failure stops the start with
-  the reason, as for every listener.
+  the reason, as for every listener. The start commits its first revision before the state of the
+  API exists, so a door that the commit serves waits for it, and the kernel holds its first
+  clients meanwhile. `Listeners::serve_doors` hands the state over once the API is built, and the
+  stop takes it back with `Listeners::forget_doors`. The state holds the applier, whose hook is the
+  listener set, so without that the applier and its database never closed.
 
 The listener set keys a door by `Kind::Console` or `Kind::Api` and its address. Each door address
 costs 256 connections against the descriptor budget. The packaging test, which holds `LimitNOFILE`
@@ -1082,7 +1095,7 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
 
 ## Tasks
 
-The first fourteen tasks give exit criterion 3, `api_listen` over TLS. The next seven give exit
+The first nineteen tasks give exit criterion 3, `api_listen` over TLS. The next nine give exit
 criteria 1 and 2, the console. The guards and the failed attempts land before the task that
 exposes `api_listen`, so no build serves a TCP door without them. Each task that adds an answer or
 a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_REFERENCE=1`.
@@ -1203,13 +1216,21 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `Connection: close`, and the connection starts its bounded shutdown. A test drops the proxy
       from `api_trust`, and holds its open connection to a close at its next request. Exit
       criterion 3 needs it.
-- [ ] The listener set holds `api_listen`, still refused by `node_refusals`. `Kind::Api`, the bind
-      in the preflight, the serve after the commit and the stop of a dropped address.
-      `Configurations` gains `management`, and `Served::store` and `Served::clear` write its slot.
-      The trust is stored at each commit. The tests drive the listener set directly. A client on
-      loopback reads `/api/server` with a token. A revision that drops the address still delivers
-      its own answer. A change of certificate reaches the door. A move from `api_listen` to
-      `console_listen` in one revision is refused. Exit criterion 3 needs it.
+- [x] The listener set holds `api_listen`, still refused by `node_refusals`. `Kind::Api`, the bind
+      in the preflight, the serve after the commit, and the stop of a dropped address by an abort,
+      as for every other listener. `Configurations` gains `management`, and `Served::store` and
+      `Served::clear` write its slot. The trust is read from the active generation at each
+      request, through `api::guard::trusts`, the reader of the guard. `Listeners::serve_doors`
+      hands the state of the API to the doors, and `Listeners::forget_doors` takes it back at the
+      stop. The tests drive the listener set directly. A client on loopback reads `/api/server`
+      with a token through a door that was bound before the state arrived. A change of
+      certificate reaches the door. Exit criterion 3 needs it.
+- [ ] The doors drain. `Kind::Console`, which serves the router of the API until the console files
+      arrive. A dropped address of either list stops its door rather than aborting it, so the
+      door closes its listening socket and gives each open connection the bounded graceful
+      shutdown. A test holds a request in flight on a door that a revision drops to its answer. A
+      move from `api_listen` to `console_listen` in one revision is refused, and the old door
+      keeps serving. Exit criterion 3 needs it.
 - [ ] `api_listen` exposed. The refusal of `api_listen` in `node_refusals` goes. The metrics land
       in `crates/api/src/telemetry.rs`, with their rows in `manual/observability.md`. The packaging
       test counts the door at 256. `manual/console.md` is a new page that starts with `api_listen`
