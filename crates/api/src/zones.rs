@@ -1,6 +1,7 @@
 //! The routes that read the zones of an operator (`09-authoritative-zones/07-zone-types.md`): the
 //! list, one zone, the records of a zone in pages, and its export. Each reads the revision that the
-//! server runs, with the zones that its updates published since, and writes nothing.
+//! server runs, with the zones that its updates published since, and writes nothing. The list and
+//! one zone hold the stub zones too.
 //!
 //! A credential of any role reads them. The kernel's word on the socket proves a caller here too,
 //! for the server's own uid and root, and a credential that arrives wins over it (ADR-087,
@@ -44,8 +45,11 @@ pub struct ZoneRow {
     /// Why the zone is not served as usual, in plain words. Present with `serving` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The serial of the SOA record of the zone.
-    pub serial: u32,
+    /// The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
+    /// its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub serial: Option<u32>,
     /// How many records the zone holds: the records that it serves, or for a zone turned off the
     /// records that it serves once it is turned on. Absent for a zone stopped for its journal,
     /// because the server keeps the name of such a zone alone until a start replays it.
@@ -58,12 +62,16 @@ pub struct ZoneRow {
     pub records_off: Option<usize>,
 }
 
-/// What kind of zone it is. This build serves primary zones alone.
+/// What kind of zone it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ZoneKind {
     /// The records are in `records.zone` of this server.
     Primary,
+    /// A stub zone: no answer of its own, only the servers that the walk starts at for the names
+    /// under it (ADR-072). It takes no update and no change of records, so its `state` is
+    /// `static`.
+    Stub,
 }
 
 /// How the records of a zone change.
@@ -152,9 +160,13 @@ pub async fn one(
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
-    match rows(&state, Some(&id)) {
-        Ok((revision, rows)) => match rows.into_iter().next() {
-            Some(row) => tagged(revision, Json(row)),
+    let view = match view_of(&state) {
+        Ok(view) => view,
+        Err(problem) => return problem.into_response(),
+    };
+    match rows_in(&view, Some(&id)) {
+        Ok(rows) => match rows.into_iter().next() {
+            Some(row) => tagged(view.snapshot.revision, Json(row)),
             None => Problem::not_found(format!("no zone {id}")).into_response(),
         },
         Err(problem) => problem.into_response(),
@@ -167,7 +179,15 @@ pub async fn one(
 /// one whose revision has no record that reads, is a 503 rather than a zone that reads as healthy.
 fn rows(state: &ApiState, only: Option<&zone::ZoneId>) -> Result<(u64, Vec<ZoneRow>), Problem> {
     let view = view_of(state)?;
-    let statuses = statuses_of(&view)?;
+    Ok((view.snapshot.revision, rows_in(&view, only)?))
+}
+
+/// The rows of [`rows`], from `view`: the zones of an operator, and the stub zones, by id.
+fn rows_in(
+    view: &config::command::view::ZoneView,
+    only: Option<&zone::ZoneId>,
+) -> Result<Vec<ZoneRow>, Problem> {
+    let statuses = statuses_of(view)?;
     let mut rows: Vec<ZoneRow> = view
         .snapshot
         .zones
@@ -184,8 +204,48 @@ fn rows(state: &ApiState, only: Option<&zone::ZoneId>) -> Result<(u64, Vec<ZoneR
             )
         })
         .collect();
+    rows.extend(
+        view.snapshot
+            .stubs
+            .iter()
+            .filter(|stub| only.is_none_or(|only| stub.id() == only))
+            .map(stub_row_of),
+    );
     rows.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok((view.snapshot.revision, rows))
+    Ok(rows)
+}
+
+/// The row of the stub zone `stub`. A stub takes no update, so its state is `static`, and it has
+/// no serial and no records of its own. A stub that `zone.toml` turns off is `off`.
+fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
+    ZoneRow {
+        id: stub.id().as_str().to_owned(),
+        name: stub.apex().to_string(),
+        kind: ZoneKind::Stub,
+        enabled: stub.enabled(),
+        state: ZoneEdits::Static,
+        frozen_since: None,
+        serving: (!stub.enabled()).then_some(ZoneState::Off),
+        reason: (!stub.enabled()).then(|| {
+            String::from("`zone.toml` turns the stub zone off, so no walk starts at its servers")
+        }),
+        serial: None,
+        records: None,
+        records_off: None,
+    }
+}
+
+/// The 404 of a route that serves zones with records alone, for zone `id` that `snapshot` does not
+/// hold as such a zone. A stub zone, which the list holds, is named as one, so a client does not
+/// read it as a zone that is gone.
+pub(crate) fn no_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Problem {
+    match snapshot.stubs.iter().any(|stub| stub.id() == id) {
+        true => Problem::not_found(format!(
+            "{id} is a stub zone, which holds no records, and this route serves zones with records \
+             alone"
+        )),
+        false => Problem::not_found(format!("no zone {id}")),
+    }
 }
 
 /// The view of the zones that the applier last published, or a 503 before the first.
@@ -227,7 +287,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
             config::ZoneState::Unsettled => ZoneState::Unsettled,
         }),
         reason: serving.map(|(_, reason)| reason.to_owned()),
-        serial: zone.soa().serial,
+        serial: Some(zone.soa().serial),
         records: zone.stopped().is_none().then(|| zone.records()),
         records_off: zone.stopped().is_none().then(|| zone.turned_off().len()),
     }
@@ -305,7 +365,7 @@ pub struct RecordLine {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
     ),
@@ -399,7 +459,7 @@ pub async fn records(
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
     ),
@@ -462,7 +522,7 @@ fn at_head<'v>(
         .iter()
         .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
     else {
-        return Err(Problem::not_found(format!("no zone {id}")));
+        return Err(no_zone(&view.snapshot, id));
     };
     if let Some(reason) = zone.stopped() {
         return Err(Problem::unavailable(format!(
@@ -661,6 +721,154 @@ pub(crate) mod tests {
             )
             .unwrap();
         (dir, state, manager)
+    }
+
+    /// A server whose caller has `role`, with the zone `home-zone` and three stub zones: the
+    /// static `corp-stub`, `lab-stub` that learns its servers from 192.0.2.9, and `off-stub` that
+    /// `zone.toml` turns off.
+    fn with_stubs_as(role: Role) -> (tempfile::TempDir, Router) {
+        let (dir, state, manager, _token) = crate::testing::served_as(role);
+        let file = |id: &str, name: &str, content: &str| config::Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
+            content: content.into(),
+        };
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("stubs").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::Batch(vec![
+                        file("home-zone", "zone.toml", "name = \"home.test\"\nkind = \"primary\"\n"),
+                        file(
+                            "home-zone",
+                            "records.zone",
+                            "$TTL 300\n@ IN SOA ns admin ( 7 3600 600 604800 300 )\n@ IN NS ns\n\
+                             ns IN A 192.0.2.1\n",
+                        ),
+                        file("corp-stub", "zone.toml", "name = \"corp.example\"\nkind = \"stub\"\n"),
+                        file(
+                            "corp-stub",
+                            "records.zone",
+                            "corp.example. 300 IN NS ns.corp.example.\n\
+                             ns.corp.example. 300 IN A 192.0.2.53\n",
+                        ),
+                        file(
+                            "lab-stub",
+                            "zone.toml",
+                            "name = \"lab.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n",
+                        ),
+                        file(
+                            "off-stub",
+                            "zone.toml",
+                            "name = \"off.example\"\nkind = \"stub\"\nenabled = false\n\
+                             primaries = [\"192.0.2.9\"]\n",
+                        ),
+                    ]),
+                },
+                200,
+            )
+            .unwrap();
+        (dir, crate::router(state, crate::Door::Socket))
+    }
+
+    /// [`with_stubs_as`] for a viewer.
+    fn with_stubs() -> (tempfile::TempDir, Router) {
+        with_stubs_as(Role::Viewer)
+    }
+
+    /// The list holds the stub zones beside the zones, with the kind `stub`, the state `static`,
+    /// and no serial and no counts. A stub that `zone.toml` turns off is `off`. The list leaves
+    /// out where the servers of a stub come from, which one zone gives.
+    #[tokio::test]
+    async fn the_stub_zones_are_listed() {
+        let (_dir, router) = with_stubs();
+        let (status, _, body) = call(&router, get("/api/zones")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = rows.as_array().unwrap().clone();
+        let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["corp-stub", "home-zone", "lab-stub", "off-stub"]);
+        let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap().clone();
+        let corp = row("corp-stub");
+        assert_eq!(corp["kind"], "stub", "{corp}");
+        assert_eq!(corp["state"], "static");
+        assert_eq!(corp["name"], "corp.example.");
+        for field in ["serial", "records", "records_off", "serving", "stub"] {
+            assert!(corp.get(field).is_none(), "{field}: {corp}");
+        }
+        let off = row("off-stub");
+        assert_eq!(
+            (&off["enabled"], &off["serving"]),
+            (&serde_json::json!(false), &serde_json::json!("off"))
+        );
+        let home = row("home-zone");
+        assert_eq!(
+            (&home["kind"], &home["serial"]),
+            (&serde_json::json!("primary"), &serde_json::json!(7))
+        );
+        assert!(home.get("stub").is_none(), "{home}");
+    }
+
+    /// The records and the export of a stub zone are a 404 that says it is a stub zone, which
+    /// holds no records that the routes read.
+    #[tokio::test]
+    async fn the_records_of_a_stub_zone_are_a_404_that_names_it() {
+        let (_dir, router) = with_stubs();
+        for path in ["/api/zones/corp-stub/records", "/api/zones/lab-stub/export"] {
+            let (status, _, body) = call(&router, get(path)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+            assert!(body.contains("is a stub zone"), "{path}: {body}");
+        }
+        let (status, _, body) = call(&router, get("/api/zones/no-zone/records")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(!body.contains("stub"), "{body}");
+    }
+
+    /// Freeze, thaw, `PATCH` and `DELETE` of a stub zone answer the same 404 that names it as a
+    /// stub, so a client that sees the stub in the list does not read it as gone, and the
+    /// document of each route says so. Review found "no zone" there.
+    #[tokio::test]
+    async fn the_changes_of_a_stub_zone_are_a_404_that_names_it() {
+        let (_dir, router) = with_stubs_as(Role::Operator);
+        let ask = |method: &str, path: &str, body: &'static str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        };
+        for (method, path, body) in [
+            ("POST", "/api/zones/corp-stub/freeze", ""),
+            ("POST", "/api/zones/corp-stub/thaw", ""),
+            ("PATCH", "/api/zones/corp-stub", r#"{"enabled": false}"#),
+            ("DELETE", "/api/zones/corp-stub", ""),
+        ] {
+            let (status, _, answer) = call(&router, ask(method, path, body)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answer}");
+            assert!(
+                answer.contains("is a stub zone"),
+                "{method} {path}: {answer}"
+            );
+        }
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        for (path, method) in [
+            ("/api/zones/{id}/records", "get"),
+            ("/api/zones/{id}/export", "get"),
+            ("/api/zones/{id}/freeze", "post"),
+            ("/api/zones/{id}/thaw", "post"),
+            ("/api/zones/{id}", "patch"),
+            ("/api/zones/{id}", "delete"),
+        ] {
+            let text = document["paths"][path][method]["responses"]["404"]["description"].clone();
+            assert!(
+                text.as_str().is_some_and(|text| text.contains("stub zone")),
+                "{method} {path}: {text}"
+            );
+        }
     }
 
     /// The list holds each zone of an operator by id, with its kind, its state, its freeze, its
@@ -1115,7 +1323,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The schema declares the counts and the serving state of a row as optional and never null.
+    /// The schema declares the counts, the serving state and the serial of a row as optional and
+    /// never null.
     #[test]
     fn the_optional_fields_of_a_row_are_never_null() {
         use utoipa::OpenApi as _;
@@ -1127,7 +1336,7 @@ pub(crate) mod tests {
             .iter()
             .map(|field| field.as_str().unwrap())
             .collect();
-        for field in ["records", "records_off", "serving"] {
+        for field in ["records", "records_off", "serving", "serial"] {
             assert!(!required.contains(&field), "{field} is required");
             let schema = &row["properties"][field];
             assert!(
