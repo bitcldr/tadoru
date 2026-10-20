@@ -200,9 +200,9 @@ token.
 | --- | --- | --- |
 | 204 | none | The session is over |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A bearer token was sent, and this route ends a cookie's session |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No session to end |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The session's forgery token is missing or wrong |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The session's forgery token is missing or wrong: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Ending the session failed |
 
 ```bash
@@ -303,9 +303,9 @@ Role: any role.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Node`](#schema-node) as `application/json` | The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag. Carries `etag`. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and the running generation has no such file |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
 
 ```bash
@@ -393,12 +393,12 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
@@ -433,11 +433,11 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
@@ -472,9 +472,9 @@ Role: any role.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Server`](#schema-server) as `application/json` | The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag. Carries `etag`. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and the running generation has no such file |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
 
 ```bash
@@ -584,12 +584,12 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
@@ -624,11 +624,11 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
@@ -662,8 +662,8 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`ClientPolicy`](#schema-clientpolicy) as `application/json` | The clients and the groups of the running revision. Carries `etag`. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -721,8 +721,8 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed. Carries `etag`. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
 
 ```bash
@@ -778,12 +778,12 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Made, with the revision it became. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON, or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping |
 
@@ -819,12 +819,12 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The configuration without the zone would not be valid |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping |
 
@@ -854,9 +854,9 @@ Role: any role, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish |
 
 ```bash
@@ -895,13 +895,13 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping |
 
@@ -936,9 +936,9 @@ Role: any role, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | string as `text/dns` | The zone as master file text, with every update applied. It reads back into the same zone. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read |
 
 ```bash
@@ -964,12 +964,12 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | [`Frozen`](#schema-frozen) as `application/json` | Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the freeze failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping |
 
@@ -1003,10 +1003,10 @@ Role: any role, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, or a page after the first names no version |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read |
 
 ```bash
@@ -1051,13 +1051,13 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | --- | --- | --- |
 | 200 | [`Thawed`](#schema-thawed) as `application/json` | Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping |
 
@@ -1089,8 +1089,8 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`Revision`](#schema-revision) as `application/json` | What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the history failed |
 
 ```bash
@@ -1128,11 +1128,11 @@ Role: `operator` or `admin`.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the new revision it became |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such revision to restore |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back |
 
@@ -1161,9 +1161,9 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`AccountRow`](#schema-accountrow) as `application/json` | The accounts, by name |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 
 ```bash
@@ -1210,11 +1210,11 @@ Role: `admin`.
 | --- | --- | --- |
 | 201 | [`AccountRow`](#schema-accountrow) as `application/json` | The account now exists, and has no password |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change who exists, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | That name is taken |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role the server cannot use |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 
 ```bash
@@ -1247,9 +1247,9 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`AccountChangeRow`](#schema-accountchangerow) as `application/json` | The newest changes first, and at most 200 of them |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 
 ```bash
@@ -1293,11 +1293,11 @@ Role: `admin`.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 204 | none | The account, its tokens and its sessions are gone |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change who exists, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The last administrator who can log in |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 
 ```bash
@@ -1323,12 +1323,12 @@ Role: `admin`.
 | --- | --- | --- |
 | 200 | [`AccountRow`](#schema-accountrow) as `application/json` | The account as it is now |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change who exists, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The new name is taken, or this is the last administrator |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role the server cannot use |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 
 ```bash
@@ -1372,12 +1372,12 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | --- | --- | --- |
 | 204 | none | The password is changed and that account's sessions are over |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's password, without the role for it, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A password too short to be one |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time |
 
@@ -1401,8 +1401,8 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`TokenRow`](#schema-tokenrow) as `application/json` | Your tokens, or every account's for an administrator, newest first |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 
 ```bash
@@ -1435,10 +1435,10 @@ Role: any role. The token acts as you, so it carries your role.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Created`](#schema-created) as `application/json` | The token, shown this once only |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change anything, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A label longer than 200 characters |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Writing the token failed |
 
 ```bash
@@ -1469,10 +1469,10 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 204 | none | It is gone |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's token, or a session cookie without its forgery token |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such token |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 
 ```bash
@@ -1499,8 +1499,8 @@ Role: any role.
 | --- | --- | --- |
 | 200 | [`Queries`](#schema-queries) as `application/json` | The rows, newest first |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a client this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running |
 
@@ -1551,9 +1551,9 @@ Role: `operator` or `admin`.
 | --- | --- | --- |
 | 200 | [`Redacted`](#schema-redacted) as `application/json` | The column is clear |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A column this build does not know |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change anything, or a session cookie without its forgery token |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running |
 
@@ -1592,8 +1592,8 @@ Role: any role.
 | --- | --- | --- |
 | 200 | array of [`Hour`](#schema-hour) as `application/json` | The hours, oldest first |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running |
 
@@ -1634,8 +1634,8 @@ Role: any role.
 | --- | --- | --- |
 | 200 | array of [`Rank`](#schema-rank) as `application/json` | The busiest first |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A kind or a range this cannot read |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running |
 
@@ -1678,8 +1678,8 @@ names this network asked. A name the cache holds nothing at answers 200 with emp
 | --- | --- | --- |
 | 200 | [`CacheView`](#schema-cacheview) as `application/json` | What the cache holds at the name |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | `name` is not a name, `after` is not a label, or `limit` is outside 1 to 1000 |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another browse is running. The answer carries `Retry-After: 1` |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another browse is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the browse outlasted the wait |
 
 ```bash
@@ -1707,11 +1707,11 @@ counts what went. The record of a flush is a log line with the caller and the co
 | --- | --- | --- |
 | 200 | [`CacheFlushed`](#schema-cacheflushed) as `application/json` | The flush ran, and the answer counts what it removed |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body that is not JSON |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | An unknown field, `name` and `all` together, neither, `all: false`, `below` with `all`, or a bad `name` |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another flush is running. The answer carries `Retry-After: 1` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another flush is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown |
 
@@ -1749,7 +1749,8 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | array of [`SourceReport`](#schema-sourcereport) as `application/json` | Every source the configuration names |
-| 401 | [`Problem`](#schema-problem) as `application/json` | No credentials, or credentials this server does not accept |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 503 | [`Problem`](#schema-problem) as `application/json` | Nothing keeps the lists current, so there is nothing to report |
 
 ```bash
@@ -1808,10 +1809,11 @@ about bytes stay: they are what this machine can hold and read back.
 | 200 | [`SourceReport`](#schema-sourcereport) as `application/json` | The pass ran, and this is the source afterwards |
 | 202 | [`Problem`](#schema-problem) as `application/json` | The pass is taking longer than this request waits, and carries on |
 | 400 | [`Problem`](#schema-problem) as `application/json` | No checksum, or text that is not one |
-| 401 | [`Problem`](#schema-problem) as `application/json` | No credentials, or credentials this server does not accept |
-| 403 | [`Problem`](#schema-problem) as `application/json` | A caller whose role does not include this |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/json` | The running configuration names no such source |
 | 409 | [`Problem`](#schema-problem) as `application/json` | A pass is running, nothing was refused, the refused body is another one, or the configuration moved |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
 | 503 | [`Problem`](#schema-problem) as `application/json` | Nothing keeps the lists current, so there is nothing to accept |
 
@@ -1839,10 +1841,11 @@ The answer is the row this source has afterwards, which is the same shape `GET
 | --- | --- | --- |
 | 200 | [`SourceReport`](#schema-sourcereport) as `application/json` | The pass ran, and this is the source afterwards |
 | 202 | [`Problem`](#schema-problem) as `application/json` | The pass is taking longer than this request waits, and carries on |
-| 401 | [`Problem`](#schema-problem) as `application/json` | No credentials, or credentials this server does not accept |
-| 403 | [`Problem`](#schema-problem) as `application/json` | A caller whose role does not include this |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 404 | [`Problem`](#schema-problem) as `application/json` | The running configuration names no such source |
 | 409 | [`Problem`](#schema-problem) as `application/json` | A pass is already running, or the configuration moved while it ran |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
 | 503 | [`Problem`](#schema-problem) as `application/json` | Nothing keeps the lists current, so there is nothing to refresh |
 
@@ -1864,7 +1867,8 @@ This takes no parameters and no body.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch, right now |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1897,10 +1901,11 @@ The switch is not a revision, so it has no audit row of its own.
 | --- | --- | --- |
 | 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch, after this request |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body that is not JSON |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A field missing, a field this body does not take, `seconds` outside 1 to 86400, or `seconds` together with `disabled: false` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \

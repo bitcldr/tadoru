@@ -4,7 +4,7 @@
 //! A door is one way into the API: the socket `api.sock`, an address of `api_listen`, or an
 //! address of `console_listen`. The door is a fact of the router, so no request reaches a handler
 //! without the door that it came through. `ROUTES` holds each operation with what it needs, and
-//! the guards of the later tasks of that file read it.
+//! the guard of the role, [`role`], reads it on every route.
 
 use axum::http::Method;
 
@@ -305,6 +305,17 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
     } else {
         method
     };
+    // The probe of the tests, which answers the door of its request, is open.
+    #[cfg(test)]
+    if template == "/api/door" && method == Method::GET {
+        return Some(&Route {
+            method: Method::GET,
+            path: "/api/door",
+            needs: Needs::Open,
+            socket: false,
+            body: 0,
+        });
+    }
     ROUTES
         .iter()
         .find(|route| route.path == template && route.method == *method)
@@ -377,6 +388,126 @@ fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<()
     }
 }
 
+/// What the OpenAPI document says about the answers of the guard of the role, which the derive of
+/// each handler cannot say by itself.
+///
+/// Every protected operation declares the 401 and the 429 of the guard, and the 403 where its row
+/// can refuse a caller who proved who they are: a role above viewer, or a change, which a session
+/// makes only with its forgery token. A read that a viewer may make has no 403. Each of the three
+/// says that it comes before any 400 or 415, because the guard reads no body.
+pub struct TheGuardAnswers;
+
+/// What each answer of the guard adds to its description.
+const BEFORE_THE_BODY: &str =
+    "the guard answers that before it reads the body, so it comes before any 400 or 415";
+
+/// The texts of the handlers that give the reason of the guard itself. Where a handler declared one
+/// of them, the answer keeps it and says that it comes before the body, with no other reason.
+const THE_GUARDS_OWN: &[&str] = &[
+    "No credentials, or none this server knows",
+    "No credentials, or none this server knows, and not the server's own uid or root on the socket",
+    "No credentials, or credentials this server does not accept",
+    "A role that is not allowed to change the configuration, or a session cookie without its forgery token",
+    "A role that is not allowed to change who exists, or a session cookie without its forgery token",
+    "A role that is not allowed to change anything, or a session cookie without its forgery token",
+    "A role that is not allowed to read this",
+    "A caller whose role does not include this",
+    "The session's forgery token is missing or wrong",
+    "A session cookie without its forgery token",
+    "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+];
+
+impl utoipa::Modify for TheGuardAnswers {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for route in ROUTES.iter().filter(|route| route.needs != Needs::Open) {
+            let Some(item) = openapi.paths.paths.get_mut(route.path) else {
+                continue;
+            };
+            let operation = match route.method {
+                Method::GET => item.get.as_mut(),
+                Method::PUT => item.put.as_mut(),
+                Method::POST => item.post.as_mut(),
+                Method::DELETE => item.delete.as_mut(),
+                Method::PATCH => item.patch.as_mut(),
+                _ => None,
+            };
+            let Some(operation) = operation else {
+                continue;
+            };
+            let change = route.method != Method::GET;
+            let unknown = if route.socket {
+                "No credentials, or none this server knows, and not the server's own uid or root on \
+                 the socket"
+            } else {
+                "No credentials, or none this server knows"
+            };
+            // The reason of a 403 is the one that the guard can give on this row: the forgery token
+            // alone on a change of one's own credentials, the role alone on a read.
+            let refused = match (route.needs, change) {
+                (Needs::Own, true) => Some("A session cookie without its forgery token"),
+                (Needs::Operator | Needs::Admin, false) => {
+                    Some("A role that is not allowed to read this")
+                }
+                (Needs::Operator | Needs::Admin, true) => Some(
+                    "A role that is not allowed to make this change, or a session cookie without its \
+                     forgery token",
+                ),
+                _ => None,
+            };
+            let answers = [
+                ("401", Some(unknown)),
+                ("403", refused),
+                (
+                    "429",
+                    Some(
+                        "Too many failed attempts with this credential, or too many attempts at once",
+                    ),
+                ),
+            ];
+            for (status, reason) in answers {
+                if let Some(reason) = reason {
+                    declare(&mut operation.responses, status, reason);
+                }
+            }
+        }
+    }
+}
+
+/// Declare the answer `status` with the reason of the guard, `reason`, and say that the guard
+/// gives it before the body.
+///
+/// Where the handler declared the answer with a reason of the guard itself, it keeps that text.
+/// Where it declared a reason of its own, such as a wrong current password, that reason stays
+/// first, and the text says that it comes from the handler, after the guard. Either
+/// way the content is a problem document, and whatever else the handler declared stays.
+fn declare(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
+    use utoipa::openapi::{Content, Ref, RefOr, ResponseBuilder};
+    let problem = Content::new(Some(Ref::from_schema_name("Problem")));
+    let guard = |reason: &str| format!("{reason}: {BEFORE_THE_BODY}.");
+    let answer = responses
+        .responses
+        .entry(String::from(status))
+        .or_insert_with(|| RefOr::T(ResponseBuilder::new().description(guard(reason)).build()));
+    let RefOr::T(answer) = answer else {
+        return;
+    };
+    if !answer.description.contains(BEFORE_THE_BODY) {
+        let declared = answer.description.trim_end_matches('.').to_string();
+        answer.description = if THE_GUARDS_OWN.contains(&declared.as_str()) {
+            guard(&declared)
+        } else {
+            format!(
+                "{declared}. {} Any other reason for this answer comes from the handler, after the \
+                 guard let the request in.",
+                guard(reason)
+            )
+        };
+    }
+    answer.content = [(String::from("application/problem+json"), problem)]
+        .into_iter()
+        .collect();
+}
+
 /// The value of `Allow` for a path `template` of the router, such as `/api/zones/{id}`: the
 /// methods of its rows, with `HEAD` after `GET`, or `None` for a template that no row names.
 ///
@@ -402,8 +533,8 @@ mod tests {
     use tadoru_core::Role;
     use tower::ServiceExt as _;
 
-    /// A small router behind the role guard alone, as the task says: the guard is on no router of
-    /// the API yet. Each handler answers `ran`, so an answer without it never reached a handler.
+    /// A small router behind the role guard alone, so its tests see the guard without the
+    /// handlers of the API. Each handler answers `ran`, so an answer without it never reached a handler.
     fn guarded(state: crate::ApiState, door: Door) -> axum::Router {
         async fn ran() -> &'static str {
             "ran"
@@ -695,6 +826,105 @@ mod tests {
             ask(&router, "POST", "/api/tokens", Some(&viewer), false).await,
             (StatusCode::OK, true)
         );
+    }
+
+    /// The answers of the guard in the document: their reason, that they come before the body,
+    /// and a problem document. The expected texts are written out, so they do not come from the
+    /// code that writes them.
+    #[test]
+    fn the_document_declares_the_answers_of_the_guard() {
+        let document: serde_json::Value =
+            serde_json::to_value(<crate::routes::ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
+        let answer = |method: &str, path: &str, status: &str| {
+            document["paths"][path][method]["responses"][status].clone()
+        };
+        let before = "comes before any 400 or 415";
+        for (method, path, statuses) in [
+            ("get", "/api/server", &["401", "429"][..]),
+            ("patch", "/api/server", &["401", "403", "429"]),
+            ("get", "/api/accounts", &["401", "403", "429"]),
+            (
+                "post",
+                "/api/blocking/sources/{id}/refresh",
+                &["401", "403", "429"],
+            ),
+            (
+                "put",
+                "/api/accounts/{account}/password",
+                &["401", "403", "429"],
+            ),
+            ("delete", "/api/tokens/{token}", &["401", "403", "429"]),
+        ] {
+            for status in statuses {
+                let answer = answer(method, path, status);
+                let description = answer["description"].as_str().unwrap_or_default();
+                assert!(
+                    description.contains(before),
+                    "{method} {path} {status}: {description:?}"
+                );
+                assert_eq!(
+                    answer["content"]["application/problem+json"]["schema"]["$ref"],
+                    "#/components/schemas/Problem",
+                    "{method} {path} {status}"
+                );
+                assert!(answer["content"].get("application/json").is_none());
+            }
+        }
+        // A read that a viewer may make has no 403 of the guard.
+        let read = answer("get", "/api/server", "403");
+        assert!(
+            !read["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(before)
+        );
+        // Where the handler gives the answer for a reason of its own, the text says which reason
+        // comes after the body.
+        let other = answer("put", "/api/accounts/{account}/password", "403");
+        let description = other["description"].as_str().unwrap();
+        assert!(
+            description.starts_with("Somebody else"),
+            "the reason of the handler goes first: {description:?}"
+        );
+        assert!(
+            description.ends_with("comes from the handler, after the guard let the request in.")
+        );
+        // A reason of the guard itself is said once, with no other reason after it.
+        assert_eq!(
+            answer("get", "/api/server", "401")["description"],
+            "No credentials, or none this server knows: the guard answers that before it reads \
+             the body, so it comes before any 400 or 415."
+        );
+        // A change of one's own credentials is refused for its forgery token, never for a role.
+        for (method, path) in [("delete", "/api/session"), ("post", "/api/tokens")] {
+            let description = answer(method, path, "403")["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                description.contains("forgery token"),
+                "{method} {path}: {description:?}"
+            );
+            assert!(
+                !description.contains("role"),
+                "{method} {path}: {description:?}"
+            );
+        }
+        assert!(
+            answer("get", "/api/accounts", "403")["description"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("A role that is not allowed to read this: the guard")
+        );
+        // Every protected row has the 401 of the guard.
+        for route in ROUTES.iter().filter(|route| route.needs != Needs::Open) {
+            let method = route.method.as_str().to_ascii_lowercase();
+            let description = answer(&method, route.path, "401")["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(description.contains(before), "{method} {}", route.path);
+        }
     }
 
     /// A route that the table does not name fails closed, and so does a router with no door.
