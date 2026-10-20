@@ -403,9 +403,8 @@ impl ConfigManager {
         self.serial_moved(zone, &read, &document, next)
     }
 
-    /// The text of `document`, the `records.zone` of `read`, with the serial of its SOA record
-    /// moved to `serial` and nothing else changed ([`zone::Document::apply`]). `None` where the
-    /// zone holds no SOA record. A text that `$INCLUDE` splits is refused.
+    /// [`serial_moved`] for a thaw: a text that `$INCLUDE` splits is refused with the way out of a
+    /// thaw.
     fn serial_moved(
         &self,
         zone: &zone::ZoneId,
@@ -413,31 +412,15 @@ impl ConfigManager {
         document: &zone::Document,
         serial: u32,
     ) -> Result<Option<String>, CommandError> {
-        let Some(old) = read
-            .holds()
-            .find(|record| matches!(record.rdata, dns_proto::RData::Soa(_)))
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let mut new = old.clone();
-        if let dns_proto::RData::Soa(soa) = &mut new.rdata {
-            soa.serial = serial;
-        }
-        match document.apply(&zone::Change {
-            removed: vec![old],
-            added: vec![new],
-            ..zone::Change::default()
-        }) {
-            Ok(text) => Ok(Some(text)),
-            Err(zone::Rewrite::Canonical) => Err(refused(
+        serial_moved(read, document, serial).map_err(|zone::Rewrite::Canonical| {
+            refused(
                 self,
                 zone,
                 "the serial cannot be moved in the text of its records.zone, for example where \
                  an $INCLUDE line splits the zone. Raise the serial in the SOA record by hand, \
                  then thaw",
-            )),
-        }
+            )
+        })
     }
 
     /// Hold the bump of a thaw of `zone` to what the thaw read, whoever sends it: the
@@ -1017,6 +1000,35 @@ thread_local! {
 #[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_thaw_append_for_tests() {
     FAIL_THAW_APPEND.with(|fail| fail.set(true));
+}
+
+/// The text of `document`, the `records.zone` of `read`, with the serial of its SOA record moved to
+/// `serial` and nothing else changed ([`zone::Document::apply`]): the thaw with `--serial-bump` and
+/// the rollback both move a serial this way. `None` where the zone holds no SOA record. A text that
+/// `$INCLUDE` splits holds no whole zone to rewrite, and is the error.
+pub(super) fn serial_moved(
+    read: &zone::Zone,
+    document: &zone::Document,
+    serial: u32,
+) -> Result<Option<String>, zone::Rewrite> {
+    let Some(old) = read
+        .holds()
+        .find(|record| matches!(record.rdata, dns_proto::RData::Soa(_)))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let mut new = old.clone();
+    if let dns_proto::RData::Soa(soa) = &mut new.rdata {
+        soa.serial = serial;
+    }
+    document
+        .apply(&zone::Change {
+            removed: vec![old],
+            added: vec![new],
+            ..zone::Change::default()
+        })
+        .map(Some)
 }
 
 /// The refusal of a thaw of `zone`, naming its `zone.toml` in the config root.
