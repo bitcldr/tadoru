@@ -282,6 +282,21 @@ pub enum ZoneCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Print the records of a zone of the running server, one line of a master file each, with
+    /// every update applied.
+    ///
+    /// A record that an `;off` line turns off prints as that line. It reads the records in pages,
+    /// and where they change between two pages, it reads them again from the first. It needs the
+    /// server running, and goes over the socket to the management API.
+    Records {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// Print the records as JSON: the answer of the server, with the records of every page in
+        /// one list.
+        #[arg(long)]
+        json: bool,
+    },
     /// Make a primary zone in the running server, with a `records.zone` of the defaults: the SOA
     /// record, and the NS record of one name server with its addresses where it is inside the zone.
     ///
@@ -432,6 +447,10 @@ pub fn zone(
             )
         }
         ZoneCommand::List { json } => ("list", roots().and_then(|roots| list_zones(&roots, json))),
+        ZoneCommand::Records { zone, json } => (
+            "records",
+            roots().and_then(|roots| zone_records(&roots, &zone, json)),
+        ),
         ZoneCommand::Create {
             zone,
             name,
@@ -1184,6 +1203,181 @@ fn zone_lines(rows: &[serde_json::Value]) -> String {
             line.push_str(&format!("{serving}: {}", text(row, "reason")));
         }
         lines.push_str(line.trim_end());
+        lines.push('\n');
+    }
+    lines
+}
+
+/// How many times `zone records` reads the records again from the first page, where they changed
+/// between two pages.
+const RECORDS_READS: usize = 3;
+
+/// `zone records`: the records of a zone of the running server (`GET /api/zones/{id}/records`), in
+/// pages, one line each, or the answer as JSON with the records of every page in one list.
+fn zone_records(roots: &Roots, zone: &str, json: bool) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "records")?;
+    let read = read_records(&server, &id)?;
+    let text = match json {
+        true => format!("{read}\n"),
+        false => record_lines(&read),
+    };
+    // Written whole and checked, rather than through `print!`, which panics where the reader of a
+    // pipe went away, as `head` does. That reader read what it wanted, so it is no failure.
+    let mut out = std::io::stdout().lock();
+    match std::io::Write::write_all(&mut out, text.as_bytes())
+        .and_then(|()| std::io::Write::flush(&mut out))
+    {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(format!("standard output: {error}")),
+    }
+}
+
+/// Every page of the records of zone `id`, as one answer: the zone, the version that every page
+/// came from, and the records of all of them. Each page after the first names the version of the
+/// first, so the pages come from the same records. Where the server answers that the version
+/// moved, the read starts again from the first page, [`RECORDS_READS`] times at most.
+fn read_records(
+    server: &crate::socket::Running,
+    id: &zone::ZoneId,
+) -> Result<serde_json::Value, String> {
+    'reads: for _ in 0..RECORDS_READS {
+        let mut records: Vec<serde_json::Value> = Vec::new();
+        let mut version: Option<String> = None;
+        let mut from = 0;
+        loop {
+            let path = match &version {
+                None => format!("/api/zones/{id}/records"),
+                Some(version) => format!("/api/zones/{id}/records?from={from}&version={version}"),
+            };
+            let answer = asking(server.read(&path))?;
+            if answer.status == 409
+                && problem_type(&answer).as_deref() == Some("/problems/version-moved")
+            {
+                continue 'reads;
+            }
+            if !answer.ok() {
+                return Err(records_refused(server, &answer, id));
+            }
+            let page: serde_json::Value = serde_json::from_str(&answer.body).map_err(|error| {
+                format!("a page of records is not JSON this build reads: {error}")
+            })?;
+            let said = page
+                .get("version")
+                .and_then(serde_json::Value::as_str)
+                .filter(|said| {
+                    !said.is_empty() && said.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+                .ok_or_else(|| {
+                    String::from("a page of records names no version that this build reads")
+                })?;
+            if version.as_deref().is_some_and(|version| version != said) {
+                continue 'reads;
+            }
+            version = Some(said.to_owned());
+            // Each record a text and a flag, or the page is not one this build reads: printing part
+            // of a zone as if it were all of it is worse than no answer.
+            let lines = page
+                .get("records")
+                .and_then(serde_json::Value::as_array)
+                .filter(|lines| {
+                    lines.iter().all(|line| {
+                        line.get("record").is_some_and(serde_json::Value::is_string)
+                            && line.get("off").is_some_and(serde_json::Value::is_boolean)
+                    })
+                })
+                .ok_or_else(|| {
+                    String::from(
+                        "a page of records holds no list of records, each a text and a flag, that \
+                         this build reads",
+                    )
+                })?;
+            records.extend(lines.iter().cloned());
+            let next = match page.get("next") {
+                None => None,
+                Some(next) => Some(next.as_u64().ok_or_else(|| {
+                    format!("a page of records names {next} as its next page, which is no place")
+                })?),
+            };
+            match next {
+                // Ahead of this page, or the read would never end.
+                Some(next) if next > from => from = next,
+                Some(next) => {
+                    return Err(format!(
+                        "the page that starts at record {from} names record {next} as the start \
+                         of the next, which is not ahead of it"
+                    ));
+                }
+                None => {
+                    return Ok(serde_json::json!({
+                        "zone": id.as_str(),
+                        "version": version,
+                        "records": records,
+                    }));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "a new revision or an update landed while this read the records of zone {id}, \
+         {RECORDS_READS} times. Run this again"
+    ))
+}
+
+/// What `zone records` says where the server refused a page. A zone that the server does not
+/// hold with records can be a stub zone, which the read of the zone tells.
+fn records_refused(
+    server: &crate::socket::Running,
+    answer: &crate::socket::Answer,
+    id: &zone::ZoneId,
+) -> String {
+    let said = format!(
+        "the running server answers {}: {}",
+        answer.status,
+        answer.problem()
+    );
+    if answer.status != 404 {
+        return said;
+    }
+    let kind = asking(server.read(&format!("/api/zones/{id}")))
+        .ok()
+        .filter(crate::socket::Answer::ok)
+        .and_then(|read| serde_json::from_str::<serde_json::Value>(&read.body).ok())
+        .and_then(|row| row.get("kind")?.as_str().map(str::to_owned));
+    let servers = "its servers are in the files of its directory under `zones/` in the \
+                   configuration root";
+    match kind.as_deref() {
+        Some("stub") => {
+            format!("zone {id} is a stub zone, which holds no records of its own: {servers}")
+        }
+        // A server that lists no stub answers 404 for one as for no zone, so the refusal keeps
+        // both, as the other zone commands do.
+        _ => format!(
+            "{said}. Or {id} names a stub zone, which holds no records of its own: {servers}. \
+             `tadoru zone list` shows the zones of the running server"
+        ),
+    }
+}
+
+/// The lines of `zone records`, from the records that [`read_records`] gives: each record as the
+/// server writes it, and a record turned off as its `;off` line.
+fn record_lines(read: &serde_json::Value) -> String {
+    let mut lines = String::new();
+    for record in read
+        .get("records")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text = record
+            .get("record")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if record.get("off").and_then(serde_json::Value::as_bool) == Some(true) {
+            lines.push_str(";off ");
+        }
+        lines.push_str(text);
         lines.push('\n');
     }
     lines
@@ -5881,6 +6075,16 @@ mod tests {
         runtime: &Path,
         answer: fn(&str) -> String,
     ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        fake_server_of(runtime, move |request| {
+            answer(request.split_whitespace().next().unwrap_or_default())
+        })
+    }
+
+    /// The same, where `answer` reads the whole text of each request, its path included.
+    fn fake_server_of(
+        runtime: &Path,
+        answer: impl Fn(&str) -> String + Send + 'static,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
         use std::io::{Read as _, Write as _};
         let listener =
             std::os::unix::net::UnixListener::bind(runtime.join(crate::socket::SOCKET)).unwrap();
@@ -5916,13 +6120,9 @@ mod tests {
                     }
                 };
                 let Some(request) = request else { continue };
-                let method = request
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
+                let answered = answer(&request);
                 kept.lock().unwrap().push(request);
-                let _ = stream.write_all(answer(&method).as_bytes());
+                let _ = stream.write_all(answered.as_bytes());
             }
         });
         seen
@@ -6054,6 +6254,190 @@ mod tests {
         };
         let said = super::turned(&id, true, "5", &unclear).expect_err("no revision");
         assert!(said.contains("tadoru zone list"), "{said}");
+    }
+
+    /// A page of records of the fake server, at `version`, with `next` where one follows.
+    fn records_page(version: &str, records: &[(&str, bool)], next: Option<u64>) -> String {
+        let records: Vec<serde_json::Value> = records
+            .iter()
+            .map(|(record, off)| serde_json::json!({"record": record, "off": off}))
+            .collect();
+        let mut page = serde_json::json!({"zone": "lab", "version": version, "records": records});
+        if let Some(next) = next {
+            page["next"] = serde_json::json!(next);
+        }
+        http(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            &page.to_string(),
+        )
+    }
+
+    /// `zone records` reads every page: the first with no version, each after it from `next` with
+    /// the version of the first. It prints one line for each record, a record turned off as its
+    /// `;off` line, and `--json` holds the records of every page in one list.
+    #[test]
+    fn the_records_of_a_zone_are_read_in_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server_of(dir.path(), |request| {
+            if request.contains("from=2&version=v1") {
+                records_page("v1", &[("ftp.lab.test. 300 IN A 192.0.2.21", false)], None)
+            } else {
+                records_page(
+                    "v1",
+                    &[
+                        (
+                            "lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 1 3600 600 604800 300",
+                            false,
+                        ),
+                        ("www.lab.test. 300 IN A 192.0.2.9", true),
+                    ],
+                    Some(2),
+                )
+            }
+        });
+        let server = super::zone_server(&fake_roots(dir.path()), "records").unwrap();
+        let id = zone::ZoneId::new("lab").unwrap();
+        let read = super::read_records(&server, &id).unwrap();
+        assert_eq!(
+            super::record_lines(&read),
+            "lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 1 3600 600 604800 300\n\
+             ;off www.lab.test. 300 IN A 192.0.2.9\n\
+             ftp.lab.test. 300 IN A 192.0.2.21\n"
+        );
+        assert_eq!(read["version"], "v1");
+        assert_eq!(read["records"].as_array().unwrap().len(), 3);
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(
+            requests[0].starts_with("GET http://localhost/api/zones/lab/records "),
+            "{requests:?}"
+        );
+        assert!(
+            requests[1]
+                .starts_with("GET http://localhost/api/zones/lab/records?from=2&version=v1 "),
+            "{requests:?}"
+        );
+    }
+
+    /// Where the version moves between two pages, the read starts again from the first page, and
+    /// gives the records of one version. Where it moves at every read, the command stops after
+    /// three and says so.
+    #[test]
+    fn a_read_of_records_that_moved_starts_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&first);
+        let seen = fake_server_of(dir.path(), move |request| {
+            if request.contains("version=") {
+                // The page after the first of the first read finds the version moved.
+                if request.contains("version=v1") {
+                    problem("409 Conflict", "version-moved", "the records moved")
+                } else {
+                    records_page("v2", &[("b.lab.test. 300 IN A 192.0.2.2", false)], None)
+                }
+            } else {
+                let read = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let version = if read == 0 { "v1" } else { "v2" };
+                records_page(
+                    version,
+                    &[("a.lab.test. 300 IN A 192.0.2.1", false)],
+                    Some(1),
+                )
+            }
+        });
+        let server = super::zone_server(&fake_roots(dir.path()), "records").unwrap();
+        let id = zone::ZoneId::new("lab").unwrap();
+        let read = super::read_records(&server, &id).unwrap();
+        assert_eq!(read["version"], "v2");
+        assert_eq!(
+            super::record_lines(&read),
+            "a.lab.test. 300 IN A 192.0.2.1\nb.lab.test. 300 IN A 192.0.2.2\n"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 4);
+
+        let dir = tempfile::tempdir().unwrap();
+        fake_server_of(dir.path(), |request| {
+            if request.contains("version=") {
+                problem("409 Conflict", "version-moved", "the records moved")
+            } else {
+                records_page("v1", &[("a.lab.test. 300 IN A 192.0.2.1", false)], Some(1))
+            }
+        });
+        let server = super::zone_server(&fake_roots(dir.path()), "records").unwrap();
+        let said = super::read_records(&server, &id).expect_err("records that always move");
+        assert!(
+            said.contains("a new revision or an update landed") && said.contains("3 times"),
+            "{said}"
+        );
+    }
+
+    /// A stub zone, answered as a server that lists stubs answers it: the records are a 404 that
+    /// names a stub, and the read of the zone a row of the kind `stub`. The refusal says where the
+    /// servers of a stub are. Where the read of the zone is a 404 too, as on a server that lists no
+    /// stub, the refusal gives the words of the server and says that the id can name a stub. Review
+    /// found the stub branch fed an answer that no server gave (ZR1-1).
+    #[test]
+    fn the_records_of_a_stub_zone_are_refused_with_where_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_server_of(dir.path(), |request| {
+            if request.contains("/records") {
+                problem(
+                    "404 Not Found",
+                    "not-found",
+                    "corp is a stub zone, which holds no records that this route reads",
+                )
+            } else {
+                http(
+                    "200 OK",
+                    "ETag: \"5\"\r\nContent-Type: application/json\r\n",
+                    r#"{"id": "corp", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static"}"#,
+                )
+            }
+        });
+        let said =
+            super::zone_records(&fake_roots(dir.path()), "corp", false).expect_err("a stub zone");
+        assert_eq!(
+            said,
+            "zone corp is a stub zone, which holds no records of its own: its servers are in the \
+             files of its directory under `zones/` in the configuration root"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fake_server_of(dir.path(), |_| {
+            problem("404 Not Found", "not-found", "no zone gone")
+        });
+        let said =
+            super::zone_records(&fake_roots(dir.path()), "gone", false).expect_err("no such zone");
+        assert!(
+            said.contains("404: ") && said.contains("no zone gone"),
+            "{said}"
+        );
+        assert!(
+            said.contains("Or gone names a stub zone") && said.contains("tadoru zone list"),
+            "{said}"
+        );
+    }
+
+    /// A page that does not read is refused, rather than read as part of the zone: records that
+    /// are no list, a record with no text, and a next page that is no number (ZR1-6).
+    #[test]
+    fn a_page_of_records_that_does_not_read_is_refused() {
+        for body in [
+            r#"{"zone": "lab", "version": "v1", "records": {}}"#,
+            r#"{"zone": "lab", "version": "v1", "records": [{"off": false}]}"#,
+            r#"{"zone": "lab", "version": "v1", "records": [{"record": "a. 1 IN A 192.0.2.1"}]}"#,
+            r#"{"zone": "lab", "version": "v1", "records": [], "next": null}"#,
+            r#"{"zone": "lab", "version": "v1", "records": [], "next": "2"}"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let page = http("200 OK", "Content-Type: application/json\r\n", body);
+            fake_server_of(dir.path(), move |_| page.clone());
+            let server = super::zone_server(&fake_roots(dir.path()), "records").unwrap();
+            let id = zone::ZoneId::new("lab").unwrap();
+            let said = super::read_records(&server, &id).expect_err(body);
+            assert!(said.contains("a page of records"), "{body}: {said}");
+        }
     }
 
     /// A stub zone, which the read names with the kind `stub`, is refused before any change is
