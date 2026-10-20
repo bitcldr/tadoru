@@ -2252,6 +2252,7 @@ async fn run(
         attempts: Arc::new(api::auth::Attempts::default()),
         writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
+        bodies: Arc::default(),
         queries,
         query_log,
         blocking: Some(api::Blocking {

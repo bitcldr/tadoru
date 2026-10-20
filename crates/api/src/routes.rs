@@ -8184,7 +8184,8 @@ mod tests {
     }
 
     /// 8 MiB to a write route with no credential is 401, and with the token of a viewer 403. The
-    /// server reads the head alone for both. An operator's request is read, which proves the probe.
+    /// server reads the head alone for both. An operator's small body is read, which proves the
+    /// probe.
     #[tokio::test]
     async fn the_role_comes_before_the_body() {
         let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
@@ -8220,11 +8221,11 @@ mod tests {
             .method("PATCH")
             .uri("/api/server")
             .header("content-type", "application/json")
-            .header("content-length", size)
+            .header("content-length", 1024)
             .header("authorization", format!("Bearer {operator}"))
             .body(Body::new(Watched {
                 read: std::sync::Arc::clone(&read),
-                left: size,
+                left: 1024,
             }))
             .unwrap();
         let (status, _) = call(&router, request).await;
