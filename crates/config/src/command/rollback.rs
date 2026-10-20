@@ -5,36 +5,49 @@
 //! sees is not ahead of its own (RFC 1982). So the rollback moves the serial of each zone that it
 //! puts back behind a serial that the zone serves now: by the scheme of the zone in the revision
 //! put back, to the serial after the served one that is ahead of the others. Only the SOA line of
-//! `records.zone` changes, as for `thaw --serial-bump`.
+//! `records.zone` changes, as for `thaw --serial-bump`. Where an `$INCLUDE` line splits that text,
+//! the file is the export of the zone, with a warning: the canonical fallback of
+//! `05-dynamic-updates.md`.
 //!
 //! The served serials are those that a secondary can hold now: the serial of the zone in the live
-//! snapshot, whatever revision it serves, and the serial of the files of the running revision,
-//! read zone by zone and each file as the record of the revision holds it. A rollback is the way
-//! out of a revision that does not read, so a serial never refuses one: what does not read gives no
-//! serial, and where nothing reads, the serial put back stays.
+//! snapshot, whatever revision it serves, a stopped zone with the SOA of its files; the serial of
+//! the files of the running revision, read zone by zone and each file as the record of the revision
+//! holds it; and the serial after the last whole transaction of the journal of the zone, where the
+//! record of the running revision marks that journal. A rollback is the way out of a revision that
+//! does not read, so a serial never refuses one: what does not read gives no serial, and where
+//! nothing reads, the serial put back stays.
 //!
-//! A zone that the running revision does not hold, such as one deleted since, keeps the serial put
-//! back: nothing holds the serial that it served. That waits for a durable record of the last
-//! serial that a zone served.
+//! Some cases need what nothing here holds, and the serial put back stays: a zone that the running
+//! revision does not hold, such as one deleted since, and a zone whose apex changed under its id,
+//! with a warning. A zone whose journal a cut or a remake replaced lost the serials of the journal
+//! before it, and moves from what is left. They wait for a durable record of the last serial that a
+//! zone served.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::ConfigManager;
 use crate::generation::{ConfigGeneration, FileSet};
+use crate::zones::Rewritten;
 
 /// What a rollback logs of the serial of one zone, once its generation is active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SerialNote {
+    /// The serial moved to `serial`, and `records.zone` is the export of the zone, because an
+    /// `$INCLUDE` line splits its text: the layout of the file is not kept.
+    Whole { zone: zone::ZoneId, serial: u32 },
+    /// The apex of the zone changed under its id since the revision put back, so nothing holds the
+    /// serial that the apex put back served. The serial `serial` stays.
+    OtherApex { zone: zone::ZoneId, serial: u32 },
     /// No serial is ahead of every one of `served` by RFC 1982, so the serial `serial` stays.
     NoOrder {
         zone: zone::ZoneId,
         serial: u32,
         served: Vec<u32>,
     },
-    /// The text of `records.zone` does not take the serial `next`, as where an `$INCLUDE` line
-    /// splits it, or the text with it does not fit the bounds of one file and of the set, so the
-    /// serial `serial` stays.
+    /// Neither the text of `records.zone` nor the export of the zone takes the serial `next`, or
+    /// the text with it does not fit the bounds of one file and of the set, so the serial `serial`
+    /// stays.
     Unwritten {
         zone: zone::ZoneId,
         serial: u32,
@@ -46,6 +59,19 @@ impl SerialNote {
     /// Write the note to the log, as a warning.
     pub(super) fn log(&self) {
         match self {
+            Self::Whole { zone, serial } => tracing::warn!(
+                zone = %zone,
+                serial,
+                "the rollback moved the serial of the zone and wrote its records.zone whole, \
+                 because an $INCLUDE line splits the text, so the layout of the file was not kept"
+            ),
+            Self::OtherApex { zone, serial } => tracing::warn!(
+                zone = %zone,
+                serial,
+                "the rollback puts the zone back at its serial: its apex changed since, so \
+                 nothing holds the serial that it served, and a secondary that holds a later one \
+                 keeps the zone it has"
+            ),
             Self::NoOrder {
                 zone,
                 serial,
@@ -109,19 +135,37 @@ impl ConfigManager {
             let Ok(target) = crate::zones::one(root, &id, &parts) else {
                 continue;
             };
+            let apex = record
+                .as_ref()
+                .and_then(|record| self.running_apex(record, &id));
+            // A journal of a zone whose apex does not read is of no known zone.
+            let head = match apex {
+                Some(Apex::Unread) => None,
+                _ => record
+                    .as_ref()
+                    .and_then(|record| self.marked_head(record, &id)),
+            };
             let served = Served {
                 live: snapshot.as_ref().and_then(|snapshot| {
-                    snapshot.zones.iter().find(|zone| {
-                        zone.id() == &id
-                            && zone.origin() == zone::Origin::Operator
-                            && zone.stopped().is_none()
-                    })
+                    snapshot
+                        .zones
+                        .iter()
+                        .find(|zone| zone.id() == &id && zone.origin() == zone::Origin::Operator)
                 }),
                 files: record
                     .as_ref()
                     .and_then(|record| self.running_zone(record, &id)),
+                apex,
+                head,
             };
             let (restored, serials) = (target.soa().serial, served.serials());
+            if !served.at(target.apex()) {
+                notes.push(SerialNote::OtherApex {
+                    zone: id,
+                    serial: restored,
+                });
+                continue;
+            }
             let scheme = target.overrides().serial().unwrap_or(defaults);
             let same = || {
                 served
@@ -135,10 +179,18 @@ impl ConfigManager {
                     serial: restored,
                     served: serials,
                 }),
-                Step::Move(next) => match moved_text(root, &id, &parts, next)
-                    .filter(|text| bounds.take(&records_of(&id), text, &files))
-                {
-                    Some(text) => moved.push((id, text)),
+                Step::Move(next) => match moved_text(root, &id, &parts, next).filter(|moved| {
+                    let (Rewritten::Kept(text) | Rewritten::Whole(text)) = moved;
+                    bounds.take(&records_of(&id), text, &files)
+                }) {
+                    Some(Rewritten::Kept(text)) => moved.push((id, text)),
+                    Some(Rewritten::Whole(text)) => {
+                        notes.push(SerialNote::Whole {
+                            zone: id.clone(),
+                            serial: next,
+                        });
+                        moved.push((id, text));
+                    }
                     None => notes.push(SerialNote::Unwritten {
                         zone: id,
                         serial: restored,
@@ -165,14 +217,64 @@ impl ConfigManager {
         parts.meta.as_ref()?;
         crate::zones::one(root, id, &parts).ok()
     }
+
+    /// The apex in the `zone.toml` of zone `id` in the running revision that `record` holds, read
+    /// alone against the record, so a damaged `records.zone` still gives it. `None` where the
+    /// revision does not hold the zone.
+    fn running_apex(&self, record: &ConfigGeneration, id: &zone::ZoneId) -> Option<Apex> {
+        let meta = Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        let entry = record.manifest.iter().find(|entry| entry.path == meta)?;
+        let directory = self.generations.directory(record.revision);
+        let read = super::read_recorded(&directory, entry)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| toml::from_str::<crate::raw::Zone>(&text).ok())
+            .and_then(|raw| crate::zones::validate_meta(&raw, &meta).ok());
+        Some(read.map_or(Apex::Unread, |meta| Apex::Read(meta.apex().clone())))
+    }
+
+    /// The serial after the last whole transaction of the journal of zone `id`, where `record`,
+    /// the record of the running revision, marks that journal. A journal that it does not mark,
+    /// such as the kept journal of a zone made again, or one that a cut or a remake replaced since,
+    /// holds no serial of the zone that runs. The journal is read up to its first frame that does
+    /// not read, so a torn or damaged end hides no whole transaction before it.
+    fn marked_head(&self, record: &ConfigGeneration, id: &zone::ZoneId) -> Option<u32> {
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == id.as_str())
+            .filter(|_| !record.unmarked.iter().any(|listed| listed == id.as_str()))?;
+        let path = self
+            .roots
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::journal::FILE);
+        let reading = zone::journal::read(&std::fs::read(path).ok()?).ok()?;
+        if reading.header.zone != *id || reading.header.id.octets() != marks.head.journal {
+            return None;
+        }
+        reading
+            .transactions
+            .last()
+            .map(|(transaction, _)| transaction.serial_after)
+    }
 }
 
 /// What the running revision serves of one zone, as far as it reads.
 struct Served<'a> {
-    /// The zone in the live snapshot, which answers now, where it is not stopped.
+    /// The zone in the live snapshot, which answers now, or which a stop left with the SOA of its
+    /// files.
     live: Option<&'a zone::Zone>,
     /// The zone at the files of the running revision.
     files: Option<zone::Zone>,
+    /// The apex in the `zone.toml` of the running revision, where it holds the zone.
+    apex: Option<Apex>,
+    /// The serial after the last whole transaction of the journal that the running revision marks.
+    head: Option<u32>,
 }
 
 impl Served<'_> {
@@ -182,14 +284,45 @@ impl Served<'_> {
             .into_iter()
             .chain(self.files.as_ref())
             .map(|zone| zone.soa().serial)
+            .chain(self.head)
             .collect()
     }
 
-    /// The records that the zone serves now: those of the live snapshot, and else those of its
-    /// files.
-    fn records(&self) -> Option<&zone::Zone> {
-        self.live.or(self.files.as_ref())
+    /// Whether the live zone, the zone at the files and the `zone.toml` of the running revision,
+    /// where they read, are at `apex`. The journal that the running revision marks is the journal
+    /// of its zone, so it has that apex, and it counts only where that apex reads.
+    fn at(&self, apex: &dns_proto::Name<'_>) -> bool {
+        let meta = match &self.apex {
+            Some(Apex::Read(name)) => Some(name),
+            _ => None,
+        };
+        self.live
+            .into_iter()
+            .chain(self.files.as_ref())
+            .map(zone::Zone::apex)
+            .chain(meta)
+            .all(|one| one == apex)
     }
+
+    /// The records that the zone serves now: those of the live snapshot where it answers, and else
+    /// those of its files where no transaction of its journal moved past them. A stopped zone holds
+    /// no record.
+    fn records(&self) -> Option<&zone::Zone> {
+        match self.live.filter(|zone| zone.stopped().is_none()) {
+            Some(zone) => Some(zone),
+            None => self
+                .files
+                .as_ref()
+                .filter(|zone| self.head.is_none_or(|head| head == zone.soa().serial)),
+        }
+    }
+}
+
+/// The apex in the `zone.toml` of a zone of the running revision.
+enum Apex {
+    Read(dns_proto::Name<'static>),
+    /// The file does not read against its record, or holds no apex that reads.
+    Unread,
 }
 
 /// The path of the `records.zone` of zone `id` in a file set.
@@ -297,24 +430,41 @@ fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
         .map(|server| server.zone_defaults().serial())
 }
 
-/// The `records.zone` of zone `id`, whose files are `parts`, with only its serial moved to
-/// `serial` ([`super::thaw::serial_moved`]), or `None` where the text does not take it.
+/// The `records.zone` of zone `id`, whose files are `parts`, with its serial moved to `serial`:
+/// the text with only the serial changed ([`super::thaw::serial_moved`]), and else the export of
+/// the zone with the serial moved, where it reads back as the zone. The second is the canonical
+/// fallback of `05-dynamic-updates.md`, for a text that an `$INCLUDE` line splits. `None` where
+/// neither is.
 fn moved_text(
     root: &Path,
     id: &zone::ZoneId,
     parts: &crate::zones::Parts<'_>,
     serial: u32,
-) -> Option<String> {
+) -> Option<Rewritten> {
     let (read, document) = crate::zones::document_of(root, id, parts).ok()?;
-    super::thaw::serial_moved(&read, &document, serial)
-        .ok()
-        .flatten()
+    match super::thaw::serial_moved(&read, &document, serial) {
+        Ok(text) => text.map(Rewritten::Kept),
+        Err(zone::Rewrite::Canonical) => {
+            let mut whole = parts.clone();
+            whole.records = Some(read.export().into());
+            let (exported, document) = crate::zones::document_of(root, id, &whole).ok()?;
+            if !crate::zones::same_records(&exported, &read) {
+                return None;
+            }
+            let text = super::thaw::serial_moved(&exported, &document, serial).ok()??;
+            whole.records = Some(text.as_str().into());
+            crate::zones::one(root, id, &whole)
+                .ok()
+                .filter(|zone| zone.soa().serial == serial)?;
+            Some(Rewritten::Whole(text))
+        }
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use super::super::tests::{id, manager};
@@ -482,6 +632,36 @@ mod tests {
         assert_eq!(rolled_back(&manager, made), records_at(521, OLD));
     }
 
+    /// A zone that the running revision lists as unmarked gives no serial of its journal, as a
+    /// journal that it does not mark gives none. A journal of a zone whose `zone.toml` does not
+    /// read is of no known zone, and gives none either. Review found the list untested.
+    #[test]
+    fn a_journal_of_an_unmarked_or_unknown_zone_holds_no_serial() {
+        let (_dir, manager, made, at_files, head) = three_updates();
+        assert_eq!(serial_back(&manager, made), head.wrapping_add(1), "marked");
+        let running = manager.generations.current().unwrap().unwrap();
+        let mut record = manager.recorded_generation(running).unwrap().unwrap();
+        record.unmarked.push(example().as_str().to_string());
+        let unmarked = (record.to_bytes().unwrap(), i64::try_from(running).unwrap());
+        let sql = "UPDATE commands SET generation = ?1 WHERE revision = ?2";
+        manager
+            .control
+            .lock_for_tests()
+            .execute(sql, unmarked)
+            .unwrap();
+        assert_eq!(serial_back(&manager, made), at_files, "unmarked");
+
+        let (_dir, manager, made, at_files, _) = three_updates();
+        let running = manager.generations.current().unwrap().unwrap();
+        let directory = manager.generations.directory(running);
+        for name in ["zone.toml", "records.zone"] {
+            let path = directory.join("zones/example-test").join(name);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(path, "not what was recorded\n").unwrap();
+        }
+        assert_eq!(serial_back(&manager, made), at_files, "no apex");
+    }
+
     /// A rollback to the served serial with other records moves the serial, because a secondary
     /// that holds the served serial keeps its records. With the same records, the serial stays.
     /// Review found it kept with other records, with no warning.
@@ -497,23 +677,237 @@ mod tests {
         assert_eq!(rolled_back(&same, made), records_at(7, OLD));
     }
 
-    /// A rollback never refuses for a serial: a zone whose `records.zone` does not take the new
-    /// serial, here because an `$INCLUDE` line splits it, keeps its serial, with a warning. Review
-    /// found such a rollback refused, though a rollback is the way out of a bad revision.
+    /// A zone whose `records.zone` an `$INCLUDE` line splits takes the export of the zone with the
+    /// serial moved, and a warning, as `05-dynamic-updates.md` says. At the served serial with the
+    /// same records, it is written as it is. Review found such a rollback refused, though a
+    /// rollback is the way out of a bad revision.
     #[test]
-    fn a_rollback_of_a_text_that_takes_no_serial_keeps_it() {
+    fn a_rollback_of_a_split_zone_writes_it_whole() {
         let (_dir, manager) = manager();
         let (made, _) = two_revisions(&manager, META, (7, SPLIT), (500, SPLIT));
         let zone = zone::ZoneId::new("static-test").unwrap();
         assert_eq!(
             notes_of(&manager, made, 300),
-            [SerialNote::Unwritten {
-                zone,
-                serial: 7,
-                next: 501
+            [SerialNote::Whole {
+                zone: zone.clone(),
+                serial: 501
             }]
         );
-        assert_eq!(rolled_back(&manager, made), records_at(7, SPLIT));
+        // An export past the bound of one file is not written, and the serial stays. Review found
+        // the export of a zone that its includes split taking the set past its bounds.
+        let current = manager.generations.current().unwrap();
+        let (moved, _) = manager.rollback_serials(manager.files_of(made).unwrap(), current, 300);
+        let export = u64::try_from(moved[&zone_file("records.zone")].0.len()).unwrap();
+        super::LOWERED.with(|lowered| lowered.set(Some((export - 1, u64::MAX))));
+        let notes = notes_of(&manager, made, 300);
+        super::LOWERED.with(|lowered| lowered.set(None));
+        let unwritten = SerialNote::Unwritten {
+            zone,
+            serial: 7,
+            next: 501,
+        };
+        assert_eq!(notes, [unwritten]);
+        let back = submit(&manager, "back", Payload::Rollback { to: made }, 300);
+        assert!(!file_of(&manager, back, "records.zone").contains("$INCLUDE"));
+        let (restored, before) = (
+            manager.snapshot_of(back).unwrap(),
+            manager.snapshot_of(made).unwrap(),
+        );
+        let (restored, before) = (
+            restored.zones.iter().next().unwrap(),
+            before.zones.iter().next().unwrap(),
+        );
+        assert_eq!(restored.soa().serial, 501);
+        assert_eq!(restored.records(), before.records());
+
+        let (_dir, same) = super::super::tests::manager();
+        let comment = format!("; edited by hand\n{SPLIT}");
+        let (made, _) = two_revisions(&same, META, (7, SPLIT), (7, &comment));
+        assert_eq!(notes_of(&same, made, 300), []);
+        assert_eq!(rolled_back(&same, made), records_at(7, SPLIT));
+    }
+
+    /// A zone whose apex changed under its id since the revision put back keeps its serial, with a
+    /// warning: nothing holds what the old apex served. Review found the serial of the new apex
+    /// compared with it.
+    #[test]
+    fn a_rollback_over_another_apex_keeps_the_serial() {
+        let (_dir, manager) = manager();
+        let (made, _) = two_revisions(&manager, META, (7, OLD), (5, NEW));
+        let renamed = Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: zone_file("zone.toml"),
+                content: META.replace("static.test", "other.test"),
+            },
+            Payload::ReplaceFile {
+                path: zone_file("records.zone"),
+                content: records_at(500, "").replace("static.test", "other.test"),
+            },
+        ]);
+        submit(&manager, "renamed", renamed, 220);
+        let zone = zone::ZoneId::new("static-test").unwrap();
+        assert_eq!(
+            notes_of(&manager, made, 300),
+            [SerialNote::OtherApex { zone, serial: 7 }]
+        );
+        assert_eq!(rolled_back(&manager, made), records_at(7, OLD));
+    }
+
+    /// The apex comes from the `zone.toml` of the running revision on its own, so a damaged
+    /// `records.zone` there still shows an apex that changed. Review found it read as the apex of
+    /// the target.
+    #[test]
+    fn a_rollback_over_another_apex_with_damaged_records_keeps_the_serial() {
+        let (_dir, manager) = manager();
+        let (made, _) = two_revisions(&manager, META, (7, OLD), (5, NEW));
+        let renamed = Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: zone_file("zone.toml"),
+                content: META.replace("static.test", "other.test"),
+            },
+            Payload::ReplaceFile {
+                path: zone_file("records.zone"),
+                content: records_at(500, "").replace("static.test", "other.test"),
+            },
+        ]);
+        let running = submit(&manager, "renamed", renamed, 220);
+        let records = manager
+            .generations
+            .directory(running)
+            .join(zone_file("records.zone"));
+        // A new file, rather than new bytes in the file that a generation can share as a link.
+        std::fs::remove_file(&records).unwrap();
+        std::fs::write(records, "not what was recorded\n").unwrap();
+        let zone = zone::ZoneId::new("static-test").unwrap();
+        assert_eq!(
+            notes_of(&manager, made, 300),
+            [SerialNote::OtherApex { zone, serial: 7 }]
+        );
+    }
+
+    /// A stopped zone keeps the SOA of its files, and its serial counts: a server that holds the
+    /// zone stopped at 520, while the files of the revision that runs say 500, goes past 520.
+    /// Review found a stopped zone read as no serial.
+    #[test]
+    fn a_rollback_moves_past_the_serial_of_a_stopped_zone() {
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+        let (made, at_520) = two_revisions(&manager, META, (7, OLD), (520, NEW));
+        let at_500 = Payload::ReplaceFile {
+            path: zone_file("records.zone"),
+            content: records_at(500, OLD),
+        };
+        submit(&manager, "at-500", at_500, 220);
+        let unserved = manager.snapshot_of(at_520).unwrap();
+        let zones = crate::zones::check(&manager.roots.config.path, unserved.zones).unwrap();
+        let stop = (zone::ZoneId::new("static-test").unwrap(), "stopped".into());
+        let mut snapshot = (*live.snapshot()).clone();
+        snapshot.revision = at_520;
+        snapshot.zones = Arc::new(zones.with_stopped(&[stop]));
+        live.publish(snapshot);
+        assert_eq!(rolled_back(&manager, made), records_at(521, OLD));
+    }
+
+    /// A dynamic zone after three updates past its files, a revision after them, and a manager
+    /// with no server, as after a stop. Gives the first revision, and the serials of the zone at
+    /// its files and at the head of its journal.
+    fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
+        use super::super::updates::tests::{add, command, serving};
+        let (dir, manager, _live) = serving();
+        let made = manager.generations.current().unwrap().unwrap();
+        for n in 0..3 {
+            let update = command(&format!("u{n}"), add(&format!("h{n}"), 1));
+            manager.submit_update(update, 200 + n).unwrap();
+        }
+        let note = Payload::CreateFile {
+            path: PathBuf::from("notes/a.md"),
+            content: "# a note\n".into(),
+        };
+        let running = submit(&manager, "note", note, 300);
+        let at_files = example_serial(&manager, &manager.files_of(running).unwrap());
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        let head = manager.marked_head(&record, &example()).expect("a journal");
+        assert!(
+            zone::is_ahead(head, at_files),
+            "the journal is past the files"
+        );
+        drop(manager);
+        let manager = super::ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
+        manager.recover(310).unwrap();
+        (dir, manager, made, at_files, head)
+    }
+
+    fn example() -> zone::ZoneId {
+        zone::ZoneId::new("example-test").unwrap()
+    }
+
+    /// The serial of `example-test` in `files`.
+    fn example_serial(manager: &super::ConfigManager, files: &crate::generation::FileSet) -> u32 {
+        let root = &manager.roots.config.path;
+        let parts = crate::zones::parts_in_set(root, files, &example()).unwrap();
+        let zone = crate::zones::one(root, &example(), &parts).unwrap();
+        zone.soa().serial
+    }
+
+    /// The serial of `example-test` that a rollback of `manager` to `to` writes.
+    fn serial_back(manager: &super::ConfigManager, to: u64) -> u32 {
+        let current = manager.generations.current().unwrap();
+        let files = manager.files_of(to).unwrap();
+        example_serial(manager, &manager.rollback_serials(files, current, 400).0)
+    }
+
+    /// With no server, a dynamic zone is read at its files and at the head of its journal: after
+    /// three updates past the files, a rollback to the files of the zone moves the serial past the
+    /// head of the journal, not past the files alone.
+    #[test]
+    fn a_rollback_of_a_dynamic_zone_goes_past_the_head_of_its_journal() {
+        let (_dir, manager, made, _, head) = three_updates();
+        let back = submit(&manager, "back", Payload::Rollback { to: made }, 400);
+        let restored = example_serial(&manager, &manager.files_of(back).unwrap());
+        assert_eq!(restored, head.wrapping_add(1));
+    }
+
+    /// A torn end of the journal hides no whole transaction before it, and neither does a damaged
+    /// file of the zone in the running revision: the serial goes past the last whole transaction.
+    /// Review found a journal that does not end whole read as no serial.
+    #[test]
+    fn a_torn_journal_still_gives_its_last_whole_transaction() {
+        use super::super::updates::tests::journal;
+        let (dir, manager, made, _, head) = three_updates();
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        bytes.extend_from_slice(&[0, 0, 1]);
+        std::fs::write(journal(&dir), bytes).unwrap();
+        let running = manager.generations.current().unwrap().unwrap();
+        let records = Path::new("zones/example-test/records.zone");
+        let records = manager.generations.directory(running).join(records);
+        // A new file, rather than new bytes in the file that a generation can share as a link.
+        std::fs::remove_file(&records).unwrap();
+        std::fs::write(records, "not what was recorded\n").unwrap();
+        assert_eq!(serial_back(&manager, made), head.wrapping_add(1));
+    }
+
+    /// A journal that the running revision does not mark holds no serial of the zone that runs,
+    /// such as the kept journal of a zone made again. The files alone count, and the files put
+    /// back hold the same records at the same serial, so the serial stays. Review found any
+    /// journal under the id counted.
+    #[test]
+    fn a_journal_that_the_running_revision_does_not_mark_holds_no_serial() {
+        let (_dir, manager, made, at_files, head) = three_updates();
+        let running = manager.generations.current().unwrap().unwrap();
+        let mut record = manager.recorded_generation(running).unwrap().unwrap();
+        for marks in &mut record.journals {
+            marks.head.journal = [7; 16];
+        }
+        let record = (record.to_bytes().unwrap(), i64::try_from(running).unwrap());
+        let sql = "UPDATE commands SET generation = ?1 WHERE revision = ?2";
+        manager
+            .control
+            .lock_for_tests()
+            .execute(sql, record)
+            .unwrap();
+        let restored = serial_back(&manager, made);
+        assert_eq!(restored, at_files, "not past {head}");
     }
 
     /// A moved serial that would take a file past its bound, or the set past its bound, is not
@@ -562,10 +956,7 @@ mod tests {
             super::super::CRASH_BEFORE.with(|crash| crash.set(None));
             assert!(crashed.is_err());
         });
-        assert!(
-            logged.contains("the new serial cannot be written"),
-            "{logged}"
-        );
+        assert!(logged.contains("wrote its records.zone whole"), "{logged}");
     }
 
     /// The step at the edges of the order of RFC 1982, and the rule of each step on the draws of a

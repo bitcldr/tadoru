@@ -214,28 +214,37 @@ same way. The key of `zone.toml` adds the value of the zone in front of the tabl
 A rollback moves the serial of each zone that it puts back behind a serial that the zone serves now
 (`command/rollback.rs`). The served serials are those that a secondary can hold:
 
-- the serial of the zone in the live snapshot, whatever revision it serves
+- the serial of the zone in the live snapshot, whatever revision it serves, and of a stopped zone,
+  which keeps the SOA of its files
 - the serial of the files of the running revision
+- the serial after the last whole transaction of the journal of the zone
 
 The rollback reads those files zone by zone, each file against the record of the revision, so a
-damaged file hides no other zone. The new serial is the next one after the served serial that is
+damaged file hides no other zone. The journal counts only where the record of the running revision
+marks that journal and does not list the zone as unmarked. It is read up to its first frame that
+does not read, so a torn end hides no whole transaction before it. The apex of the running revision
+comes from its `zone.toml` alone, against the record. Where that file does not read, the journal is
+of no known zone and gives no serial. The new serial is the next one after the served serial that is
 ahead of the others by RFC 1982. It comes from the scheme of the zone in the revision put back: its
 `zone.toml`, and else its `[zones]`, at the time of the rollback. Only the SOA line of
-`records.zone` changes, through `Document::apply`, as for `thaw --serial-bump`.
+`records.zone` changes, through `Document::apply`, as for `thaw --serial-bump`. Where an `$INCLUDE`
+line splits the text, the file is the export of the zone with the serial moved, with a warning.
 
 The serial put back stays where it is ahead of every served serial, and where it is the served
 serial with the same records. It also stays, with a warning, in four cases:
 
 - no served serial is ahead of the others
 - the next serial is not ahead of each served serial
-- an `$INCLUDE` line splits `records.zone`, so the text does not take the serial
-- the text with the new serial passes the bound of one file or of the whole configuration
+- the apex in the `zone.toml` of the running revision differs from the apex put back
+- the text with the new serial, or the export, passes the bound of one file or of the whole
+  configuration
 
 The warnings go to the log before the generation is active, so a crash past the flip keeps them. A
 serial never refuses a rollback, because a rollback is the way out of a bad revision. This is case
 A. A zone that the running revision does not hold, such as one deleted since, keeps the serial of
-the revision put back. It is case B, with every zone after a restore, and is parked until phase 11,
-where zone transfers are designed. No secondary follows a serial before then.
+the revision put back. It is case B, with a zone whose apex changed, a journal that a cut or a
+remake replaced, and every zone after a restore. Case B is parked until phase 11, where zone
+transfers are designed. No secondary follows a serial before then.
 
 ### `query_from`
 
@@ -373,10 +382,11 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [ ] An aging sweep moves the serial by the scheme (needs aging of `10-dynamic-updates-later.md`).
 - [x] A rollback moves the serial forward from the serials that the zone serves now, by the scheme
       of the zone, for each zone that the running revision holds (case A). A serial never refuses
-      it: a serial that no step can order, or whose text does not take it or does not fit, stays
-      with a warning.
+      it: a text that `$INCLUDE` splits is written whole, and a serial that no step can order, or
+      whose text does not fit, stays with a warning.
 - [ ] Case B: the serial of a zone that a rollback brings back after the running revision deleted
-      it, and of every zone after a restore, ahead of the highest serial that it served. Parked
+      it, of a zone whose apex changed under its id or whose journal a cut or a remake replaced, and
+      of every zone after a restore, ahead of the highest serial that it served. Parked
       until phase 11, where zone transfers are designed: no secondary follows a serial before then.
 - [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
       server, and a `name_server` inside the new zone without its address in the request. BIND

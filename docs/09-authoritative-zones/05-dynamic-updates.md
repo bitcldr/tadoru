@@ -1809,20 +1809,26 @@ means no change transaction between G's base and G's head. Those files are the z
 its comments, its order and its `$INCLUDE` files. The base transaction is appended as in the row.
 The restore writes the new serial into G's file through rule 4 of `Document::apply`
 (`04-zone-files.md`). An SOA in an included file takes the canonical fallback, with its warning. The
-rollback that is built does not take the fallback yet: where an `$INCLUDE` line splits
-`records.zone`, the serial stays, with a warning.
+rollback that is built takes this fallback for every zone whose serial moves: where an `$INCLUDE`
+line splits `records.zone`, the file is the export of the zone with the serial moved, and a warning
+says that the layout was not kept. An export past the bound of one master file or of the whole
+configuration is not written, and the serial stays, with a warning. The included files stay, and
+nothing reads them.
 
 A rollback by the other rows restores every record of G but the serial. The serial of the new zone
 moves forward from the last serial that the zone served, by the scheme of the zone
 (`08-zone-defaults.md`). For a zone that exists now, that is its current serial. What is built takes
 the current serial as the one ahead of the others, of those that a secondary can hold: the serial of
-the zone in the live snapshot, and the serial of the files of the running revision, read zone by
-zone against its record (`08-zone-defaults.md`). A hand edit of a static zone writes no transaction,
-so the journal is not the source. For a deleted zone, the generation that deletes it records its
-last serial in its manifest. Each later generation carries that record forward while a kept
-generation holds the zone. G's own serial is older, and a secondary that already holds the current
-serial never transfers a zone with an older one. The same holds for the rows that write the zone
-out.
+the zone in the live snapshot, a stopped zone with the SOA of its files, the serial of the files of
+the running revision, read zone by zone against its record, and the serial after the last whole
+transaction of the journal that the running record marks and does not list as unmarked
+(`08-zone-defaults.md`). This is case A. A deleted zone, a zone whose apex changed under its id, a
+journal that a cut or a remake replaced, and a restore are case B, parked until phase 11, where zone
+transfers are designed. A hand edit of a static zone writes no transaction, so the journal is not
+the source. For a deleted zone, the generation that deletes it records its last serial in its
+manifest. Each later generation carries that record forward while a kept generation holds the zone.
+G's own serial is older, and a secondary that already holds the current serial never transfers a
+zone with an older one. The same holds for the rows that write the zone out.
 
 The first row keeps a static zone static. A zone that was static in G and is static now rolls back
 like any other file. The new generation takes the current head as its base, so replay reads nothing,
