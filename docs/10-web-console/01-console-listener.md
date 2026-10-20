@@ -1020,11 +1020,9 @@ The doors follow `07-hot-reload.md`, as every listener does.
   `std::net::TcpListener`. A held port refuses the revision, and the old doors keep serving.
 - The commit serves each new address and stops each address that the revision drops. A dropped
   address closes its listening socket. Each open connection on it then gets the bounded graceful
-  shutdown. So the answer to the request that dropped the address still arrives. Until the task
-  "The doors drain", a dropped door is aborted as every other listener is. Unlike a DNS listener,
-  whose connections live in tasks of their own, the abort cuts the open connections of the door
-  too. No build meets it, because `node_refusals` still refuses `api_listen`, and the task "The
-  doors drain" fixes it.
+  shutdown. So the answer to the request that dropped the address still arrives. The drain is for
+  an address that a revision drops: the stop of the process cuts a draining door as it cuts every
+  listener.
 - `api_trust` and `api_client_header` are read from the active generation, the snapshot of
   `config::Live`, at each request. The guard of `Remote` and the test of an exempt peer that the
   binary gives a door read the list through one function, `api::guard::trusts`, from the same
@@ -1225,7 +1223,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       stop. The tests drive the listener set directly. A client on loopback reads `/api/server`
       with a token through a door that was bound before the state arrived. A change of
       certificate reaches the door. Exit criterion 3 needs it.
-- [ ] The doors drain. `Kind::Console`, which serves the router of the API until the console files
+- [x] The doors drain. `Kind::Console`, which serves the router of the API until the console files
       arrive. A dropped address of either list stops its door rather than aborting it, so the
       door closes its listening socket and gives each open connection the bounded graceful
       shutdown. A test holds a request in flight on a door that a revision drops to its answer. A
