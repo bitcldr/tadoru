@@ -137,6 +137,14 @@ pub struct ThawRecord {
     pub time: u64,
     /// The first 16 octets of the `blake3` digest of the id of the thaw command.
     pub command: [u8; 16],
+    /// The SHA-256 digest of the text of `records.zone` that `--serial-bump` replaced, as the
+    /// thaw read it from the configuration root. `None` where the thaw moved no serial. The
+    /// projection of this generation takes a `records.zone` in the root with this digest as the
+    /// text of this server, and writes the bumped text over it with no copy, so neither a crash
+    /// before the projection nor the projection itself keeps the edit at its old serial
+    /// (`09-authoritative-zones/06-freeze-thaw.md`). It is no field of the journal transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bumped_from: Option<[u8; 32]>,
 }
 
 impl ThawRecord {
@@ -1251,6 +1259,7 @@ mod tests {
             serial_after: 9,
             time: 1_700_000_000,
             command: [3; 16],
+            bumped_from: None,
         };
         let generation = ConfigGeneration {
             revision: 2,
@@ -1307,6 +1316,7 @@ mod tests {
                 serial_after: u32::try_from(next() >> 32).unwrap_or(0),
                 time: wide(next()),
                 command: u128::from(next()).to_be_bytes(),
+                bumped_from: None,
             };
             // An id of zeros names no journal.
             let journal = [u8::try_from(case % 251 + 1).unwrap_or(1); 16];

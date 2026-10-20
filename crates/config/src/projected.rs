@@ -122,6 +122,13 @@ impl Projection {
         }
     }
 
+    /// Whether the record names `digest`, a SHA-256 digest, as what this server last wrote at
+    /// `path`.
+    pub fn holds(&self, path: &Path, digest: &[u8; 32]) -> bool {
+        let named: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.files.get(&key(path)) == Some(&named)
+    }
+
     /// Every path this server has written, for finding the ones now missing.
     pub fn paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.files.keys().map(PathBuf::from)
