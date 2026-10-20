@@ -581,18 +581,54 @@ pub struct Failure {
     pub at: i64,
 }
 
+/// The open answer of `/api/health` on a TCP door, to a caller with no credential.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Liveness {
+    /// Always `true`: a server that cannot answer this does not answer at all.
+    pub live: bool,
+}
+
 /// Liveness, and what is running.
 ///
 /// Open: no credentials, because a monitoring system has to be able to ask whether the
-/// server is up.
+/// server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
+/// whole report needs a credential of any role. A credential that proves nobody is 401 there,
+/// and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
+/// socket answers the whole report to every caller (`10-web-console/01-console-listener.md`).
 #[utoipa::path(
     get,
     path = "/api/health",
     tag = "health",
     security(),
-    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
+    responses(
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "On a TCP door, too many failed attempts with this credential, or too many attempts at once"),
+        (status = 200, body = Health, description = "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
 )]
-async fn health(State(state): State<ApiState>) -> axum::response::Response {
+async fn health(
+    State(state): State<ApiState>,
+    crate::FromDoor(door): crate::FromDoor,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if door != crate::Door::Socket {
+        if !auth::presented(&headers) {
+            return Json(Liveness { live: true }).into_response();
+        }
+        if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+            let status = problem.status;
+            let mut answer = problem.into_response();
+            // The cookie goes only where it is what proved nobody: a 401, and no bearer token in
+            // front of it. A live session beside a wrong token, a 429 or an error of the store
+            // proves nothing about the session. Found by review.
+            if status == StatusCode::UNAUTHORIZED.as_u16()
+                && auth::judged_by_session(&headers)
+                && let Ok(cleared) = axum::http::HeaderValue::from_str(&auth::cleared_cookie())
+            {
+                answer.headers_mut().insert(header::SET_COOKIE, cleared);
+            }
+            return answer;
+        }
+    }
     let snapshot = state.live.snapshot();
 
     // On a blocking thread, because SQLite is synchronous. One row, found by an
@@ -3241,13 +3277,7 @@ async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
     // The cookie goes as well, or the browser keeps sending one that is dead.
     (
         StatusCode::NO_CONTENT,
-        [(
-            header::SET_COOKIE,
-            format!(
-                "{}=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0",
-                auth::COOKIE
-            ),
-        )],
+        [(header::SET_COOKIE, auth::cleared_cookie())],
     )
         .into_response()
 }
@@ -5327,6 +5357,7 @@ pub(crate) fn now_seconds() -> i64 {
         ServerPatch,
         config::raw::Node,
         Health,
+        Liveness,
         Failure,
         BlockingHealth,
         EmptySource,
@@ -5385,7 +5416,7 @@ pub(crate) fn now_seconds() -> i64 {
         version = CONTRACT_VERSION,
         description = "The management API. Every change is a command and every read is what the server is running.",
     ),
-    modifiers(&HowToAuthenticate, &TheGuardAnswers),
+    modifiers(&HowToAuthenticate, &TheGuardAnswers, &HealthIsEither),
     security(("bearer" = []), ("session" = [])),
 )]
 pub struct ApiDoc;
@@ -5426,6 +5457,35 @@ impl utoipa::Modify for HowToAuthenticate {
                  the page meant to.",
             ))),
         );
+    }
+}
+
+/// The 200 of `/api/health` is the whole `Health` report or `Liveness` alone, which the derive
+/// cannot say. `anyOf`, not `oneOf`: a whole report holds `live` too, so it matches both, and
+/// `oneOf` would refuse every whole report.
+pub struct HealthIsEither;
+
+impl utoipa::Modify for HealthIsEither {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::schema::{AnyOfBuilder, Schema};
+        use utoipa::openapi::{Ref, RefOr};
+        let Some(RefOr::T(answer)) = openapi
+            .paths
+            .paths
+            .get_mut("/api/health")
+            .and_then(|item| item.get.as_mut())
+            .and_then(|operation| operation.responses.responses.get_mut("200"))
+        else {
+            return;
+        };
+        if let Some(content) = answer.content.get_mut("application/json") {
+            content.schema = Some(RefOr::T(Schema::AnyOf(
+                AnyOfBuilder::new()
+                    .item(Ref::from_schema_name("Health"))
+                    .item(Ref::from_schema_name("Liveness"))
+                    .build(),
+            )));
+        }
     }
 }
 
@@ -8230,6 +8290,341 @@ mod tests {
             .unwrap();
         let (status, _) = call(&router, request).await;
         assert!(read.load(std::sync::atomic::Ordering::SeqCst), "{status}");
+    }
+
+    /// Every answer of every door carries the headers of an API answer: a read, a refusal, a
+    /// path nobody serves, on the socket and on a TCP door.
+    #[tokio::test]
+    async fn every_answer_carries_the_headers_of_the_api() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        for door in [crate::Door::Socket, crate::Door::Api] {
+            let router = crate::router(state.clone(), door);
+            for (path, signed_in) in [
+                ("/api/health", false),
+                ("/api/server", true),
+                ("/api/server", false),
+                ("/api/nothing", false),
+            ] {
+                let mut request = Request::builder().uri(path);
+                if signed_in {
+                    request = request
+                        .header("authorization", format!("Bearer {}", crate::testing::TOKEN));
+                }
+                let answer = router
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let headers = answer.headers();
+                for (name, value) in [
+                    ("cache-control", "no-store"),
+                    (
+                        "content-security-policy",
+                        "default-src 'none'; frame-ancestors 'none'",
+                    ),
+                    ("x-content-type-options", "nosniff"),
+                    ("referrer-policy", "no-referrer"),
+                    ("cross-origin-resource-policy", "same-origin"),
+                ] {
+                    assert_eq!(
+                        headers.get(name).and_then(|value| value.to_str().ok()),
+                        Some(value),
+                        "{door:?} {path} {}: {name}",
+                        answer.status()
+                    );
+                }
+            }
+        }
+    }
+
+    /// On a TCP door, `/api/health` with no credential is `Liveness` alone, a credential that
+    /// proves nobody is 401 and clears a dead cookie, and a credential of any role gets the whole
+    /// report. The socket gives the whole report to every caller.
+    #[tokio::test]
+    async fn health_on_a_tcp_door_reads_the_credential() {
+        let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
+        let health = |headers: &[(&str, String)]| {
+            let mut request = Request::builder().uri("/api/health");
+            for (name, value) in headers {
+                request = request.header(*name, value.as_str());
+            }
+            request.body(Body::empty()).unwrap()
+        };
+        let tcp = crate::router(state.clone(), crate::Door::Api);
+        let (status, body) = call(&tcp, health(&[])).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, r#"{"live":true}"#)
+        );
+
+        let (status, body) = call(
+            &tcp,
+            health(&[("authorization", format!("Bearer {viewer}"))]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("\"revision\""), "{body}");
+
+        let (status, _) = call(
+            &tcp,
+            health(&[("authorization", String::from("Bearer gone.not-a-secret"))]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let dead = tcp
+            .clone()
+            .oneshot(health(&[(
+                "cookie",
+                String::from("tadoru_session=gone.not-a-secret"),
+            )]))
+            .await
+            .unwrap();
+        assert_eq!(dead.status(), StatusCode::UNAUTHORIZED);
+        let cleared = dead
+            .headers()
+            .get("set-cookie")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(cleared, auth::cleared_cookie());
+
+        let socket = crate::router(state, crate::Door::Socket);
+        let (status, body) = call(&socket, health(&[])).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("\"revision\""), "{body}");
+    }
+
+    /// The cookie goes only where the session is what proved nobody. A live session beside a
+    /// wrong bearer token stays, and so does a session refused with 429. A session cookie that
+    /// does not read as one is dead too, and goes. Health on a TCP door counts its failures, so
+    /// the eleventh wrong token is 429, and the door of the console reads as the door of the API.
+    #[tokio::test]
+    async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
+        let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
+        let tcp = crate::router(state.clone(), crate::Door::Api);
+        let health = |method: &str, headers: &[(&str, &str)]| {
+            let mut request = Request::builder().method(method).uri("/api/health");
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.body(Body::empty()).unwrap()
+        };
+        let cleared = |answer: &axum::response::Response| {
+            answer
+                .headers()
+                .get("set-cookie")
+                .and_then(|value| value.to_str().ok())
+                == Some(auth::cleared_cookie().as_str())
+        };
+        let kept = |answer: &axum::response::Response| answer.headers().get("set-cookie").is_none();
+
+        // A live session, from a login.
+        let login = tcp
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/session")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"user": "tester", "password": "a long enough passphrase"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let live = login
+            .headers()
+            .get("set-cookie")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .unwrap()
+            .to_string();
+        let answer = tcp
+            .clone()
+            .oneshot(health(
+                "GET",
+                &[
+                    ("cookie", &live),
+                    ("authorization", "Bearer gone.not-a-secret"),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+        assert!(kept(&answer), "a wrong token took the live session with it");
+
+        // An `Authorization` that is not a bearer token is not in front of the cookie.
+        let basic = ("authorization", "Basic eDp5");
+        let answer = tcp
+            .clone()
+            .oneshot(health("GET", &[basic, ("cookie", &live)]))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let answer = tcp
+            .clone()
+            .oneshot(health(
+                "GET",
+                &[basic, ("cookie", "tadoru_session=gone.not-a-secret")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+        assert!(cleared(&answer));
+
+        // Another cookie with a byte that is not ASCII neither hides the session nor stands for
+        // one.
+        let mut beside = health("GET", &[]);
+        beside.headers_mut().insert(
+            "cookie",
+            axum::http::HeaderValue::from_bytes(format!("{live}; x=d\u{e4}rk").as_bytes()).unwrap(),
+        );
+        let answer = tcp.clone().oneshot(beside).await.unwrap();
+        assert_eq!(
+            answer.status(),
+            StatusCode::OK,
+            "the live session was not read"
+        );
+        let mut alone = health("GET", &[]);
+        alone.headers_mut().insert(
+            "cookie",
+            axum::http::HeaderValue::from_bytes("x=d\u{e4}rk".as_bytes()).unwrap(),
+        );
+        let (status, body) = call(&tcp, alone).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, r#"{"live":true}"#)
+        );
+
+        for unreadable in [
+            "tadoru_session=garbage",
+            "tadoru_session=",
+            "tadoru_session",
+        ] {
+            let answer = tcp
+                .clone()
+                .oneshot(health("GET", &[("cookie", unreadable)]))
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), StatusCode::UNAUTHORIZED, "{unreadable}");
+            assert!(cleared(&answer), "{unreadable} stayed");
+        }
+
+        for _ in 0..10 {
+            let answer = tcp
+                .clone()
+                .oneshot(health(
+                    "GET",
+                    &[("cookie", "tadoru_session=spent.not-a-secret")],
+                ))
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+        }
+        let answer = tcp
+            .clone()
+            .oneshot(health(
+                "GET",
+                &[("cookie", "tadoru_session=spent.not-a-secret")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(kept(&answer), "a 429 proves nothing about the session");
+
+        let head = tcp
+            .clone()
+            .oneshot(health(
+                "HEAD",
+                &[("cookie", "tadoru_session=gone.other-secret")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::UNAUTHORIZED);
+        assert!(cleared(&head), "a HEAD clears a dead cookie too");
+        let (status, body) = call(
+            &tcp,
+            health("HEAD", &[("authorization", &format!("Bearer {viewer}"))]),
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, ""),
+            "a HEAD has no body"
+        );
+        let console = crate::router(state, crate::Door::Console);
+        let (status, body) = call(&console, health("GET", &[])).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, r#"{"live":true}"#)
+        );
+    }
+
+    /// A dead session cookie stands in the way of no open route: the schema, a setup and a
+    /// login answer as they do without it, and the login sets a new session.
+    #[tokio::test]
+    async fn a_dead_cookie_stands_in_the_way_of_no_open_route() {
+        let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
+        let router = crate::router(state, crate::Door::Api);
+        let dead = "tadoru_session=gone.not-a-secret";
+        let with = |request: axum::http::request::Builder, cookie: bool| {
+            if cookie {
+                request.header("cookie", dead)
+            } else {
+                request
+            }
+        };
+        let json = |method: &str, uri: &str, body: serde_json::Value, cookie: bool| {
+            with(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json"),
+                cookie,
+            )
+            .body(Body::from(body.to_string()))
+            .unwrap()
+        };
+        for cookie in [false, true] {
+            let schema = with(Request::builder().uri("/api/openapi.json"), cookie)
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(call(&router, schema).await.0, StatusCode::OK);
+            // A real setup, on a fresh server each time, so a guard that read the dead cookie
+            // first would refuse the one that carries it.
+            let (_fresh, fresh, _manager, token) = crate::testing::fresh();
+            let fresh = crate::router(fresh, crate::Door::Api);
+            let setup = json(
+                "POST",
+                "/api/setup",
+                serde_json::json!({"token": token.expose(), "user": "alice", "password": "a long enough passphrase"}),
+                cookie,
+            );
+            let (status, body) = call(&fresh, setup).await;
+            assert_eq!(status, StatusCode::OK, "{cookie}: {body}");
+        }
+        let login = router
+            .clone()
+            .oneshot(json(
+                "POST",
+                "/api/session",
+                serde_json::json!({"user": "tester", "password": "a long enough passphrase"}),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let session = login
+            .headers()
+            .get("set-cookie")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            session.starts_with("tadoru_session=") && !session.starts_with("tadoru_session=;"),
+            "{session:?}"
+        );
     }
 
     /// A setup request for one name, with the token as it is.
