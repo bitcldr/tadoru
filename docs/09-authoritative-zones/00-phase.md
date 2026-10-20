@@ -11,7 +11,7 @@ authoritative engine.
 
 - [ ] Wildcards and DNAME behave per spec, verified against BIND with the same zone data. ANAME
       answers as `03-aname.md` defines it, because BIND has no ANAME to compare with.
-- [ ] Zone files import and export in RFC 1035 master file format.
+- [x] Zone files import and export in RFC 1035 master file format.
 - [x] Dynamic updates (RFC 2136) work with security policies.
 
 ## Live checks

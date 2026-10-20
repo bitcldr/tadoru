@@ -395,14 +395,17 @@ fn tlsa(certificate: &Path, request: &crate::tlsa::Request) -> Result<(), String
     Ok(())
 }
 
-/// `zone export`: the zone as the active revision holds it, as master file text on standard
-/// output.
-///
-/// It reads the generation the way `config show` does, so it takes no lock and needs no server.
-/// The ANAME warning goes to standard error, so the text on standard output is the file alone
+/// `zone export`: the zone at its head, as master file text on standard output
 /// (`09-authoritative-zones/04-zone-files.md`).
+///
+/// The text goes to standard output alone. The ANAME warning and every note about where the text
+/// comes from go to standard error ([`zone_text`]).
 fn export_zone(roots: &Roots, zone: &str) -> Result<(), String> {
-    let (text, anames) = zone_text(roots, zone)?;
+    let Exported {
+        text,
+        anames,
+        notes,
+    } = zone_text(roots, zone)?;
     // Written whole and checked, rather than through `print!`, which panics where the reader of a
     // pipe went away, as `head` does.
     let mut out = std::io::stdout().lock();
@@ -416,48 +419,122 @@ fn export_zone(roots: &Roots, zone: &str) -> Result<(), String> {
             anames.join(", ")
         );
     }
+    for note in notes {
+        eprintln!("tadoru zone export: {note}");
+    }
     Ok(())
 }
 
-/// The text of `zone export`, and the owners of the ANAME records in it.
+/// What `zone export` prints: the text, the owners of the ANAME records in it, and the notes
+/// for standard error about where the text comes from.
+#[derive(Debug)]
+struct Exported {
+    text: String,
+    anames: Vec<String>,
+    notes: Vec<String>,
+}
+
+/// The text of `zone export`.
 ///
 /// A running server answers first, because it serves the zone at its head: the command reads
 /// `GET /api/zones/{id}/export` over the socket, which admits the user of the server and root
 /// (ADR-087). A server that answers and refuses, as for a zone it does not hold or one it stops,
-/// gives that answer, and the command reads nothing else. With no server, the command reads the
-/// active generation, as before.
-fn zone_text(roots: &Roots, zone: &str) -> Result<(String, Vec<String>), String> {
+/// gives that answer, and the command reads nothing else. With no server on the socket, the lock
+/// of the state root comes next, before any read of the state:
+///
+/// - With the lock free, the command takes it, so no append, no command and no restore lands
+///   while it reads, and gives the zone at its head with its journal applied
+///   ([`config::command::export::zone_at_head`]). A start of the server in that moment fails, so
+///   standard error says that the export holds the lock.
+/// - Where the lock is held and a server now answers, it started in between, and the command
+///   asks it. Where no server answers, another command line holds the state root, and the
+///   command refuses.
+///
+/// A state root that a restore did not finish is refused under the lock. The command runs as the
+/// user of the server or as root, because the socket, the record of the revisions and the lock
+/// admit them alone.
+fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
     let id = zone_id(zone)?;
     if let Some(server) = answering(roots)? {
         return zone_online(&server, &id);
     }
-    let generations = config::Generations::new(&roots.state.path);
-    let revision = generations
-        .current()
-        .map_err(|error| error.to_string())?
-        .ok_or("there is no configuration yet: nothing has been adopted")?;
-    let files = generations
-        .files(revision)
-        .map_err(|error| error.to_string())?;
-    let held = config::zones::zone_of(&generations.directory(revision), &files, &id)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("revision {revision} holds no zone {id}"))?;
-    let anames = held
-        .anames()
-        .iter()
-        .map(|owner| owner.name().to_string())
-        .collect();
-    Ok((held.export(), anames))
+    if !roots.state.path.is_dir() {
+        return Err("there is no configuration yet: nothing has been adopted".into());
+    }
+    // The lock with no create: run as root, a lock file that the export made would be root's,
+    // and the user of the server could not take it again.
+    match Owner::take_existing(&roots.state.path) {
+        Ok(claim) => {
+            restore_finished(roots)?;
+            zone_at_head(roots, &id, &claim)
+        }
+        Err(state::StoreError::Owned { .. }) => match answering(roots)? {
+            Some(server) => zone_online(&server, &id),
+            None => Err(String::from(
+                "the state root is locked and no server answers on the socket, so another \
+                 command line holds it. Run this again once it ends",
+            )),
+        },
+        Err(error) if !roots.state.path.join(state::owner::FILE).exists() => Err(error.to_string()),
+        Err(error) => Err(format!(
+            "{error}\n`tadoru zone export` runs as the user of the server or as root, as in \
+             `sudo -u tadoru tadoru zone export {id}`"
+        )),
+    }
 }
 
-/// The text of `zone export` from the running server, and the owners of the ANAME records in it:
-/// the zone at its head, as it serves it (`GET /api/zones/{id}/export`). An answer that is not a
-/// success is the refusal, with what the server said. The owners of the ANAME records are read
-/// from the text, for the warning.
-fn zone_online(
-    server: &crate::socket::Running,
-    id: &zone::ZoneId,
-) -> Result<(String, Vec<String>), String> {
+/// Refuse a state root that a restore started and did not finish: it holds part of one
+/// installation and part of another, and the start refuses it too.
+fn restore_finished(roots: &Roots) -> Result<(), String> {
+    match state::backup::unfinished(&roots.state.path) {
+        false => Ok(()),
+        true => Err(format!(
+            "a restore of this state root started and did not finish, so it holds part of one \
+             installation and part of another. Finish the restore first. The mark is {}",
+            state::backup::unfinished_path(&roots.state.path).display()
+        )),
+    }
+}
+
+/// The text of `zone export` under the lock of the state root, which `claim` holds: the zone at
+/// its head, with its journal applied as the start applies it, and nothing written.
+fn zone_at_head(roots: &Roots, id: &zone::ZoneId, claim: &Owner) -> Result<Exported, String> {
+    let head = config::command::export::zone_at_head(roots, id, claim)
+        .map_err(|error| error.to_string())?
+        .ok_or("there is no configuration yet: nothing has been adopted")?;
+    let revision = head.revision;
+    let held = head
+        .zone
+        .ok_or_else(|| format!("revision {revision} holds no zone {id}"))?;
+    let mut notes = vec![String::from(
+        "this export holds the lock of the state root while it reads, so a start of the server \
+         in this moment fails",
+    )];
+    if let Some(reason) = head.at_files {
+        notes.push(format!(
+            "zone {id} is at the files of revision {revision}, as the server serves it after a \
+             start: {reason}"
+        ));
+    }
+    if let Some(frozen) = head.frozen {
+        notes.push(format!(
+            "zone {id} is frozen at serial {}, so this is the zone at its freeze. An edit of its \
+             files in the config root is not in it until the thaw",
+            frozen.serial
+        ));
+    }
+    if head.torn {
+        notes.push(format!(
+            "the journal of zone {id} ends in a torn append, and the export reads up to it"
+        ));
+    }
+    Ok(zone_exported(&held, notes))
+}
+
+/// The text of `zone export` from the running server: the zone at its head, as it serves it
+/// (`GET /api/zones/{id}/export`). An answer that is not a success is the refusal, with what the
+/// server said. The owners of the ANAME records are read from the text, for the warning.
+fn zone_online(server: &crate::socket::Running, id: &zone::ZoneId) -> Result<Exported, String> {
     let answer = asking(server.read(&format!("/api/zones/{id}/export")))?;
     if !answer.ok() {
         return Err(format!(
@@ -468,7 +545,11 @@ fn zone_online(
     }
     let text = answer.body;
     let anames = aname_owners_in(&text);
-    Ok((text, anames))
+    Ok(Exported {
+        text,
+        anames,
+        notes: Vec::new(),
+    })
 }
 
 /// The owners of the ANAME records in `text`, an export of a zone, for the warning of `zone
@@ -514,6 +595,19 @@ fn aname_owners_in(text: &str) -> Vec<String> {
         }
     }
     owners
+}
+
+/// `zone` as the text of `zone export`, with `notes`.
+fn zone_exported(zone: &zone::Zone, notes: Vec<String>) -> Exported {
+    Exported {
+        text: zone.export(),
+        anames: zone
+            .anames()
+            .iter()
+            .map(|owner| owner.name().to_string())
+            .collect(),
+        notes,
+    }
 }
 
 /// What `zone import` says when it holds neither the socket nor the lock.
@@ -8008,8 +8102,11 @@ mod tests {
         );
         let meta = held(&roots, "zones/home-arpa/zone.toml").expect("zone.toml");
         assert_eq!(meta, "name = \"home.arpa\"\nkind = \"primary\"\n");
+        // The manager writes the record of the revisions, so the export waits for it to close,
+        // as an export waits for any writer that holds no lock.
+        drop(manager);
 
-        let (text, anames) = zone_text(&roots, "home-arpa").unwrap();
+        let Exported { text, anames, .. } = zone_text(&roots, "home-arpa").unwrap();
         assert!(anames.is_empty());
         assert!(text.starts_with("$ORIGIN home.arpa.\n"), "{text}");
         let again = zone::Zone::read(
@@ -8274,11 +8371,124 @@ mod tests {
         let (dir, roots) = adopted();
         let file = zone_file(&dir, "home.zone", &format!("{ZONE}www IN ANAME nas\n"));
         import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
-        let (text, anames) = zone_text(&roots, "home-arpa").unwrap();
+        let Exported { text, anames, .. } = zone_text(&roots, "home-arpa").unwrap();
         assert_eq!(anames, ["www.home.arpa."]);
         assert!(text.contains("ANAME"), "{text}");
 
         let missing = zone_text(&roots, "other").expect_err("no such zone");
         assert!(missing.contains("holds no zone other"), "{missing}");
+    }
+
+    /// With no server, the export takes the lock and says so on standard error.
+    #[test]
+    fn an_export_with_no_server_names_the_lock() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let Exported { notes, .. } = zone_text(&roots, "home-arpa").unwrap();
+        assert!(
+            notes.iter().any(|note| note.contains("holds the lock")),
+            "{notes:?}"
+        );
+    }
+
+    /// A lock that no server holds is another command line, and the export refuses rather than
+    /// read the state root while it works.
+    #[test]
+    fn an_export_refuses_a_lock_that_no_server_holds() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let held = Owner::take(&roots.state.path).unwrap();
+        let refused = zone_text(&roots, "home-arpa").expect_err("another command line");
+        assert!(refused.contains("another command line"), "{refused}");
+        drop(held);
+    }
+
+    /// A state root with no lock file is refused, and the export makes no file in it: run as root,
+    /// a lock file that it made would be root's, and the user of the server could not start.
+    /// Review found the lock made with the open.
+    #[test]
+    fn an_export_makes_no_lock_file() {
+        fn tree(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, u64)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let metadata = entry.metadata().unwrap();
+                out.push((entry.path(), metadata.len()));
+                if metadata.is_dir() {
+                    tree(&entry.path(), out);
+                }
+            }
+        }
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let lock = roots.state.path.join(state::owner::FILE);
+        std::fs::remove_file(&lock).unwrap();
+        let mut before = Vec::new();
+        tree(&roots.state.path, &mut before);
+        before.sort();
+
+        let refused = zone_text(&roots, "home-arpa").expect_err("no lock file");
+        assert!(refused.contains("no server took"), "{refused}");
+        assert!(!refused.contains("sudo -u tadoru"), "{refused}");
+        let mut after = Vec::new();
+        tree(&roots.state.path, &mut after);
+        after.sort();
+        assert_eq!(after, before);
+        assert!(!lock.exists());
+    }
+
+    /// A state root that a restore did not finish is refused under the lock.
+    #[test]
+    fn an_export_refuses_a_restore_that_did_not_finish() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        std::fs::write(
+            state::backup::unfinished_path(&roots.state.path),
+            "a mark\n",
+        )
+        .unwrap();
+        let refused = zone_text(&roots, "home-arpa").expect_err("with no server");
+        assert!(refused.contains("did not finish"), "{refused}");
+    }
+
+    /// A user who cannot take the lock of the state root is told to run the export as the user
+    /// of the server or as root.
+    #[test]
+    fn an_export_names_the_user_to_run_as() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let lock = roots.state.path.join(state::owner::FILE);
+        drop(Owner::take(&roots.state.path).unwrap());
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that opens every file, as root does, cannot test this.
+        if std::fs::File::open(&lock).is_err() {
+            let refused = zone_text(&roots, "home-arpa").expect_err("a lock it cannot take");
+            assert!(refused.contains("sudo -u tadoru"), "{refused}");
+        }
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// With the lock free, the export takes it and reads the journal of the zone as the start
+    /// does, so a journal that does not read refuses it, and the lock is free again after.
+    #[test]
+    fn an_export_reads_the_journal_under_the_lock() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let journal = roots
+            .state
+            .path
+            .join("zones/home-arpa")
+            .join(config::journal::FILE);
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        std::fs::write(&journal, [0x55; 200]).unwrap();
+        let refused = zone_text(&roots, "home-arpa").expect_err("a journal that does not read");
+        assert!(refused.contains("stops the zone"), "{refused}");
+        drop(Owner::take(&roots.state.path).expect("the export let the lock go"));
     }
 }
