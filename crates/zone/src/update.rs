@@ -64,6 +64,28 @@ impl Change {
             && self.off_removed.is_empty()
             && self.off_added.is_empty()
     }
+
+    /// [`Zone::text_bound`] of the zone after this change, from `before`, the bound of the zone
+    /// before it. The zone after is the change replayed onto the zone before, so the bound is
+    /// `before` less each record that leaves, served or turned off, plus each record that joins.
+    /// `None` where `before` is less than the records that leave, which no bound of the zone before
+    /// is: the bound given drifted from the zone. The change carries records alone, so a writer
+    /// that changes the ANAME sets of a zone carries their lines too.
+    pub fn text_bound_after(&self, before: u64) -> Option<u64> {
+        let sum = |records: &[Record<'static>]| {
+            records
+                .iter()
+                .map(Zone::record_text_bound)
+                .fold(0u64, u64::saturating_add)
+        };
+        before
+            .checked_sub(sum(&self.removed))?
+            .checked_sub(sum(&self.off_removed))
+            .map(|kept| {
+                kept.saturating_add(sum(&self.added))
+                    .saturating_add(sum(&self.off_added))
+            })
+    }
 }
 
 /// Why an update does not apply. Each says the code of its answer through [`UpdateError::rcode`].
@@ -1964,6 +1986,37 @@ a.b.deep A     192.0.2.60
             }
         }
         assert!(refused > 0 && refused < 2_000, "{refused} refused");
+    }
+
+    /// The bound of the text of a zone after an update is the bound before, carried by the change:
+    /// an add, a new lifetime of a set, a deletion, a replacement of an alias, and an update that
+    /// changes nothing, each with the move of the serial (ADR-094).
+    #[test]
+    fn the_change_carries_the_text_bound() {
+        let before = zone().text_bound();
+        let updates: [&[Vec<u8>]; 5] = [
+            &[data("laptop", IN, 300, a(5))],
+            &[data("nas", IN, 60, a(11))],
+            &[
+                data("nas", NONE, 0, a(10)),
+                bare("a.b.deep", RecordType::A, ANY),
+            ],
+            &[data("files", IN, 300, RData::Cname(at("ns")))],
+            &[data("nas", IN, 300, a(10))],
+        ];
+        for updates in updates {
+            let applied = apply(&[], updates).unwrap();
+            assert_eq!(
+                applied.change.text_bound_after(before),
+                Some(applied.zone.text_bound()),
+                "{:?}",
+                applied.change
+            );
+            // A bound less than the records that the change removes drifted from the zone.
+            if !applied.change.removed.is_empty() {
+                assert_eq!(applied.change.text_bound_after(0), None);
+            }
+        }
     }
 
     /// An add puts the record in, a second add of it gives its new lifetime, and the set takes the

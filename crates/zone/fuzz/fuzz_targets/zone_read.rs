@@ -268,6 +268,13 @@ fuzz_target!(|data: &[u8]| {
     // the names of the data are whole in it and its columns padded, so it can be larger than the
     // text it came from. The reader refuses it, and the spec says so.
     let exported = zone.export();
+    // The bound that the writers of a zone count its checkpoint by holds the export (ADR-094).
+    assert!(
+        exported.len() as u64 <= zone.text_bound(),
+        "an export of {} octets over its bound of {}",
+        exported.len(),
+        zone.text_bound()
+    );
     if exported.len() <= MAX_TEXT_BYTES {
         let again = Zone::read(
             ZoneId::new("fuzzed").expect("an id this target writes"),
