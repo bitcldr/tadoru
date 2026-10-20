@@ -622,7 +622,8 @@ async fn health(
             // proves nothing about the session. Found by review.
             if status == StatusCode::UNAUTHORIZED.as_u16()
                 && auth::judged_by_session(&headers)
-                && let Ok(cleared) = axum::http::HeaderValue::from_str(&auth::cleared_cookie())
+                && let Ok(cleared) =
+                    axum::http::HeaderValue::from_str(&auth::session_cookie(door, "", 0))
             {
                 answer.headers_mut().insert(header::SET_COOKIE, cleared);
             }
@@ -3050,6 +3051,7 @@ pub struct Login {
 )]
 async fn log_in(
     State(state): State<ApiState>,
+    crate::FromDoor(door): crate::FromDoor,
     crate::auth::FromPeer(from): crate::auth::FromPeer,
     crate::problem::Body(asked): crate::problem::Body<Login>,
 ) -> axum::response::Response {
@@ -3203,12 +3205,7 @@ async fn log_in(
         });
     }
 
-    let cookie = format!(
-        "{}={}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={}",
-        auth::COOKIE,
-        whole.expose(),
-        auth::SESSION_LIFETIME
-    );
+    let cookie = auth::session_cookie(door, whole.expose(), auth::SESSION_LIFETIME);
     (
         [(header::SET_COOKIE, cookie)],
         Json(Identity {
@@ -3255,7 +3252,11 @@ static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
-async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
+async fn log_out(
+    State(state): State<ApiState>,
+    crate::FromDoor(door): crate::FromDoor,
+    headers: HeaderMap,
+) -> axum::response::Response {
     // Not `writer`: ending your own session is not a configuration change, and a
     // viewer who could not log out would be a viewer who cannot stop being logged
     // in. It still needs the forgery token, because another site must not be able
@@ -3277,7 +3278,7 @@ async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
     // The cookie goes as well, or the browser keeps sending one that is dead.
     (
         StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, auth::cleared_cookie())],
+        [(header::SET_COOKIE, auth::session_cookie(door, "", 0))],
     )
         .into_response()
 }
@@ -8484,7 +8485,10 @@ mod tests {
             .get("set-cookie")
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        assert_eq!(cleared, auth::cleared_cookie());
+        assert_eq!(
+            cleared,
+            "tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+        );
 
         let socket = crate::router(state, crate::Door::Socket);
         let (status, body) = call(&socket, health(&[])).await;
@@ -8512,7 +8516,7 @@ mod tests {
                 .headers()
                 .get("set-cookie")
                 .and_then(|value| value.to_str().ok())
-                == Some(auth::cleared_cookie().as_str())
+                == Some("tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
         };
         let kept = |answer: &axum::response::Response| answer.headers().get("set-cookie").is_none();
 
@@ -8723,6 +8727,120 @@ mod tests {
             session.starts_with("tadoru_session=") && !session.starts_with("tadoru_session=;"),
             "{session:?}"
         );
+    }
+
+    /// Over TCP only the role counts: every route that takes the socket's word answers 401 on a
+    /// TCP door with no credential, even with the word of the kernel in the request.
+    #[tokio::test]
+    async fn the_socket_word_counts_for_nothing_over_tcp() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        for door in [crate::Door::Api, crate::Door::Console] {
+            let router = crate::router(state.clone(), door);
+            for route in crate::guard::ROUTES.iter().filter(|route| route.socket) {
+                let path: String = route
+                    .path
+                    .split('/')
+                    .map(|part| if part.starts_with('{') { "x" } else { part })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let mut request = Request::builder()
+                    .method(route.method.clone())
+                    .uri(path.as_str())
+                    .body(Body::empty())
+                    .unwrap();
+                request.extensions_mut().insert(crate::Local {
+                    uid: 998,
+                    pid: None,
+                });
+                let (status, body) = call(&router, request).await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{door:?} {} {path}: {body}",
+                    route.method
+                );
+            }
+        }
+    }
+
+    /// A login over a TCP door sets the cookie with `Secure`, and a logout clears it with the same
+    /// flags and `Max-Age=0`. On the socket the cookie carries no `Secure`. The expected headers are
+    /// written out, so they do not come from the code that writes them.
+    #[tokio::test]
+    async fn the_cookie_is_secure_on_a_tcp_door_alone() {
+        let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
+        for (door, secure) in [
+            (crate::Door::Api, true),
+            (crate::Door::Console, true),
+            (crate::Door::Socket, false),
+        ] {
+            let router = crate::router(state.clone(), door);
+            let login = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/session")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({"user": "tester", "password": "a long enough passphrase"})
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(login.status(), StatusCode::OK, "{door:?}");
+            let set = login.headers()["set-cookie"].to_str().unwrap().to_string();
+            let flags = if secure {
+                " Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=28800"
+            } else {
+                " Path=/api; HttpOnly; SameSite=Strict; Max-Age=28800"
+            };
+            let (value, rest) = set.split_once(';').unwrap();
+            assert_eq!(rest, flags, "{door:?}: {set}");
+            let (id, secret) = value
+                .strip_prefix("tadoru_session=")
+                .unwrap()
+                .split_once('.')
+                .unwrap();
+            assert!(
+                id.len() == 12
+                    && secret.len() == 64
+                    && (id.bytes().chain(secret.bytes())).all(|byte| byte.is_ascii_hexdigit()),
+                "{set}"
+            );
+            let csrf = serde_json::from_slice::<serde_json::Value>(
+                &axum::body::to_bytes(login.into_body(), 1 << 16)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap()["csrf"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let cookie = set.split(';').next().unwrap().to_string();
+            let out = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("DELETE")
+                        .uri("/api/session")
+                        .header("cookie", &cookie)
+                        .header("x-csrf-token", &csrf)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.status(), StatusCode::NO_CONTENT, "{door:?}");
+            let cleared = if secure {
+                "tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+            } else {
+                "tadoru_session=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0"
+            };
+            assert_eq!(out.headers()["set-cookie"], cleared, "{door:?}");
+        }
     }
 
     /// A setup request for one name, with the token as it is.

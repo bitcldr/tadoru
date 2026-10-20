@@ -515,9 +515,10 @@ browser automatically, and a bearer token is not.
 - [x] The three roles, checked in one place, in the first lines of every handler. The
       framework parses a request before it calls one, so a malformed body is refused
       before the check rather than after it.
-- [x] Session cookies with `HttpOnly` and `SameSite=Strict`. `Secure` waits for
-      TLS, which the listener of phase 10 brings (ADR-086). On a socket, or on
-      plain HTTP, that flag stops the cookie from being sent at all.
+- [x] Session cookies with `HttpOnly` and `SameSite=Strict`. `Secure` came with the
+      TLS doors of phase 10 (ADR-086): `auth::session_cookie` adds it on a TCP door, and the
+      socket keeps the cookie without it for a bridge of plain HTTP
+      (`10-web-console/01-console-listener.md`, "The session cookie on a TCP door").
 - [x] Cross-site request forgery protection for cookie-authenticated requests.
 - [x] Every account write goes to `spawn_blocking`, and every read stays on the request
       thread. Reading is one indexed row with no lock to wait for. Writing takes the
