@@ -122,6 +122,43 @@ pub struct ApiState {
     /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). `None` where the state
     /// is built by hand, and then the `discovery` object is absent.
     pub discovery: Option<Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>>,
+    /// The stub routes that the query path has in force, which it publishes with each policy that
+    /// it puts in force, for `GET /api/zones/{id}` (`09-authoritative-zones/07-zone-types.md`). So
+    /// the route shows the servers that the walk starts at, of the revision it names. Empty where
+    /// nothing publishes, as in a state built by hand.
+    pub stubs_in_force: Published<zone::StubsInForce>,
+}
+
+/// A value that a task beside the API publishes, which a route reads and never writes.
+///
+/// One pointer, whose other end the writer holds. The handle gives `load` alone, so no route can
+/// put a value in place of what the writer published (ADR-011). Review found the API holding the
+/// writable map that the query path routes from.
+#[derive(Debug)]
+pub struct Published<T>(Arc<arc_swap::ArcSwap<T>>);
+
+impl<T> Published<T> {
+    /// A handle that reads what is published at `pointer`.
+    pub fn new(pointer: Arc<arc_swap::ArcSwap<T>>) -> Self {
+        Self(pointer)
+    }
+
+    /// The value published last.
+    pub fn load(&self) -> arc_swap::Guard<Arc<T>> {
+        self.0.load()
+    }
+}
+
+impl<T> Clone for Published<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T: Default> Default for Published<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -800,6 +837,7 @@ pub(crate) mod testing {
             anchors: None,
             certificates: None,
             discovery: None,
+            stubs_in_force: Published::default(),
         };
         (dir, state, manager, token)
     }
@@ -989,6 +1027,7 @@ pub(crate) mod testing {
             anchors: None,
             certificates: None,
             discovery: None,
+            stubs_in_force: Published::default(),
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

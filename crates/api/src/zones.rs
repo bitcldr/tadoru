@@ -1,7 +1,8 @@
 //! The routes that read the zones of an operator (`09-authoritative-zones/07-zone-types.md`): the
 //! list, one zone, the records of a zone in pages, and its export. Each reads the revision that the
 //! server runs, with the zones that its updates published since, and writes nothing. The list and
-//! one zone hold the stub zones too.
+//! one zone hold the stub zones too, and one stub zone gives where its servers come from and where
+//! its last refresh stands.
 //!
 //! A credential of any role reads them. The kernel's word on the socket proves a caller here too,
 //! for the server's own uid and root, and a credential that arrives wins over it (ADR-087,
@@ -60,6 +61,11 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub records_off: Option<usize>,
+    /// Where the servers of a stub zone come from, and where its last refresh stands. Present for
+    /// a stub zone on `GET /api/zones/{id}` alone, so the list stays small.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub stub: Option<StubRow>,
 }
 
 /// What kind of zone it is.
@@ -72,6 +78,92 @@ pub enum ZoneKind {
     /// under it (ADR-072). It takes no update and no change of records, so its `state` is
     /// `static`.
     Stub,
+}
+
+/// The servers of a stub zone, and where its last refresh stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct StubRow {
+    /// Where the servers come from.
+    pub source: StubKind,
+    /// The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static
+    /// stub.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub primaries: Vec<String>,
+    /// The primaries that the servers below were learned from. They differ from `primaries` for a
+    /// moment after a revision changes them, until the refresh task forgets the old servers.
+    /// Empty where `refreshed` is absent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub learned_from: Vec<String>,
+    /// Where the last refresh of the route in force stands now, read from the clock at each
+    /// request, or `pending` for a stub whose route is not in force yet. Absent for a static stub
+    /// whose route is in force, and for a stub that `zone.toml` turns off, which has no route and
+    /// no refresh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub state: Option<StubState>,
+    /// When the last refresh that worked was, in seconds since 1970. Absent before the first, and
+    /// for a static stub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub refreshed: Option<u64>,
+    /// The timers of the last refresh, from the SOA of the primary, held to their bounds. Absent
+    /// where `refreshed` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub timers: Option<StubTimersRow>,
+    /// The servers that the walk starts at: the NS set and the addresses. Empty for a learned
+    /// stub before its first refresh, for a stub whose route is not in force, and for a stub that
+    /// is off.
+    pub servers: Vec<StubServerRow>,
+}
+
+/// Where the servers of a stub zone come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StubKind {
+    /// The NS set and the addresses that `records.zone` holds.
+    Static,
+    /// Learned from the primaries of `zone.toml`, and refreshed on the timers of their SOA.
+    Learned,
+}
+
+/// Where the last refresh of a learned stub stands at one time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StubState {
+    /// Within the refresh of its last refresh.
+    Fresh,
+    /// Past the refresh and within the expire: a refresh is due, and the servers are still used.
+    /// A refresh later than the clock, after the clock moved back, is due too.
+    Due,
+    /// Past the expire: the walk under the stub answers SERVFAIL until a refresh succeeds.
+    Expired,
+    /// No refresh worked yet, so the walk under the stub answers SERVFAIL.
+    Unlearned,
+    /// The routes in force come from another revision than this answer, as for a moment after a
+    /// change of the configuration. Read the zone again.
+    Pending,
+}
+
+/// The timers of the last refresh of a learned stub, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct StubTimersRow {
+    /// How long the servers are good before the server asks a primary again.
+    pub refresh: u64,
+    /// How long it waits after a refresh that failed.
+    pub retry: u64,
+    /// How long the servers stay usable without a refresh that works.
+    pub expire: u64,
+}
+
+/// One server of a stub zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct StubServerRow {
+    /// The name of the server, with its final dot.
+    pub name: String,
+    /// Its addresses where the stub holds them. Empty for a server outside the zone, whose
+    /// addresses come from the ordinary path.
+    pub addresses: Vec<String>,
 }
 
 /// How the records of a zone change.
@@ -135,9 +227,12 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it",
-            headers(("etag" = String, description = "The revision this answer is from")),
-            example = json!({"id": "example-net", "name": "example.net.", "kind": "primary", "enabled": true, "state": "static", "serial": 2026101801, "records": 12, "records_off": 0}),
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands",
+            headers(
+                ("etag" = String, description = "The revision this answer is from, which `If-Match` of `PATCH` and `DELETE` takes. The stub state moves with no new revision"),
+                ("cache-control" = String, description = "`no-store`, because the stub state moves with no new revision"),
+            ),
+            example = json!({"id": "corp-example", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static", "stub": {"source": "learned", "primaries": ["10.0.0.53:53"], "state": "fresh", "refreshed": 1789137404, "timers": {"refresh": 3600, "retry": 600, "expire": 604800}, "servers": [{"name": "dc1.corp.example.", "addresses": ["10.0.0.53"]}]}}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -166,7 +261,26 @@ pub async fn one(
     };
     match rows_in(&view, Some(&id)) {
         Ok(rows) => match rows.into_iter().next() {
-            Some(row) => tagged(view.snapshot.revision, Json(row)),
+            Some(mut row) => {
+                let revision = view.snapshot.revision;
+                row.stub = view
+                    .snapshot
+                    .stubs
+                    .iter()
+                    .find(|stub| stub.id() == &id)
+                    .map(|stub| {
+                        let in_force = state.stubs_in_force.load();
+                        let route = (in_force.revision == revision)
+                            .then(|| in_force.stubs.get(&id))
+                            .flatten();
+                        stub_row(stub, route, std::time::SystemTime::now())
+                    });
+                // The stub state moves with the clock, with no new revision, so no cache keeps the
+                // answer. The entity tag is the revision,
+                // which `If-Match` of a change takes.
+                let answer = tagged(revision, Json(row));
+                ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response()
+            }
             None => Problem::not_found(format!("no zone {id}")).into_response(),
         },
         Err(problem) => problem.into_response(),
@@ -232,6 +346,89 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         serial: None,
         records: None,
         records_off: None,
+        stub: None,
+    }
+}
+
+/// Where the servers of `stub` come from, with `route`, its route in force where the routes
+/// come from the revision of the view, read at `now`. The route says what a learned stub starts
+/// at, so these are the servers that the walk starts at. A stub that is on with no such route, or
+/// one at another apex, static or learned, is `pending`, with no server: the routes in force are
+/// of another revision. A stub that is off has no route, so it has no state and no server. Review
+/// found a static stub shown with its servers before its route was in force.
+fn stub_row(
+    stub: &zone::StubZone,
+    route: Option<&zone::StubInForce>,
+    now: std::time::SystemTime,
+) -> StubRow {
+    let servers = |servers: &zone::StubServers| {
+        servers
+            .servers()
+            .iter()
+            .map(|server| StubServerRow {
+                name: server.name().to_string(),
+                addresses: server.addresses().iter().map(ToString::to_string).collect(),
+            })
+            .collect()
+    };
+    let seconds = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    let (source, primaries) = match stub.source() {
+        zone::StubSource::Static(_) => (StubKind::Static, Vec::new()),
+        zone::StubSource::Learned { primaries } => (
+            StubKind::Learned,
+            primaries.iter().map(ToString::to_string).collect(),
+        ),
+    };
+    let row = |state: Option<StubState>| StubRow {
+        source,
+        primaries,
+        learned_from: Vec::new(),
+        state,
+        refreshed: None,
+        timers: None,
+        servers: Vec::new(),
+    };
+    if !stub.enabled() {
+        return row(None);
+    }
+    let Some(route) = route.filter(|route| route.apex == *stub.apex()) else {
+        return row(Some(StubState::Pending));
+    };
+    let learned = match stub.source() {
+        // The route of the revision of the view, at its apex, starts at the servers of the view.
+        zone::StubSource::Static(held) => {
+            return StubRow {
+                servers: servers(held),
+                ..row(None)
+            };
+        }
+        zone::StubSource::Learned { .. } => route.learned.as_deref(),
+    };
+    let Some(learned) = learned else {
+        return row(Some(StubState::Unlearned));
+    };
+    let timers = learned.timers();
+    StubRow {
+        learned_from: learned
+            .primaries()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        refreshed: Some(seconds(learned.refreshed())),
+        timers: Some(StubTimersRow {
+            refresh: timers.refresh().as_secs(),
+            retry: timers.retry().as_secs(),
+            expire: timers.expire().as_secs(),
+        }),
+        servers: servers(learned.servers()),
+        ..row(Some(match learned.state(now) {
+            zone::StubState::Fresh => StubState::Fresh,
+            zone::StubState::Due => StubState::Due,
+            zone::StubState::Expired => StubState::Expired,
+        }))
     }
 }
 
@@ -290,6 +487,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         serial: Some(zone.soa().serial),
         records: zone.stopped().is_none().then(|| zone.records()),
         records_off: zone.stopped().is_none().then(|| zone.turned_off().len()),
+        stub: None,
     }
 }
 
@@ -723,11 +921,18 @@ pub(crate) mod tests {
         (dir, state, manager)
     }
 
+    /// The stub routes in force, the other end of the handle of the API, which a test fills as the
+    /// query path does.
+    type InForce = Arc<arc_swap::ArcSwap<zone::StubsInForce>>;
+
     /// A server whose caller has `role`, with the zone `home-zone` and three stub zones: the
     /// static `corp-stub`, `lab-stub` that learns its servers from 192.0.2.9, and `off-stub` that
-    /// `zone.toml` turns off.
-    fn with_stubs_as(role: Role) -> (tempfile::TempDir, Router) {
-        let (dir, state, manager, _token) = crate::testing::served_as(role);
+    /// `zone.toml` turns off. Gives the stub routes in force, which a test fills, and the revision
+    /// of the view.
+    fn with_stubs_as(role: Role) -> (tempfile::TempDir, Router, InForce, u64) {
+        let (dir, mut state, manager, _token) = crate::testing::served_as(role);
+        let in_force = InForce::default();
+        state.stubs_in_force = crate::Published::new(Arc::clone(&in_force));
         let file = |id: &str, name: &str, content: &str| config::Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
             content: content.into(),
@@ -769,12 +974,52 @@ pub(crate) mod tests {
                 200,
             )
             .unwrap();
-        (dir, crate::router(state, crate::Door::Socket))
+        let revision = manager.zone_view().unwrap().snapshot.revision;
+        (
+            dir,
+            crate::router(state, crate::Door::Socket),
+            in_force,
+            revision,
+        )
     }
 
     /// [`with_stubs_as`] for a viewer.
-    fn with_stubs() -> (tempfile::TempDir, Router) {
+    fn with_stubs() -> (tempfile::TempDir, Router, InForce, u64) {
         with_stubs_as(Role::Viewer)
+    }
+
+    /// The route in force of `lab-stub`, which starts at `learned`.
+    fn lab_route(learned: Option<zone::LearnedStub>) -> zone::StubInForce {
+        zone::StubInForce {
+            apex: dns_proto::Name::from_text("lab.example").unwrap(),
+            learned: learned.map(Arc::new),
+        }
+    }
+
+    /// What `lab.example` learned at `refreshed`: the server `ns.lab.example` at 192.0.2.10, with
+    /// a refresh of an hour and an expire of a day.
+    fn lab_learned(refreshed: std::time::SystemTime) -> zone::LearnedStub {
+        let name = |text: &str| dns_proto::Name::from_text(text).unwrap();
+        let servers = zone::StubServers::read(
+            &name("lab.example"),
+            "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.10\n",
+        )
+        .unwrap();
+        let soa = dns_proto::Soa {
+            mname: name("ns.lab.example"),
+            rname: name("admin.lab.example"),
+            serial: 1,
+            refresh: 3600,
+            retry: 600,
+            expire: 86_400,
+            minimum: 300,
+        };
+        zone::LearnedStub::new(
+            servers,
+            refreshed,
+            zone::StubTimers::of_soa(&soa),
+            &["192.0.2.9:53".parse().unwrap()],
+        )
     }
 
     /// The list holds the stub zones beside the zones, with the kind `stub`, the state `static`,
@@ -782,7 +1027,7 @@ pub(crate) mod tests {
     /// out where the servers of a stub come from, which one zone gives.
     #[tokio::test]
     async fn the_stub_zones_are_listed() {
-        let (_dir, router) = with_stubs();
+        let (_dir, router, _in_force, _) = with_stubs();
         let (status, _, body) = call(&router, get("/api/zones")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -810,11 +1055,216 @@ pub(crate) mod tests {
         assert!(home.get("stub").is_none(), "{home}");
     }
 
+    /// One stub zone gives where its servers come from: a static stub its NS set and addresses,
+    /// and a learned stub its primaries and the state of its last refresh, from the stub routes
+    /// that the query path has in force. Routes of another revision are `pending`. Before a
+    /// refresh it is `unlearned`, with no server. Servers learned from other primaries say so, and
+    /// a stub that is off has no state. The answer is not kept by a cache. Review found the route
+    /// reading the map of what the stubs learned, ahead of the routes.
+    #[tokio::test]
+    async fn one_stub_zone_gives_its_servers_and_its_refresh() {
+        let (_dir, router, in_force, revision) = with_stubs();
+        let read = |body: &str| -> serde_json::Value { serde_json::from_str(body).unwrap() };
+        // The routes in force of another revision, as before the first publish: a static stub
+        // and a learned one are pending, with no server.
+        for id in ["corp-stub", "lab-stub"] {
+            let (status, _, body) = call(&router, get(&format!("/api/zones/{id}"))).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let stub = read(&body)["stub"].clone();
+            assert_eq!(stub["state"], "pending", "{id}: {stub}");
+            assert_eq!(stub["servers"], serde_json::json!([]), "{id}: {stub}");
+        }
+
+        let publish = |route: Option<zone::StubInForce>, at: u64| {
+            let corp = zone::StubInForce {
+                apex: dns_proto::Name::from_text("corp.example").unwrap(),
+                learned: None,
+            };
+            let mut stubs = std::collections::BTreeMap::new();
+            stubs.insert(zone::ZoneId::new("corp-stub").unwrap(), corp);
+            if let Some(route) = route {
+                stubs.insert(zone::ZoneId::new("lab-stub").unwrap(), route);
+            }
+            in_force.store(Arc::new(zone::StubsInForce {
+                revision: at,
+                stubs,
+            }));
+        };
+        publish(Some(lab_route(None)), revision);
+        let (_, _, body) = call(&router, get("/api/zones/corp-stub")).await;
+        let corp = read(&body)["stub"].clone();
+        assert_eq!(corp["source"], "static", "{corp}");
+        assert_eq!(
+            corp["servers"],
+            serde_json::json!([{"name": "ns.corp.example.", "addresses": ["192.0.2.53"]}])
+        );
+        for field in ["state", "primaries", "learned_from", "refreshed", "timers"] {
+            assert!(corp.get(field).is_none(), "{field}: {corp}");
+        }
+        let (_, _, body) = call(&router, get("/api/zones/lab-stub")).await;
+        let lab = read(&body)["stub"].clone();
+        assert_eq!(lab["state"], "unlearned", "{lab}");
+        assert_eq!(lab["primaries"], serde_json::json!(["192.0.2.9:53"]));
+        assert_eq!(lab["servers"], serde_json::json!([]));
+        assert!(
+            lab.get("refreshed").is_none() && lab.get("learned_from").is_none(),
+            "{lab}"
+        );
+
+        let now = std::time::SystemTime::now();
+        publish(Some(lab_route(Some(lab_learned(now)))), revision);
+        let response = router
+            .clone()
+            .oneshot(get("/api/zones/lab-stub"))
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::ETAG],
+            format!("\"{revision}\"").as_str()
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let lab = read(&String::from_utf8_lossy(&bytes))["stub"].clone();
+        assert_eq!(lab["state"], "fresh", "{lab}");
+        let at = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(lab["refreshed"], at);
+        assert_eq!(
+            lab["timers"],
+            serde_json::json!({"refresh": 3600, "retry": 600, "expire": 86400})
+        );
+        assert_eq!(
+            lab["servers"],
+            serde_json::json!([{"name": "ns.lab.example.", "addresses": ["192.0.2.10"]}])
+        );
+        assert_eq!(lab["learned_from"], serde_json::json!(["192.0.2.9:53"]));
+
+        // Servers that other primaries gave, as for a moment after a revision changed them.
+        let held = lab_learned(now);
+        let other = zone::LearnedStub::new(
+            held.servers().clone(),
+            held.refreshed(),
+            held.timers(),
+            &["192.0.2.53:53".parse().unwrap()],
+        );
+        publish(Some(lab_route(Some(other))), revision);
+        let (_, _, body) = call(&router, get("/api/zones/lab-stub")).await;
+        let lab = read(&body)["stub"].clone();
+        assert_eq!(
+            lab["learned_from"],
+            serde_json::json!(["192.0.2.53:53"]),
+            "{lab}"
+        );
+        assert_eq!(lab["primaries"], serde_json::json!(["192.0.2.9:53"]));
+
+        // Routes in force of the revision before: pending, not the state of those routes.
+        publish(Some(lab_route(Some(lab_learned(now)))), revision - 1);
+        let (_, _, body) = call(&router, get("/api/zones/lab-stub")).await;
+        let lab = read(&body)["stub"].clone();
+        assert_eq!(lab["state"], "pending", "{lab}");
+        assert!(lab.get("refreshed").is_none(), "{lab}");
+
+        // A stub that is off has no route and no state.
+        let (_, _, body) = call(&router, get("/api/zones/off-stub")).await;
+        let off = read(&body)["stub"].clone();
+        assert_eq!(off["source"], "learned", "{off}");
+        assert!(off.get("state").is_none(), "{off}");
+        let (_, _, body) = call(&router, get("/api/zones/home-zone")).await;
+        assert!(read(&body).get("stub").is_none(), "{body}");
+    }
+
+    /// A stub shows its servers only where its route of the revision of the view is in force at
+    /// its apex: a static one with no route, or with a route at another apex, is pending with no
+    /// server, as a learned one is, and a static stub that is off shows no server (ZS2-002).
+    #[test]
+    fn a_stub_shows_its_servers_only_where_its_route_is_in_force() {
+        let apex = dns_proto::Name::from_text("corp.example").unwrap();
+        let servers = zone::StubServers::read(
+            &apex,
+            "corp.example. 300 IN NS ns.corp.example.\nns.corp.example. 300 IN A 192.0.2.53\n",
+        )
+        .unwrap();
+        let stub = |enabled: bool| {
+            zone::StubZone::new(
+                zone::ZoneId::new("corp-stub").unwrap(),
+                apex.clone(),
+                enabled,
+                zone::StubSource::Static(servers.clone()),
+            )
+            .unwrap()
+        };
+        let at = |name: &str| zone::StubInForce {
+            apex: dns_proto::Name::from_text(name).unwrap(),
+            learned: None,
+        };
+        let now = std::time::SystemTime::now();
+        let routed = super::stub_row(&stub(true), Some(&at("corp.example")), now);
+        assert_eq!((routed.state, routed.servers.len()), (None, 1));
+        for route in [None, Some(at("other.example"))] {
+            let row = super::stub_row(&stub(true), route.as_ref(), now);
+            assert_eq!(row.state, Some(super::StubState::Pending), "{route:?}");
+            assert!(row.servers.is_empty(), "{route:?}");
+        }
+        let off = super::stub_row(&stub(false), Some(&at("corp.example")), now);
+        assert_eq!((off.state, off.servers.len()), (None, 0));
+        let learned = zone::StubZone::new(
+            zone::ZoneId::new("lab-stub").unwrap(),
+            dns_proto::Name::from_text("lab.example").unwrap(),
+            true,
+            zone::StubSource::Learned {
+                primaries: vec!["192.0.2.9:53".parse().unwrap()],
+            },
+        )
+        .unwrap();
+        let elsewhere = zone::StubInForce {
+            learned: Some(Arc::new(lab_learned(now))),
+            ..at("other.example")
+        };
+        let row = super::stub_row(&learned, Some(&elsewhere), now);
+        assert_eq!(row.state, Some(super::StubState::Pending));
+        assert!(row.servers.is_empty() && row.refreshed.is_none());
+    }
+
+    /// The state of a learned stub is read from the clock at each request: fresh within the
+    /// refresh, due from the refresh, expired from the expire, and due for a refresh later than
+    /// the clock.
+    #[test]
+    fn the_state_of_a_learned_stub_follows_the_clock() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_789_137_404);
+        let route = lab_route(Some(lab_learned(at)));
+        let stub = zone::StubZone::new(
+            zone::ZoneId::new("lab-stub").unwrap(),
+            dns_proto::Name::from_text("lab.example").unwrap(),
+            true,
+            zone::StubSource::Learned {
+                primaries: vec!["192.0.2.9:53".parse().unwrap()],
+            },
+        )
+        .unwrap();
+        let state = |seconds: i64| {
+            let now = match u64::try_from(seconds) {
+                Ok(later) => at + std::time::Duration::from_secs(later),
+                Err(_) => at - std::time::Duration::from_secs(seconds.unsigned_abs()),
+            };
+            super::stub_row(&stub, Some(&route), now).state
+        };
+        assert_eq!(state(0), Some(super::StubState::Fresh));
+        assert_eq!(state(3599), Some(super::StubState::Fresh));
+        assert_eq!(state(3600), Some(super::StubState::Due));
+        assert_eq!(state(86_399), Some(super::StubState::Due));
+        assert_eq!(state(86_400), Some(super::StubState::Expired));
+        assert_eq!(state(-60), Some(super::StubState::Due));
+        let none = super::stub_row(&stub, Some(&lab_route(None)), at);
+        assert_eq!(none.state, Some(super::StubState::Unlearned));
+        assert!(none.servers.is_empty() && none.timers.is_none());
+    }
+
     /// The records and the export of a stub zone are a 404 that says it is a stub zone, which
     /// holds no records that the routes read.
     #[tokio::test]
     async fn the_records_of_a_stub_zone_are_a_404_that_names_it() {
-        let (_dir, router) = with_stubs();
+        let (_dir, router, _in_force, _) = with_stubs();
         for path in ["/api/zones/corp-stub/records", "/api/zones/lab-stub/export"] {
             let (status, _, body) = call(&router, get(path)).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
@@ -830,7 +1280,7 @@ pub(crate) mod tests {
     /// document of each route says so. Review found "no zone" there.
     #[tokio::test]
     async fn the_changes_of_a_stub_zone_are_a_404_that_names_it() {
-        let (_dir, router) = with_stubs_as(Role::Operator);
+        let (_dir, router, _in_force, _) = with_stubs_as(Role::Operator);
         let ask = |method: &str, path: &str, body: &'static str| {
             Request::builder()
                 .method(method)
@@ -1323,8 +1773,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The schema declares the counts, the serving state and the serial of a row as optional and
-    /// never null.
+    /// The schema declares the counts, the serving state, the serial and the stub of a row as
+    /// optional and never null.
     #[test]
     fn the_optional_fields_of_a_row_are_never_null() {
         use utoipa::OpenApi as _;
@@ -1336,7 +1786,7 @@ pub(crate) mod tests {
             .iter()
             .map(|field| field.as_str().unwrap())
             .collect();
-        for field in ["records", "records_off", "serving", "serial"] {
+        for field in ["records", "records_off", "serving", "serial", "stub"] {
             assert!(!required.contains(&field), "{field} is required");
             let schema = &row["properties"][field];
             assert!(
