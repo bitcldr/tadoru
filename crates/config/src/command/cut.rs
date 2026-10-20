@@ -88,11 +88,17 @@ impl ConfigManager {
     /// and its root claimed (ADR-079).
     ///
     /// Where `at` is `None`, the point is the last good frame of the file. A good frame is a whole
-    /// frame before the first bad one. A bad frame is past the floor and does not replay onto the
-    /// files. A frame with the sequence of a mark that counts and another checksum is bad too. So
-    /// is a mark that counts below the header base, which the file does not hold. Where no frame is
-    /// bad, the point is the last whole frame. That is the frame before the damage, or the last
-    /// frame of a journal that ends short.
+    /// frame before the first bad one. The frames before the first mark that differs replay
+    /// together onto the files ([`zone::Zone::replay_all`]), and the first bad frame is the one
+    /// whose transaction that replay refuses. A frame with the sequence of a mark that counts and
+    /// another checksum is bad too. So is a mark that counts below the header base, which the file
+    /// does not hold. Where no frame is bad, the point is the last whole frame. That is the frame
+    /// before the damage, or the last frame of a journal that ends short.
+    ///
+    /// So a run that breaks a rule and mends it is good where the whole prefix before the first
+    /// mark that differs folds. Its history is kept only then. A point given with `at` replays the
+    /// prefix up to it on its own, so a point inside a repair, after the break and before the mend,
+    /// is refused.
     ///
     /// It reads the zone through [`ConfigManager::prepare_journal_command`]. That finishes what an
     /// earlier writer left, and refuses what every journal command refuses. The finish can put in
@@ -371,18 +377,24 @@ impl ConfigManager {
             .max()
             .unwrap_or(at);
         // The zone as the next start serves it after the cut: its files with each kept frame past
-        // the floor replayed onto them. `first_bad` replayed each of them already.
-        let mut after = read.served.clone();
-        for (transaction, _) in &reading.transactions {
-            if transaction.sequence > floor.sequence && transaction.sequence <= at {
-                after = after.replay(transaction).map_err(|error| {
-                    JournalCommandError::Refused(format!(
-                        "transaction {} of zone {id} does not replay: {error}",
-                        transaction.sequence
-                    ))
-                })?;
-            }
-        }
+        // the floor replayed onto them, folded. `first_bad` replayed each of them already.
+        let kept = reading
+            .transactions
+            .iter()
+            .map(|(transaction, _)| transaction)
+            .filter(|transaction| {
+                transaction.sequence > floor.sequence && transaction.sequence <= at
+            });
+        let after = read.served.replay_all(kept.clone()).map_err(|error| {
+            let first = kept
+                .clone()
+                .next()
+                .map_or(at, |transaction| transaction.sequence);
+            JournalCommandError::Refused(format!(
+                "transaction {} of zone {id} does not replay: {error}",
+                error.sequence().unwrap_or(first)
+            ))
+        })?;
         self.check_after(read, after, Work::Cut)?;
         Ok(Cut {
             zone: id.clone(),
@@ -501,8 +513,10 @@ impl ConfigManager {
 ///
 /// - a mark of the revision that counts, below the header base, which the file does not hold
 /// - a frame, or the header base, with the sequence of a mark that counts and another checksum
-/// - a frame past `floor` that does not replay onto `served`, the zone of the running revision,
-///   which is at the floor
+/// - a frame past `floor` whose transaction the replay of the frames past `floor` before the first
+///   mark that differs refuses, onto `served`, the zone of the running revision, which is at the
+///   floor. They replay together, so a break that a later frame of that run mends is no bad
+///   frame, and a refusal of the run judges it one by one, which names the first break
 fn first_bad(
     chain: &Chain,
     marks: Option<&ZoneMarks>,
@@ -540,19 +554,29 @@ fn first_bad(
     if differs(header.base, header.base_checksum) {
         return Some((header.base, other_mark()));
     }
-    let mut replayed = served.clone();
-    for (transaction, checksum) in &reading.transactions {
-        if differs(transaction.sequence, *checksum) {
-            return Some((transaction.sequence, other_mark()));
-        }
-        if transaction.sequence > floor {
-            match replayed.replay(transaction) {
-                Ok(next) => replayed = next,
-                Err(error) => {
-                    return Some((transaction.sequence, format!("does not replay: {error}")));
-                }
-            }
-        }
+    // The first frame that differs from a mark, and before it, the first that does not replay past
+    // the floor, as a walk of the frames in order meets them. The frames before the mark replay
+    // folded, with the zone built once, and the fold gives the error of the walk
+    // (`Zone::replay_all`). A run that breaks a rule and mends it before the mark folds, so it is
+    // good for a cut, as it is for a start (`05-dynamic-updates.md`).
+    let marked = reading
+        .transactions
+        .iter()
+        .position(|(transaction, checksum)| differs(transaction.sequence, *checksum))
+        .unwrap_or(reading.transactions.len());
+    let (before, from) = reading.transactions.split_at(marked);
+    let replayed = before
+        .iter()
+        .map(|(transaction, _)| transaction)
+        .filter(|transaction| transaction.sequence > floor);
+    if let Err(error) = served.replay_all(replayed.clone()) {
+        let first = replayed
+            .clone()
+            .next()
+            .map_or(floor, |transaction| transaction.sequence);
+        let sequence = error.sequence().unwrap_or(first);
+        return Some((sequence, format!("does not replay: {error}")));
     }
-    None
+    from.first()
+        .map(|(transaction, _)| (transaction.sequence, other_mark()))
 }
