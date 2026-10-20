@@ -100,6 +100,9 @@ impl Caller {
 
 /// The local caller on this connection, when the accept loop accepted one.
 ///
+/// Only the accept loop of the socket inserts it, so it is a fact of the socket's door alone. The
+/// guard of the role reads the door as well, and a TCP door must never insert it.
+///
 /// An extractor rather than an argument threaded through the router, because the
 /// decision belongs to one connection and not to the process. It cannot fail: a
 /// request that arrived without one holds `None`, which is every request over a
@@ -200,7 +203,7 @@ pub fn reader_or_socket(
 /// cookie is matched whole, as there. A header that is not text counts too: it can hold the
 /// session, and the credential path then refuses it. Review found a session in a second `Cookie`
 /// header passed over for the kernel's word.
-fn presented(headers: &HeaderMap) -> bool {
+pub(crate) fn presented(headers: &HeaderMap) -> bool {
     headers.contains_key(axum::http::header::AUTHORIZATION)
         || headers
             .get_all(axum::http::header::COOKIE)
@@ -251,12 +254,12 @@ pub fn self_service(state: &ApiState, headers: &HeaderMap, now: i64) -> Result<C
 
 /// Whether the request being authenticated changes something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Changes {
+pub(crate) enum Changes {
     Yes,
     No,
 }
 
-fn caller(
+pub(crate) fn caller(
     state: &ApiState,
     headers: &HeaderMap,
     now: i64,
