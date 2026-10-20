@@ -98,9 +98,6 @@ const SETTINGS_BODY: usize = 1024 * 1024;
 /// The most body of a small change, such as a login or a refresh.
 const SMALL_BODY: usize = 16 * 1024;
 
-/// The most body of a zone, which can hold many records.
-const ZONE_BODY: usize = crate::MAX_BODY;
-
 const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
     Route {
         method: Method::GET,
@@ -217,7 +214,13 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
-    change(Method::POST, "/api/zones", Needs::Operator, true, ZONE_BODY),
+    change(
+        Method::POST,
+        "/api/zones",
+        Needs::Operator,
+        true,
+        SMALL_BODY,
+    ),
     change(
         Method::PATCH,
         "/api/zones/{id}",
@@ -353,13 +356,7 @@ fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<()
     else {
         // A route with no row is a defect of this table. Failing closed keeps it from serving
         // with no check.
-        return Err(Problem::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "no-route-row",
-            "The route has no row of what it needs",
-            "this server has a route that the table of routes does not name, so it cannot tell \
-             who may call it",
-        ));
+        return Err(no_route_row());
     };
     if route.needs == Needs::Open {
         return Ok(());
@@ -386,6 +383,212 @@ fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<()
         Needs::Operator => caller.may_write(),
         Needs::Admin => caller.may_manage_accounts(),
     }
+}
+
+/// The budget of the bodies in flight of the open routes, and of the console paths.
+pub const OPEN_BUDGET: usize = 4 * 1024 * 1024;
+
+/// The budget of the bodies in flight of the protected routes, after the role check.
+pub const PROTECTED_BUDGET: usize = 28 * 1024 * 1024;
+
+/// How long a request waits for bytes from a budget before it answers 503.
+const BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a body has to arrive, from the head, the waits for the budget included, before it
+/// answers 408.
+const BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The two budgets of request bodies in flight, in bytes
+/// (`10-web-console/01-console-listener.md`, "The guards of every door").
+///
+/// A request takes the bytes of each part of its body from one of them as the part arrives, and
+/// gives them back when the handler has its answer. So the bodies that the API reads, and hands to
+/// its handlers, never pass 32 MiB, and a stranger who fills the open budget leaves the protected
+/// one whole. A head that sends no body takes nothing.
+#[derive(Debug)]
+pub struct Budgets {
+    open: std::sync::Arc<tokio::sync::Semaphore>,
+    protected: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            open: std::sync::Arc::new(tokio::sync::Semaphore::new(OPEN_BUDGET)),
+            protected: std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET)),
+        }
+    }
+}
+
+impl Budgets {
+    /// The bytes left in the open budget and in the protected one, for a test.
+    #[cfg(test)]
+    pub(crate) fn left(&self) -> (usize, usize) {
+        (
+            self.open.available_permits(),
+            self.protected.available_permits(),
+        )
+    }
+}
+
+/// The limits of a body (`10-web-console/01-console-listener.md`, "The guards of every door").
+///
+/// A `route_layer` inside [`role`], so a protected request reaches it only with its role proved. A
+/// route that reads no body passes, and its body stays unread. A declared `Content-Length` past
+/// the limit of the row answers 413 at once. Otherwise this layer reads the body, one part at a
+/// time, into one buffer. Each part takes its bytes from the budget of the row before it is kept,
+/// or the request answers 503 where the budget stays full for 5 seconds. Past the limit of the row
+/// it answers 413, and a body that is not whole 10 seconds after the head answers 408. The
+/// handler gets the body whole, and the bytes go back when the handler has its answer.
+///
+/// The parts are copied into one buffer, rather than kept as they came, because a part is a
+/// handle of 32 bytes however short it is. A body of 16,384 one-byte parts kept that way held 512
+/// KiB for 16 KiB of budget. Found by review.
+pub async fn body(
+    axum::extract::State(state): axum::extract::State<crate::ApiState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let deadline = tokio::time::Instant::now() + BODY_WAIT;
+    let Some(route) = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .and_then(|matched| row(request.method(), matched.as_str()))
+    else {
+        return no_route_row().into_response();
+    };
+    if route.body == 0 {
+        return next.run(request).await;
+    }
+    let declared = request
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    if declared.is_some_and(|declared| declared > route.body) {
+        return too_large(route.body).into_response();
+    }
+    let budget = if route.needs == Needs::Open {
+        &state.bodies.open
+    } else {
+        &state.bodies.protected
+    };
+    let (parts, body) = request.into_parts();
+    let (bytes, held) = match read_whole(body, route.body, budget, deadline).await {
+        Ok(read) => read,
+        Err(problem) => return problem.into_response(),
+    };
+    let answer = next
+        .run(axum::extract::Request::from_parts(
+            parts,
+            axum::body::Body::from(bytes),
+        ))
+        .await;
+    drop(held);
+    answer
+}
+
+/// Read `body` whole, at most `limit` bytes, by `deadline`, taking the bytes of each part from
+/// `budget` before it is kept. The bytes come back with the permit.
+async fn read_whole(
+    mut body: axum::body::Body,
+    limit: usize,
+    budget: &std::sync::Arc<tokio::sync::Semaphore>,
+    deadline: tokio::time::Instant,
+) -> Result<(Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
+    use http_body_util::BodyExt;
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut held: Option<tokio::sync::OwnedSemaphorePermit> = None;
+    loop {
+        let frame = match tokio::time::timeout_at(deadline, body.frame()).await {
+            Err(_) => return Err(too_slow()),
+            Ok(None) => return Ok((bytes, held)),
+            Ok(Some(Err(_))) => {
+                return Err(Problem::bad_request(
+                    "the body of the request could not be read",
+                ));
+            }
+            Ok(Some(Ok(frame))) => frame,
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if data.is_empty() {
+            continue;
+        }
+        let needed = bytes.len() + data.len();
+        if needed > limit {
+            return Err(too_large(limit));
+        }
+        // The budget pays for the room of the buffer, not for its length: a buffer that grows
+        // doubles its room, and the room is what the server holds. So the buffer grows only by
+        // room that the budget paid for first, and never past the limit of its row. Charging the
+        // length let a buffer hold twice its charge. Found by review.
+        if needed > bytes.capacity() {
+            let room = needed.max(2 * bytes.capacity()).min(limit);
+            // Every limit is far below `u32::MAX`, so this never saturates.
+            let wanted = u32::try_from(room - bytes.capacity()).unwrap_or(u32::MAX);
+            let waiting = deadline.min(tokio::time::Instant::now() + BUDGET_WAIT);
+            let Ok(Ok(taken)) = tokio::time::timeout_at(
+                waiting,
+                std::sync::Arc::clone(budget).acquire_many_owned(wanted),
+            )
+            .await
+            else {
+                // A wait for room that runs out is the server's, not the link's, so it is 503
+                // even where it reaches the deadline of the body.
+                return Err(busy());
+            };
+            match held.as_mut() {
+                Some(held) => held.merge(taken),
+                None => held = Some(taken),
+            }
+            bytes.reserve_exact(room - bytes.len());
+        }
+        bytes.extend_from_slice(&data);
+    }
+}
+
+/// The answer to a body past the limit of its route.
+fn too_large(limit: usize) -> Problem {
+    Problem::new(
+        axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+        "body-too-large",
+        "The body is too large for this route",
+        format!("this route reads at most {limit} bytes of body"),
+    )
+}
+
+/// The answer to a body that did not arrive in time.
+fn too_slow() -> Problem {
+    Problem::new(
+        axum::http::StatusCode::REQUEST_TIMEOUT,
+        "body-too-slow",
+        "The body did not arrive in time",
+        "the body has to arrive within 10 seconds of the head, the wait for room included",
+    )
+}
+
+/// The answer to a request that found the budget of bodies full.
+fn busy() -> Problem {
+    Problem::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        "Too many bodies are arriving at once",
+        "the bodies in flight filled their budget for 5 seconds. Try again in a moment",
+    )
+}
+
+/// The answer to a matched route that the table does not name.
+fn no_route_row() -> Problem {
+    Problem::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "no-route-row",
+        "The route has no row of what it needs",
+        "this server has a route that the table of routes does not name, so it cannot tell who \
+         may call it",
+    )
 }
 
 /// What the OpenAPI document says about the answers of the guard of the role, which the derive of
@@ -419,7 +622,7 @@ const THE_GUARDS_OWN: &[&str] = &[
 
 impl utoipa::Modify for TheGuardAnswers {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
-        for route in ROUTES.iter().filter(|route| route.needs != Needs::Open) {
+        for route in ROUTES {
             let Some(item) = openapi.paths.paths.get_mut(route.path) else {
                 continue;
             };
@@ -434,6 +637,38 @@ impl utoipa::Modify for TheGuardAnswers {
             let Some(operation) = operation else {
                 continue;
             };
+            if route.body > 0 {
+                let limit = if route.body % (1024 * 1024) == 0 {
+                    format!("{} MiB", route.body / (1024 * 1024))
+                } else {
+                    format!("{} KiB", route.body / 1024)
+                };
+                for (status, reason) in [
+                    (
+                        "408",
+                        String::from(
+                            "The body was not whole 10 seconds after the head (`body-too-slow`)",
+                        ),
+                    ),
+                    (
+                        "413",
+                        format!(
+                            "The body passes the limit of this route, {limit} (`body-too-large`)"
+                        ),
+                    ),
+                    (
+                        "503",
+                        String::from(
+                            "The bodies in flight filled their budget for 5 seconds (`busy`)",
+                        ),
+                    ),
+                ] {
+                    add(&mut operation.responses, status, &reason);
+                }
+            }
+            if route.needs == Needs::Open {
+                continue;
+            }
             let change = route.method != Method::GET;
             let unknown = if route.socket {
                 "No credentials, or none this server knows, and not the server's own uid or root on \
@@ -471,6 +706,37 @@ impl utoipa::Modify for TheGuardAnswers {
             }
         }
     }
+}
+
+/// Add `reason` to the answer `status`: a new answer where the handler declared none, and one more
+/// reason after those of the handler where it did. The content is a problem document either way.
+fn add(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
+    use utoipa::openapi::{Content, Ref, RefOr, ResponseBuilder};
+    let answer = responses
+        .responses
+        .entry(String::from(status))
+        .or_insert_with(|| {
+            RefOr::T(
+                ResponseBuilder::new()
+                    .description(format!("{reason}."))
+                    .build(),
+            )
+        });
+    let RefOr::T(answer) = answer else {
+        return;
+    };
+    if !answer.description.contains(reason) {
+        answer.description = format!(
+            "{}. Or: {reason}.",
+            answer.description.trim_end_matches('.')
+        );
+    }
+    answer.content = [(
+        String::from("application/problem+json"),
+        Content::new(Some(Ref::from_schema_name("Problem"))),
+    )]
+    .into_iter()
+    .collect();
 }
 
 /// Declare the answer `status` with the reason of the guard, `reason`, and say that the guard
@@ -916,6 +1182,29 @@ mod tests {
                 .unwrap_or_default()
                 .starts_with("A role that is not allowed to read this: the guard")
         );
+        // Every route that reads a body declares the answers of its limits.
+        for status in ["408", "413", "503"] {
+            for (method, path) in [("post", "/api/session"), ("patch", "/api/server")] {
+                let description = answer(method, path, status)["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(
+                    description.contains("body") || description.contains("bodies"),
+                    "{method} {path} {status}: {description:?}"
+                );
+            }
+        }
+        assert!(
+            answer("patch", "/api/server", "413")["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("1 MiB")
+        );
+        assert!(
+            answer("get", "/api/server", "413").is_null(),
+            "a read takes no body"
+        );
         // Every protected row has the 401 of the guard.
         for route in ROUTES.iter().filter(|route| route.needs != Needs::Open) {
             let method = route.method.as_str().to_ascii_lowercase();
@@ -924,6 +1213,362 @@ mod tests {
                 .unwrap_or_default()
                 .to_string();
             assert!(description.contains(before), "{method} {}", route.path);
+        }
+    }
+
+    /// A body that sends its parts, then stalls or ends.
+    struct Parts {
+        parts: std::collections::VecDeque<hyper::body::Bytes>,
+        then_stall: bool,
+    }
+
+    impl Parts {
+        /// A body that never sends a byte.
+        fn stalled() -> Self {
+            Self {
+                parts: std::collections::VecDeque::new(),
+                then_stall: true,
+            }
+        }
+
+        /// A body that sends `length` bytes, then stalls.
+        fn trickle(length: usize) -> Self {
+            Self {
+                parts: [hyper::body::Bytes::from(vec![b' '; length])].into(),
+                then_stall: true,
+            }
+        }
+    }
+
+    impl hyper::body::Body for Parts {
+        type Data = hyper::body::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            let this = self.get_mut();
+            match this.parts.pop_front() {
+                Some(part) => std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(part)))),
+                None if this.then_stall => std::task::Poll::Pending,
+                None => std::task::Poll::Ready(None),
+            }
+        }
+    }
+
+    /// A login whose head declares `length` bytes and whose body is `body`.
+    fn login(length: usize, body: Parts) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header("content-type", "application/json")
+            .header("content-length", length)
+            .body(Body::new(body))
+            .unwrap()
+    }
+
+    async fn status(router: &axum::Router, request: Request<Body>) -> StatusCode {
+        router.clone().oneshot(request).await.unwrap().status()
+    }
+
+    /// The status and the problem type of one request.
+    async fn problem(router: &axum::Router, request: Request<Body>) -> (StatusCode, String) {
+        let answer = router.clone().oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let document: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        (
+            status,
+            document["type"].as_str().unwrap_or_default().to_string(),
+        )
+    }
+
+    /// Hold `count` logins that send 16 KiB each and then stall, and wait until they hold their
+    /// bytes.
+    async fn hold_logins(
+        router: &axum::Router,
+        state: &crate::ApiState,
+        count: usize,
+    ) -> Vec<tokio::task::JoinHandle<StatusCode>> {
+        let held: Vec<_> = (0..count)
+            .map(|_| {
+                let router = router.clone();
+                tokio::spawn(async move {
+                    status(&router, login(SMALL_BODY, Parts::trickle(SMALL_BODY))).await
+                })
+            })
+            .collect();
+        for _ in 0..1000 {
+            if state.bodies.left().0 == OPEN_BUDGET - count * SMALL_BODY {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert_eq!(state.bodies.left().0, OPEN_BUDGET - count * SMALL_BODY);
+        held
+    }
+
+    /// A head that declares one byte past the limit of its row answers 413 at once, even with the
+    /// budget full, so it took nothing and waited for nothing.
+    #[tokio::test(start_paused = true)]
+    async fn one_byte_past_the_limit_is_413_and_takes_nothing() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            problem(&router, login(SMALL_BODY + 1, Parts::stalled())).await,
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                String::from("/problems/body-too-large")
+            )
+        );
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+        for login in held {
+            login.abort();
+        }
+    }
+
+    /// A body with no length that runs past the limit of its row answers 413, on a large row and
+    /// on a small one, and so does a head that declares one byte past it.
+    #[tokio::test]
+    async fn a_body_with_no_length_past_the_limit_is_413() {
+        let (_dir, state, _manager, admin) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        for (method, path, limit) in [
+            ("PATCH", "/api/server", SETTINGS_BODY),
+            ("POST", "/api/zones", SMALL_BODY),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", format!("Bearer {admin}"))
+                .header("content-type", "application/json")
+                .body(Body::from(vec![b' '; limit + 1]))
+                .unwrap();
+            assert_eq!(
+                problem(&router, request).await,
+                (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    String::from("/problems/body-too-large")
+                ),
+                "{method} {path}"
+            );
+        }
+        let declared = Request::builder()
+            .method("POST")
+            .uri("/api/zones")
+            .header("authorization", format!("Bearer {admin}"))
+            .header("content-type", "application/json")
+            .header("content-length", SMALL_BODY + 1)
+            .body(Body::new(Parts::stalled()))
+            .unwrap();
+        assert_eq!(
+            problem(&router, declared).await,
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                String::from("/problems/body-too-large")
+            )
+        );
+        assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
+    }
+
+    /// Heads that declare a body and send none take nothing, so a login still gets its answer
+    /// beside as many of them as fill the open budget by their declared length. Found by review.
+    #[tokio::test]
+    async fn heads_that_send_no_body_take_nothing() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let held: Vec<_> = (0..(OPEN_BUDGET / SMALL_BODY))
+            .map(|_| {
+                let router = router.clone();
+                tokio::spawn(
+                    async move { status(&router, login(SMALL_BODY, Parts::stalled())).await },
+                )
+            })
+            .collect();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
+        let body = r#"{"user": "tester", "password": "a wrong passphrase"}"#;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        assert_eq!(status(&router, request).await, StatusCode::UNAUTHORIZED);
+        for head in held {
+            head.abort();
+        }
+    }
+
+    /// Bodies that fill the open budget leave the protected routes their own: a protected change
+    /// gets the answer it gets with the budget empty.
+    #[tokio::test]
+    async fn a_full_open_budget_leaves_the_protected_routes_their_own() {
+        let (_dir, state, _manager, admin) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let change = || {
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/server")
+                .header("authorization", format!("Bearer {admin}"))
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap()
+        };
+        let alone = status(&router, change()).await;
+        let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
+        assert_eq!(status(&router, change()).await, alone);
+        assert_eq!(state.bodies.left().0, 0, "the open bodies are still held");
+        for login in held {
+            login.abort();
+        }
+    }
+
+    /// A body that does not arrive answers 408 when 10 seconds have passed since the head, and its
+    /// bytes go back to the budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_does_not_arrive_is_408_and_gives_its_bytes_back() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            problem(&router, login(SMALL_BODY, Parts::trickle(100))).await,
+            (
+                StatusCode::REQUEST_TIMEOUT,
+                String::from("/problems/body-too-slow")
+            )
+        );
+        assert_eq!(start.elapsed(), BODY_WAIT);
+        assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
+    }
+
+    /// A full budget holds the next part for 5 seconds, then answers 503.
+    #[tokio::test(start_paused = true)]
+    async fn a_full_budget_is_503() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            problem(&router, login(SMALL_BODY, Parts::trickle(SMALL_BODY))).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                String::from("/problems/busy")
+            )
+        );
+        assert_eq!(start.elapsed(), BUDGET_WAIT);
+        for login in held {
+            assert_eq!(login.await.unwrap(), StatusCode::REQUEST_TIMEOUT);
+        }
+        assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
+    }
+
+    /// The budget pays for the room of the buffer, so a body whose parts make it grow holds no
+    /// more than it paid for, and never more than the limit of its row. Found by review.
+    #[tokio::test]
+    async fn the_budget_pays_for_the_room_of_the_buffer() {
+        let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(OPEN_BUDGET));
+        let parts = Parts {
+            parts: [
+                hyper::body::Bytes::from(vec![b' '; 4096]),
+                hyper::body::Bytes::from(vec![b' '; 1]),
+            ]
+            .into(),
+            then_stall: false,
+        };
+        let deadline = tokio::time::Instant::now() + BODY_WAIT;
+        let (bytes, held) = read_whole(Body::new(parts), SMALL_BODY, &budget, deadline)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), 4097);
+        assert!(
+            bytes.capacity() > bytes.len(),
+            "the buffer grew past its length"
+        );
+        assert!(bytes.capacity() <= SMALL_BODY);
+        assert_eq!(OPEN_BUDGET - budget.available_permits(), bytes.capacity());
+        drop(held);
+        assert_eq!(budget.available_permits(), OPEN_BUDGET);
+    }
+
+    /// The 10 seconds of a body count from the head, the wait for room included: a body that
+    /// waits 3 seconds for room and then stalls answers 408 at 10 seconds, not at 13.
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_for_room_counts_against_the_body() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
+        let start = tokio::time::Instant::now();
+        let waiting = {
+            let router = router.clone();
+            tokio::spawn(async move {
+                problem(&router, login(SMALL_BODY, Parts::trickle(SMALL_BODY))).await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        held[0].abort();
+        assert_eq!(
+            waiting.await.unwrap(),
+            (
+                StatusCode::REQUEST_TIMEOUT,
+                String::from("/problems/body-too-slow")
+            )
+        );
+        assert_eq!(start.elapsed(), BODY_WAIT);
+        for login in held {
+            login.abort();
+        }
+    }
+
+    /// A body of many short parts reaches the handler whole.
+    #[tokio::test]
+    async fn a_body_of_many_parts_reaches_the_handler_whole() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let text = r#"{"user": "tester", "password": "a wrong passphrase"}"#;
+        let parts = Parts {
+            parts: text
+                .bytes()
+                .map(|byte| hyper::body::Bytes::from(vec![byte]))
+                .collect(),
+            then_stall: false,
+        };
+        assert_eq!(
+            status(&router, login(text.len(), parts)).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
+    }
+
+    /// A read takes no body, so a body that one carries is never read or counted.
+    #[tokio::test]
+    async fn a_read_leaves_its_body_unread() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state.clone(), Door::Api);
+        let request = Request::builder()
+            .uri("/api/health")
+            .header("content-length", 1)
+            .body(Body::new(Parts::stalled()))
+            .unwrap();
+        assert_eq!(status(&router, request).await, StatusCode::OK);
+    }
+
+    /// No row reads more than the budget of its class, which would make every request to it
+    /// wait for room that never comes.
+    #[test]
+    fn every_row_fits_its_budget() {
+        for route in ROUTES {
+            let budget = if route.needs == Needs::Open {
+                OPEN_BUDGET
+            } else {
+                PROTECTED_BUDGET
+            };
+            assert!(route.body <= budget, "{} {}", route.method, route.path);
         }
     }
 
