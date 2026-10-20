@@ -927,10 +927,17 @@ addresses in all, and each address in the parentheses of an encrypted destinatio
 encrypted destination needs the trust store, as an encrypted `forwarders` entry does.
 
 The DS question for the suffix itself does not go to the forward. DS is data of the parent zone, so
-it goes by the ordinary route: `forwarders`, or recursion. Recursion and a plain `forwarders` list
-send the name of the suffix in plain text. For a private suffix with no chain of trust, write
+it goes to the route of the name above the suffix, as a query for that name would. That is most
+often the ordinary route: `forwarders`, or recursion. Recursion and a plain `forwarders` list send
+the name of the suffix in plain text. For a private suffix with no chain of trust, write
 `dnssec = "insecure"`, which turns validation off for it. Where the server forwards, an encrypted
-`forwarders` list keeps that question encrypted too.
+`forwarders` list keeps that question encrypted too. Where a zone of yours holds the name above, the
+server asks nobody, and the names of the suffix answer without the AD bit, because your zone is not
+signed. Where a stub or another `[[forward]]` covers it, that route gets the question. For a
+forward that validates, a change of that route empties the cache, because the answers of the
+forward rest on what it proved, and so does a refresh that gives other servers to a stub above the
+forward. A forward with `dnssec = "insecure"` proves nothing, so a change above it keeps the
+cache.
 
 A forward beats a reverse name this server answers itself, which is the point of it. A zone
 of your own beats a forward. A zone holds every name below its own name, so a forward for a

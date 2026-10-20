@@ -487,9 +487,12 @@ Review found three gaps in the reader of `forwarders`, which `to` now shares, an
 both. The address list is the last parenthesis, because a DoH path can hold one. `PeerName` refuses
 a last label of digits alone, such as `resolver.123`, because rustls refuses it and the entry would
 have no upstream. `::ffff:0.0.0.0` is refused as a wildcard, as `0.0.0.0` is. The DS question for
-the suffix itself still goes by the ordinary route, because DS is data of the parent zone. So
-recursion or a plain `forwarders` list sends the name of the suffix in plain text. The manual says
-so next to the encrypted forms of `to`.
+the suffix itself goes to the route of the name above the suffix, because DS is data of the parent
+zone (`Policy::chain_route`): a zone of this server, where nothing is asked and the names read
+Insecure, a stub or a forward above, or the ordinary route. On the ordinary route, recursion or a
+plain `forwarders` list sends the name of the suffix in plain text. For a forward that validates, a
+change of that route moves the cache generation (`Policy::routes_above`). The manual says both next
+to the encrypted forms of `to`.
 
 An override of one name inside a forwarded suffix is a primary zone for that name. It beats the
 forward, as an operator's zone always does.
@@ -652,6 +655,17 @@ that holds the change, and the server finds that the change changes nothing: the
 the zone is on or off already. A `409` comes only where the configuration moves between the read and
 the change.
 
+As built, `tadoru zone records` reads `GET /api/zones/{id}/records` over the socket in pages. The
+first page names no version. Each page after it starts at `next` with the version of the first, so
+the pages come from the same records. A `409 version-moved`, or a page of another version, starts
+the read again from the first page, three times at most. The command then says that a new revision
+or an update landed while it read them. The version moves at every revision, so a change of another
+zone moves it too. A page that does not read is refused, and so is a `next` that is no number or not
+ahead of its page. The command prints one line for each record, a record turned off as its `;off`
+line, and `--json` the pages joined into one answer. On a 404 it reads the zone. A row of the kind
+`stub` names the stub and where its servers are, and any other 404 gives the words of the server and
+says that the id can name a stub.
+
 ## Tasks
 
 - [x] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
@@ -757,9 +771,11 @@ the change.
       flattening task publishes with the revision it follows.
 - [x] `tadoru zone list`, `create`, `delete`, `enable` and `disable` against the running server, with
       `manual/cli.md`.
-- [ ] `tadoru zone records`, and `tadoru zone change` with the record route.
+- [x] `tadoru zone records`, with `manual/cli.md`.
+- [ ] `tadoru zone change` with the record route (needs the record change of
+      `POST /api/zones/{id}/records`).
 - [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
-- [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
+- [x] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
       `manual/configuration.md`: the encrypted destinations of `[[forward]]`. `manual/api.md` is
       generated.
 - [ ] `docs/99-reference/admin-portal-gaps.md`: C2 is designed and built (needs the record change;
