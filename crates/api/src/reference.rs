@@ -514,6 +514,15 @@ fn kind_of(schema: Option<&Value>) -> String {
     {
         return kind_of(Some(real));
     }
+    // `anyOf` is one answer of several shapes, such as the whole report of `/api/health` or
+    // `Liveness` alone, so the reader gets each of them.
+    if let Some(any_of) = schema.get("anyOf").and_then(Value::as_array) {
+        return any_of
+            .iter()
+            .map(|branch| kind_of(Some(branch)))
+            .collect::<Vec<_>>()
+            .join(" or ");
+    }
     match schema.get("type") {
         Some(Value::String(named)) => named.clone(),
         Some(Value::Array(named)) => named
@@ -734,6 +743,11 @@ run.
 
 This page is rendered from the server's own route definitions, so an answer here is an
 answer this build gives.
+
+Every answer carries `Cache-Control: no-store`, so no browser or proxy keeps one. Every answer
+also carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
+`Cross-Origin-Resource-Policy: same-origin`.
 
 ## Getting in
 

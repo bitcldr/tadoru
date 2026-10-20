@@ -431,7 +431,10 @@ The open half of `/api/health` shrinks on a TCP door. That is the task of
   nothing that the handshake did not, and a monitor with no account still learns that the server
   is up.
 - With a credential that proves no caller, the answer is 401, and it counts as a failed attempt. A
-  dead session cookie is cleared as well (`Max-Age=0`), so the console goes to its login page. A
+  credential that does not read as one names no identifier, so it is 401 with no count. A session
+  cookie that the server judged and that proved nobody, dead or unreadable, is cleared as well
+  (`Max-Age=0`), so the console goes to its login page. A live cookie beside a wrong bearer token
+  stays, because the token is what the server judged, and so does a cookie refused with 429. A
   monitor with a revoked token then fails loudly, rather than looking alive.
 - With a credential of any role, a TCP door answers the whole `Health` report, as today.
 - The socket answers the whole report to every caller, as today.
@@ -1098,18 +1101,20 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       after the answer gives the bytes back. The first takes no place in `WRITING_AT_ONCE`. A test
       blocks the write path, cancels such requests, and holds the tasks to a bound. Found by the
       review of the limits of a body.
-- [ ] The answer headers of every door, and the reading of `/api/health` that chooses between
+- [x] The answer headers of every door, and the reading of `/api/health` that chooses between
       `Liveness` and the whole report. A test per header holds its value on an API answer. With a
       dead cookie, `/api/openapi.json`, `/api/setup` and `POST /api/session` answer as before, and a
       test holds it. A login with a dead cookie gets a new session. `manual/api.md` says that
-      every answer carries `Cache-Control: no-store`. Exit criterion 3 needs it.
+      every answer carries `Cache-Control: no-store`. The OpenAPI document declares `anyOf` for
+      the health answer, and the 401 and the 429 of a TCP door on it. Exit criterion 3 needs it.
 - [ ] `api::tls`: the TLS configuration and the handshake, with the ALPN and the slot of an
       empty certificate. The tests use a certificate from `rcgen`. A client with `h2` gets
       HTTP/2, and a client with no ALPN gets HTTP/1.1. A client with only `dot` or only
       `acme-tls/1` fails the handshake. Exit criterion 3 needs it.
 - [ ] `api::tcp`: the accept loop with its caps and timeouts, `TcpPeer`, the bounded graceful
       shutdown, and the copy of the rule of accept errors for the doors and for the socket.
-      `auth::session_cookie` adds `Secure` on a TCP door. A test runs a door on loopback, and a
+      `auth::session_cookie` adds `Secure` on a TCP door, and replaces `auth::cleared_cookie`, so
+      one function writes every form of the cookie. A test runs a door on loopback, and a
       rustls client with a bearer token reads `/api/server`. A test holds every route that takes
       the socket's word to 401 over TCP with no credential. A test holds the `Secure` flag of a
       login over TCP, and its absence on the socket. A test holds that an accept error leaves the
@@ -1120,10 +1125,10 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       to no effect, and a trusted proxy with no header to 400. A test drops the proxy from
       `api_trust`, and holds its open connection to a close at its next request. An open health
       read gets `Liveness`. A dead cookie gets 401, and the cookie is cleared. A viewer token gets
-      the whole report. The OpenAPI document declares the 400 and `anyOf` for the health answer.
-      `manual/troubleshooting.md` gains `proxy-header`. This ticks the task of `09-http-api.md`
-      that shrinks `/health` and its `X-Forwarded-For` task. Exit
-      criterion 3 needs it.
+      the whole report. The failed attempts of `/api/health`, which reads a token or a session on a
+      TCP door, take the address too. The OpenAPI document declares the 400. `manual/troubleshooting.md`
+      gains `proxy-header`. This ticks the task of `09-http-api.md` that shrinks `/health` and its
+      `X-Forwarded-For` task. Exit criterion 3 needs it.
 - [ ] The listener set holds `api_listen`, still refused by `node_refusals`. `Kind::Api`, the bind
       in the preflight, the serve after the commit and the stop of a dropped address.
       `Configurations` gains `management`, and `Served::store` and `Served::clear` write its slot.
@@ -1161,8 +1166,10 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       file of `(dashboard)`. Exit criteria 1 and 2 need it.
 - [ ] The console door: `api::console`, `router(Door::Console)` and the features `console` of
       `api` and of the binary. A test holds each row of "Serving a console file" through the
-      router: the status, the body and the headers. A test of a build without the feature holds
-      the refusal of `console_listen`. Exit criteria 1 and 2 need it.
+      router: the status, the body and the headers. The headers of an API answer, which
+      `answer_headers` puts on every answer of the API router, stay off the console files, which
+      carry their own. A test of a build without the feature holds the refusal of
+      `console_listen`. Exit criteria 1 and 2 need it.
 - [ ] The first pin of a compatible console (needs a release of `tadoru-console`). The console
       release reads `api_listen` as a string or as a list, and its `scripts/serve-csp.ts` sends the
       policy of this file. Its contract check takes the number that the server sends at that time.
