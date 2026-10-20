@@ -83,7 +83,7 @@ pub struct NewZone {
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
 pub async fn create(
@@ -101,8 +101,9 @@ pub async fn create(
         Err(problem) => return problem.into_response(),
     };
     let identity = new_zone_identity(&asked);
+    let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) = repeated(&state, &headers, &identity, &caller).await {
+        if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
             return answer;
         }
         let Some(view) = state.config.zone_view() else {
@@ -111,8 +112,10 @@ pub async fn create(
         let base = view.snapshot.revision;
         let step = match new_zone(&asked, &view.snapshot) {
             Err(problem) => {
-                crate::routes::refuse_keyed(&state, &headers, &identity, &caller, problem, base)
-                    .await
+                crate::routes::refuse_keyed(
+                    &state, &headers, &identity, &caller, problem, base, deadline,
+                )
+                .await
             }
             Ok(payload) => {
                 let change = crate::routes::Change {
@@ -127,6 +130,7 @@ pub async fn create(
                         _ => None,
                     },
                     base: Some(base),
+                    deadline: Some(deadline),
                 };
                 crate::routes::change_on(&state, &headers, change).await
             }
@@ -282,9 +286,14 @@ async fn repeated(
     headers: &HeaderMap,
     identity: &config::Payload,
     caller: &auth::Caller,
+    deadline: tokio::time::Instant,
 ) -> Option<axum::response::Response> {
     match crate::routes::keyed_id(headers, identity, caller) {
-        Ok(Some(id)) => crate::routes::repeat_answer(state, id).await,
+        // The read of the ledger waits for its connection, so it waits until the deadline of the
+        // route at most, as the tries do.
+        Ok(Some(id)) => tokio::time::timeout_at(deadline, crate::routes::repeat_answer(state, id))
+            .await
+            .unwrap_or_else(|_| Some(crate::routes::ledger_unread().into_response())),
         Ok(None) => None,
         Err(problem) => Some(problem.into_response()),
     }
@@ -314,7 +323,7 @@ async fn repeated(
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
 pub async fn delete(
@@ -337,8 +346,9 @@ pub async fn delete(
     let identity = config::Payload::DeleteFile {
         path: directory.clone(),
     };
+    let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) = repeated(&state, &headers, &identity, &caller).await {
+        if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
             return answer;
         }
         let Some(view) = state.config.zone_view() else {
@@ -349,9 +359,10 @@ pub async fn delete(
         // reaches the applier for it but the refusal of a key.
         if !operator_zone(&view.snapshot, &id) {
             let missing = Problem::not_found(format!("no zone {id}"));
-            let step =
-                crate::routes::refuse_keyed(&state, &headers, &identity, &caller, missing, base)
-                    .await;
+            let step = crate::routes::refuse_keyed(
+                &state, &headers, &identity, &caller, missing, base, deadline,
+            )
+            .await;
             match step {
                 Step::Answer(answer) => return answer,
                 Step::Again => continue,
@@ -360,7 +371,10 @@ pub async fn delete(
         // The files that the revision of the check holds, which the applier deletes only where
         // that revision still runs.
         let config = std::sync::Arc::clone(&state.config);
-        let listed = tokio::task::spawn_blocking(move || config.recorded_files(base)).await;
+        let listing = tokio::task::spawn_blocking(move || config.recorded_files(base));
+        let Ok(listed) = tokio::time::timeout_at(deadline, listing).await else {
+            return crate::routes::out_of_time().into_response();
+        };
         let files: Vec<PathBuf> = match listed {
             Ok(Ok(Some(paths))) => paths
                 .into_iter()
@@ -391,6 +405,7 @@ pub async fn delete(
                 _ => None,
             },
             base: Some(base),
+            deadline: Some(deadline),
         };
         if let Step::Answer(answer) = crate::routes::change_on(&state, &headers, change).await {
             return answer;
@@ -450,7 +465,7 @@ fn unlisted(why: &str) -> axum::response::Response {
         (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
 pub async fn patch(
@@ -482,8 +497,9 @@ pub async fn patch(
         Ok(payload) => payload,
         Err(problem) => return problem.into_response(),
     };
+    let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     for _ in 0..ATTEMPTS {
-        if let Some(answer) = repeated(&state, &headers, &payload, &caller).await {
+        if let Some(answer) = repeated(&state, &headers, &payload, &caller, deadline).await {
             return answer;
         }
         let Some(view) = state.config.zone_view() else {
@@ -499,8 +515,10 @@ pub async fn patch(
         };
         let step = match refusal {
             Some(problem) => {
-                crate::routes::refuse_keyed(&state, &headers, &payload, &caller, problem, base)
-                    .await
+                crate::routes::refuse_keyed(
+                    &state, &headers, &payload, &caller, problem, base, deadline,
+                )
+                .await
             }
             None => {
                 let change = crate::routes::Change {
@@ -510,6 +528,7 @@ pub async fn patch(
                     turned_off: Vec::new(),
                     refine: |_| None,
                     base: Some(base),
+                    deadline: Some(deadline),
                 };
                 crate::routes::change_on(&state, &headers, change).await
             }
@@ -755,6 +774,253 @@ mod tests {
         let mut all = vec![("content-type", "application/json")];
         all.extend_from_slice(headers);
         send("POST", "/api/zones", &all, body)
+    }
+
+    use crate::testing::Hold;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    /// Clears the hold of a held write path when the test ends, on a failure too, so no blocking
+    /// task waits on it for ever.
+    struct Release(std::sync::Arc<Hold>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.held.store(false, SeqCst);
+        }
+    }
+
+    /// Run the runtime until `ready` holds, a bounded number of times. The clock is paused and a
+    /// blocking task stops it from moving by itself, so this waits on the fact and not on time.
+    async fn until(ready: impl Fn() -> bool) {
+        for _ in 0..2000 {
+            if ready() {
+                return;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(ready(), "the state the test waits for never came");
+    }
+
+    /// A served router whose write path a test can hold, with the zone defaults set, and how many
+    /// times a change entered the held check so far.
+    fn holding() -> (
+        tempfile::TempDir,
+        Router,
+        std::sync::Arc<config::ConfigManager>,
+        std::sync::Arc<tokio::sync::Semaphore>,
+        std::sync::Arc<Hold>,
+        usize,
+        state::telemetry::Writer,
+    ) {
+        let hold = std::sync::Arc::new(Hold::default());
+        let (dir, state, manager, _token, writer) =
+            crate::testing::served_holding(Role::Operator, std::sync::Arc::clone(&hold));
+        with_defaults(&manager, "increment");
+        let writing = std::sync::Arc::clone(&state.writing);
+        let entered = hold.entered.load(SeqCst);
+        (
+            dir,
+            crate::router(state, crate::Door::Socket),
+            manager,
+            writing,
+            hold,
+            entered,
+            writer,
+        )
+    }
+
+    fn spawned(
+        router: &Router,
+        request: Request<Body>,
+    ) -> tokio::task::JoinHandle<(StatusCode, Option<String>, String)> {
+        let router = router.clone();
+        tokio::spawn(async move { call(&router, request).await })
+    }
+
+    /// The tries of a zone change share one deadline. A held change keeps the lock, so the first
+    /// try of a second change waits behind it, and meets `Moved` when the held change lands. Its
+    /// second try then meets a held write path again, and the change answers `still-writing` at
+    /// `WRITE_TIMEOUT` after it began, not `WRITE_TIMEOUT` after its second try. Found by review.
+    #[tokio::test(start_paused = true)]
+    async fn the_tries_of_a_change_share_one_deadline() {
+        let (_dir, router, manager, writing, hold, entered, _writer) = holding();
+        let _release = Release(std::sync::Arc::clone(&hold));
+        let before = manager.generations().current().unwrap();
+        hold.held.store(true, SeqCst);
+
+        let first = spawned(
+            &router,
+            post(r#"{"id": "first", "name": "first.test"}"#, &[]),
+        );
+        // The first change holds the lock of the applier, in the held check.
+        until(|| hold.entered.load(SeqCst) == entered + 1).await;
+        let start = tokio::time::Instant::now();
+        let second = spawned(
+            &router,
+            post(r#"{"id": "second", "name": "second.test"}"#, &[]),
+        );
+        until(|| writing.available_permits() == crate::WRITING_AT_ONCE - 2).await;
+
+        // 15 seconds into the second change, the first lands, and the second meets `Moved`. The
+        // wait sleeps without yielding, so the second change does not start its next try before
+        // the hold is back.
+        tokio::time::advance(std::time::Duration::from_secs(15)).await;
+        hold.held.store(false, SeqCst);
+        let landed = || {
+            manager.generations().current().unwrap() != before
+                && writing.available_permits() == crate::WRITING_AT_ONCE
+        };
+        for _ in 0..2000 {
+            if landed() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(landed(), "the first change never landed");
+        hold.held.store(true, SeqCst);
+        // The second try of the second change enters the held check.
+        until(|| hold.entered.load(SeqCst) == entered + 2).await;
+
+        tokio::time::advance(crate::WRITE_TIMEOUT - std::time::Duration::from_secs(15)).await;
+        until(|| second.is_finished()).await;
+        let (status, _, body) = second.await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("still-writing"), "{body}");
+        assert_eq!(start.elapsed(), crate::WRITE_TIMEOUT);
+        until(|| first.is_finished()).await;
+        let (status, _, body) = first.await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the first change landed inside its own deadline: {body}"
+        );
+        hold.held.store(false, SeqCst);
+        until(|| writing.available_permits() == crate::WRITING_AT_ONCE).await;
+    }
+
+    /// A keyed refusal waits for the lock of the applier, so it takes a place among the changes
+    /// that wait, and it answers by its deadline. While a held change keeps the lock, seven keyed
+    /// refusals fill the places, the next one is refused at once, and the seven answer that they
+    /// have not settled. Once the hold goes, the held change still lands, and the refusals, whose
+    /// revision it moved, record nothing: a retry of their keys is decided again. Found by review.
+    #[tokio::test(start_paused = true)]
+    async fn a_keyed_refusal_takes_a_place_and_answers_by_its_deadline() {
+        let (_dir, router, manager, writing, hold, entered, _writer) = holding();
+        let _release = Release(std::sync::Arc::clone(&hold));
+        let before = manager.generations().current().unwrap();
+        let rows = manager.audit(0, 1000).unwrap().len();
+        hold.held.store(true, SeqCst);
+        let held = spawned(
+            &router,
+            post(r#"{"id": "home-arpa", "name": "home.arpa"}"#, &[]),
+        );
+        until(|| hold.entered.load(SeqCst) == entered + 1).await;
+        let refusal = |n: usize| {
+            let key = format!("refusal-{n}");
+            send(
+                "DELETE",
+                &format!("/api/zones/missing-{n}"),
+                &[("idempotency-key", &key)],
+                "",
+            )
+        };
+        let waiting: Vec<_> = (0..(crate::WRITING_AT_ONCE - 1))
+            .map(|n| spawned(&router, refusal(n)))
+            .collect();
+        until(|| writing.available_permits() == 0).await;
+        let one_more = spawned(&router, refusal(99));
+        until(|| one_more.is_finished()).await;
+        let (status, _, body) = one_more.await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("too-many-changes"), "{body}");
+
+        tokio::time::advance(crate::WRITE_TIMEOUT).await;
+        until(|| waiting.iter().all(tokio::task::JoinHandle::is_finished)).await;
+        for one in waiting {
+            let (status, _, body) = one.await.unwrap();
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert!(body.contains("still-writing"), "{body}");
+        }
+        until(|| held.is_finished()).await;
+        let (status, _, body) = held.await.unwrap();
+        assert!(body.contains("still-writing"), "{status}: {body}");
+
+        // The work that the answers gave up on still runs once the hold goes: the change lands,
+        // and the refusals meet the revision that it made, so they record nothing.
+        hold.held.store(false, SeqCst);
+        until(|| writing.available_permits() == crate::WRITING_AT_ONCE).await;
+        assert_ne!(manager.generations().current().unwrap(), before);
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows + 1);
+    }
+
+    /// A refusal with no key is answered once the applier decided it: with the lock held, a stale
+    /// `If-Match` on a zone that is not there is not answered 404 at the deadline, but `out-of-time`,
+    /// which is safe to send again. Found by review.
+    #[tokio::test(start_paused = true)]
+    async fn an_undecided_refusal_is_not_answered_as_one() {
+        let (_dir, router, _manager, writing, hold, entered, _writer) = holding();
+        let _release = Release(std::sync::Arc::clone(&hold));
+        hold.held.store(true, SeqCst);
+        let held = spawned(
+            &router,
+            post(r#"{"id": "home-arpa", "name": "home.arpa"}"#, &[]),
+        );
+        until(|| hold.entered.load(SeqCst) == entered + 1).await;
+        let stale = spawned(
+            &router,
+            send("DELETE", "/api/zones/missing", &[("if-match", "\"1\"")], ""),
+        );
+        until(|| writing.available_permits() == crate::WRITING_AT_ONCE - 2).await;
+        tokio::time::advance(crate::WRITE_TIMEOUT).await;
+        until(|| stale.is_finished()).await;
+        let (status, _, body) = stale.await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("out-of-time"), "{body}");
+        hold.held.store(false, SeqCst);
+        until(|| writing.available_permits() == crate::WRITING_AT_ONCE && held.is_finished()).await;
+    }
+
+    /// A try that starts with its deadline gone is not started: it answers `out-of-time`, and
+    /// records nothing, neither a revision nor a row of the ledger. Found by review.
+    #[tokio::test]
+    async fn a_try_with_no_time_left_records_nothing() {
+        let (_dir, state, manager, _) = crate::testing::served_as(Role::Operator);
+        let before = manager.generations().current().unwrap();
+        let rows = manager.audit(0, 1000).unwrap().len();
+        let caller = crate::auth::Caller {
+            id: String::from("test"),
+            name: String::from("test"),
+            role: Role::Operator,
+            how: crate::auth::How::Token,
+        };
+        let payload = config::Payload::ReplaceFile {
+            path: std::path::PathBuf::from("server.toml"),
+            content: String::from("max_retries = 3\n"),
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("idempotency-key", "late".parse().unwrap());
+        let change = crate::routes::Change {
+            payload,
+            identity: None,
+            caller: &caller,
+            turned_off: Vec::new(),
+            refine: |_| None,
+            base: None,
+            deadline: Some(tokio::time::Instant::now()),
+        };
+        let crate::routes::Step::Answer(answer) =
+            crate::routes::change_on(&state, &headers, change).await
+        else {
+            panic!("a try with no time left went again");
+        };
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("out-of-time"));
+        assert_eq!(manager.generations().current().unwrap(), before);
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
     }
 
     /// A zone made from a name alone gets the SOA and the NS set of the defaults, in one revision

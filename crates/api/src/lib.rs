@@ -786,6 +786,30 @@ pub(crate) mod testing {
         String,
         state::telemetry::Writer,
     ) {
+        served_holding(role, Arc::default())
+    }
+
+    /// A write path that a test can hold: the check before a generation is published counts
+    /// itself in `entered`, then waits while `held` is set. A test waits on `entered` to know that
+    /// a change holds the lock of the applier, rather than on time.
+    #[derive(Debug, Default)]
+    pub(crate) struct Hold {
+        pub(crate) held: std::sync::atomic::AtomicBool,
+        pub(crate) entered: std::sync::atomic::AtomicUsize,
+    }
+
+    /// The same, with a write path that `hold` can hold. For a test of what a route answers while
+    /// the write path is held.
+    pub(crate) fn served_holding(
+        role: tadoru_core::Role,
+        hold: Arc<Hold>,
+    ) -> (
+        tempfile::TempDir,
+        ApiState,
+        Arc<ConfigManager>,
+        String,
+        state::telemetry::Writer,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| config::Decided {
             path: dir.path().join(name),
@@ -802,7 +826,15 @@ pub(crate) mod testing {
         let manager = Arc::new(
             ConfigManager::open(&roots)
                 .unwrap()
-                .with_live(Arc::clone(&live)),
+                .with_live(Arc::clone(&live))
+                .with_preflight(Box::new(move |_| {
+                    hold.entered
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    while hold.held.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(())
+                })),
         );
         manager.adopt(100).unwrap();
 
