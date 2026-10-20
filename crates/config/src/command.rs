@@ -1728,6 +1728,14 @@ impl ConfigManager {
         // the files break and a journal mends refuses nothing.
         let (snapshot, replay) =
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone))?;
+        // The room of the set once each zone with updates is checkpointed, on the files and the
+        // zones that this generation serves (ADR-096).
+        self.check_generation_room(
+            &command.payload,
+            (&files, &marks),
+            (&snapshot, &replay),
+            (parent.as_ref(), &unchanged),
+        )?;
 
         // What cannot be published, checked before anything moves, on the set that the generation
         // serves, as the recovery runs it. A listener that cannot bind is a fact about the

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use super::updates::Head;
 use super::{ConfigManager, UpdateFailed};
-use crate::generation::{ConfigGeneration, FileEntry};
+use crate::generation::{ConfigGeneration, FileEntry, FileSet};
 
 /// The caps of the room: one master file, and the whole configuration. A test sets smaller ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +136,62 @@ impl<'a> Index<'a> {
     }
 }
 
+/// [`zone::Zone::text_bound`] of `zone`, counted record by record, which a test counts.
+fn counted(zone: &zone::Zone) -> u64 {
+    #[cfg(test)]
+    TEXT_COUNTS.with(|counts| counts.set(counts.get() + 1));
+    zone.text_bound()
+}
+
+/// The running revision of a generation, and whether the generation leaves a zone as that revision
+/// holds it.
+pub(super) type Running<'a> = (
+    Option<&'a ConfigGeneration>,
+    &'a dyn Fn(&zone::ZoneId) -> bool,
+);
+
+/// The room of the set of a generation, as [`ConfigManager::generation_set`] counts it.
+struct GenerationCount {
+    total: u64,
+    /// The zones with updates past their base, which a checkpoint of the tick frees.
+    due: Vec<(zone::ZoneId, state::JournalPlace)>,
+    /// The zones that count one whole master file, for which no checkpoint comes on its own.
+    held: Vec<zone::ZoneId>,
+    /// A lower bound of the count of the running revision, where the generation names it.
+    parent_floor: Option<u64>,
+}
+
+/// What a refusal or a warning of the room of the set says: the count, the cap, `then`, and the
+/// zones that free room and how. It promises a checkpoint only for the zones that the tick takes.
+fn room_problem(count: &GenerationCount, caps: Caps, then: &str) -> String {
+    let names = |zones: &mut dyn Iterator<Item = &zone::ZoneId>| {
+        zones
+            .map(zone::ZoneId::as_str)
+            .collect::<Vec<&str>>()
+            .join(", ")
+    };
+    let mut problem = format!(
+        "the configuration needs up to {} octets once each zone with updates is checkpointed, and \
+         a whole configuration holds {}. {then}",
+        count.total, caps.set
+    );
+    if !count.due.is_empty() {
+        problem.push_str(&format!(
+            " These zones are noted due, and each checkpoint gives back the room past its file: {}.",
+            names(&mut count.due.iter().map(|(zone, _)| zone))
+        ));
+    }
+    if !count.held.is_empty() {
+        problem.push_str(&format!(
+            " These zones count one whole master file, and no checkpoint comes for them on its own: \
+             {}. Each gives its room back once its journal binds to its files again, by a freeze \
+             and a thaw, or by a remake of its journal.",
+            names(&mut count.held.iter())
+        ));
+    }
+    problem
+}
+
 /// The room past its file that a zone takes, with a text of `text` octets: never less than none.
 fn past_file(text: u64, file: u64) -> u64 {
     text.max(file) - file
@@ -165,9 +221,7 @@ impl ConfigManager {
         if let Some(kept) = self.kept(id, key) {
             return kept;
         }
-        #[cfg(test)]
-        TEXT_COUNTS.with(|counts| counts.set(counts.get() + 1));
-        let octets = served.text_bound();
+        let octets = counted(served);
         self.note_text_bound(id, key, octets);
         octets
     }
@@ -276,20 +330,21 @@ impl ConfigManager {
 
     /// The room of the set without the zone `id`: every file of the running revision but the
     /// `records.zone` of `id`, and the room past its file of every other zone with a transaction
-    /// past its base. Each such zone that the snapshot serves whole counts its bound. A zone held
+    /// past its base. With no `id`, the room of the whole set. Each such zone that the snapshot serves whole counts its bound. A zone held
     /// stopped or at its files, one whose head did not settle, and one that the snapshot does not
     /// serve can lack part of its journal in the zone served, so it counts one whole master file.
     /// With it, the zones that a checkpoint can free.
     fn others_room(
         &self,
-        id: &zone::ZoneId,
+        id: Option<&zone::ZoneId>,
         index: &Index<'_>,
         caps: Caps,
     ) -> Result<(u64, Vec<(zone::ZoneId, state::JournalPlace)>), UpdateFailed> {
-        let mut others = index.total.checked_sub(index.file(id)).ok_or_else(|| {
-            UpdateFailed::failed(format!(
-                "the files of zone {id} are larger than the files of the revision"
-            ))
+        let own = id.map_or(0, |id| index.file(id));
+        let mut others = index.total.checked_sub(own).ok_or_else(|| {
+            UpdateFailed::failed(
+                "the files of a zone are larger than the files of the revision".to_string(),
+            )
         })?;
         let heads: Vec<(zone::ZoneId, Head)> = self
             .heads
@@ -323,7 +378,7 @@ impl ConfigManager {
         );
         let mut due = Vec::new();
         for (zone, head) in &heads {
-            if zone == id || held_back.contains(zone) {
+            if Some(zone) == id || held_back.contains(zone) {
                 continue;
             }
             let file = index.file(zone);
@@ -347,7 +402,7 @@ impl ConfigManager {
             };
             others = others.saturating_add(room);
         }
-        for zone in held_back.iter().filter(|zone| *zone != id) {
+        for zone in held_back.iter().filter(|zone| Some(*zone) != id) {
             others = others.saturating_add(past_file(caps.file, index.file(zone)));
         }
         Ok((others, due))
@@ -388,7 +443,7 @@ impl ConfigManager {
             )));
         };
         let caps = self.room_caps();
-        let (others, due) = self.others_room(id, &index, caps)?;
+        let (others, due) = self.others_room(Some(id), &index, caps)?;
         let set = others.saturating_add(bound_after.max(index.file(id)));
         let no_room = if bound_after > caps.file {
             Some(NoRoom::File(format!(
@@ -441,13 +496,283 @@ impl ConfigManager {
         let record = self.record_of(published.revision)?;
         let index = Index::of(&record, published);
         let caps = self.room_caps();
-        let (others, _) = self.others_room(id, &index, caps)?;
+        let (others, _) = self.others_room(Some(id), &index, caps)?;
         // Where the others take the whole set already, the kept text has no room, and the
         // checkpoint writes the export, which their count leaves space for.
         Ok(match caps.set.checked_sub(others) {
             Some(left) => left.min(caps.file),
             None => 0,
         })
+    }
+}
+
+impl ConfigManager {
+    /// The room of the set of a generation before it is staged, and the zones that a checkpoint
+    /// can free in it. It is every file of `files`, and the room past its file of each zone that
+    /// `marks` records with a transaction past its base, as the writers count it
+    /// ([`ConfigManager::others_room`]). Each such zone that `snapshot` serves whole counts its
+    /// bound. A zone that the snapshot serves stopped, one that `marks` lists as unmarked, one that
+    /// this process holds stopped or at its files, and one whose head did not settle count one
+    /// whole master file. The bound of a zone that `unchanged` says the generation leaves as the
+    /// running revision `parent` holds it takes the digests of its files from `parent`, so the
+    /// bound that the writers carry needs no count. Any other zone hashes its two files.
+    fn generation_set(
+        &self,
+        (files, marks): (&FileSet, &crate::generation::Marks),
+        (snapshot, replay): (&crate::live::Snapshot, &super::updates::GenerationReplay),
+        (parent, unchanged): Running<'_>,
+    ) -> GenerationCount {
+        use sha2::Digest as _;
+        let caps = self.room_caps();
+        let path_of = |zone: &zone::ZoneId, name: &str| {
+            Path::new(crate::zones::DIR).join(zone.as_str()).join(name)
+        };
+        let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let file = |zone: &zone::ZoneId| {
+            files
+                .get(&path_of(zone, crate::zones::RECORDS))
+                .map_or(0, |(bytes, _)| length(bytes))
+        };
+        let recorded = parent.map(|parent| {
+            parent
+                .manifest
+                .iter()
+                .map(|entry| (entry.path.as_path(), entry.digest))
+                .collect::<HashMap<&Path, [u8; 32]>>()
+        });
+        let digest = |zone: &zone::ZoneId, name: &str| {
+            let path = path_of(zone, name);
+            if unchanged(zone)
+                && let Some(digest) = recorded
+                    .as_ref()
+                    .and_then(|recorded| recorded.get(path.as_path()))
+            {
+                return *digest;
+            }
+            files
+                .get(&path)
+                .map_or([0; 32], |(bytes, _)| sha2::Sha256::digest(bytes).into())
+        };
+        let mut total = files.values().fold(0u64, |total, (bytes, _)| {
+            total.saturating_add(length(bytes))
+        });
+        // A lower bound of the count of the running revision, which needs no live snapshot: its
+        // files, and the term of each zone that this generation leaves as it was, with the same
+        // base, which is the same term in both counts. A zone that the generation changes counts
+        // nothing in it, so it never passes the true count of the running revision.
+        let mut parent_floor = parent.map(|parent| {
+            parent
+                .manifest
+                .iter()
+                .fold(0u64, |total, entry| total.saturating_add(entry.bytes))
+        });
+        let parent_base = |zone: &zone::ZoneId| {
+            parent.and_then(|parent| {
+                parent
+                    .journals
+                    .iter()
+                    .find(|marks| marks.zone == zone.as_str())
+                    .map(|marks| marks.base)
+            })
+        };
+        let listed_in_parent = |zone: &zone::ZoneId| {
+            parent
+                .is_some_and(|parent| parent.unmarked.iter().any(|listed| listed == zone.as_str()))
+        };
+        let served: HashMap<&zone::ZoneId, &zone::Zone> = snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| (zone.id(), zone))
+            .collect();
+        let mut held_back: std::collections::BTreeSet<zone::ZoneId> = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        held_back.extend(
+            self.at_files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .cloned(),
+        );
+        held_back.extend(
+            marks
+                .unmarked
+                .iter()
+                .filter_map(|listed| zone::ZoneId::new(listed).ok()),
+        );
+        held_back.extend(
+            served
+                .iter()
+                .filter(|(_, zone)| zone.stopped().is_some())
+                .map(|(id, _)| (*id).clone()),
+        );
+        held_back.extend(
+            self.heads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(_, head)| matches!(head, Head::Unsettled { .. }))
+                .map(|(zone, _)| zone.clone()),
+        );
+        // Only the zones that this generation serves: a zone that it deletes takes no room.
+        held_back.retain(|zone| served.contains_key(zone));
+        // The zones held back by this process, which hold back the running revision as much.
+        let held_by_process: std::collections::BTreeSet<zone::ZoneId> = {
+            let stopped = self
+                .stopped
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let at_files = self
+                .at_files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let heads = self
+                .heads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            held_back
+                .iter()
+                .filter(|zone| {
+                    stopped.contains_key(*zone)
+                        || at_files.contains_key(*zone)
+                        || matches!(heads.get(*zone), Some(Head::Unsettled { .. }))
+                })
+                .cloned()
+                .collect()
+        };
+        let mut due = Vec::new();
+        for marked in &marks.zones {
+            let Ok(zone) = zone::ZoneId::new(&marked.zone) else {
+                continue;
+            };
+            if held_back.contains(&zone)
+                || (marked.base.journal == marked.head.journal
+                    && marked.base.sequence == marked.head.sequence)
+            {
+                continue;
+            }
+            let place = state::JournalPlace {
+                journal: marked.head.journal,
+                sequence: marked.head.sequence,
+            };
+            due.push((zone.clone(), place));
+            let room = match served.get(&zone) {
+                Some(zone_served) => {
+                    // The digest of the journal up to the head, where the replay of this
+                    // generation or a head of this process at the same place gives it. Without
+                    // it, the bound is counted and not kept.
+                    let history =
+                        replay
+                            .head_of(&zone)
+                            .or_else(|| self.head(&zone))
+                            .and_then(|head| match head {
+                                Head::At {
+                                    place: at, history, ..
+                                } if at == place => Some(history),
+                                _ => None,
+                            });
+                    let bound = match history {
+                        Some(history) => {
+                            let key = BoundKey {
+                                place: Some((place, history)),
+                                records: digest(&zone, crate::zones::RECORDS),
+                                meta: digest(&zone, crate::zones::META),
+                            };
+                            self.text_bound_of(&zone, zone_served, key)
+                        }
+                        None => counted(zone_served),
+                    };
+                    past_file(bound, file(&zone))
+                }
+                None => past_file(caps.file, file(&zone)),
+            };
+            total = total.saturating_add(room);
+            if unchanged(&zone) && parent_base(&zone) == Some(marked.base) {
+                parent_floor = parent_floor.map(|floor| floor.saturating_add(room));
+            }
+        }
+        for zone in &held_back {
+            let room = past_file(caps.file, file(zone));
+            total = total.saturating_add(room);
+            if unchanged(zone)
+                && (held_by_process.contains(zone)
+                    || (listed_in_parent(zone)
+                        && marks.unmarked.iter().any(|listed| listed == zone.as_str())))
+            {
+                parent_floor = parent_floor.map(|floor| floor.saturating_add(room));
+            }
+        }
+        GenerationCount {
+            total,
+            due,
+            held: held_back.into_iter().collect(),
+            parent_floor,
+        }
+    }
+
+    /// The room of the whole set of the running revision `parent`, as the writers count it, where
+    /// the live snapshot serves that revision.
+    pub(super) fn running_set(&self, parent: &ConfigGeneration) -> Option<u64> {
+        let live = self.live.as_ref()?.snapshot();
+        if live.revision != parent.revision {
+            return None;
+        }
+        let index = Index::of(parent, &live);
+        self.others_room(None, &index, self.room_caps())
+            .ok()
+            .map(|(total, _)| total)
+    }
+
+    /// Refuse a generation of an operator, or a thaw, that raises the room of the set past the
+    /// whole configuration (ADR-096, which extends ADR-094). A generation that does not raise it passes, even past the
+    /// cap, so an operator can always make the configuration smaller. A refusal notes the zones
+    /// with updates due, because each checkpoint gives back the room past its file. A rollback,
+    /// a restore, an adoption and a checkpoint are not refused here.
+    pub(super) fn check_generation_room(
+        &self,
+        payload: &super::Payload,
+        set: (&FileSet, &crate::generation::Marks),
+        served: (&crate::live::Snapshot, &super::updates::GenerationReplay),
+        running: Running<'_>,
+    ) -> Result<(), super::CommandError> {
+        if matches!(
+            payload,
+            super::Payload::Checkpoint { .. }
+                | super::Payload::Rollback { .. }
+                | super::Payload::Adopt
+        ) {
+            return Ok(());
+        }
+        let caps = self.room_caps();
+        let count = self.generation_set(set, served, running);
+        let total = count.total;
+        if total <= caps.set {
+            return Ok(());
+        }
+        // The count of the running revision: from the live snapshot where it serves that revision,
+        // and else, as in the command line or at the reconcile of a start, the lower bound of the
+        // count. The larger of the two is still no more than the true count.
+        let before = running
+            .0
+            .and_then(|parent| self.running_set(parent))
+            .max(count.parent_floor);
+        if before.is_some_and(|before| total <= before) {
+            return Ok(());
+        }
+        let now = std::time::Instant::now();
+        for (zone, place) in &count.due {
+            self.note_room(zone, *place, now);
+        }
+        Err(super::CommandError::Invalid(crate::ConfigError::invalid(
+            &self.roots.config.path,
+            "configuration",
+            room_problem(&count, caps, "Make the configuration smaller."),
+        )))
     }
 }
 
