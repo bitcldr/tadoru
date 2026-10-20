@@ -793,37 +793,29 @@ pub fn stage(
 ///
 /// It replaces. A restore never merges: two configurations mixed together is a
 /// third that nobody chose.
-pub fn put_in_place(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    // The parents of what was removed, flushed after the removals. A removal that is
-    // not durable can come back after a power loss, and the mark this restore clears
-    // at the end **is** durable, so the pair would leave a mixture nothing warns
-    // about. Found by review.
-    let carried = carried_paths(staged, state_root);
-    let mut emptied = std::collections::BTreeSet::new();
-    for owned in owned_directories(staged, state_root) {
-        if !owned.exists() {
-            continue;
-        }
-        for (_, path) in walk(&owned, &owned)? {
-            // Nothing to exclude here. The sweep visits the generation store and the
-            // secret directories, and neither `bootstrap.toml` nor the restore's own mark
-            // lives in one: the first is in the config root, which an archive no longer
-            // touches, and the second sits at the top of the state root. The exclusion
-            // this used to carry was unreachable. Found by review.
-            if carried.contains(&path) {
-                continue;
-            }
-            std::fs::remove_file(&path).map_err(|error| {
-                StoreError::failed("removing a file the archive does not carry", &error)
-            })?;
-            if let Some(parent) = path.parent() {
-                emptied.insert(parent.to_path_buf());
-            }
+pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
+    let state_root = root.path();
+    // The sweep, through directories opened from the state root down with no link followed
+    // ([`Sweep`]): each file that the archive does not carry, and a flush of each directory once
+    // its entries are settled. A removal
+    // that is not durable can come back after a power loss, and the mark that this restore
+    // clears at the end **is** durable. Each directory is flushed at each run, so a removal that a
+    // run before made and did not flush is made durable by the next run, which no longer finds
+    // it. Review found both: the removals went by the path, through any link swapped in after the
+    // listing, and a removal that a run before made was never flushed.
+    let sweep = Sweep::of(staged, state_root);
+    let state = root.handle();
+    for owned in owned_names(staged) {
+        let relative = Path::new(owned);
+        match open_directory(state, relative, &state_root.join(relative)) {
+            Ok(opened) => sweep.directory(&opened, relative)?,
+            Err(error) if error.missing => continue,
+            Err(error) => return Err(error.into()),
         }
     }
-    for parent in emptied {
-        flush(&parent)?;
-    }
+    flush_directory(state, Path::new(""))?;
+    // The writes go by the path, so only where it still names the root that was swept.
+    root.still_at_its_path()?;
 
     let mut written = Vec::new();
     for entry in &staged.manifest.entries {
@@ -937,6 +929,25 @@ fn carried_paths(staged: &Staged, state_root: &Path) -> std::collections::BTreeS
         .collect()
 }
 
+/// The names of the directories a restore owns, under the state root: the generation store, and
+/// each secret directory that [`owned_directories`] gives.
+fn owned_names(staged: &Staged) -> Vec<&'static str> {
+    let carries_secrets =
+        |directory: &str| {
+            staged.manifest.entries.iter().any(|entry| {
+                entry.path.starts_with(directory) && !staged.sealed.contains(&entry.path)
+            })
+        };
+    let mut owned = vec!["generations"];
+    owned.extend(
+        SECRET_DIRECTORIES
+            .iter()
+            .copied()
+            .filter(|directory| carries_secrets(directory)),
+    );
+    owned
+}
+
 /// The directories a restore owns, and therefore sweeps.
 ///
 /// The generation store always, because that is what the archive is about. A secret
@@ -1002,6 +1013,295 @@ pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, 
     }
     going.sort();
     Ok(going)
+}
+
+/// The sweep of a restore, through directory handles: each entry is opened or removed relative
+/// to the directory that holds it, which was opened from the state root down with no link
+/// followed. A link swapped in for a directory after the listing fails its open, and nothing
+/// behind it is touched. A link, a FIFO or a device is left where it is, as the sweep by path
+/// left it.
+struct Sweep {
+    /// The paths that the archive carries, relative to the state root.
+    carried: std::collections::BTreeSet<PathBuf>,
+    /// The state root as the operator named it, for the paths that a refusal names.
+    root: PathBuf,
+}
+
+/// Why a directory of the sweep did not open, and whether it is missing.
+struct Unopened {
+    missing: bool,
+    error: StoreError,
+}
+
+impl From<Unopened> for StoreError {
+    fn from(unopened: Unopened) -> Self {
+        unopened.error
+    }
+}
+
+/// The failure of `what` at `path`, with what the system said.
+fn failed_at(what: &'static str, path: &Path, error: rustix::io::Errno) -> StoreError {
+    StoreError::failed(
+        what,
+        &Message(format!(
+            "{}: {}",
+            path.display(),
+            std::io::Error::from(error)
+        )),
+    )
+}
+
+/// The state root of a restore, opened once, right after the claim, with no link followed, and
+/// held: the preflight, the sweep and its flushes all go through this handle. A state root swapped
+/// for a link after the claim sends nothing of the restore into the link's target, and the
+/// restore refuses before its first write ([`PinnedRoot::still_at_its_path`]). The roots are
+/// made with no link in them, so a state root that is a link is refused here too. Review found
+/// the state root opened again by its path at the sweep, through any link put there since.
+#[derive(Debug)]
+pub struct PinnedRoot {
+    handle: std::os::fd::OwnedFd,
+    path: PathBuf,
+}
+
+impl PinnedRoot {
+    /// Open the state root at `state_root`, which must be a directory and no link.
+    pub fn open(state_root: &Path) -> Result<Self, StoreError> {
+        use rustix::fs::{Mode, OFlags};
+        let handle = rustix::fs::openat(
+            rustix::fs::CWD,
+            state_root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| match error {
+            rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => StoreError::failed(
+                "opening the state root",
+                &Message(format!(
+                    "{} is a link or no directory, and a restore follows no link",
+                    state_root.display()
+                )),
+            ),
+            error => failed_at("opening the state root", state_root, error),
+        })?;
+        Ok(Self {
+            handle,
+            path: state_root.to_path_buf(),
+        })
+    }
+
+    /// The path that the state root was opened at.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn handle(&self) -> &std::os::fd::OwnedFd {
+        &self.handle
+    }
+
+    /// Whether the path still names the directory that was opened, and no link: the writes of a
+    /// restore go by the path, so they go only where it does.
+    fn still_at_its_path(&self) -> Result<(), StoreError> {
+        let opened = rustix::fs::fstat(&self.handle)
+            .map_err(|error| failed_at("reading the state root", &self.path, error))?;
+        let now = rustix::fs::statat(
+            rustix::fs::CWD,
+            &self.path,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(|error| failed_at("reading the state root", &self.path, error))?;
+        match (opened.st_dev, opened.st_ino) == (now.st_dev, now.st_ino) {
+            true => Ok(()),
+            false => Err(StoreError::failed(
+                "writing the restored files",
+                &Message(format!(
+                    "{} is no longer the state root that the restore opened, so it writes \
+                     nothing there. Run the restore again",
+                    self.path.display()
+                )),
+            )),
+        }
+    }
+}
+
+/// Open the directory `relative`, one component at a time from `parent`, with no link followed.
+/// `shown` names it in a refusal.
+fn open_directory(
+    parent: impl std::os::fd::AsFd,
+    relative: &Path,
+    shown: &Path,
+) -> Result<std::os::fd::OwnedFd, Unopened> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let unopened = |error: rustix::io::Errno| Unopened {
+        missing: error == rustix::io::Errno::NOENT,
+        error: match error {
+            // What `NOFOLLOW` with `DIRECTORY` gives a link: said as what it is.
+            rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => StoreError::failed(
+                "opening a directory a restore owns",
+                &Message(format!(
+                    "{} is a link or no directory, and a restore follows no link",
+                    shown.display()
+                )),
+            ),
+            error => failed_at("opening a directory a restore owns", shown, error),
+        },
+    };
+    let mut components = relative.components();
+    let Some(first) = components.next() else {
+        return Err(unopened(rustix::io::Errno::INVAL));
+    };
+    let mut opened =
+        rustix::fs::openat(&parent, first.as_os_str(), flags, Mode::empty()).map_err(unopened)?;
+    for component in components {
+        opened = rustix::fs::openat(&opened, component.as_os_str(), flags, Mode::empty())
+            .map_err(unopened)?;
+    }
+    Ok(opened)
+}
+
+/// Flush the directory `directory`, which `relative` names in a refusal.
+fn flush_directory(directory: impl std::os::fd::AsFd, relative: &Path) -> Result<(), StoreError> {
+    rustix::fs::fsync(&directory)
+        .map_err(|error| failed_at("flushing a directory a restore swept", relative, error))?;
+    hooks::flushed(relative);
+    Ok(())
+}
+
+impl Sweep {
+    fn of(staged: &Staged, state_root: &Path) -> Self {
+        Self {
+            carried: staged
+                .manifest
+                .entries
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect(),
+            root: state_root.to_path_buf(),
+        }
+    }
+
+    /// Sweep the open directory `directory`, which `relative` names under the state root: remove
+    /// each file below it that the archive does not carry, and flush it once its entries are
+    /// settled.
+    fn directory(
+        &self,
+        directory: &std::os::fd::OwnedFd,
+        relative: &Path,
+    ) -> Result<(), StoreError> {
+        use rustix::fs::{AtFlags, FileType};
+        use std::os::unix::ffi::OsStrExt as _;
+        let mut entries = Vec::new();
+        let listing = rustix::fs::Dir::read_from(directory)
+            .map_err(|error| failed_at("reading a directory a restore owns", relative, error))?;
+        for entry in listing {
+            let entry = entry.map_err(|error| {
+                failed_at("reading a directory a restore owns", relative, error)
+            })?;
+            let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string();
+            if name == "." || name == ".." {
+                continue;
+            }
+            entries.push((name, entry.file_type()));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        hooks::listed(relative);
+        for (name, mut kind) in entries {
+            let path = relative.join(&name);
+            if kind == FileType::Unknown {
+                let stat =
+                    rustix::fs::statat(directory, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(|error| {
+                            failed_at("reading what a directory entry is", &path, error)
+                        })?;
+                kind = FileType::from_raw_mode(stat.st_mode);
+            }
+            match kind {
+                FileType::RegularFile if self.carried.contains(&path) => {}
+                FileType::RegularFile => {
+                    rustix::fs::unlinkat(directory, name.as_os_str(), AtFlags::empty()).map_err(
+                        |error| {
+                            failed_at(
+                                "removing a file the archive does not carry",
+                                &self.root.join(&path),
+                                error,
+                            )
+                        },
+                    )?;
+                    hooks::removed(&path)?;
+                }
+                FileType::Directory => {
+                    let child =
+                        open_directory(directory, Path::new(&name), &self.root.join(&path))?;
+                    self.directory(&child, &path)?;
+                }
+                _ => tracing::warn!(
+                    path = %path.display(),
+                    "an entry inside a storage root that is neither a file nor a directory is \
+                     left alone"
+                ),
+            }
+        }
+        flush_directory(directory, relative)
+    }
+}
+
+/// The points where a test of the sweep steps in. Nothing happens at them outside the tests.
+#[cfg(not(test))]
+mod hooks {
+    use std::path::Path;
+
+    pub(super) fn listed(_: &Path) {}
+
+    pub(super) fn removed(_: &Path) -> Result<(), crate::error::StoreError> {
+        Ok(())
+    }
+
+    pub(super) fn flushed(_: &Path) {}
+}
+
+/// The points where a test of the sweep steps in: after a directory is listed, after each
+/// removal, which can fail as a crash there would, and after each flush, which it records.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    type Listed = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        pub(crate) static LISTED: RefCell<Option<Listed>> = RefCell::new(None);
+        pub(crate) static FAIL_AFTER: RefCell<Option<usize>> = const { RefCell::new(None) };
+        pub(crate) static FLUSHED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn listed(relative: &Path) {
+        LISTED.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(relative);
+            }
+        });
+    }
+
+    pub(super) fn removed(relative: &Path) -> Result<(), crate::error::StoreError> {
+        FAIL_AFTER.with(|left| match left.borrow_mut().as_mut() {
+            Some(0) => Err(crate::error::StoreError::failed(
+                "a test",
+                &super::Message(format!(
+                    "a fault after the removal of {}",
+                    relative.display()
+                )),
+            )),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        })
+    }
+
+    pub(super) fn flushed(relative: &Path) {
+        FLUSHED.with(|flushed| flushed.borrow_mut().push(relative.to_path_buf()));
+    }
 }
 
 /// Join a relative path onto a root, one component at a time, refusing links.
@@ -1554,6 +1854,13 @@ impl std::error::Error for Message {}
 mod tests {
     use super::*;
 
+    /// [`put_in_place`] over the state root at `state_root`, pinned now, made where it is not
+    /// there yet, as the roots of a restore are made before its claim.
+    fn placed(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
+        std::fs::create_dir_all(state_root).unwrap();
+        put_in_place(staged, &PinnedRoot::open(state_root)?)
+    }
+
     /// A state root with a database, a generation and a secret in it.
     ///
     /// No config root: an archive carries the generation, which is what the server runs,
@@ -1728,7 +2035,7 @@ mod tests {
         std::fs::remove_dir_all(&what.state_root).unwrap();
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
         assert!(staged.sealed.is_empty(), "the secret could not be opened");
-        let written = put_in_place(&staged, &what.state_root).unwrap();
+        let written = placed(&staged, &what.state_root).unwrap();
         assert_eq!(written.len(), backed.manifest.entries.len());
 
         assert_eq!(
@@ -1781,7 +2088,7 @@ mod tests {
 
         let staged = stage(&archive, "0.1.0", None).unwrap();
         assert_eq!(staged.sealed.len(), 1, "{:?}", staged.sealed);
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
 
         assert!(what.state_root.join("generations/1/server.toml").exists());
         assert!(
@@ -2014,7 +2321,7 @@ mod tests {
         std::fs::remove_dir_all(what.state_root.join("secrets")).unwrap();
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(what.state_root.join("secrets/dnssec/key")).unwrap(),
@@ -2093,13 +2400,133 @@ mod tests {
                 .any(|path| path.ends_with(Path::new("generations/1/blocking.toml"))),
             "the preview did not say what would go"
         );
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
 
         assert!(
             !what.state_root.join("generations/1/blocking.toml").exists(),
             "a restore left a file the archive does not carry"
         );
         assert!(what.state_root.join("generations/1/server.toml").exists());
+    }
+
+    /// The sweep removes relative to the directories it opened: a directory swapped for a link
+    /// after its own handle is open and listed loses its files from the directory that was opened,
+    /// and nothing of the link's target goes. Review found the removal by path, which went through
+    /// such a link (RR1-001), and then a test that swapped before the open (RRC1-002).
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_swapped_for_a_link_after_its_listing_is_swept_where_it_was_opened() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let later = what.state_root.join("generations/2");
+        std::fs::create_dir_all(&later).unwrap();
+        std::fs::write(later.join("server.toml"), "max_retries = 6\n").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("server.toml"), "not the state root's\n").unwrap();
+        let aside = dir.path().join("aside");
+        let (moved, swapped, target) = (aside.clone(), later.clone(), outside.clone());
+        hooks::LISTED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |relative: &Path| {
+                if relative == Path::new("generations/2") && swapped.is_dir() {
+                    std::fs::rename(&swapped, &moved).unwrap();
+                    std::os::unix::fs::symlink(&target, &swapped).unwrap();
+                }
+            }));
+        });
+
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        let _ = placed(&staged, &what.state_root);
+        hooks::LISTED.with(|hook| *hook.borrow_mut() = None);
+        assert!(
+            !aside.join("server.toml").exists(),
+            "the opened directory kept the file the archive lacks"
+        );
+        assert!(outside.join("server.toml").exists(), "a file outside went");
+    }
+
+    /// A state root swapped for a link after the claim and the mark sends nothing of the restore
+    /// into the link's target: the sweep goes through the handle that was opened, and the restore
+    /// writes nothing once the path names another directory (RRC1-001).
+    #[cfg(unix)]
+    #[test]
+    fn a_state_root_swapped_for_a_link_after_the_claim_sweeps_and_writes_nothing_there() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        std::fs::write(
+            what.state_root.join("generations/1/blocking.toml"),
+            "# later\n",
+        )
+        .unwrap();
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        let pinned = PinnedRoot::open(&what.state_root).unwrap();
+
+        let moved = dir.path().join("moved");
+        std::fs::rename(&what.state_root, &moved).unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(target.join("generations/1")).unwrap();
+        std::fs::write(target.join("generations/1/blocking.toml"), "theirs\n").unwrap();
+        std::os::unix::fs::symlink(&target, &what.state_root).unwrap();
+
+        let refused = put_in_place(&staged, &pinned).expect_err("the root moved");
+        assert!(
+            refused.to_string().contains("no longer the state root"),
+            "{refused}"
+        );
+        assert!(
+            target.join("generations/1/blocking.toml").exists(),
+            "a file of the target went"
+        );
+        assert!(
+            !target.join("generations/1/server.toml").exists(),
+            "the restore wrote there"
+        );
+        assert!(
+            !moved.join("generations/1/blocking.toml").exists(),
+            "the opened root was not swept"
+        );
+        assert!(
+            PinnedRoot::open(&what.state_root).is_err(),
+            "a state root that is a link was opened"
+        );
+    }
+
+    /// Each directory that stays is flushed at each run, so a removal that a run made and did not
+    /// flush, before a crash, is made durable by the next run, which no longer finds it. Review
+    /// found the parent of such a removal never flushed (RR1-002).
+    #[test]
+    fn a_run_after_a_crash_flushes_the_directory_of_a_removal_it_does_not_find() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        std::fs::write(
+            what.state_root.join("generations/1/blocking.toml"),
+            "# later\n",
+        )
+        .unwrap();
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        // A crash right after the first removal, before any flush.
+        hooks::FAIL_AFTER.with(|left| *left.borrow_mut() = Some(0));
+        hooks::FLUSHED.with(|flushed| flushed.borrow_mut().clear());
+        assert!(placed(&staged, &what.state_root).is_err());
+        hooks::FAIL_AFTER.with(|left| *left.borrow_mut() = None);
+        assert!(!what.state_root.join("generations/1/blocking.toml").exists());
+        assert!(
+            hooks::FLUSHED
+                .with(|flushed| !flushed.borrow().contains(&PathBuf::from("generations/1"))),
+            "the run that crashed flushed nothing"
+        );
+
+        placed(&staged, &what.state_root).unwrap();
+        let flushed = hooks::FLUSHED.with(|flushed| flushed.borrow().clone());
+        for directory in ["generations/1", "generations", ""] {
+            assert!(
+                flushed.contains(&PathBuf::from(directory)),
+                "{directory:?} was not flushed: {flushed:?}"
+            );
+        }
     }
 
     /// The root's trust anchor file belongs to the machine, so the archive does not carry it and a
@@ -2128,7 +2555,7 @@ mod tests {
                 .contains(&anchors),
             "the preview names the trust anchor file"
         );
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
         assert_eq!(std::fs::read_to_string(&anchors).unwrap(), "# after\n");
     }
 
@@ -2145,7 +2572,7 @@ mod tests {
         std::fs::write(what.state_root.join("control.sqlite-shm"), "old shared").unwrap();
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
 
         assert!(!what.state_root.join("control.sqlite-wal").exists());
         assert!(!what.state_root.join("control.sqlite-shm").exists());
@@ -2165,7 +2592,7 @@ mod tests {
         std::fs::remove_dir_all(what.state_root.join("secrets")).unwrap();
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
 
         let mode = std::fs::metadata(what.state_root.join("secrets/dnssec/key"))
             .unwrap()
@@ -2284,7 +2711,7 @@ mod tests {
                 entry.path
             );
         }
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(&bootstrap).unwrap(),
@@ -2325,7 +2752,7 @@ mod tests {
         );
 
         let staged = stage(&archive, "0.1.0", None).unwrap();
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
         assert!(
             theirs.exists(),
             "the restore deleted a file outside the state root"
@@ -2393,7 +2820,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &generations).unwrap();
 
         let staged = stage(&archive, "0.1.0", None).unwrap();
-        let refused = put_in_place(&staged, &what.state_root)
+        let refused = placed(&staged, &what.state_root)
             .expect_err("a restore wrote through a directory link");
         assert!(refused.to_string().contains("link"), "{refused}");
         assert!(
@@ -2418,7 +2845,7 @@ mod tests {
         .unwrap();
 
         let staged = stage(&archive, "0.1.0", None).unwrap();
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
             "not ours",
@@ -2523,7 +2950,7 @@ mod tests {
 
         std::fs::remove_file(what.state_root.join(crate::auth::FILE)).unwrap();
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.state_root).unwrap();
+        placed(&staged, &what.state_root).unwrap();
         let store = crate::AuthStore::open(&what.state_root).unwrap();
         let restored = store.account_named("alice").unwrap().expect("the account");
         assert!(restored.can_log_in());
