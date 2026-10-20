@@ -342,6 +342,18 @@ is an alias is one such case. These are others:
   a DNAME owner. Delete the names below first, then add the DNAME.
 - The update adds an A or AAAA record at a name that holds an ANAME.
 - The zone after the update breaks any other rule of a zone, such as a CNAME beside other data.
+- The zone after the update leaves no room to write it back to its file. The server writes the
+  updates of a zone into `records.zone` from time to time, and a master file holds 16 MiB. All the
+  files of a configuration hold 256 MiB together, with each zone that has updates counted at the
+  size it can grow to. The log says `one zone file holds` or `a whole configuration holds`. Remove
+  records, or move a subtree of names into a zone of its own. The server counts the size of a zone
+  generously, so it refuses before the file is full. An update whose zone writes a shorter text after
+  it, such as most updates that only remove records, passes this check where that text fits. A zone
+  whose text is past 16 MiB takes no update: run `tadoru zone freeze <zone-id>`, make its files
+  smaller, then run `tadoru zone thaw <zone-id>`. Where the whole
+  configuration is full, the server writes the zones with updates back to their files. An update
+  sent again after that can pass. The record of an ACME challenge waits for that in the same way.
+  Where one zone is past its file, its order fails.
 
 A rule by address never covers the SOA record or the NS set at the apex. An update that changes
 either gets REFUSED with code 18, whatever `types` says.
