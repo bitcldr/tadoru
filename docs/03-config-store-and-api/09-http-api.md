@@ -369,10 +369,12 @@ history must not delay a configuration change.
 - [x] Optional TCP listener, refused. Authentication was the first reason and TLS is
       the one that stands: a token on plain HTTP is a token any machine on the path
       can reuse (ADR-018).
-- [ ] The open half of `/health` shrinks to liveness with the TLS listener of ADR-018. The
+- [x] The open half of `/health` shrinks to liveness with the TLS listener of ADR-018. The
       refused setting, its value and the listen addresses move behind a credential. On an
       address the caller is no longer somebody an operator let near a socket. Review found the
-      open route naming a setting, and the trade is written above.
+      open route naming a setting, and the trade is written above. Phase 10 does it: a TCP door
+      answers `Liveness` with no credential, and the whole report to a credential of any role
+      (`10-web-console/01-console-listener.md`, "`/api/health` on a TCP door").
 - [x] `GET /api/zones`, which **phase 09** brings with the authoritative zones. A route for a
       file that does not exist answers about nothing. Every other group is served: `server`,
       `node`, `accounts`, `revisions`, `queries` and `health` here, `setup`, `session` and `tokens`
@@ -413,9 +415,9 @@ history must not delay a configuration change.
       phase 10 checks the credential and the role on every route, after the route matched and
       before axum reads the path or the body (`10-web-console/01-console-listener.md`, "The guards
       of every door"). It came from review ZW1-06 of the zone routes, 2026-10-19.
-- [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
-      the TCP listener, and ADR-018 holds that until phase 10 gives it TLS
-      (ADR-086). Nothing reaches the socket through a proxy.
+- [x] `X-Forwarded-For` honoured only from configured proxy addresses. Phase 10 reads it on a
+      TCP door from a peer of `api_trust` alone, and the client counts the failed attempts
+      (`guard::Remote`, ADR-089). Nothing reaches the socket through a proxy.
 - [x] A request body size limit and a request timeout, and a change that outlasts
       the write timeout answers that its outcome is unknown.
 - [x] An `ETag` on every read, carrying the revision to send back in `If-Match`.

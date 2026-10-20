@@ -344,11 +344,16 @@ pub(crate) async fn browse(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     axum::extract::Query(asked): axum::extract::Query<Browse>,
 ) -> axum::response::Response {
-    if let Err(problem) =
-        auth::reader_or_socket(&state, &headers, local, crate::routes::now_seconds())
-    {
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        crate::routes::now_seconds(),
+    ) {
         return problem.into_response();
     }
     let Some(control) = state.cache.clone() else {
@@ -436,12 +441,18 @@ pub(crate) async fn flush(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     // Read after the credential is checked, so a stranger learns about their rights rather than
     // about their JSON.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, crate::routes::now_seconds())
-    {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        crate::routes::now_seconds(),
+    ) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -819,7 +830,11 @@ mod tests {
                 }
             }
         });
-        (dir, crate::router(state, crate::Door::Socket), token)
+        (
+            dir,
+            crate::testing::router(state, crate::Door::Socket),
+            token,
+        )
     }
 
     fn prompt(role: Role) -> (tempfile::TempDir, Router, String) {
@@ -1007,7 +1022,7 @@ mod tests {
     #[tokio::test]
     async fn no_task_behind_the_api_is_unavailable() {
         let (_dir, state, _manager, token) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let (status, _, _) = call(&router, browse_as(&token, "")).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         let (status, _, _) = call(&router, flush_as(&token, r#"{"all": true}"#)).await;

@@ -104,8 +104,9 @@ pub async fn list(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     match rows(&state, None) {
@@ -141,9 +142,10 @@ pub async fn one(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -312,10 +314,11 @@ pub async fn records(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
     asked: Result<axum::extract::Query<RecordsAt>, QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -405,9 +408,10 @@ pub async fn export(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     let id = match zone_id(path) {
@@ -578,7 +582,11 @@ pub(crate) mod tests {
         role: Role,
     ) -> (tempfile::TempDir, Router, Arc<config::ConfigManager>) {
         let (dir, state, manager) = four_zones_state(role);
-        (dir, crate::router(state, crate::Door::Socket), manager)
+        (
+            dir,
+            crate::testing::router(state, crate::Door::Socket),
+            manager,
+        )
     }
 
     /// [`four_zones_as`], with the state of the API in place of its router, for a test that calls

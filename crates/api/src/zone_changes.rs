@@ -90,9 +90,10 @@ pub async fn create(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -330,9 +331,10 @@ pub async fn delete(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -472,10 +474,11 @@ pub async fn patch(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -821,7 +824,7 @@ mod tests {
         let entered = hold.entered.load(SeqCst);
         (
             dir,
-            crate::router(state, crate::Door::Socket),
+            crate::testing::router(state, crate::Door::Socket),
             manager,
             writing,
             hold,
