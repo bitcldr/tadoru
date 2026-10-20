@@ -3808,6 +3808,7 @@ pub(crate) mod tests {
             anchors: None,
             certificates: None,
             discovery: None,
+            stubs_in_force: api::Published::default(),
         };
         (dir, state)
     }
