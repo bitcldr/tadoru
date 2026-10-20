@@ -66,6 +66,8 @@ pub struct ApiState {
     /// Without a limit, a caller who can start any number of logins at once takes
     /// the machine's memory rather than guessing a password. Found by review.
     pub hashing: Arc<tokio::sync::Semaphore>,
+    /// The two budgets of request bodies in flight (`guard::Budgets`).
+    pub bodies: Arc<guard::Budgets>,
     /// The query log's reader, when there is one. `None` means the log is off or
     /// could not be opened, and the endpoints that read it say so rather than
     /// failing as though the server were broken.
@@ -161,6 +163,12 @@ impl Blocking {
 pub fn router(state: ApiState, door: Door) -> Router {
     Router::new()
         .nest("/api", routes::router())
+        // The limits of a body, inside the guard of the role, so a protected request takes bytes
+        // from its budget only after its role is proved.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            guard::body,
+        ))
         // The guard of the role, on every route and on no fallback, so it runs after a route
         // matched and before the extractors of its handler read the path or the body.
         .route_layer(axum::middleware::from_fn_with_state(
@@ -174,11 +182,11 @@ pub fn router(state: ApiState, door: Door) -> Router {
         .fallback(unknown)
         .method_not_allowed_fallback(wrong_method)
         .with_state(state)
-        .layer(tower_http::limit::RequestBodyLimitLayer::new(MAX_BODY))
-        // Two limits, because they stop different things. The layer above refuses a
-        // request whose `content-length` says too much, before a byte arrives. This one
-        // is what the `Bytes` extractors read, and axum's own default for it is 2 MiB,
-        // so without this line `MAX_BODY` was a number nothing used. Found by review.
+        // `guard::body` bounds every body by the limit of its route, and answers past it with a
+        // problem document. This is what the `Bytes` extractors read, and axum's own default for
+        // it is 2 MiB, so without this line a zone of 8 MiB that the guard let through would be
+        // refused by the extractor. The layer of tower-http that once refused a long
+        // `content-length` here answered with bare text, and before the guard. Found by review.
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -234,7 +242,12 @@ pub const MAX_BODY: usize = 8 * 1024 * 1024;
 ///
 /// A configuration change takes milliseconds and waits for one lock. Past this
 /// something is wrong, and a caller waiting for ever cannot tell that from slow.
-pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+///
+/// It holds the 10 seconds that `guard::body` gives a body to arrive, its wait for the budget
+/// included, then `WRITE_TIMEOUT`, and 5 seconds more. So a slow body and a stuck change still
+/// answer with the problem document of the change, never with the bare 503 of this layer. It
+/// was 30 seconds, which a body and a change could use up together. Found by review.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
 
 /// How long one change may take before the answer says so.
 ///
@@ -699,6 +712,7 @@ pub(crate) mod testing {
             attempts: Arc::new(auth::Attempts::default()),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
+            bodies: Arc::default(),
             queries: None,
             query_log: None,
             blocking: None,
@@ -855,6 +869,7 @@ pub(crate) mod testing {
             attempts: Arc::new(auth::Attempts::default()),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
+            bodies: Arc::default(),
             query_log: Some(telemetry.log.clone()),
             blocking: None,
             queries: Some(Arc::new(telemetry.store)),

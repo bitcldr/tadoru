@@ -34,6 +34,7 @@ tower.workspace = true
 tower-http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+http-body-util.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 toml_edit.workspace = true
@@ -43,7 +44,7 @@ tempfile.workspace = true
 # The test that keeps ADR-008 from being reversed captures the log and asserts the
 # setup token is not in it.
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 # The hooks of `config` that put a view of the zones in place, for the tests of the zone routes.
 config = { workspace = true, features = ["test-support"] }
 
