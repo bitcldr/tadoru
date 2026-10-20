@@ -168,6 +168,14 @@ the restore writes it from the generation instead. `owner.sqlite` is left alone,
 it is the lock the restore is holding, and so is anything the server rebuilds for
 itself.
 
+The restore opens the state root once, right after its claim, with no link followed, and refuses a
+state root that is a link. The sweep works from that handle. Below it, it opens each directory from
+the one above, with no link followed, and removes each entry relative to the directory that
+holds it. So a link put in place of a directory after the listing fails its open, and nothing
+behind it goes. It flushes each directory that stays once its entries are settled, at each run.
+A removal that a run made before a crash is then made durable by the next run, which no longer
+finds it, before the mark goes.
+
 Each file is copied to a name beside its target, flushed, and renamed on, so a
 reader never sees half a file. A database's write-ahead log and shared-memory file
 are removed with it: left beside a restored database, the next open can replay pages

@@ -27,6 +27,9 @@ tadoru-core.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# The sweep of a restore removes relative to directories it opened with no link followed, so a
+# link swapped in after the listing sends no removal outside the state root.
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
