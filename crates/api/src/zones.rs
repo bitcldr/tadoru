@@ -811,7 +811,7 @@ fn at_head<'v>(
     view: &'v config::command::view::ZoneView,
     id: &zone::ZoneId,
 ) -> Result<(String, &'v zone::Zone), Problem> {
-    let statuses = statuses_of(view)?;
+    statuses_of(view)?;
     let Some(zone) = view
         .snapshot
         .zones
@@ -825,15 +825,12 @@ fn at_head<'v>(
             "zone {id} is stopped for its journal, so its records are not known: {reason}"
         )));
     }
-    let version = statuses
-        .get(id)
-        .and_then(|status| status.records_version(view.snapshot.revision))
-        .ok_or_else(|| {
-            Problem::unavailable(format!(
-                "the last update of zone {id} did not settle, so its records are not known \
+    let version = view.records_version(id).ok_or_else(|| {
+        Problem::unavailable(format!(
+            "the last update of zone {id} did not settle, so its records are not known \
                  until the next start"
-            ))
-        })?;
+        ))
+    })?;
     Ok((version, zone))
 }
 
@@ -1750,6 +1747,26 @@ pub(crate) mod tests {
             StatusCode::BAD_REQUEST,
             "a page after the first, unbound: {body}"
         );
+    }
+
+    /// Two zones of one revision that both serve their files have two versions, so the version of
+    /// one zone passes no precondition of another (RCN1-06).
+    #[tokio::test]
+    async fn two_zones_of_one_revision_have_two_versions() {
+        let (_dir, router) = four_zones();
+        let version = |body: &str| {
+            let page: serde_json::Value = serde_json::from_str(body).unwrap();
+            page["version"].as_str().unwrap().to_owned()
+        };
+        let (_, _, one) = call(&router, get("/api/zones/static-zone/records")).await;
+        let (_, _, other) = call(&router, get("/api/zones/off-zone/records")).await;
+        assert_ne!(version(&one), version(&other));
+        let stale = format!(
+            "/api/zones/off-zone/records?limit=1&from=1&version={}",
+            version(&one)
+        );
+        let (status, _, body) = call(&router, get(&stale)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
     }
 
     /// The version of the records follows the journal of the zone: a frozen zone has another
