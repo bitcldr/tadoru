@@ -1,5 +1,6 @@
 # Query Log
 
+Tracked in [#361](https://github.com/Tadoru-DNS/tadoru/issues/361).
 
 ## What
 
@@ -490,7 +491,7 @@ what it adds too.
 - [ ] The filters in `state`: the fragments, the bounded walk over the three indexes, and the check
       of `subtree`.
 - [ ] The filters in `api`: their parsing, `Rcode::parse` in `dns-proto` with a test over every code
-      that `Display` writes, and `failure`.
+      that `Display` writes, and `failure`. (#340)
 - [ ] `resolver::Path`, `Step`, `Path::off`, `nested` and `absorb`, and `Resolution::resolve_traced`
       with the steps of the forwarding mode. `resolve` calls it with `Path::off()`.
 - [ ] `DnsService::forward` passes the path of the query, and the chase passes a child through
@@ -506,6 +507,7 @@ what it adds too.
 - [ ] Migration 12: `path`, written by `row_for`, cleared by `write_batch` and by the redaction,
       counted by `carrying`, and cut at `MAX_PATH_TEXT`. `Query::path`.
       `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new columns.
+      (#341)
 - [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
 
