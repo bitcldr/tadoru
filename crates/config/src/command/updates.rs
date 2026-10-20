@@ -1669,6 +1669,9 @@ impl ConfigManager {
                         tracing::warn!(zone = %id, cut, "the start cut the journal of the zone");
                         replayed.cut.push(id.clone());
                     }
+                    if let Some(repair) = one.repair {
+                        replayed.repairs.push((id.clone(), repair));
+                    }
                     if let Some(frozen) = one.frozen {
                         replayed.frozen.push((id.clone(), frozen));
                     }
@@ -2363,6 +2366,57 @@ impl ConfigManager {
         Ok(replayed)
     }
 
+    /// The start's replay of revision `revision`, with no write, published into `live` and
+    /// settled, for a command of the command line that counts against what the next start serves
+    /// ([`ConfigManager::checkpoint_with_server_stopped`]). It reads each journal as the check of a
+    /// generation does ([`ReadFor::Generation`]), and keeps what the start keeps: the zones that it
+    /// stops, the zones at their files, the freezes, and the checks across the files. A zone whose
+    /// journal the next start repairs first, such as a torn append that it cuts, counts as held
+    /// back at its files, because the start can fail that write and stop the zone. So the room
+    /// that the other zones leave is never more than the start counts. The caller holds the lock
+    /// of the applier.
+    pub(super) fn serve_without_writes(
+        &self,
+        live: &crate::live::Live,
+        revision: u64,
+    ) -> Result<(), super::CommandError> {
+        let unserved = self.snapshot_of(revision)?;
+        let (mut snapshot, mut replayed) =
+            self.replay_journals_as(unserved, ReadFor::Generation)?;
+        let repairs = std::mem::take(&mut replayed.repairs);
+        let stops: Vec<(zone::ZoneId, Arc<str>)> = replayed
+            .stopped
+            .iter()
+            .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
+            .collect();
+        snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
+        snapshot.zones = Arc::new(snapshot.zones.with_frozen(&replayed.frozen));
+        crate::cross_file::check_zones(
+            &self.roots.config.path,
+            Some(&snapshot.node),
+            &snapshot.server,
+            &snapshot.zones,
+            &snapshot.stubs,
+        )
+        .map_err(super::CommandError::Invalid)?;
+        live.publish(snapshot);
+        self.settle_replayed(&replayed);
+        // A zone that the start repairs first holds back its room, as a zone at its files does.
+        // Its head stays as the reading set it, so a checkpoint of that zone says why it waits for
+        // the start, rather than that an update did not settle. Review found the second.
+        let mut at_files = self
+            .at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, repair) in repairs {
+            let stopped = replayed.stopped.iter().any(|(stopped, _)| *stopped == id);
+            if !stopped && !at_files.contains_key(&id) {
+                at_files.insert(id, Arc::from(format!("the next start {repair} first")));
+            }
+        }
+        Ok(())
+    }
+
     /// The journal of `served` replayed onto it, the reason the zone serves its files
     /// ([`OneReplay::at_files`]), or why the zone is stopped: for its journal, or for a read of
     /// the ledger that failed ([`Stop`]).
@@ -2422,7 +2476,10 @@ impl ConfigManager {
                 .unwrap_or(&true)
         {
             return match reader {
-                ReadFor::Generation => Ok(OneReplay::default()),
+                ReadFor::Generation => Ok(OneReplay {
+                    repair: Some("appends the thaw that its revision commits"),
+                    ..OneReplay::default()
+                }),
                 ReadFor::Start => Err(Stop::Journal(
                     "the thaw of its generation is not in its journal, and the start could not \
                      append it"
@@ -2550,6 +2607,8 @@ impl ConfigManager {
                 }
                 return Ok(OneReplay {
                     cut: (reader == ReadFor::Start).then_some("a header cut short, moved aside"),
+                    repair: (reader == ReadFor::Generation)
+                        .then_some("moves aside a journal header cut short"),
                     at_files: (marks.is_some() || listed)
                         .then_some("the journal is missing, and the next update makes it again"),
                     ..OneReplay::default()
@@ -2653,6 +2712,8 @@ impl ConfigManager {
                 }
                 return Ok(OneReplay {
                     cut: (reader == ReadFor::Start).then_some("a header cut short, moved aside"),
+                    repair: (reader == ReadFor::Generation)
+                        .then_some("moves aside a journal header cut short"),
                     ..OneReplay::default()
                 });
             }
@@ -2804,6 +2865,8 @@ impl ConfigManager {
             }
             _ => None,
         };
+        // A reading that writes nothing leaves the cut for the next start.
+        let repair = (tail == Tail::Short && journal.is_none()).then_some("cuts a torn append");
         let replayed = (count > 0).then(|| {
             let head = Head::At {
                 place: JournalPlace {
@@ -2819,6 +2882,7 @@ impl ConfigManager {
             replayed,
             count,
             cut,
+            repair,
             at_files: None,
             frozen,
         })
@@ -3738,6 +3802,9 @@ pub struct Replayed {
     /// The head of each replayed zone, which [`ConfigManager::settle_replayed`] sets once the
     /// snapshot is published.
     heads: Vec<(zone::ZoneId, Head)>,
+    /// The zones whose journal the next start repairs before it serves them, with the repair,
+    /// where the reading wrote nothing ([`ReadFor::Generation`]).
+    repairs: Vec<(zone::ZoneId, &'static str)>,
     /// The zones whose journal ends in a freeze that stands, with the freeze. The start publishes
     /// each one frozen, where it does not stop it (`09-authoritative-zones/06-freeze-thaw.md`).
     pub frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
@@ -4028,6 +4095,9 @@ pub(super) struct OneReplay {
     count: usize,
     /// What the start cut from the journal, where it cut something.
     cut: Option<&'static str>,
+    /// What the next start writes to the journal before it serves the zone, where a reading that
+    /// writes nothing found such a repair and left it ([`ReadFor::Generation`]).
+    repair: Option<&'static str>,
     /// Why the zone serves its files and takes no update, where nothing places its files against
     /// the journal (ADR-078).
     pub(super) at_files: Option<&'static str>,
@@ -6509,7 +6579,7 @@ pub(super) mod tests {
         // The refusal names the zone and what frees it, and promises no checkpoint for it.
         let error = error.to_string();
         assert!(
-            error.contains("example-test") && error.contains("a freeze"),
+            error.contains("example-test") && error.contains("tadoru zone checkpoint <zone-id>"),
             "{error}"
         );
         assert!(!error.contains("noted due"), "{error}");
@@ -7292,6 +7362,436 @@ pub(super) mod tests {
                 .unwrap(),
             UpdateDone::Applied
         );
+    }
+
+    /// Every file under `dir`, with its bytes, so a test sees that nothing was written.
+    fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        let mut walk = vec![dir.to_path_buf()];
+        while let Some(at) = walk.pop() {
+            for entry in std::fs::read_dir(&at).unwrap().flatten() {
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    walk.push(path);
+                } else if !path.to_string_lossy().contains(".sqlite") {
+                    files.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        files
+    }
+
+    /// What the ledger holds, by its rows: each command with its state and its revision, and the
+    /// highest place of each journal. A test compares it before and after a step that must
+    /// record nothing.
+    fn ledger(dir: &tempfile::TempDir) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let commands = control
+            .audit(0, 100_000)
+            .unwrap()
+            .iter()
+            .map(|row| {
+                format!(
+                    "{} {:?} {:?} {:?}",
+                    row.id, row.state, row.revision, row.problem
+                )
+            })
+            .collect();
+        let unfinished = control
+            .unfinished()
+            .unwrap()
+            .iter()
+            .map(|row| row.id.to_string())
+            .collect();
+        (commands, unfinished, control.zones_with_journals().unwrap())
+    }
+
+    /// A manager as `tadoru zone checkpoint` opens it with the server stopped: a live pointer of
+    /// its own that nothing published into.
+    fn stopped_manager(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>) {
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        (manager, live)
+    }
+
+    /// The checkpoint with the server stopped, as [`ConfigManager::checkpoint_with_server_stopped`]
+    /// makes it for `example-test`.
+    fn stopped_checkpoint(
+        manager: &ConfigManager,
+        now: i64,
+    ) -> Result<crate::StoppedCheckpoint, crate::CommandError> {
+        manager.checkpoint_with_server_stopped(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            now,
+        )
+    }
+
+    /// A checkpoint with the server stopped keeps the layout of the zone, because it serves the
+    /// running revision first and so knows the room that the other zones leave, and says so. A
+    /// checkpoint by hand on a manager that serves nothing has no room, and writes the export
+    /// (ADR-096). The audit names the person.
+    #[test]
+    fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serves() {
+        let kept = |stopped: bool| {
+            let (dir, manager, _live) = serving();
+            crate::command::hand_edit::uncheck_hand_edits();
+            let records = format!("{ZONE_RECORDS}; {}\n", "c".repeat(4000));
+            generation(
+                &manager,
+                "long-comment",
+                Payload::ReplaceFile {
+                    path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                    content: records,
+                },
+                150,
+            );
+            manager
+                .submit_update(command("u1", add("h1", 1)), 200)
+                .unwrap();
+            drop(manager);
+            let (manager, live) = stopped_manager(&dir);
+            let applied = if stopped {
+                let done = stopped_checkpoint(&manager, 300).unwrap();
+                assert!(serves(&live, "h1"), "the served zone holds its journal");
+                assert_eq!(done.unserved, None);
+                assert!(done.layout_kept);
+                made(Ok(done.checkpointed))
+            } else {
+                made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300))
+            };
+            let row = manager.control.get(&applied.id).unwrap().unwrap();
+            assert_eq!(row.origin, crate::command::tests::by_hand());
+            let files = manager.files_of(applied.revision).unwrap();
+            let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
+            let text = String::from_utf8_lossy(text).into_owned();
+            assert!(text.contains("h1"), "the update: {text}");
+            text.contains("cccc")
+        };
+        assert!(kept(true), "served, the comment stays");
+        assert!(!kept(false), "with nothing served, the export");
+    }
+
+    /// A checkpoint with the server stopped binds a listed zone, as it does with the server
+    /// running. The freeze of the listed zone before it names the command. Review found it
+    /// naming a checkpoint by hand for every zone at its files, which the checkpoint refuses.
+    #[test]
+    fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        let rename = |from: &str, to: &str| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        rename("journal_highest", "journal_highest_gone");
+        generation_of_files(&manager, "note", note(), 250);
+        rename("journal_highest_gone", "journal_highest");
+        drop(manager);
+
+        let (manager, _live) = stopped_manager(&dir);
+        let running = manager.generations.current().unwrap().unwrap();
+        assert!(marks_at(&manager, running).1, "the zone is listed");
+        let frozen = manager
+            .freeze(&example_test(), id("freeze-listed"), operator(), 280)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            frozen.contains("`tadoru zone checkpoint example-test`"),
+            "{frozen}"
+        );
+        let applied = made(Ok(stopped_checkpoint(&manager, 300).unwrap().checkpointed));
+        let (marks, listed) = marks_at(&manager, applied.revision);
+        assert!(!listed);
+        assert_eq!(
+            marks.expect("the checkpoint marks the zone").base.journal,
+            header.id.octets()
+        );
+    }
+
+    /// The checkpoint with the server stopped runs on a manager that the command line opened with
+    /// a live pointer of its own alone. It refuses one with no live pointer, and one that serves a
+    /// revision, as a server's does, and writes nothing.
+    #[test]
+    fn a_checkpoint_with_the_server_stopped_needs_a_live_pointer_that_serves_nothing() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let before = manager.generations.current().unwrap();
+        let error = stopped_checkpoint(&manager, 300).unwrap_err().to_string();
+        assert!(error.contains("serves a server"), "{error}");
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        let error = stopped_checkpoint(&manager, 300).unwrap_err().to_string();
+        assert!(error.contains("no live pointer"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), before);
+    }
+
+    /// The checkpoint with the server stopped refuses, before any write, the states that a start
+    /// settles first: a staged command, which a revision before it would leave overtaken, a
+    /// running revision that does not verify, an edit in the config root that the projection would
+    /// write over, and a new journal that a writer left. After each refusal the recovery still
+    /// activates the staged command. Review found the command overtaking it.
+    #[test]
+    fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
+        let refused = |prepare: &dyn Fn(&tempfile::TempDir), words: &str| {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            drop(manager);
+            prepare(&dir);
+            let state = tree(&dir.path().join("state"));
+            let config = tree(&dir.path().join("config"));
+            let rows = ledger(&dir);
+            let (manager, live) = stopped_manager(&dir);
+            let before = manager.generations.current().unwrap();
+            let error = stopped_checkpoint(&manager, 300).unwrap_err().to_string();
+            assert!(error.contains(words), "{words}: {error}");
+            assert_eq!(manager.generations.current().unwrap(), before, "{words}");
+            assert_eq!(live.revision(), Live::NOTHING_PUBLISHED, "{words}");
+            assert_eq!(tree(&dir.path().join("state")), state, "{words}");
+            assert_eq!(tree(&dir.path().join("config")), config, "{words}");
+            assert_eq!(ledger(&dir), rows, "{words}: the ledger");
+            (dir, manager)
+        };
+
+        let (dir, manager) = refused(
+            &|dir| {
+                let (manager, _live) = stopped_manager(dir);
+                super::super::CRASH_BEFORE
+                    .with(|crash| crash.set(Some(super::super::CrashBefore::Flip)));
+                let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    manager.submit(
+                        super::super::tests::command("staged", sized_note("staged", 10)),
+                        250,
+                    )
+                }));
+                assert!(crashed.is_err(), "the crash came");
+                super::super::CRASH_BEFORE.with(|crash| crash.set(None));
+            },
+            "a start settles it first. Start the server once, stop it, and run this again",
+        );
+        // The checkpoint by hand of a running server says no more than the reason: the way out
+        // with the server stopped is not its way out.
+        let online = manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+            .unwrap_err()
+            .to_string();
+        assert!(online.contains("a start settles it first"), "{online}");
+        assert!(!online.contains("Start the server once"), "{online}");
+        let staged = manager.generations.current().unwrap();
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        manager.recover(400).unwrap();
+        assert_ne!(manager.generations.current().unwrap(), staged, "activated");
+
+        refused(
+            &|dir| {
+                let manager = ConfigManager::open(&crate::command::tests::roots_of(dir)).unwrap();
+                let revision = manager.generations.current().unwrap().unwrap();
+                let file = manager
+                    .generations
+                    .directory(revision)
+                    .join("zones/example-test/zone.toml");
+                let mut text = std::fs::read_to_string(&file).unwrap();
+                text.push_str("# changed in place\n");
+                std::fs::write(&file, text).unwrap();
+            },
+            "zone.toml",
+        );
+        refused(
+            &|dir| {
+                let file = dir.path().join("config/zones/example-test/records.zone");
+                let mut text = std::fs::read_to_string(&file).unwrap();
+                text.push_str("; an edit that the server has not taken\n");
+                std::fs::write(&file, text).unwrap();
+            },
+            "holds an edit",
+        );
+        refused(
+            &|dir| {
+                let new = dir
+                    .path()
+                    .join("state")
+                    .join(crate::zones::DIR)
+                    .join("example-test")
+                    .join(format!("{FILE}.new"));
+                std::fs::write(new, b"left by a writer").unwrap();
+            },
+            "updates.jnl.new",
+        );
+    }
+
+    /// The checkpoint with the server stopped runs the preflight of this machine on the running
+    /// revision before the row of its command, so a machine that the revision does not fit gets a
+    /// refusal with nothing recorded. Review found the refusal after the row.
+    #[test]
+    fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let rows = ledger(&dir);
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
+            .unwrap()
+            .with_live(Arc::clone(&live))
+            .with_preflight(Box::new(|_| Err("no listener binds here".to_string())));
+        let before = manager.generations.current().unwrap();
+        let error = stopped_checkpoint(&manager, 300).unwrap_err().to_string();
+        assert!(error.contains("no listener binds here"), "{error}");
+        assert!(
+            error.contains("does not pass the checks of this machine"),
+            "{error}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), before);
+        assert_eq!(ledger(&dir), rows, "no row");
+    }
+
+    /// A zone whose own journal ends in a torn append, which the start cuts, is refused with that
+    /// reason by the checkpoint with the server stopped, and not as an update that did not settle.
+    /// Review found the serve turning its head unsettled.
+    #[test]
+    fn a_checkpoint_with_the_server_stopped_names_a_torn_append_of_its_zone() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let whole = std::fs::read(journal(&dir)).unwrap();
+        let mut torn = whole.clone();
+        torn.extend_from_slice(&whole[whole.len() - 3..]);
+        std::fs::write(journal(&dir), &torn).unwrap();
+        let (manager, _live) = stopped_manager(&dir);
+        let error = stopped_checkpoint(&manager, 300).unwrap_err().to_string();
+        assert!(error.contains("ends in a torn append"), "{error}");
+        assert!(!error.contains("did not settle"), "{error}");
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), torn, "nothing cut");
+    }
+
+    /// The serve of the command line counts what the start counts: a zone whose journal is
+    /// missing and that the start serves at its files counts one whole master file, so the room
+    /// that a checkpoint of another zone keeps is the room after a start. The serve writes
+    /// nothing. Review found the zones at their files dropped.
+    #[test]
+    fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_their_files() {
+        let (dir, manager, _live) = serving();
+        add_room_zone(&manager);
+        manager.submit_update(other_command("o1", 1), 200).unwrap();
+        made(manager.checkpoint(&other_test(), crate::command::tests::by_hand(), 210));
+        manager
+            .submit_update(command("u1", add("h1", 1)), 220)
+            .unwrap();
+        drop(manager);
+        std::fs::remove_file(
+            dir.path()
+                .join("state")
+                .join(crate::zones::DIR)
+                .join("other-test")
+                .join(FILE),
+        )
+        .unwrap();
+        let caps = (1_000_000, 1_500_000);
+
+        let (offline, live) = stopped_manager(&dir);
+        offline.set_room_for_tests(caps.0, caps.1);
+        let revision = offline.generations.current().unwrap().unwrap();
+        let state = tree(&dir.path().join("state"));
+        let rows = ledger(&dir);
+        {
+            let _applying = offline.hold_applying().unwrap();
+            offline.serve_without_writes(&live, revision).unwrap();
+        }
+        assert_eq!(
+            tree(&dir.path().join("state")),
+            state,
+            "the serve writes nothing"
+        );
+        assert_eq!(ledger(&dir), rows, "nor in the ledger");
+        assert!(offline.at_files.lock().unwrap().contains_key(&other_test()));
+        let room_offline = offline
+            .checkpoint_room(&example_test(), &live.snapshot())
+            .unwrap();
+        drop(offline);
+
+        let (online, live, _replayed) = restarted(&dir);
+        online.set_room_for_tests(caps.0, caps.1);
+        assert!(online.at_files.lock().unwrap().contains_key(&other_test()));
+        let room_online = online
+            .checkpoint_room(&example_test(), &live.snapshot())
+            .unwrap();
+        assert!(room_online < caps.0, "the zone at its files takes room");
+        assert_eq!(room_offline, room_online);
+    }
+
+    /// A zone whose journal the next start repairs first, here a torn append that it cuts, counts
+    /// at its files in the serve of the command line, because that write can fail and stop the
+    /// zone. So the serve never counts more room than the start. It cuts nothing.
+    #[test]
+    fn the_serve_with_the_server_stopped_holds_back_a_zone_whose_journal_the_start_repairs() {
+        let (dir, manager, _live) = serving();
+        add_room_zone(&manager);
+        manager.submit_update(other_command("o1", 1), 200).unwrap();
+        manager
+            .submit_update(command("u1", add("h1", 1)), 220)
+            .unwrap();
+        drop(manager);
+        let other = dir
+            .path()
+            .join("state")
+            .join(crate::zones::DIR)
+            .join("other-test")
+            .join(FILE);
+        let whole = std::fs::read(&other).unwrap();
+        let mut torn = whole.clone();
+        torn.extend_from_slice(&whole[whole.len() - 3..]);
+        std::fs::write(&other, &torn).unwrap();
+        let caps = (1_000_000, 1_500_000);
+
+        let (offline, live) = stopped_manager(&dir);
+        offline.set_room_for_tests(caps.0, caps.1);
+        let revision = offline.generations.current().unwrap().unwrap();
+        {
+            let _applying = offline.hold_applying().unwrap();
+            offline.serve_without_writes(&live, revision).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(&other).unwrap(),
+            torn,
+            "the serve cuts nothing"
+        );
+        let reason = offline.at_files.lock().unwrap().get(&other_test()).cloned();
+        assert!(
+            reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("cuts a torn append")),
+            "{reason:?}"
+        );
+        let room_offline = offline
+            .checkpoint_room(&example_test(), &live.snapshot())
+            .unwrap();
+        drop(offline);
+
+        let (online, live, _replayed) = restarted(&dir);
+        online.set_room_for_tests(caps.0, caps.1);
+        let room_online = online
+            .checkpoint_room(&example_test(), &live.snapshot())
+            .unwrap();
+        assert!(room_offline < room_online, "{room_offline} {room_online}");
     }
 
     /// Whether zone `example-test` is due for a checkpoint.

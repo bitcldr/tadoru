@@ -56,6 +56,7 @@ one command's own.
 | `zone enable`       | Needs it. The server turns the zone on                          |
 | `zone disable`      | Needs it. The server turns the zone off                         |
 | `zone export`       | Works. It asks the server for the zone at its head              |
+| `zone checkpoint`   | Refused. This build checkpoints a zone with the server stopped alone |
 | `zone import`       | Refused. Nothing takes a master file over the socket yet        |
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
@@ -68,12 +69,13 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Six commands need the server stopped. `restore` replaces the files the server is reading, so it
+Seven commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `blocklist import` and `zone import` write configuration files that no
 route of the socket takes yet, `blocking.toml` and a master file, so they take the lock as well. `acme
 rotate-account-key` writes the account key, which the running server writes too. `zone journal
 remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
-holds. `zone freeze` and `zone thaw` write them too, and while the server runs they go to it over
+holds. `zone checkpoint` writes a revision of the configuration and `control.sqlite`, and the server
+holds both. `zone freeze` and `zone thaw` write them too, and while the server runs they go to it over
 the socket, which does the freeze or the thaw itself.
 
 A `config` command asks the socket first. A configuration change writes files and flips
@@ -400,8 +402,8 @@ the one to look at first.
 
 Print a record that a tool computes, list the zones of the running server, print the records of
 one, make a zone in it, delete one or turn one on or off, take a zone out of the configuration as
-one master file, put one in, freeze a zone for a hand edit and thaw it, or make the journal of a
-zone again.
+one master file, put one in, write the updates of a zone into its files, freeze a zone for a hand
+edit and thaw it, or make the journal of a zone again.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -425,6 +427,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
+| `zone checkpoint` | A zone, by its directory under `zones/`      | none                                                                     |
 | `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
@@ -577,6 +580,53 @@ such as when the command is stopped, run it again:
 - A change that the server has not settled when it answers can have landed. The refusal says so,
   and `zone list` shows whether it did. These commands send no `Idempotency-Key`, so the advice of
   the server to send the same key again does not apply to them.
+
+`zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
+revision. The server makes such a checkpoint on its own once the journal of a zone passes its
+limits. It makes none for a zone that the configuration lists as unmarked. Nothing binds the
+journal of such a zone to its files, for example after a rollback. Such a zone takes no update, and
+it counts one whole master file in the room of the set. This command binds its journal to its files
+again, where its journal is whole. A zone whose files hold every update gets no new revision, and
+the command says so.
+
+The new `records.zone` keeps the comments and the layout of the old one where that text fits. It
+must fit what the other zones leave of the room of the set. Otherwise the command writes the export
+of the zone, as `zone export` prints it, and says that the comments are gone. The revisions before
+it keep the old text. To count that room, the command first reads the running revision with the
+journal of each zone. It reads them as the next start does, and writes nothing while it reads. The
+start repairs some journals first, such as a torn append that it cuts. Such a zone counts one whole
+master file.
+Where that read fails, the command says why, and a checkpoint that it makes writes the export.
+
+The audit records the checkpoint with the origin `api` and the name of the user who ran it. The
+command needs the server stopped in this build, and takes the state root itself. It writes nothing
+where it refuses. It refuses these states, which a start settles first. Start the server once, stop
+it, and run the command again:
+- a restore of the state root that did not finish
+- a command that the last run left unfinished, which the checkpoint overtakes
+- an edit in the configuration root that the running revision does not hold yet, which the
+  checkpoint writes over
+- an `updates.jnl.new` of the zone that a writer left
+- a journal of the zone that ends in a torn append
+
+It also refuses a running revision that fails the checks of this machine, such as a listener that
+cannot bind. The next start refuses it too. It refuses these zones, and names the way out where
+there is one:
+- a zone that the running revision does not hold, and a zone with no journal
+- a frozen zone, whose thaw writes its files
+- a zone that the server stops, for example for a damaged journal. Where the ledger anchors the
+  journal, `zone journal cut` keeps the whole frames before the damage. Otherwise `zone journal
+  remake` makes it again.
+- a journal of another zone, and a zone that serves its files and is not listed as unmarked.
+  `zone journal remake` makes its journal again, and drops the updates past its files.
+- a listed zone whose journal is not whole
+
+```bash
+tadoru zone checkpoint home-arpa
+# checkpointed zone home-arpa as revision 13. Its files hold the updates of its journal. Start the server
+tadoru zone checkpoint home-arpa
+# zone home-arpa is at its files already in revision 13, and this run wrote nothing
+```
 
 `zone freeze` makes a hand edit of a dynamic zone safe. Where updates sit in the journal past the
 files of the zone, it first writes them into `records.zone`, as a new revision. It then appends a

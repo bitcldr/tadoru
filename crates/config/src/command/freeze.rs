@@ -265,10 +265,19 @@ impl ConfigManager {
             return Err(refused(
                 self,
                 zone,
-                &format!(
-                    "it serves its files, because {reason}. A freeze would bind its journal to \
-                     files that may lack its updates, so a checkpoint by hand comes first"
-                ),
+                &if record.unmarked.iter().any(|listed| listed == zone.as_str()) {
+                    format!(
+                        "it serves its files, because {reason}. A freeze would bind its journal \
+                         to files that may lack its updates, so a checkpoint by hand comes first: \
+                         `tadoru zone checkpoint {zone}`"
+                    )
+                } else {
+                    format!(
+                        "it serves its files, because {reason}. A freeze would bind its journal \
+                         to files that may lack its updates. `tadoru zone journal remake {zone}` \
+                         makes its journal again from its files, and drops the updates past them"
+                    )
+                },
             ));
         }
         if let Some(frozen) = reading.frozen() {

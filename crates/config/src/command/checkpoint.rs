@@ -27,6 +27,20 @@ pub enum Checkpointed {
     Already { revision: u64 },
 }
 
+/// What [`ConfigManager::checkpoint_with_server_stopped`] did, and what the person who asked is
+/// told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedCheckpoint {
+    /// The checkpoint, or that the zone was at its files already.
+    pub checkpointed: Checkpointed,
+    /// Whether the text of `records.zone` kept the layout of the file, where a checkpoint was
+    /// made. `false` is the export of the zone, which drops its comments.
+    pub layout_kept: bool,
+    /// Why the running revision did not serve before the checkpoint, where it did not. The room
+    /// of the other zones was then unknown, and a checkpoint that was made wrote the export.
+    pub unserved: Option<String>,
+}
+
 /// Who asks for a checkpoint: a person or a command by hand, a trigger, or a freeze.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asked {
@@ -76,6 +90,123 @@ impl ConfigManager {
         let current = self.verified_current()?;
         self.checkpoint_kept(zone, now, current, Asked::Hand, origin)
             .map(|(checkpointed, _)| checkpointed)
+    }
+
+    /// [`ConfigManager::checkpoint`] with the server stopped, for `tadoru zone checkpoint`. The
+    /// manager is one that the command line opened with a live pointer of its own, which nothing
+    /// published into, and with no hook of a server.
+    ///
+    /// Under the lock of the applier, and before anything is written, it refuses:
+    /// - an unfinished command of a revision or of the zone, which a start settles first
+    /// - a running revision that does not verify against its record, or none
+    /// - a config root that holds an edit that the running revision does not hold, because the
+    ///   projection of the checkpoint would write over an edit that the next start imports
+    /// - a new journal of the zone that a writer left (`updates.jnl.new`), which a start finishes
+    ///
+    /// It then serves the running revision into the live pointer as the next start would serve
+    /// it, with nothing written ([`ConfigManager::serve_without_writes`]). So the checkpoint
+    /// counts the room that the other zones leave, and keeps the layout of the file where it
+    /// fits (ADR-096). Where that serve fails, the live pointer stays empty, the room is none,
+    /// and a checkpoint that is made writes the export. The answer says so.
+    pub fn checkpoint_with_server_stopped(
+        &self,
+        zone: &zone::ZoneId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<StoppedCheckpoint, CommandError> {
+        let stopped = |reason: &str| {
+            CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path,
+                "configuration",
+                reason,
+            ))
+        };
+        let Some(live) = &self.live else {
+            return Err(stopped(
+                "this manager has no live pointer to serve the running revision into",
+            ));
+        };
+        if self.commit.is_some() || live.revision() != crate::live::Live::NOTHING_PUBLISHED {
+            return Err(stopped(
+                "this manager serves a server, so a checkpoint with the server stopped does not \
+                 run on it",
+            ));
+        }
+        let _applying = self.hold_applying()?;
+        self.nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
+        let current = self.verified_current()?;
+        let Some(revision) = current else {
+            return Err(refused(self, zone, "no revision runs"));
+        };
+        let record = self
+            .recorded_generation(revision)?
+            .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
+        let edits = self.edits_in_root(&record)?;
+        if let Some(first) = edits.first() {
+            return Err(refused(
+                self,
+                zone,
+                &format!(
+                    "the config root holds an edit that revision {revision} does not hold, in {} \
+                     and {} other files, and the projection of a checkpoint would write over it. \
+                     Start the server, which takes the edit, stop it, and run this again",
+                    first.display(),
+                    edits.len() - 1
+                ),
+            ));
+        }
+        let new = self
+            .roots
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(format!("{FILE}.new"));
+        if std::fs::symlink_metadata(&new).is_ok() {
+            return Err(refused(
+                self,
+                zone,
+                &format!(
+                    "a writer of its journal left {}, which the next start finishes or moves \
+                     aside. Start the server once, stop it, and run this again",
+                    new.display()
+                ),
+            ));
+        }
+        let unserved = self
+            .serve_without_writes(live, revision)
+            .err()
+            .map(|error| error.to_string());
+        // The preflight of this machine runs on the generation after the row of its command, so a
+        // refusal there would spend a revision. It runs here on the running revision first, which
+        // the checkpoint changes in one `records.zone` alone. Review found the refusal after a
+        // write.
+        if let Some(preflight) = &self.preflight {
+            let snapshot = match unserved {
+                None => live.snapshot(),
+                Some(_) => std::sync::Arc::new(
+                    self.snapshot_of(revision)?
+                        .serve(std::sync::Arc::new(zone::Zones::default())),
+                ),
+            };
+            if let Err(problem) = preflight(&snapshot) {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!(
+                        "revision {revision} does not pass the checks of this machine, and the \
+                         next start refuses it too: {problem}"
+                    ),
+                ));
+            }
+        }
+        let (checkpointed, layout_kept) =
+            self.checkpoint_kept(zone, now, current, Asked::Hand, origin)?;
+        Ok(StoppedCheckpoint {
+            checkpointed,
+            layout_kept,
+            unserved,
+        })
     }
 
     /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
@@ -585,11 +716,22 @@ impl ConfigManager {
             Some(at_head) => Ok(at_head),
             // A listed zone serves its files, and the checkpoint binds its journal to them.
             None if recorded.listed && asked == Asked::Hand => Ok(served),
-            None => Err(refused(
-                self,
-                zone,
-                at_files.unwrap_or("nothing in its journal is past the base that its files hold"),
-            )),
+            None => Err(match at_files {
+                Some(reason) => refused(
+                    self,
+                    zone,
+                    &format!(
+                        "it serves its files, because {reason}. `tadoru zone journal remake \
+                         {zone}` makes its journal again from its files, and drops the updates \
+                         past them"
+                    ),
+                ),
+                None => refused(
+                    self,
+                    zone,
+                    "nothing in its journal is past the base that its files hold",
+                ),
+            }),
         }
     }
 }
