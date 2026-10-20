@@ -78,7 +78,3 @@ the console calls.
 Whoever changes the code reads [Tadoru Console Documentation](docs/README.md) first. It maps the
 design, the decisions and the work order. A change that a user sees ships with its manual page in
 the same commit.
-
-## License
-
-MIT, as `package.json` states.
