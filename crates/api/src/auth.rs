@@ -18,6 +18,7 @@
 //! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -302,7 +303,10 @@ fn caller(
 
 /// Which account a bearer token acts as.
 fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<String, Problem> {
-    let attempt = state.attempts.allow(&[&presented.id])?;
+    // No address yet: the socket is the only door until `Remote` reads the client of a TCP door.
+    let attempt = state
+        .attempts
+        .allow(&Key::of(Class::Credential, None, &presented.id))?;
 
     let refuse = || unauthenticated("that API token is not one this server knows");
     let Some(token) = state
@@ -340,7 +344,10 @@ fn from_session(
     now: i64,
     changes: Changes,
 ) -> Result<String, Problem> {
-    let attempt = state.attempts.allow(&[&presented.id])?;
+    // No address yet: the socket is the only door until `Remote` reads the client of a TCP door.
+    let attempt = state
+        .attempts
+        .allow(&Key::of(Class::Credential, None, &presented.id))?;
 
     let refuse = || unauthenticated("that session is not one this server knows, or it has ended");
     let Some(session) = state
@@ -427,8 +434,14 @@ fn unauthenticated(detail: impl Into<String>) -> Problem {
     )
 }
 
-/// How many failures one identifier gets before it waits.
+/// How many failures one name or one identifier gets in a window before it waits.
 const FAILURES: u32 = 10;
+
+/// How many failures one prefix gets in a window, over every name or identifier of one class.
+const PREFIX_FAILURES: u32 = 30;
+
+/// How many failures one IPv6 `/48` gets in a window, over every name or identifier of one class.
+const WIDE_FAILURES: u32 = 120;
 
 /// The window failures are counted in.
 const WINDOW: Duration = Duration::from_secs(60);
@@ -453,12 +466,12 @@ const IN_FLIGHT: usize = TRACKED / 2;
 /// The count is bounded and the keys were not, so `TRACKED` entries of a key the
 /// caller chose the length of is still memory somebody else decides the size of. A
 /// login carries a user name, which this server refuses past 64 characters, and a
-/// token carries an identifier, which it refuses past 64 as well. A login's key also
-/// carries the caller's uid in front of the name, and `4294967295` with a separator
-/// is eleven characters more. So nothing this server accepts reaches this bound.
-/// Found by review, twice: once for the bound, and once for a prefix that pushed a
+/// token carries an identifier, which it refuses past 64 as well. The longest key of a
+/// name is a login over TCP: `name `, a `/64` of up to 24 characters, a space and the
+/// name, which is 94. So nothing this server accepts reaches this bound, with room to spare.
+/// Found by review, three times: once for the bound, and twice for a prefix that pushed a
 /// long name over it and into the shared bucket below.
-const KEY_LONGEST: usize = 96;
+const KEY_LONGEST: usize = 128;
 
 /// What a key too long to hold is counted under.
 ///
@@ -466,6 +479,125 @@ const KEY_LONGEST: usize = 96;
 /// credential this server would refuse anyway, so sharing a count makes the limit
 /// stricter for those and cannot reach a name a person has.
 const TOO_LONG: &str = "\0too-long";
+
+/// Which budget an attempt spends (`10-web-console/01-console-listener.md`, "Two classes").
+///
+/// Each class has keys of its own, so a stranger who sends bad tokens to every route cannot use up
+/// the budget that a login needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// A password, a setup token, or the current password of a change of one's own password.
+    Login,
+    /// A bearer token or a session cookie.
+    Credential,
+}
+
+impl Class {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Credential => "cred",
+        }
+    }
+}
+
+/// One key that an attempt counts under, with its limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    text: String,
+    limit: u32,
+    /// Whether a success clears the failures of this key. It does for a name or an identifier. It
+    /// does not for an address, whose failures age out with the window, so a caller with one good
+    /// account cannot clear its count between guesses at other names.
+    clears: bool,
+}
+
+impl Key {
+    /// The keys of one attempt of `class` at `what`, from `address`.
+    ///
+    /// `what` is the name or the identifier. On a TCP door, the address is the client's, and the
+    /// key of a login's name carries its prefix. So a stranger who locks a name from one address
+    /// leaves it open from another. No key counts one name across addresses: such a key lets any
+    /// stranger lock that name out for everybody. With no address, which is the socket, there is
+    /// no key of an address, and the caller puts the uid in front of a name.
+    ///
+    /// Each kind of key has a first word of its own: `name` for a login's name, `login` for the
+    /// budget of logins of an address, `id` for a token or a session, and `cred` for the budget of
+    /// credentials of an address. A caller chooses `what`, so a key that began with `what`, or
+    /// shared its first word with another kind, could be made to equal a key of an address or of
+    /// another uid. Found by review.
+    pub fn of(class: Class, address: Option<IpAddr>, what: &str) -> Vec<Self> {
+        let prefix = address.map(Prefix::of);
+        let origin = prefix.map_or_else(|| String::from("socket"), |prefix| prefix.to_string());
+        let mut keys = vec![Self {
+            text: match class {
+                Class::Login => format!("name {origin} {what}"),
+                Class::Credential => format!("id {what}"),
+            },
+            limit: FAILURES,
+            clears: true,
+        }];
+        let Some(prefix) = prefix else {
+            return keys;
+        };
+        let word = class.word();
+        keys.push(Self {
+            text: format!("{word} {prefix}"),
+            limit: PREFIX_FAILURES,
+            clears: false,
+        });
+        if let Some(wide) = prefix.wide() {
+            keys.push(Self {
+                text: format!("{word} {wide}"),
+                limit: WIDE_FAILURES,
+                clears: false,
+            });
+        }
+        keys
+    }
+}
+
+/// The part of an address that one key of an address counts: the whole IPv4 address, or the
+/// first 64 bits of an IPv6 address. One host or one home network holds a whole `/64`, so a key per
+/// IPv6 address gives an attacker 2^64 fresh counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    V4(std::net::Ipv4Addr),
+    V6(Ipv6Addr),
+}
+
+impl Prefix {
+    fn of(address: IpAddr) -> Self {
+        match address.to_canonical() {
+            IpAddr::V4(v4) => Self::V4(v4),
+            IpAddr::V6(v6) => Self::V6(Self::masked(v6, 4)),
+        }
+    }
+
+    /// The `/48` of an IPv6 prefix, which a home connection often gets whole.
+    fn wide(self) -> Option<String> {
+        match self {
+            Self::V4(_) => None,
+            Self::V6(v6) => Some(format!("{}/48", Self::masked(v6, 3))),
+        }
+    }
+
+    /// `address` with all but its first `segments` groups of 16 bits zero.
+    fn masked(address: Ipv6Addr, segments: usize) -> Ipv6Addr {
+        let mut kept = [0u16; 8];
+        kept[..segments].copy_from_slice(&address.segments()[..segments]);
+        Ipv6Addr::from(kept)
+    }
+}
+
+impl std::fmt::Display for Prefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::V4(v4) => write!(f, "{v4}"),
+            Self::V6(v6) => write!(f, "{v6}/64"),
+        }
+    }
+}
 
 /// The key an attempt is counted under.
 fn bucket(key: &str) -> &str {
@@ -493,6 +625,8 @@ pub struct Attempts {
 struct Count {
     /// The failures that are done.
     failures: u32,
+    /// The limit of the key, which pruning reads to keep a key at its limit.
+    limit: u32,
     /// The attempts in flight that [`Attempts::allow`] reserved and nothing settled yet.
     reserved: u32,
     /// When the window of the failures started.
@@ -500,9 +634,10 @@ struct Count {
 }
 
 impl Count {
-    fn new() -> Self {
+    fn new(limit: u32) -> Self {
         Self {
             failures: 0,
+            limit,
             reserved: 0,
             since: Instant::now(),
         }
@@ -529,7 +664,7 @@ impl Count {
 #[must_use = "a reservation that is not settled counts nothing"]
 pub struct Reservation<'a> {
     attempts: &'a Attempts,
-    keys: Vec<String>,
+    keys: Vec<Key>,
 }
 
 impl Reservation<'_> {
@@ -538,7 +673,9 @@ impl Reservation<'_> {
         let keys = std::mem::take(&mut self.keys);
         let mut counted = self.attempts.locked();
         for key in keys {
-            let count = counted.entry(key).or_insert_with(Count::new);
+            let count = counted
+                .entry(key.text)
+                .or_insert_with(|| Count::new(key.limit));
             count.reserved = count.reserved.saturating_sub(1);
             count.age();
             if count.failures == 0 {
@@ -549,17 +686,20 @@ impl Reservation<'_> {
         }
     }
 
-    /// The credential proved a caller: the reservation goes, and so do the failures of its keys.
-    /// The reservations of other attempts in flight stay.
+    /// The credential proved a caller: the reservation goes, and so do the failures of the keys of
+    /// a name or an identifier. The failures of an address stay, and so do the reservations of
+    /// other attempts in flight.
     pub fn succeeded(mut self) {
         let keys = std::mem::take(&mut self.keys);
         let mut counted = self.attempts.locked();
         for key in keys {
-            if let Some(count) = counted.get_mut(&key) {
+            if let Some(count) = counted.get_mut(&key.text) {
                 count.reserved = count.reserved.saturating_sub(1);
-                count.failures = 0;
-                if count.reserved == 0 {
-                    counted.remove(&key);
+                if key.clears {
+                    count.failures = 0;
+                }
+                if count.reserved == 0 && count.failures == 0 {
+                    counted.remove(&key.text);
                 }
             }
         }
@@ -573,10 +713,10 @@ impl Drop for Reservation<'_> {
         }
         let mut counted = self.attempts.locked();
         for key in self.keys.drain(..) {
-            if let Some(count) = counted.get_mut(&key) {
+            if let Some(count) = counted.get_mut(&key.text) {
                 count.reserved = count.reserved.saturating_sub(1);
                 if count.reserved == 0 && count.failures == 0 {
-                    counted.remove(&key);
+                    counted.remove(&key.text);
                 }
             }
         }
@@ -592,14 +732,17 @@ impl Attempts {
     /// twice, or two keys that share a bucket, count once. It refuses with 429 as well where the
     /// tries in flight have no room for a new one, rather than grow past `TRACKED` or drop a key
     /// that matters.
-    pub fn allow(&self, keys: &[&str]) -> Result<Reservation<'_>, Problem> {
+    pub fn allow(&self, keys: &[Key]) -> Result<Reservation<'_>, Problem> {
         let keys = normal(keys);
         let mut counted = self.locked();
         counted.retain(|_, count| count.reserved > 0 || count.since.elapsed() < WINDOW);
         over_limit(&mut counted, &keys)?;
         make_room(&mut counted, &keys)?;
         for key in &keys {
-            let count = counted.entry(key.clone()).or_insert_with(Count::new);
+            let count = counted
+                .entry(key.text.clone())
+                .or_insert_with(|| Count::new(key.limit));
+            count.limit = key.limit;
             count.reserved = count.reserved.saturating_add(1);
         }
         Ok(Reservation {
@@ -615,24 +758,48 @@ impl Attempts {
     /// costs no hash, and it reserves after the permit. So the tries in flight of logins are bound
     /// by the permits, and a flood of logins that wait cannot fill the room of the tries in flight
     /// that a token or a session needs. Found by review.
-    pub fn check(&self, keys: &[&str]) -> Result<(), Problem> {
+    pub fn check(&self, keys: &[Key]) -> Result<(), Problem> {
         over_limit(&mut self.locked(), &normal(keys))
     }
 
-    /// The failures that are done for `key`, for a test.
+    /// [`Attempts::allow`] for identifiers on the socket, one key each, for a test.
     #[cfg(test)]
-    fn failures(&self, key: &str) -> u32 {
-        self.locked()
-            .get(bucket(key))
-            .map_or(0, |count| count.failures)
+    fn allow_ids(&self, whats: &[&str]) -> Result<Reservation<'_>, Problem> {
+        let keys: Vec<Key> = whats
+            .iter()
+            .flat_map(|what| Key::of(Class::Credential, None, what))
+            .collect();
+        self.allow(&keys)
     }
 
-    /// The reservations in flight for `key`, for a test.
+    /// [`Attempts::check`] for identifiers on the socket, one key each, for a test.
     #[cfg(test)]
-    fn reserved(&self, key: &str) -> u32 {
+    fn check_ids(&self, whats: &[&str]) -> Result<(), Problem> {
+        let keys: Vec<Key> = whats
+            .iter()
+            .flat_map(|what| Key::of(Class::Credential, None, what))
+            .collect();
+        self.check(&keys)
+    }
+
+    /// The failures that are done for the identifier `what` on the socket, for a test.
+    #[cfg(test)]
+    fn failures(&self, what: &str) -> u32 {
+        self.count(&format!("id {what}")).0
+    }
+
+    /// The reservations in flight for the identifier `what` on the socket, for a test.
+    #[cfg(test)]
+    fn reserved(&self, what: &str) -> u32 {
+        self.count(&format!("id {what}")).1
+    }
+
+    /// The failures and the reservations of the key whose text is `text`, for a test.
+    #[cfg(test)]
+    fn count(&self, text: &str) -> (u32, u32) {
         self.locked()
-            .get(bucket(key))
-            .map_or(0, |count| count.reserved)
+            .get(bucket(text))
+            .map_or((0, 0), |count| (count.failures, count.reserved))
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Count>> {
@@ -662,23 +829,37 @@ fn in_flight() -> Problem {
     )
 }
 
-/// The keys of one attempt, each in its bucket, each once.
-fn normal(keys: &[&str]) -> Vec<String> {
-    let mut keys: Vec<String> = keys.iter().map(|key| bucket(key).to_string()).collect();
-    keys.sort_unstable();
-    keys.dedup();
+/// The keys of one attempt, each in its bucket, each once. Two keys of one text, such as two long
+/// ones in the shared bucket, count once, under the stricter of the two.
+fn normal(keys: &[Key]) -> Vec<Key> {
+    let mut keys: Vec<Key> = keys
+        .iter()
+        .map(|key| Key {
+            text: bucket(&key.text).to_string(),
+            ..key.clone()
+        })
+        .collect();
+    keys.sort_unstable_by(|one, other| one.text.cmp(&other.text));
+    keys.dedup_by(|gone, kept| {
+        let same = gone.text == kept.text;
+        if same {
+            kept.limit = kept.limit.min(gone.limit);
+            kept.clears &= gone.clears;
+        }
+        same
+    });
     keys
 }
 
 /// The refusal of an attempt one of whose keys has had too many.
-fn over_limit(counted: &mut HashMap<String, Count>, keys: &[String]) -> Result<(), Problem> {
+fn over_limit(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), Problem> {
     for key in keys {
-        let Some(count) = counted.get_mut(key) else {
+        let Some(count) = counted.get_mut(&key.text) else {
             continue;
         };
         count.age();
-        if count.failures.saturating_add(count.reserved) >= FAILURES {
-            return Err(if count.failures >= FAILURES {
+        if count.failures.saturating_add(count.reserved) >= key.limit {
+            return Err(if count.failures >= key.limit {
                 let waiting = WINDOW.saturating_sub(count.since.elapsed()).as_secs() + 1;
                 too_many(format!("wait {waiting} seconds and try again"))
             } else {
@@ -702,7 +883,8 @@ fn over_limit(counted: &mut HashMap<String, Count>, keys: &[String]) -> Result<(
 /// 4,096 single failures flush a victim at nine. Dropping the newest at the limit let one fresh key
 /// flush a victim that the attacker had just filled. Refusing new keys instead lets the same fill
 /// lock out every new key. Found by review, four times.
-fn make_room(counted: &mut HashMap<String, Count>, keys: &[String]) -> Result<(), Problem> {
+fn make_room(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), Problem> {
+    let keys: Vec<String> = keys.iter().map(|key| key.text.clone()).collect();
     let busy = counted.values().filter(|count| count.reserved > 0).count();
     let idle_keys = keys
         .iter()
@@ -719,7 +901,7 @@ fn make_room(counted: &mut HashMap<String, Count>, keys: &[String]) -> Result<()
         let Some(least) = counted
             .iter()
             .filter(|(key, count)| count.reserved == 0 && !keys.contains(key))
-            .min_by_key(|(_, count)| (count.failures >= FAILURES, count.failures, count.since))
+            .min_by_key(|(_, count)| (count.failures >= count.limit, count.failures, count.since))
             .map(|(key, _)| key.clone())
         else {
             return Err(in_flight());
@@ -818,7 +1000,7 @@ mod tests {
 
     /// One wrong try: reserve, then fail.
     fn fail(attempts: &Attempts, key: &str) {
-        attempts.allow(&[key]).expect("still allowed").failed();
+        attempts.allow_ids(&[key]).expect("still allowed").failed();
     }
 
     /// Failures are counted per identifier, refused past the limit, and forgotten
@@ -829,11 +1011,11 @@ mod tests {
         for _ in 0..FAILURES {
             fail(&attempts, "t1");
         }
-        let problem = attempts.allow(&["t1"]).expect_err("that is enough");
+        let problem = attempts.allow_ids(&["t1"]).expect_err("that is enough");
         assert_eq!(problem.status, StatusCode::TOO_MANY_REQUESTS.as_u16());
 
         // Another identifier is unaffected, which is what "per identifier" means.
-        drop(attempts.allow(&["t2"]).expect("a different token"));
+        drop(attempts.allow_ids(&["t2"]).expect("a different token"));
     }
 
     /// Ten wrong tries reach the limit, not five: a failure adds nothing to the count that its
@@ -848,7 +1030,7 @@ mod tests {
         assert_eq!(attempts.failures("alice"), 9);
         fail(&attempts, "alice");
         assert_eq!(attempts.failures("alice"), 10);
-        attempts.allow(&["alice"]).expect_err("the eleventh");
+        attempts.allow_ids(&["alice"]).expect_err("the eleventh");
     }
 
     /// A key twice in one attempt, or two long keys that share the bucket, count once.
@@ -858,14 +1040,14 @@ mod tests {
         for _ in 0..9 {
             fail(&attempts, "x");
         }
-        let both = attempts.allow(&["x", "x"]).expect("the tenth try");
+        let both = attempts.allow_ids(&["x", "x"]).expect("the tenth try");
         assert_eq!(attempts.reserved("x"), 1);
         both.failed();
         assert_eq!(attempts.failures("x"), 10);
 
         let long = |n: usize| format!("{}{n}", "a".repeat(KEY_LONGEST));
         attempts
-            .allow(&[&long(1), &long(2)])
+            .allow_ids(&[&long(1), &long(2)])
             .expect("room")
             .failed();
         assert_eq!(attempts.failures(&long(3)), 1);
@@ -879,18 +1061,22 @@ mod tests {
         let names: Vec<String> = (0..IN_FLIGHT).map(|n| format!("held{n}")).collect();
         let held: Vec<Reservation<'_>> = names
             .iter()
-            .map(|name| attempts.allow(&[name]).expect("room"))
+            .map(|name| attempts.allow_ids(&[name]).expect("room"))
             .collect();
         let problem = attempts
-            .allow(&["one more"])
+            .allow_ids(&["one more"])
             .expect_err("the tries in flight have no room for it");
         assert_eq!(problem.status, StatusCode::TOO_MANY_REQUESTS.as_u16());
         assert_eq!(problem.kind, "/problems/too-many-in-flight");
         assert_eq!(attempts.locked().len(), IN_FLIGHT);
         // A key already in flight can take another try.
-        drop(attempts.allow(&["held0"]).expect("a key already held"));
+        drop(attempts.allow_ids(&["held0"]).expect("a key already held"));
         drop(held);
-        drop(attempts.allow(&["one more"]).expect("the room came back"));
+        drop(
+            attempts
+                .allow_ids(&["one more"])
+                .expect("the room came back"),
+        );
     }
 
     /// A full map of keys at their limit drops the oldest, so a victim whose count an attacker
@@ -919,7 +1105,7 @@ mod tests {
             "the victim's count was flushed"
         );
         attempts
-            .allow(&["victim"])
+            .allow_ids(&["victim"])
             .expect_err("the victim still waits");
     }
 
@@ -960,10 +1146,10 @@ mod tests {
         }
         assert_eq!(attempts.locked().len(), TRACKED);
         attempts
-            .allow(&["fresh", "b"])
+            .allow_ids(&["fresh", "b"])
             .expect_err("b is at its limit");
         assert_eq!(attempts.locked().len(), TRACKED);
-        assert!(!attempts.locked().contains_key("fresh"));
+        assert!(!attempts.locked().contains_key("id fresh"));
         assert_eq!(
             attempts.failures("t0"),
             1,
@@ -975,12 +1161,12 @@ mod tests {
     #[test]
     fn a_check_reserves_nothing() {
         let attempts = Attempts::default();
-        attempts.check(&["alice"]).expect("nothing counted yet");
+        attempts.check_ids(&["alice"]).expect("nothing counted yet");
         assert!(attempts.locked().is_empty());
         for _ in 0..10 {
             fail(&attempts, "alice");
         }
-        attempts.check(&["alice"]).expect_err("at the limit");
+        attempts.check_ids(&["alice"]).expect_err("at the limit");
         assert_eq!(attempts.reserved("alice"), 0);
     }
 
@@ -992,7 +1178,7 @@ mod tests {
         for _ in 0..(FAILURES - 1) {
             fail(&attempts, "t1");
         }
-        attempts.allow(&["t1"]).expect("one more").succeeded();
+        attempts.allow_ids(&["t1"]).expect("one more").succeeded();
         assert_eq!(attempts.failures("t1"), 0);
         for _ in 0..(FAILURES - 1) {
             fail(&attempts, "t1");
@@ -1006,9 +1192,9 @@ mod tests {
     fn good_and_bad_tries_at_once_count_the_bad_ones() {
         let attempts = Attempts::default();
         let bad: Vec<Reservation<'_>> = (0..3)
-            .map(|_| attempts.allow(&["t1"]).expect("room"))
+            .map(|_| attempts.allow_ids(&["t1"]).expect("room"))
             .collect();
-        let good = attempts.allow(&["t1"]).expect("room");
+        let good = attempts.allow_ids(&["t1"]).expect("room");
         assert_eq!(attempts.reserved("t1"), 4);
         good.succeeded();
         assert_eq!(attempts.reserved("t1"), 3, "the success took the others");
@@ -1025,16 +1211,16 @@ mod tests {
     fn tries_in_flight_count_against_the_limit() {
         let attempts = Attempts::default();
         let held: Vec<Reservation<'_>> = (0..FAILURES)
-            .map(|_| attempts.allow(&["t1"]).expect("room"))
+            .map(|_| attempts.allow_ids(&["t1"]).expect("room"))
             .collect();
         attempts
-            .allow(&["t1"])
+            .allow_ids(&["t1"])
             .expect_err("ten in flight fill the key");
         drop(held);
         assert_eq!(attempts.reserved("t1"), 0);
         drop(
             attempts
-                .allow(&["t1"])
+                .allow_ids(&["t1"])
                 .expect("the drops gave the room back"),
         );
     }
@@ -1047,7 +1233,7 @@ mod tests {
         for _ in 0..(FAILURES * 3) {
             drop(
                 attempts
-                    .allow(&["alice"])
+                    .allow_ids(&["alice"])
                     .expect("a drop never fills the key"),
             );
         }
@@ -1064,17 +1250,17 @@ mod tests {
             fail(&attempts, "full");
         }
         attempts
-            .allow(&["first", "full"])
+            .allow_ids(&["first", "full"])
             .expect_err("the second key is at its limit");
         assert_eq!(attempts.reserved("first"), 0);
         assert_eq!(attempts.failures("first"), 0);
         assert!(
-            !attempts.locked().contains_key("first"),
+            !attempts.locked().contains_key("id first"),
             "an empty entry stayed"
         );
 
         // Both keys reserve and settle together.
-        attempts.allow(&["a", "b"]).expect("room").failed();
+        attempts.allow_ids(&["a", "b"]).expect("room").failed();
         assert_eq!((attempts.failures("a"), attempts.failures("b")), (1, 1));
     }
 
@@ -1099,15 +1285,250 @@ mod tests {
         // Every key that long is now at the limit, which is stricter and is the point:
         // none of them can be a name or an identifier this server issued.
         attempts
-            .allow(&[&long(999)])
+            .allow_ids(&[&long(999)])
             .expect_err("a key that long shares a count that is spent");
 
         // And a name a person can have is untouched by it.
         drop(
             attempts
-                .allow(&["alice"])
+                .allow_ids(&["alice"])
                 .expect("a real name is unaffected"),
         );
+    }
+
+    fn address(text: &str) -> Option<IpAddr> {
+        Some(text.parse().unwrap())
+    }
+
+    /// The prefix of IPv4 is the whole address, of IPv6 the first 64 bits, and a mapped IPv4
+    /// address counts as its IPv4 address. Only IPv6 has a key of the `/48`.
+    #[test]
+    fn the_keys_of_an_address_name_its_prefix() {
+        let texts = |class, from: &str, what| -> Vec<String> {
+            Key::of(class, address(from), what)
+                .into_iter()
+                .map(|key| key.text)
+                .collect()
+        };
+        assert_eq!(
+            texts(Class::Login, "192.0.2.7", "alice"),
+            ["name 192.0.2.7 alice", "login 192.0.2.7"]
+        );
+        assert_eq!(
+            texts(Class::Login, "::ffff:192.0.2.7", "alice"),
+            ["name 192.0.2.7 alice", "login 192.0.2.7"]
+        );
+        assert_eq!(
+            texts(Class::Credential, "2001:db8:1:2:3:4:5:6", "tok"),
+            ["id tok", "cred 2001:db8:1:2::/64", "cred 2001:db8:1::/48"]
+        );
+        assert_eq!(texts(Class::Login, "::1", "x")[0], "name ::/64 x");
+        let socket: Vec<String> = Key::of(Class::Login, None, "uid:1000 alice")
+            .into_iter()
+            .map(|key| key.text)
+            .collect();
+        assert_eq!(socket, ["name socket uid:1000 alice"]);
+        let widest = format!("name ffff:ffff:ffff:ffff::/64 {}", "a".repeat(64));
+        assert!(
+            widest.len() <= KEY_LONGEST,
+            "a real name falls in the shared bucket"
+        );
+    }
+
+    /// Two addresses of one `/64` share every count, and two `/64`s of one `/48` share the count
+    /// of the `/48` alone.
+    #[test]
+    fn one_slash_64_shares_its_counts() {
+        let texts = |from: &str| -> Vec<String> {
+            Key::of(Class::Login, address(from), "alice")
+                .into_iter()
+                .map(|key| key.text)
+                .collect()
+        };
+        assert_eq!(
+            texts("2001:db8:1:2::1"),
+            texts("2001:db8:1:2:ffff:ffff:ffff:ffff")
+        );
+        let (one, other) = (texts("2001:db8:1:2::1"), texts("2001:db8:1:3::1"));
+        assert_ne!(one[0], other[0]);
+        assert_ne!(one[1], other[1]);
+        assert_eq!(one[2], other[2]);
+    }
+
+    /// No text that a caller sends makes a key of another kind: a setup token on the socket that
+    /// names a prefix, or a name that names one, counts under its own key. Found by review.
+    #[test]
+    fn a_caller_cannot_spend_a_key_of_another_kind() {
+        let attempts = Attempts::default();
+        let from = address("2001:db8:1:2::9");
+        for id in [
+            "2001:db8:1:2::/64",
+            "2001:db8:1::/48",
+            "2001:db8:1:2::/64 alice",
+            "uid:1000 alice",
+        ] {
+            for _ in 0..10 {
+                let setup = Key::of(Class::Login, None, &format!("setup {id}"));
+                attempts.allow(&setup).unwrap().failed();
+                // The old setup route sent the identifier bare. With one first word for every key
+                // of the login class, these spent the keys of alice's prefix.
+                if id.contains('/') {
+                    attempts
+                        .allow(&Key::of(Class::Login, None, id))
+                        .unwrap()
+                        .failed();
+                }
+                attempts
+                    .allow(&Key::of(Class::Credential, None, id))
+                    .unwrap()
+                    .failed();
+            }
+        }
+        let alice = Key::of(Class::Login, from, "alice");
+        for key in &alice {
+            assert_eq!(attempts.count(&key.text), (0, 0), "{}", key.text);
+        }
+        attempts
+            .allow(&Key::of(Class::Login, None, "uid:1000 alice"))
+            .expect("alice from her own uid")
+            .succeeded();
+    }
+
+    /// A full map reads the limit of each key: an address below its limit of 30 goes before an
+    /// identifier at its limit of 10, though its count is higher.
+    #[test]
+    fn a_full_map_reads_the_limit_of_each_key() {
+        let attempts = Attempts::default();
+        for n in 0..(TRACKED - 1) {
+            for _ in 0..10 {
+                fail(&attempts, &format!("t{n}"));
+            }
+        }
+        // Twenty failures of one address, each under a name of its own, newest of all.
+        let from = address("192.0.2.7");
+        for n in 0..20 {
+            let keys = Key::of(Class::Credential, from, &format!("t{n}"));
+            if let Ok(attempt) = attempts.allow(&keys[1..]) {
+                attempt.failed();
+            }
+        }
+        assert_eq!(attempts.count("cred 192.0.2.7"), (20, 0));
+        fail(&attempts, "fresh");
+        assert_eq!(
+            attempts.count("cred 192.0.2.7"),
+            (0, 0),
+            "the address below its limit went first"
+        );
+        assert_eq!(attempts.failures("t0"), 10, "a key at its limit went first");
+    }
+
+    /// A console that polls with a good token from one address is never refused.
+    #[test]
+    fn a_hundred_good_tokens_from_one_address_all_answer() {
+        let attempts = Attempts::default();
+        for _ in 0..100 {
+            attempts
+                .allow(&Key::of(Class::Credential, address("192.0.2.7"), "tok"))
+                .expect("a good token is never refused")
+                .succeeded();
+        }
+        assert!(attempts.locked().is_empty(), "a success left a count");
+    }
+
+    /// Thirty-one bad tokens at once from one address: the key of the address refuses one, even
+    /// though each token is new.
+    #[test]
+    fn thirty_one_bad_tokens_at_once_reach_the_limit_of_the_address() {
+        let attempts = Attempts::default();
+        let names: Vec<String> = (0..31).map(|n| format!("tok{n}")).collect();
+        let answers: Vec<_> = names
+            .iter()
+            .map(|name| attempts.allow(&Key::of(Class::Credential, address("192.0.2.7"), name)))
+            .collect();
+        let refused: Vec<&Problem> = answers
+            .iter()
+            .filter_map(|answer| answer.as_ref().err())
+            .collect();
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].status, StatusCode::TOO_MANY_REQUESTS.as_u16());
+        assert_eq!(refused[0].kind, "/problems/too-many-in-flight");
+        for answer in answers.into_iter().flatten() {
+            answer.failed();
+        }
+        assert_eq!(attempts.count("cred 192.0.2.7"), (30, 0));
+    }
+
+    /// A stranger who locks a name from one address leaves it open from another, and a success
+    /// clears the name but not the failures of its address.
+    #[test]
+    fn a_name_locked_from_one_address_is_open_from_another() {
+        let attempts = Attempts::default();
+        let login = |from: &str| Key::of(Class::Login, address(from), "alice");
+        for _ in 0..10 {
+            attempts.allow(&login("198.51.100.9")).unwrap().failed();
+        }
+        attempts
+            .allow(&login("198.51.100.9"))
+            .expect_err("the stranger's address is at the limit of the name");
+        attempts
+            .allow(&login("192.0.2.7"))
+            .expect("alice from her own address")
+            .succeeded();
+
+        for _ in 0..3 {
+            attempts.allow(&login("192.0.2.7")).unwrap().failed();
+        }
+        attempts.allow(&login("192.0.2.7")).unwrap().succeeded();
+        assert_eq!(attempts.count("name 192.0.2.7 alice"), (0, 0));
+        assert_eq!(
+            attempts.count("login 192.0.2.7"),
+            (3, 0),
+            "the address kept its count"
+        );
+    }
+
+    /// Failures from 200 `/64`s of one `/48` reach the limit of the `/48`, 120, though no `/64`
+    /// reaches its own.
+    #[test]
+    fn many_slash_64s_of_one_slash_48_reach_its_limit() {
+        let attempts = Attempts::default();
+        let mut refused = 0;
+        for n in 0..200u16 {
+            let from = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 7, n, 0, 0, 0, 1));
+            match attempts.allow(&Key::of(Class::Login, Some(from), "alice")) {
+                Ok(attempt) => attempt.failed(),
+                Err(_) => refused += 1,
+            }
+        }
+        assert_eq!(refused, 80);
+        assert_eq!(attempts.count("login 2001:db8:7::/48"), (120, 0));
+    }
+
+    /// Bad tokens spend the budget of credentials and leave the budget of a login whole.
+    #[test]
+    fn bad_tokens_leave_the_login_budget_whole() {
+        let attempts = Attempts::default();
+        for n in 0..30 {
+            attempts
+                .allow(&Key::of(
+                    Class::Credential,
+                    address("192.0.2.7"),
+                    &format!("tok{n}"),
+                ))
+                .unwrap()
+                .failed();
+        }
+        attempts
+            .allow(&Key::of(
+                Class::Credential,
+                address("192.0.2.7"),
+                "one more",
+            ))
+            .expect_err("the credentials of the address are spent");
+        attempts
+            .allow(&Key::of(Class::Login, address("192.0.2.7"), "alice"))
+            .expect("a login has a budget of its own")
+            .succeeded();
     }
 
     /// The map cannot grow without bound, because a caller chooses the keys. And an
@@ -1120,7 +1541,7 @@ mod tests {
         for _ in 0..FAILURES {
             fail(&attempts, "victim");
         }
-        let in_flight = attempts.allow(&["in flight"]).expect("room");
+        let in_flight = attempts.allow_ids(&["in flight"]).expect("room");
         for n in 0..(TRACKED + 100) {
             fail(&attempts, &format!("t{n}"));
         }
@@ -1131,7 +1552,7 @@ mod tests {
             attempts.locked().len()
         );
         attempts
-            .allow(&["victim"])
+            .allow_ids(&["victim"])
             .expect_err("the victim's count was flushed");
         assert_eq!(
             attempts.reserved("in flight"),
