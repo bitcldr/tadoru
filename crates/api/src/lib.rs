@@ -28,6 +28,7 @@ pub mod reference;
 pub mod routes;
 pub mod setup;
 pub mod tcp;
+pub mod telemetry;
 pub mod tls;
 pub mod zone_changes;
 pub mod zone_freeze;
@@ -243,6 +244,13 @@ pub fn router(state: ApiState, door: Door) -> Router {
             REQUEST_TIMEOUT,
         ))
         .layer(axum::Extension(door))
+        // The counts of a TCP door, which a problem names and the door labels.
+        .layer(axum::middleware::map_response(
+            move |answer: axum::response::Response| async move {
+                telemetry::answered(door, &answer);
+                answer
+            },
+        ))
         // Outermost, so every answer gets them: the 503 of the timeout and the fallbacks too.
         .layer(axum::middleware::map_response(answer_headers))
 }
@@ -764,6 +772,45 @@ pub(crate) mod testing {
     use tadoru_core::Secret;
 
     use super::*;
+
+    /// What a capture of the log kept.
+    #[derive(Clone, Default)]
+    pub(crate) struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Kept {
+        /// The text of every line kept so far.
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Capture the log of this thread, at `info` and above, until the guard is dropped.
+    pub(crate) fn capture() -> (Kept, tracing::subscriber::DefaultGuard) {
+        // A second dispatcher for the whole binary, so a callsite that another test thread meets
+        // first is not read as never wanted (`crate::setup`, the test of the setup token).
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+        });
+        std::sync::LazyLock::force(&SECOND);
+        let kept = Kept::default();
+        let sink = kept.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        (kept, tracing::subscriber::set_default(subscriber))
+    }
 
     /// The token every test calls with. Not a secret: it exists for the length of
     /// one temporary directory.

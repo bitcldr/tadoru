@@ -471,3 +471,19 @@ These count the work of the recursive mode, which asks the authoritative servers
 | `dns_querylog_dropped_total`   | counter |        | Rows lost, because the queue was full or the write failed       |
 | `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
+
+### The doors of the API
+
+These count the addresses of `api_listen` and of `console_listen`. `door` is `api` or `console`.
+The socket `api.sock` counts in none of them.
+
+| Metric                                 | Type    | Labels           | What it counts                                              |
+| -------------------------------------- | ------- | ---------------- | ----------------------------------------------------------- |
+| `dns_api_connections_open`             | gauge   | `door`           | Connections open now, the ones still in their TLS handshake included |
+| `dns_api_tls_handshake_failures_total` | counter | `door`, `reason` | TLS handshakes that did not finish: `timeout`, `protocol`, `eof`, `no_certificate`, or `challenge` for a client that asked for an ACME check, which a door does not answer |
+| `dns_api_attempts_refused_total`       | counter | `door`, `class`  | Answers of 429 after too many failed attempts: `login` for passwords and setup tokens, `credential` for API tokens and session cookies |
+| `dns_api_bodies_waiting_total`         | counter | `door`           | Answers of 503 `busy`, because the request bodies in flight filled their budget |
+
+A failed login writes an `INFO` line with the door, the client address and the name, cut to 64
+characters. The first refusal of a name or an address in its minute writes a `WARN` line. No line
+carries a password, a token or a cookie.

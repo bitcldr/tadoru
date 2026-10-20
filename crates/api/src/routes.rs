@@ -3164,6 +3164,20 @@ async fn log_in(
 
     let Some(account) = account.filter(|account| account.can_log_in()) else {
         attempt.failed();
+        // The client on a TCP door, and the uid on the socket. Never the password.
+        // The name is the caller's and nothing bounds it here, so the line holds it escaped and
+        // cut to the longest name an account can have, with its length where it was cut.
+        let uid = from.map(|local| local.uid);
+        let cut = name.char_indices().nth(tadoru_core::account::NAME_LIMIT);
+        let shown = cut.map_or(name.as_str(), |(at, _)| &name[..at]);
+        tracing::info!(
+            ?door,
+            client = address.map(tracing::field::display),
+            uid,
+            user = ?shown,
+            name_len = cut.map(|_| name.chars().count()),
+            "a login failed"
+        );
         return Problem::new(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
@@ -9068,6 +9082,112 @@ mod tests {
             status,
             StatusCode::OK,
             "another client is locked too: {body}"
+        );
+    }
+
+    /// A failed login logs at `info` with the door, the client and the name, and never the
+    /// password. The first 429 of a key in its window logs one `warn`, without the name, and each
+    /// 429 counts with its door and its class.
+    #[tokio::test]
+    async fn a_failed_login_logs_and_a_refusal_counts() {
+        let (kept, _logging) = crate::testing::capture();
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        // A runtime of one thread, so every task of the test sees this recorder.
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+
+        let (_dir, state, manager, token) = crate::testing::fresh();
+        let socket = crate::testing::router(state.clone(), crate::Door::Socket);
+        let (status, body) = call(&socket, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        trust_the_test_peer(&manager);
+        let router = crate::testing::router(state, crate::Door::Api);
+        for expected in [StatusCode::UNAUTHORIZED; 10]
+            .into_iter()
+            .chain([StatusCode::TOO_MANY_REQUESTS; 2])
+        {
+            let wrong = log_in_through("198.51.100.1", "alice", "a wrong passphrase");
+            let (status, body) = call(&router, wrong).await;
+            assert_eq!(status, expected, "{body}");
+        }
+
+        let logged = kept.text();
+        let failed: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("a login failed"))
+            .collect();
+        assert_eq!(failed.len(), 10, "{logged}");
+        for needle in ["INFO", "door=Api", "client=198.51.100.1", "user=\"alice\""] {
+            assert!(failed[0].contains(needle), "{needle}: {logged}");
+        }
+        let warned: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("reached its limit"))
+            .collect();
+        assert_eq!(warned.len(), 1, "one line for a flood: {logged}");
+        assert!(
+            warned[0].contains("WARN")
+                && warned[0].contains("class=login")
+                && warned[0].contains("refusal=\"attempts\""),
+            "{logged}"
+        );
+        assert!(!warned[0].contains("alice"), "{logged}");
+        assert!(!logged.contains("a wrong passphrase"), "{logged}");
+        let rendered = metrics.render();
+        let refused = r#"dns_api_attempts_refused_total{door="api",class="login"} 2"#;
+        assert!(rendered.contains(refused), "{rendered}");
+    }
+
+    /// A login name is the caller's, so its line holds it escaped and cut to 64 characters, with
+    /// its length where it was cut. A newline in a name forges no line, and an escape of a
+    /// terminal reaches none. Found by review.
+    #[tokio::test]
+    async fn a_failed_login_logs_its_name_escaped_and_cut() {
+        let (kept, _logging) = crate::testing::capture();
+        let (_dir, state, _manager, _) = crate::testing::fresh();
+        let router = crate::testing::router(state, crate::Door::Api);
+        let long = "a".repeat(10 * 1024);
+        // A character of two bytes at the cut, which is counted as one.
+        let wide = format!("{}éz", "b".repeat(63));
+        // A line separator, and the override of the direction of text.
+        let hidden = "y\u{2028}z\u{202e}w";
+        for name in ["x\nINFO forged\r\u{1b}[31m", &long, &wide, hidden] {
+            let (status, body) =
+                call(&router, log_in_through("198.51.100.1", name, "a guess")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        }
+        let logged = kept.text();
+        let failed: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("a login failed"))
+            .collect();
+        assert_eq!(failed.len(), 4, "{logged}");
+        let forged = logged.lines().filter(|line| line.contains("forged"));
+        assert!(
+            forged.clone().count() == 1
+                && forged.clone().all(|line| line.contains("a login failed")),
+            "a name forged a line: {logged}"
+        );
+        assert!(
+            !logged.contains('\u{1b}') && !logged.contains('\r'),
+            "{logged}"
+        );
+        assert!(
+            failed[0].contains(r#"user="x\nINFO forged\r\u{1b}[31m""#),
+            "{logged}"
+        );
+        let cut = format!("user=\"{}\" name_len=10240", "a".repeat(64));
+        assert!(failed[1].contains(&cut), "{logged}");
+        assert!(!failed[1].contains(&"a".repeat(65)), "{logged}");
+        let cut = format!("user=\"{}é\" name_len=65", "b".repeat(63));
+        assert!(failed[2].contains(&cut), "{logged}");
+        assert!(
+            failed[3].contains(r#"user="y\u{2028}z\u{202e}w""#),
+            "{logged}"
+        );
+        assert!(
+            !logged.contains('\u{2028}') && !logged.contains('\u{202e}'),
+            "{logged}"
         );
     }
 
