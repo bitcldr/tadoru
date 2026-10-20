@@ -3411,3 +3411,64 @@ Decided 2026-10-19, with `10-web-console/03-settings-forms.md`.
     inside a block.
   - The same code serves the arrays of tables of `blocking.toml` and `clients.toml`
     (`05-blocking-and-clients.md`).
+
+## ADR-093: The kernel's word on the socket also proves an operator for the routes of `blocking.toml` and `clients.toml` (extends ADR-025)
+
+Decided 2026-10-19, with the design of `10-web-console/05-blocking-and-clients.md`.
+
+- **Context:** ADR-025 admits the kernel's peer credential on the socket for the configuration
+  routes and the revisions routes. When it was written, the configuration routes were
+  `/api/server` and `/api/node`. ADR-031, ADR-032, ADR-041 and ADR-087 each extend it by name, and
+  the comment on `GET /api/clients` reads ADR-025 as those two paths alone. Phase 10 adds the routes
+  of `blocking.toml` and `clients.toml`. Without the socket, `tadoru config apply blocking.toml`,
+  `config edit` and `config show` against a running server need an account. Today they are refused
+  (`route_of` in `tadoru/src/cli.rs`), and the operator stops the server or edits the file by hand.
+  The question is what each route gives the uid that the socket admits. That uid already owns the
+  configuration root and the state root.
+  - The reads give nothing new. The uid reads both files in the configuration root.
+  - `PATCH` and `PUT` change one configuration file. The uid can write the same file into the
+    configuration root, and the watcher applies it as one revision.
+  - The dry run checks a change and records nothing. `tadoru config validate` does the same
+    offline.
+  So each route is the narrower form of a power that the uid has. Each route also keeps every check
+  of the write path, which a hand edit meets only at the watcher.
+- **Decision:**
+  1. The peer credential proves a caller for these eight routes, and for no other route:
+     `GET /api/blocking`, `PATCH /api/blocking`, `PUT /api/blocking`, `POST /api/blocking/check`,
+     `GET /api/clients`, `PATCH /api/clients`, `PUT /api/clients` and `POST /api/clients/check`.
+     The reads take `reader_or_socket`, and the changes and the dry runs take `writer_or_socket`.
+     `HEAD` of a read follows its `GET`.
+  2. `POST /api/blocking/refresh` and `GET /api/blocking/search` are not in the list. No command of
+     the command line uses them, and ADR-025 extends the socket for a command, not for a route. A
+     later command that needs one of them decides again.
+  3. The rest of ADR-025 applies unchanged. Two uids count: the uid that the server runs as, and
+     root. The role is `operator`. A credential that arrives wins over the kernel's word, in any
+     `Authorization` header and in any `Cookie` header. A write that becomes a recorded command
+     records the actor as `uid:<n>`.
+  4. The command line follows points 5 and 6 of ADR-025 for the two files. `tadoru config apply`
+     sends no `If-Match` and no `Idempotency-Key`. `tadoru config edit` sends the revision that it
+     read.
+- **Why not a token for these:** ADR-031 gave the reason, and it holds. A token is right for a
+  program and wrong for a person at a shell. An account for these routes moves the operator to the
+  files of the roots, which do the same with fewer checks.
+- **Why not read ADR-025 as covering them already:** the two files are configuration files, so a
+  reading of "the configuration routes" covers them. The code reads ADR-025 as two paths. A
+  decision that a later reader has to infer is one that stops meaning anything, which is what
+  ADR-031 said about its own case.
+- **Consequences:**
+  - `tadoru config apply`, `config edit` and `config show` work against a running server for
+    `blocking.toml` and `clients.toml`.
+  - `GET /api/clients` takes the socket, which it refuses today. The comment above it in
+    `crates/api/src/routes.rs` changes with this decision.
+  - Any program that runs as one of the two uids can use these routes with no credential. That is
+    ADR-025's premise: such a program owns the roots already.
+  - A process that hands its connection to the socket to another process hands this trust with it,
+    as ADR-025 says of a handed-over socket. A bridge from TCP to the socket does that for every
+    caller that reaches the bridge. Nothing that the project ships runs such a bridge.
+  - A container that reaches the socket without the configuration root gains durable changes of
+    both files, which converge on every node. ADR-036 keeps the runtime directory on the image's
+    own layer, so no second container mounts it.
+  - When a TCP listener carries the API with TLS (ADR-018, ADR-086), this does not travel with it,
+    for ADR-025's reason. The kernel has nothing to say about a caller on a network address.
+  - `03-config-store-and-api/09-http-api.md` lists the routes that take the socket, and gains these
+    eight.
