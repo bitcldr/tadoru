@@ -887,7 +887,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -2064,6 +2064,27 @@ One account, as a read answers it. Never a verifier.
 | `name` | string | yes | What somebody types to log in: lower case letters, digits, and `-` `_` `.`. |
 | `role` | string | yes | `admin`, `operator` or `viewer`. |
 | `updated_at` | integer | yes | When it last changed, in seconds since the Unix epoch. |
+
+<a id="schema-anamerow"></a>
+
+### AnameRow
+
+One ANAME owner of a zone, and where its set stands.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `checked` | integer | no | When the sample that gives `state` was taken, in seconds since 1970. Absent where no sample holds the owner yet. |
+| `owner` | string | yes | The owner, with its final dot. A wildcard owner is written as one. |
+| `state` | [`AnameState`](#schema-anamestate) | yes | Where its set stood at the last sample of the flattening task, which runs at each revision and every ten seconds, as `dns_aname_sets` counts it. |
+| `succeeded` | integer | no | When a lookup last wrote its set, in seconds since 1970, since the server started or the ANAME records of the owner changed. Absent before the first. |
+
+<a id="schema-anamestate"></a>
+
+### AnameState
+
+Where the set of an ANAME owner stands.
+
+One of `fresh`, `stale`, `missing`, `pending`.
 
 <a id="schema-anchorshealth"></a>
 
@@ -3323,6 +3344,7 @@ One zone of an operator, as the server runs it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `anames` | array of [`AnameRow`](#schema-anamerow) | no | Each ANAME owner of the zone, in the canonical order of its names, with where its set stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone. |
 | `enabled` | boolean | yes | Whether `zone.toml` turns the zone on. A zone turned off answers no name. |
 | `frozen_since` | integer | no | When the freeze was made, in seconds since 1970. Present for a frozen zone alone. |
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`. |

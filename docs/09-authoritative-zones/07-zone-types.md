@@ -544,9 +544,9 @@ journal turns a record off or on, until a checkpoint holds that history in the f
 
 | Route                                  | Does                                                         | Role     |
 | -------------------------------------- | ------------------------------------------------------------ | -------- |
-| `GET /api/zones`                       | Each zone: id, name, kind, enabled, state, serial, records   | Viewer   |
+| `GET /api/zones`                       | Each zone and stub: id, name, kind, enabled, state, serial   | Viewer   |
 | `POST /api/zones`                      | Create a zone: one `Batch` of `zone.toml` and `records.zone` | Operator |
-| `GET /api/zones/{id}`                  | One zone: the row that the list gives it                     | Viewer   |
+| `GET /api/zones/{id}`                  | One zone: its row, with its stub state and ANAME states      | Viewer   |
 | `PATCH /api/zones/{id}`                | Change `zone.toml`                                           | Operator |
 | `DELETE /api/zones/{id}`               | Delete the zone                                              | Operator |
 | `GET /api/zones/{id}/records`          | The records at the head, in text form, in pages              | Viewer   |
@@ -560,7 +560,40 @@ no reader locks. A reader gets the view before a writer or the view after it, ea
 path switches inside the writer, before the view is published. So for that moment a GET can show
 the zones before, while the query path already serves the zones after. A writer that panics under
 the lock leaves a view whose states do not read. The routes then answer `503` until the next writer
-builds the view again. A later task adds the stub state of a stub zone and the ANAME states of a zone.
+builds the view again.
+
+As built, the list and one zone hold the stub zones of the view too, with the kind `stub` and the
+state `static`, because a stub takes no update and no change of records. A stub has no `serial`
+and no counts, so `serial` is optional now. `/records`, `/export`, the freeze, the thaw, `PATCH`
+and `DELETE` of a stub answer one 404 that names it as a stub zone, so a client that sees it in the
+list does not read it as gone.
+
+`GET /api/zones/{id}` of a stub adds `stub`: where its servers come from, the primaries of
+`zone.toml`, and for a learned stub the state of its last refresh (`fresh`, `due`, `expired`, or
+`unlearned` before the first), its time, its timers, its servers and the primaries they were
+learned from. The state is read from the clock at each request with `zone::LearnedStub::state`, so
+it moves from fresh to due with no publish. The route reads the stub routes that the query path has
+in force, not the map of what the stubs learned: each policy that the pipeline puts in force
+publishes its `zone::StubsInForce`, with its revision (`DnsService::stubs_in_force`). A stub,
+static or learned, shows its servers only where its route of the revision of the view is in force
+at its apex. Otherwise it is `pending`, with no server. A stub that is off has no route, so it has
+no state and no server. The API holds the report through `api::Published`, which gives `load`
+alone, so no route writes what the query path reads. Review found the API reading the writable
+map, ahead of the routes. The policy and the report are two stores, the policy first. So for the
+moment of one store after a refresh of a learned stub within one revision, the route shows the
+servers before. That changes no answer of DNS, and the maintainer accepted the window for an admin
+view (review ZS2-001).
+
+`GET /api/zones/{id}` of a zone with ANAME records adds `anames`: each owner in canonical order,
+with the state of its set (`fresh`, `stale` or `missing`), the time a lookup last wrote it, and the
+time of the sample (`03-aname.md`). The flattening task publishes `tadoru_core::AnameReport`, with
+the revision it follows, at each revision that it follows and at each sample of `dns_aname_sets`,
+every ten seconds. The gauge and the report come from one sample, so a state is at most ten seconds
+old. A report of another revision than the view gives every owner the state `pending`, because an
+owner whose targets changed keeps its name. An owner that the report does not hold reads `missing`.
+The list leaves `stub` and `anames` out, so it stays small. The states move with no new revision,
+so the answer carries `Cache-Control: no-store`, and its entity tag stays the revision that
+`If-Match` of a change takes.
 
 `GET /api/zones/{id}/records` gives the records in pages, with a version of the records. The version
 is opaque to a client, and only the cursor of the pages reads it: a page after the first names the
@@ -702,8 +735,14 @@ the change.
       A record change moves the serial by the scheme of the zone (`08-zone-defaults.md`), and it
       answers `409 Conflict` on a frozen zone (`06-freeze-thaw.md`). Turning a record off and on
       through the route comes with it.
-- [ ] The stub state and the ANAME states in `GET /api/zones/{id}`, through a handle in the state
-      of the API. The zone editor of the console waits for these routes (#349).
+- [x] The stub zones in `GET /api/zones` and `GET /api/zones/{id}`, with the kind `stub` and an
+      optional `serial`, and one 404 that names a stub on `/records`, `/export`, the freeze, the
+      thaw, `PATCH` and `DELETE`.
+- [x] The stub state in `GET /api/zones/{id}`, from the stub routes that the query path has in
+      force (`zone::StubsInForce`), through a read-only handle in the state of the API. The zone
+      editor of the console waits for these routes (#349).
+- [x] The ANAME states in `GET /api/zones/{id}`, through `tadoru_core::AnameReport`, which the
+      flattening task publishes with the revision it follows.
 - [x] `tadoru zone list`, `create`, `delete`, `enable` and `disable` against the running server, with
       `manual/cli.md`.
 - [ ] `tadoru zone records`, and `tadoru zone change` with the record route.
