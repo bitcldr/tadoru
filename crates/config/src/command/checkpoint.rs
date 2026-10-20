@@ -635,14 +635,29 @@ fn frame_length(transaction: &zone::journal::Transaction) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
-/// The records that `transaction` added.
+/// The records that `transaction` added to the zone, the records turned off counted with it: a
+/// record new or added off. A record turned on was in the zone already, in its list of records
+/// turned off, which a replay copies too.
 fn added_by(transaction: &zone::journal::Transaction) -> u64 {
-    u64::try_from(transaction.added.len()).unwrap_or(u64::MAX)
+    let added = transaction
+        .added
+        .iter()
+        .filter(|added| added.how != zone::journal::Addition::TurnedOn)
+        .count();
+    u64::try_from(added).unwrap_or(u64::MAX)
 }
 
-/// The records that `transaction` removed.
+/// The records that `transaction` took from the zone, the records turned off counted with it: a
+/// record deleted, or deleted while off. A record turned off stays in the zone, in its list of
+/// records turned off. Review found the two counted as a removal and an add, so a zone that turns
+/// records off read smaller than its replay (OF1-003).
 fn removed_by(transaction: &zone::journal::Transaction) -> u64 {
-    u64::try_from(transaction.removed.len()).unwrap_or(u64::MAX)
+    let removed = transaction
+        .removed
+        .iter()
+        .filter(|removed| removed.how != zone::journal::Removal::TurnedOff)
+        .count();
+    u64::try_from(removed).unwrap_or(u64::MAX)
 }
 
 /// How many transactions past the place where its checkpoint failed make a zone of `records`
@@ -1017,7 +1032,11 @@ impl ConfigManager {
                 .zones
                 .iter()
                 .find(|held| held.origin() == zone::Origin::Operator && held.id() == zone)
-                .map_or(0, |held| u64::try_from(held.records()).unwrap_or(u64::MAX))
+                // The records turned off too, which a replay copies as it copies the rest.
+                .map_or(0, |held| {
+                    u64::try_from(held.records().saturating_add(held.turned_off().len()))
+                        .unwrap_or(u64::MAX)
+                })
         })
     }
 
@@ -1644,6 +1663,68 @@ mod tests {
             "an empty journal counts no work"
         );
         assert!(!AfterBase::starting(u64::MAX).due(Limits::default()));
+    }
+
+    /// The size of the zone counts its records turned off: a record turned off or on moves no
+    /// record in or out of what a replay copies, one added off adds one, and one deleted while off
+    /// takes one away. The same holds read back from the journal (OF1-003).
+    #[test]
+    fn the_work_of_the_replay_counts_each_flag() {
+        use zone::journal::{Addition, Removal, Removed};
+        let flagged = |sequence: u64, removal: Option<Removal>, addition: Option<Addition>| {
+            let mut flagged = transaction(sequence);
+            let record = flagged.added[0].record.clone();
+            flagged.added = match addition {
+                Some(how) => vec![Added {
+                    how,
+                    ..flagged.added[0].clone()
+                }],
+                None => Vec::new(),
+            };
+            flagged.removed = removal
+                .map(|how| Removed { record, how })
+                .into_iter()
+                .collect();
+            flagged
+        };
+        for (removal, addition, size) in [
+            (Some(Removal::TurnedOff), None, 10),
+            (None, Some(Addition::TurnedOn), 10),
+            (None, Some(Addition::AddedOff), 11),
+            (Some(Removal::DeletedWhileOff), None, 9),
+            (Some(Removal::Deleted), None, 9),
+            (None, Some(Addition::New), 11),
+        ] {
+            let mut after = AfterBase::starting(10);
+            let one = flagged(1, removal, addition);
+            after.append(&one);
+            assert_eq!(after.size(), size, "{removal:?} {addition:?}");
+            let reading = Reading {
+                header: Header {
+                    zone: zone::ZoneId::new("example-test").unwrap(),
+                    id: JournalId::new([1; 16]),
+                    base: 0,
+                    base_checksum: [0; 32],
+                    replacement: None,
+                },
+                transactions: vec![
+                    (transaction(1), [0; 32]),
+                    (flagged(2, removal, addition), [0; 32]),
+                ],
+                end: zone::journal::End::Whole,
+            };
+            // The zone held `size` records after the flagged one, so it held 10 before it, and
+            // the work counts both sizes.
+            assert_eq!(
+                AfterBase::of(&reading, 0, size).work,
+                size + 10,
+                "{removal:?} {addition:?}"
+            );
+            let mut both = AfterBase::starting(9);
+            both.append(&transaction(1));
+            both.append(&flagged(2, removal, addition));
+            assert_eq!(both.work, 10 + size, "{removal:?} {addition:?}");
+        }
     }
 
     /// A large zone is tried again after fewer transactions: the limit of the replay over its

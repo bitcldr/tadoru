@@ -14,6 +14,7 @@ use std::ops::Range;
 use dns_proto::{Name, RData, Record, Soa, Ttl};
 
 use crate::Change;
+use crate::update::{Identity, identity};
 
 /// A master file as it was written, with each record mapped to the lines that hold it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +84,12 @@ struct Plan<'c> {
     serials: HashMap<usize, u32>,
     /// The added records by the entry they go after, or `None` for the end of the text.
     added: HashMap<Option<usize>, Vec<&'c Record<'static>>>,
+    /// The `;off` lines added, by the entry they go after, or `None` for the end of the text.
+    off: HashMap<Option<usize>, Vec<&'c Record<'static>>>,
+    /// The entries of records turned off that take the mark `;off ` in place.
+    marked: Vec<bool>,
+    /// The `;off` entries of records turned on that lose the mark in place.
+    unmarked: Vec<bool>,
 }
 
 /// What one entry of the file holds.
@@ -92,8 +99,8 @@ pub(crate) enum Held {
     Record(Record<'static>),
     /// An ANAME, which has no wire form (`03-aname.md`).
     Aname(crate::Aname),
-    /// A record turned off, an `;off` line (ADR-069). No change removes it in this build, its owner
-    /// passes to no line below, and its lifetime does not count as stated.
+    /// A record turned off, an `;off` line (ADR-069). Its owner passes to no line below, and its
+    /// lifetime does not count as stated.
     Off(Record<'static>),
 }
 
@@ -115,19 +122,8 @@ pub enum Rewrite {
     Canonical,
 }
 
-/// A record as [`Change`] counts it: its owner as written, its type, its data and its lifetime.
-type Identity = (Vec<u8>, u16, Vec<u8>, u32);
-
-fn identity(record: &Record<'_>) -> Identity {
-    let mut data = Vec::new();
-    record.rdata.write(&mut data);
-    (
-        record.name.wire().to_vec(),
-        record.record_type().value(),
-        data,
-        record.ttl.seconds(),
-    )
-}
+/// The mark of a record turned off (ADR-069).
+const MARK: &str = ";off ";
 
 /// An owner as a set compares it, in any case.
 fn owner_key(name: &Name<'_>) -> Vec<u8> {
@@ -213,6 +209,20 @@ impl Document {
     /// gets its inherited lifetime written out where the text above it now states another. It
     /// passes no owner and no lifetime on, as the reader reads it.
     ///
+    /// Rule 9: a record that `change` turns off, written on one line with no parenthesis, takes
+    /// the mark `;off ` at the start of its line, and the rest of the line stays: its comment, its
+    /// names as written, and a lifetime that it takes from `$TTL`. Where it took its owner from the
+    /// line above, the owner is written after the mark, and where rule 7 asks, its lifetime. A
+    /// record that it turns on loses the mark and the blanks before it in the same way. The record
+    /// is the one of the list by its identity: its owner in any case, its type and its canonical
+    /// data, and not its lifetime (`07-zone-types.md`). Where the record turned off or on is not
+    /// the one of the text as written, or spans more than one line, its entry goes and a line of
+    /// the record goes in its place, written as an added record is. A record removed off alone
+    /// loses its `;off` line, and one added off alone gets an `;off` line after the last entry of
+    /// its owner, or at the end of the text. An `;off` line passes no owner and no lifetime on, so
+    /// rules 7 and 8 hold for the lines below it. After a checkpoint the order of a set and of the
+    /// records turned off is the order of the file.
+    ///
     /// The records go in the order of `change`, and an added line ends as the lines of the text
     /// end. A change that does not map gives [`Rewrite::Canonical`]: a removed record that no
     /// entry holds, and any change to a text that it cannot keep the meaning of. That is a zone
@@ -235,17 +245,58 @@ impl Document {
         for (at, entry) in self.entries.iter().enumerate() {
             out.push_str(self.slice(cursor..entry.span.start)?);
             cursor = entry.span.end;
-            if let Held::Off(record) = &entry.held {
-                let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+            let gone = plan.gone.get(at).copied().unwrap_or(false);
+            let marked = plan.marked.get(at).copied().unwrap_or(false);
+            let unmarked = plan.unmarked.get(at).copied().unwrap_or(false);
+            if let (Held::Off(record), true) = (&entry.held, unmarked) {
+                // Rule 9: the mark and the blanks before it go, and the line is a record that
+                // names its owner. Rule 7 holds for its lifetime as for any record.
+                let line = self.slice(entry.span.clone())?;
+                let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
+                if !line[blanks..].starts_with(MARK) {
+                    return Err(Rewrite::Canonical);
+                }
+                let mut edits = vec![(
+                    entry.span.start..entry.span.start + blanks + MARK.len(),
+                    String::new(),
+                )];
+                let insert = entry.words.after_owner..entry.words.after_owner;
+                match &entry.words.lifetime {
+                    Lifetime::Stated(_) => stated = Some(record.ttl),
+                    Lifetime::Last if stated != Some(record.ttl) => {
+                        edits.push((insert, format!("{} ", record.ttl.seconds())));
+                        stated = Some(record.ttl);
+                    }
+                    Lifetime::Last | Lifetime::Every => {}
+                }
+                self.write_entry(&mut out, entry, edits)?;
+                last = Some(&record.name);
+                off_above = false;
+            } else if let (Held::Record(record), true) = (&entry.held, marked) {
+                // Rule 9: the mark at the start of the line, with the owner after it where the line
+                // took it from the line above. The line passes no owner and no lifetime on.
+                let mut mark = String::from(MARK);
+                if !entry.owner_written {
+                    write_owner(&mut mark, &record.name, &entry.origin)?;
+                }
+                let mut edits = vec![(entry.span.start..entry.span.start, mark)];
                 if entry.words.lifetime == Lifetime::Last && stated != Some(record.ttl) {
                     let insert = entry.words.after_owner..entry.words.after_owner;
                     edits.push((insert, format!("{} ", record.ttl.seconds())));
                 }
                 self.write_entry(&mut out, entry, edits)?;
                 off_above = true;
-                continue;
-            }
-            if !plan.gone.get(at).copied().unwrap_or(false) {
+            } else if let Held::Off(record) = &entry.held {
+                if !gone {
+                    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+                    if entry.words.lifetime == Lifetime::Last && stated != Some(record.ttl) {
+                        let insert = entry.words.after_owner..entry.words.after_owner;
+                        edits.push((insert, format!("{} ", record.ttl.seconds())));
+                    }
+                    self.write_entry(&mut out, entry, edits)?;
+                    off_above = true;
+                }
+            } else if !gone {
                 let mut edits: Vec<(Range<usize>, String)> = Vec::new();
                 let owner = entry.held.owner();
                 let inherits = !off_above && last.is_some_and(|last| last.eq_exact(owner));
@@ -284,16 +335,23 @@ impl Document {
                 self.write_entry(&mut out, entry, edits)?;
             }
             for record in plan.added.get(&Some(at)).into_iter().flatten() {
-                write_record(&mut out, record, &entry.origin, self.line_end)?;
+                write_record(&mut out, record, &entry.origin, self.line_end, "")?;
                 last = Some(&record.name);
                 stated = Some(record.ttl);
                 off_above = false;
+            }
+            for record in plan.off.get(&Some(at)).into_iter().flatten() {
+                write_record(&mut out, record, &entry.origin, self.line_end, MARK)?;
+                off_above = true;
             }
         }
         out.push_str(self.slice(cursor..self.text.len())?);
         let end = self.end_origin.as_ref().ok_or(Rewrite::Canonical)?;
         for record in plan.added.get(&None).into_iter().flatten() {
-            write_record(&mut out, record, end, self.line_end)?;
+            write_record(&mut out, record, end, self.line_end, "")?;
+        }
+        for record in plan.off.get(&None).into_iter().flatten() {
+            write_record(&mut out, record, end, self.line_end, MARK)?;
         }
         Ok(out)
     }
@@ -328,9 +386,12 @@ impl Document {
         }
         let mut taken = vec![false; change.added.len()];
         let mut holding: HashMap<Identity, Vec<usize>> = HashMap::new();
+        let mut holding_off: HashMap<Identity, Vec<usize>> = HashMap::new();
         for (at, entry) in self.entries.iter().enumerate().rev() {
-            if let Held::Record(record) = &entry.held {
-                holding.entry(identity(record)).or_default().push(at);
+            match &entry.held {
+                Held::Record(record) => holding.entry(identity(record)).or_default().push(at),
+                Held::Off(record) => holding_off.entry(identity(record)).or_default().push(at),
+                Held::Aname(_) => {}
             }
         }
         let mut plan = Plan {
@@ -338,13 +399,77 @@ impl Document {
             retimed: HashMap::new(),
             serials: HashMap::new(),
             added: HashMap::new(),
+            off: HashMap::new(),
+            marked: vec![false; self.entries.len()],
+            unmarked: vec![false; self.entries.len()],
         };
+        // Rule 9: a record turned on is the added record of the same identity, its owner in any
+        // case, its type and its canonical data, whatever its lifetime. It loses the mark in place
+        // where it is the record as written, and goes in the place of the `;off` line otherwise.
+        let mut turned_on: Vec<(usize, &'c Record<'static>)> = Vec::new();
+        for record in &change.off_removed {
+            let at = holding_off
+                .get_mut(&identity(record))
+                .and_then(Vec::pop)
+                .ok_or(Rewrite::Canonical)?;
+            let key = crate::record_key(record);
+            let again = change
+                .added
+                .iter()
+                .zip(&taken)
+                .position(|(added, taken)| !taken && crate::record_key(added) == key);
+            let Some((index, added)) =
+                again.and_then(|index| change.added.get(index).map(|a| (index, a)))
+            else {
+                if let Some(slot) = plan.gone.get_mut(at) {
+                    *slot = true;
+                }
+                continue;
+            };
+            if let Some(slot) = taken.get_mut(index) {
+                *slot = true;
+            }
+            if identity(added) == identity(record) {
+                if let Some(slot) = plan.unmarked.get_mut(at) {
+                    *slot = true;
+                }
+            } else {
+                if let Some(slot) = plan.gone.get_mut(at) {
+                    *slot = true;
+                }
+                turned_on.push((at, added));
+            }
+        }
+        // The `;off` lines added, taken by the record removed of the same identity, which is turned
+        // off in its place.
+        let mut off_added: Vec<Option<&'c Record<'static>>> =
+            change.off_added.iter().map(Some).collect();
+        let mut off_at: Vec<(Option<usize>, &'c Record<'static>)> = Vec::new();
         for record in &change.removed {
             let id = identity(record);
             let at = holding
                 .get_mut(&id)
                 .and_then(Vec::pop)
                 .ok_or(Rewrite::Canonical)?;
+            let key = crate::record_key(record);
+            if let Some(slot) = off_added
+                .iter_mut()
+                .find(|slot| slot.is_some_and(|off| crate::record_key(off) == key))
+                && let Some(off) = slot.take()
+            {
+                let in_place = identity(off) == id && self.one_line(at);
+                if in_place {
+                    if let Some(slot) = plan.marked.get_mut(at) {
+                        *slot = true;
+                    }
+                } else {
+                    if let Some(slot) = plan.gone.get_mut(at) {
+                        *slot = true;
+                    }
+                    off_at.push((Some(at), off));
+                }
+                continue;
+            }
             let (owner, rtype, data, _) = id;
             let again = adds.get_mut(&(owner, rtype, data)).and_then(Vec::pop);
             if let Some(again) = again.and_then(|again| change.added.get(again).map(|a| (again, a)))
@@ -383,7 +508,39 @@ impl Document {
             .filter(|(_, taken)| !**taken)
             .map(|(record, _)| record);
         plan.added = self.places(left);
+        for (at, record) in turned_on {
+            plan.added.entry(Some(at)).or_default().push(record);
+        }
+        for (at, record) in off_at {
+            plan.off.entry(at).or_default().push(record);
+        }
+        for record in off_added.into_iter().flatten() {
+            plan.off
+                .entry(self.last_of(&record.name))
+                .or_default()
+                .push(record);
+        }
         Ok(plan)
+    }
+
+    /// Whether the entry at `at` is one line with no parenthesis, which the mark `;off ` can
+    /// turn off in place: an `;off` line is one line, and the reader reads its record alone.
+    fn one_line(&self, at: usize) -> bool {
+        self.entries
+            .get(at)
+            .and_then(|entry| self.text.get(entry.span.clone()))
+            .is_some_and(|line| {
+                let line = line.trim_end_matches(['\r', '\n']);
+                !line.contains(['\n', '(', ')'])
+            })
+    }
+
+    /// The last entry of `owner`, in any case and of any kind, or `None` where the text holds none.
+    fn last_of(&self, owner: &Name<'_>) -> Option<usize> {
+        let owner = owner_key(owner);
+        self.entries
+            .iter()
+            .rposition(|entry| owner_key(entry.held.owner()) == owner)
     }
 
     /// The added SOA that `removed` becomes with another serial alone: the same owner as written,
@@ -464,18 +621,21 @@ fn ends_in_escape(text: &str) -> bool {
     escapes % 2 == 1
 }
 
-/// One added record on a line of its own, which ends in `line_end`: the owner relative to
-/// `origin`, the lifetime, the class and the type, then the data as the export writes it.
+/// One added record on a line of its own, which ends in `line_end`: `mark`, which is `;off ` for a
+/// record turned off and empty for any other, the owner relative to `origin`, the lifetime, the
+/// class and the type, then the data as the export writes it.
 fn write_record(
     out: &mut String,
     record: &Record<'_>,
     origin: &Name<'_>,
     line_end: &str,
+    mark: &str,
 ) -> Result<(), Rewrite> {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push_str(line_end);
     }
     let mut line = || -> core::fmt::Result {
+        out.push_str(mark);
         crate::export::relative(out, &record.name, origin)?;
         let (ttl, rtype) = (record.ttl.seconds(), record.record_type());
         write!(out, " {ttl} IN {rtype} ")?;
@@ -810,6 +970,7 @@ mod tests {
         Change {
             removed: lines.iter().map(|line| record(line)).collect(),
             added: Vec::new(),
+            ..Change::default()
         }
     }
 
@@ -817,10 +978,221 @@ mod tests {
         Change {
             removed: Vec::new(),
             added: lines.iter().map(|line| record(line)).collect(),
+            ..Change::default()
         }
     }
 
     const HEAD: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n  IN NS ns\n";
+
+    /// Rule 9. A record turned off becomes an `;off` line in its place, and the entry below that
+    /// took its owner gets it written. A record turned on takes the place of its `;off` line. A
+    /// record deleted while off loses its line. A record added off goes after the last entry of
+    /// its owner, or at the end of the text. Each text reads back with the records and the records
+    /// turned off of the change (`07-zone-types.md`).
+    #[test]
+    fn a_record_turned_off_or_on_keeps_its_place() {
+        // `old` has an entry after its `;off` line, so a record turned on that went beside its
+        // owner would go there.
+        let text = format!(
+            "{HEAD}www 60 IN A 192.0.2.1\n  IN AAAA 2001:db8::1\n;off old 60 IN A 192.0.2.9\n\
+             mail IN A 192.0.2.25\nold IN TXT \"kept\"\n"
+        );
+        let www = record("www 60 IN A 192.0.2.1");
+        let old = record("old 60 IN A 192.0.2.9");
+        let extra = record("mail 300 IN A 192.0.2.26");
+        let ftp = record("ftp 300 IN A 192.0.2.21");
+        let cases = [
+            (
+                Change {
+                    removed: vec![www.clone()],
+                    off_added: vec![www.clone()],
+                    ..Change::default()
+                },
+                ";off www 60 IN A 192.0.2.1\nwww  IN AAAA 2001:db8::1\n;off old 60 IN A 192.0.2.9\n\
+                 mail IN A 192.0.2.25\nold IN TXT \"kept\"\n",
+            ),
+            (
+                Change {
+                    added: vec![old.clone()],
+                    off_removed: vec![old.clone()],
+                    ..Change::default()
+                },
+                "www 60 IN A 192.0.2.1\n  IN AAAA 2001:db8::1\nold 60 IN A 192.0.2.9\n\
+                 mail IN A 192.0.2.25\nold IN TXT \"kept\"\n",
+            ),
+            (
+                Change {
+                    off_removed: vec![old.clone()],
+                    ..Change::default()
+                },
+                "www 60 IN A 192.0.2.1\n  IN AAAA 2001:db8::1\nmail IN A 192.0.2.25\n\
+                 old IN TXT \"kept\"\n",
+            ),
+            (
+                Change {
+                    off_added: vec![extra.clone(), ftp.clone()],
+                    ..Change::default()
+                },
+                "www 60 IN A 192.0.2.1\n  IN AAAA 2001:db8::1\n;off old 60 IN A 192.0.2.9\n\
+                 mail IN A 192.0.2.25\n;off mail 300 IN A 192.0.2.26\nold IN TXT \"kept\"\n\
+                 ;off ftp 300 IN A 192.0.2.21\n",
+            ),
+        ];
+        let (file, _) = read(&text);
+        let ids = |records: &[Record<'static>]| {
+            let mut ids: Vec<Identity> = records.iter().map(identity).collect();
+            ids.sort();
+            ids
+        };
+        for (change, body) in cases {
+            let written = applied(&text, change.clone()).unwrap();
+            assert_eq!(written, format!("{HEAD}{body}"), "{change:?}");
+            let (read_back, _) = read(&written);
+            let gone =
+                |from: &[Record<'static>], less: &[Record<'static>], more: &[Record<'static>]| {
+                    let less = ids(less);
+                    let mut out: Vec<Record<'static>> = from
+                        .iter()
+                        .filter(|record| !less.contains(&identity(record)))
+                        .cloned()
+                        .collect();
+                    out.extend(more.iter().cloned());
+                    ids(&out)
+                };
+            assert_eq!(
+                ids(&read_back.records),
+                gone(&file.records, &change.removed, &change.added),
+                "{written}"
+            );
+            assert_eq!(
+                ids(&read_back.off),
+                gone(&file.off, &change.off_removed, &change.off_added),
+                "{written}"
+            );
+        }
+        // An `;off` line that no entry holds does not map.
+        assert_eq!(
+            applied(
+                &text,
+                Change {
+                    off_removed: vec![record("old 61 IN A 192.0.2.9")],
+                    ..Change::default()
+                }
+            ),
+            Err(Rewrite::Canonical)
+        );
+    }
+
+    /// Rule 9 in place. A record turned off that is the record of the list as written, on one line
+    /// with no parenthesis, takes the mark at the start of its line and keeps its comment and its
+    /// lifetime from `$TTL`. One that took its owner from the line above gets it after the mark,
+    /// and the line below it gets its owner written. A record turned on loses the mark and keeps its
+    /// comment. A record turned on in another case or with another lifetime, and an entry in
+    /// parentheses, are written as a line of their own. Review found every line rewritten, so its
+    /// comment went (OF1-002).
+    #[test]
+    fn a_record_turned_off_or_on_keeps_its_line() {
+        let text = format!(
+            "{HEAD}www IN A 192.0.2.1 ; the printer\n  IN AAAA 2001:db8::1 ; its v6\n\
+             ;off old IN A 192.0.2.9 ; the old one\nmail IN A ( 192.0.2.25 ) ; paren\n"
+        );
+        let www = record("www IN A 192.0.2.1");
+        let aaaa = record("www IN AAAA 2001:db8::1");
+        let old = record("old IN A 192.0.2.9");
+        let mail = record("mail IN A 192.0.2.25");
+        let longer = record("OLD 61 IN A 192.0.2.9");
+        let cases = [
+            (
+                Change {
+                    removed: vec![www.clone()],
+                    off_added: vec![www],
+                    ..Change::default()
+                },
+                ";off www IN A 192.0.2.1 ; the printer\nwww  IN AAAA 2001:db8::1 ; its v6\n\
+                 ;off old IN A 192.0.2.9 ; the old one\nmail IN A ( 192.0.2.25 ) ; paren\n",
+            ),
+            (
+                Change {
+                    removed: vec![aaaa.clone()],
+                    off_added: vec![aaaa],
+                    ..Change::default()
+                },
+                "www IN A 192.0.2.1 ; the printer\n;off www  IN AAAA 2001:db8::1 ; its v6\n\
+                 ;off old IN A 192.0.2.9 ; the old one\nmail IN A ( 192.0.2.25 ) ; paren\n",
+            ),
+            (
+                Change {
+                    added: vec![old.clone()],
+                    off_removed: vec![old.clone()],
+                    ..Change::default()
+                },
+                "www IN A 192.0.2.1 ; the printer\n  IN AAAA 2001:db8::1 ; its v6\n\
+                 old IN A 192.0.2.9 ; the old one\nmail IN A ( 192.0.2.25 ) ; paren\n",
+            ),
+            (
+                Change {
+                    added: vec![longer],
+                    off_removed: vec![old],
+                    ..Change::default()
+                },
+                "www IN A 192.0.2.1 ; the printer\n  IN AAAA 2001:db8::1 ; its v6\n\
+                 OLD 61 IN A 192.0.2.9\nmail IN A ( 192.0.2.25 ) ; paren\n",
+            ),
+            (
+                Change {
+                    removed: vec![mail.clone()],
+                    off_added: vec![mail],
+                    ..Change::default()
+                },
+                "www IN A 192.0.2.1 ; the printer\n  IN AAAA 2001:db8::1 ; its v6\n\
+                 ;off old IN A 192.0.2.9 ; the old one\n;off mail 300 IN A 192.0.2.25\n",
+            ),
+        ];
+        let ids = |records: &[Record<'static>]| {
+            let mut ids: Vec<Identity> = records.iter().map(identity).collect();
+            ids.sort();
+            ids
+        };
+        for (change, body) in cases {
+            let written = applied(&text, change.clone()).unwrap();
+            assert_eq!(written, format!("{HEAD}{body}"), "{change:?}");
+            let (before, _) = read(&text);
+            let (after, _) = read(&written);
+            let moved =
+                |from: &[Record<'static>], less: &[Record<'static>], more: &[Record<'static>]| {
+                    let less = ids(less);
+                    let mut out: Vec<Record<'static>> = from
+                        .iter()
+                        .filter(|record| !less.contains(&identity(record)))
+                        .cloned()
+                        .collect();
+                    out.extend(more.iter().cloned());
+                    ids(&out)
+                };
+            assert_eq!(
+                ids(&after.records),
+                moved(&before.records, &change.removed, &change.added)
+            );
+            assert_eq!(
+                ids(&after.off),
+                moved(&before.off, &change.off_removed, &change.off_added)
+            );
+        }
+        // A mark after blanks goes with the blanks, or the line would take the owner above it.
+        let indented = format!("{HEAD}www IN A 192.0.2.1\n  ;off old IN A 192.0.2.9 ; kept\n");
+        let old = record("old IN A 192.0.2.9");
+        let change = Change {
+            added: vec![old.clone()],
+            off_removed: vec![old],
+            ..Change::default()
+        };
+        assert_eq!(
+            applied(&indented, change),
+            Ok(format!(
+                "{HEAD}www IN A 192.0.2.1\nold IN A 192.0.2.9 ; kept\n"
+            ))
+        );
+    }
 
     /// A removed record loses the lines of its entry, its comment on the same line included. A
     /// comment and a blank line of their own stay, and every other byte stays as it was.
@@ -917,6 +1289,7 @@ mod tests {
             let one = |removed: bool, added: bool| Change {
                 removed: removed.then(|| record.clone()).into_iter().collect(),
                 added: added.then(|| add.clone()).into_iter().collect(),
+                ..Change::default()
             };
             changes.extend([one(true, false), one(false, true), one(true, true)]);
         }
@@ -942,6 +1315,7 @@ mod tests {
             changes.push(Change {
                 removed: set.iter().map(|record| (*record).clone()).collect(),
                 added: set.iter().map(|record| retimed(record)).collect(),
+                ..Change::default()
             });
         }
         for record in &file.records {
@@ -954,8 +1328,38 @@ mod tests {
                 changes.push(Change {
                     removed: vec![record.clone()],
                     added: vec![again],
+                    ..Change::default()
                 });
             }
+        }
+        // Rule 9: each record but the SOA turned off, each record turned off turned on or
+        // deleted, and a record added off at each owner.
+        for record in &file.records {
+            if record.record_type() == dns_proto::RecordType::SOA {
+                continue;
+            }
+            let mut add = self::record("x 60 IN TXT \"added off\"");
+            add.name = record.name.clone();
+            changes.push(Change {
+                removed: vec![record.clone()],
+                off_added: vec![record.clone()],
+                ..Change::default()
+            });
+            changes.push(Change {
+                off_added: vec![add],
+                ..Change::default()
+            });
+        }
+        for record in &file.off {
+            changes.push(Change {
+                added: vec![record.clone()],
+                off_removed: vec![record.clone()],
+                ..Change::default()
+            });
+            changes.push(Change {
+                off_removed: vec![record.clone()],
+                ..Change::default()
+            });
         }
         changes
     }
@@ -1027,8 +1431,9 @@ mod tests {
     }
 
     /// For each text and each change of [`changes_of`], the text that `apply` gives reads back as
-    /// the changed zone: the records of the text, less the removed, with the added. The ANAMEs
-    /// and the records turned off stay. The fuzz target `zone_rewrite` is to hold the same rule.
+    /// the changed zone: the records of the text, less the removed, with the added, and the same
+    /// for the records turned off. The ANAMEs stay. The fuzz target `zone_rewrite` is to hold the
+    /// same rule.
     #[test]
     fn the_applied_text_reads_back_as_the_changed_zone() {
         for text in &rewrite_texts() {
@@ -1051,8 +1456,31 @@ mod tests {
                     "{text:?}\n{change:?}\n{result}"
                 );
                 assert_eq!(read(&result).0.anames, file.anames, "{result}");
-                assert_eq!(read(&result).0.off, file.off, "{result}");
+                let ids = |records: &[Record<'static>]| {
+                    let mut ids: Vec<Identity> = records.iter().map(identity).collect();
+                    ids.sort();
+                    ids
+                };
+                let mut off = ids(&file.off);
+                for gone in &change.off_removed {
+                    let at = off.iter().position(|one| *one == identity(gone)).unwrap();
+                    off.remove(at);
+                }
+                off.extend(change.off_added.iter().map(identity));
+                off.sort();
+                assert_eq!(ids(&read(&result).0.off), off, "{change:?}\n{result}");
                 keeps_the_rest(&document, &change, &result);
+                // A record turned off in place: the text before its entry is as it was, so its
+                // `;off` line starts where its entry started.
+                let plan = document.plan(&change).unwrap();
+                for (at, entry) in document.entries.iter().enumerate() {
+                    if plan.marked[at] && change.removed.len() == 1 {
+                        assert!(
+                            result[entry.span.start..].starts_with(MARK),
+                            "{change:?}\n{result}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -1071,6 +1499,8 @@ mod tests {
             pieces.push(text.get(cursor..entry.span.start).unwrap());
             cursor = entry.span.end;
             let named = plan.gone.get(at).copied().unwrap_or(false)
+                || plan.marked.get(at).copied().unwrap_or(false)
+                || plan.unmarked.get(at).copied().unwrap_or(false)
                 || plan.retimed.contains_key(&at)
                 || plan.serials.contains_key(&at);
             if named {
@@ -1091,7 +1521,8 @@ mod tests {
             let found = found.unwrap_or_else(|| panic!("{piece:?} is not in order in {result:?}"));
             at += found + piece.len();
         }
-        let in_place = plan.gone.iter().all(|gone| !gone) && plan.added.is_empty();
+        let in_place =
+            plan.gone.iter().all(|gone| !gone) && plan.added.is_empty() && plan.off.is_empty();
         if in_place {
             let lines = |text: &str| text.matches('\n').count();
             assert_eq!(lines(result), lines(text), "{result:?}");
@@ -1199,6 +1630,7 @@ mod tests {
         let change = Change {
             removed: vec![before.clone()],
             added: vec![after],
+            ..Change::default()
         };
         let expected = "$TTL 300\n@ IN SOA ns admin ( 2024010102 ; serial\n 3600 600 604800 300 )\n\
                         \x20 IN NS ns\n";
@@ -1207,6 +1639,7 @@ mod tests {
         let change = Change {
             removed: vec![before],
             added: vec![other],
+            ..Change::default()
         };
         let expected = "$TTL 300\n@ 300 IN SOA ns.home.arpa. admin.home.arpa. 2024010102 7200 600 \
                         604800 300\n  IN NS ns\n";
@@ -1217,6 +1650,7 @@ mod tests {
         let change = Change {
             removed: vec![record("@ IN SOA ns admin 2024010101 3600 600 604800 300")],
             added: vec![cased.clone()],
+            ..Change::default()
         };
         let result = applied(text, change).unwrap();
         assert!(
@@ -1245,7 +1679,11 @@ mod tests {
                     ..one.clone()
                 })
                 .collect();
-            Change { removed, added }
+            Change {
+                removed,
+                added,
+                ..Change::default()
+            }
         };
         let expected = format!(
             "{HEAD}www 120 IN A 192.0.2.1\n 120 IN A 192.0.2.2\nmail IN A 192.0.2.25\n\
@@ -1273,6 +1711,7 @@ mod tests {
         let removed = Change {
             removed: vec![a.clone()],
             added: Vec::new(),
+            ..Change::default()
         };
         let expected = format!("{head}www 60 IN AAAA 2001:db8::1\n{tail}");
         assert_eq!(applied(text, removed), Ok(expected));
@@ -1289,6 +1728,7 @@ mod tests {
                 ttl: Ttl::new(90).unwrap(),
                 ..a
             }],
+            ..Change::default()
         };
         let expected = format!("{head}www 90 IN A 192.0.2.1\n 60 IN AAAA 2001:db8::1\n{tail}");
         assert_eq!(applied(text, retimed), Ok(expected));
@@ -1297,11 +1737,15 @@ mod tests {
     /// The seeds of the `zone_rewrite` fuzz target: each text of the property, and a text that
     /// ends in a backslash that escapes nothing, and then the steps of a change after a NUL byte,
     /// three bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a
-    /// set, and a new serial. Written with
+    /// set, a new serial, a record turned off and then on, a record added off, a record turned
+    /// off and deleted while off, and two replays with a flag rewritten. Written with
     /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_zone_rewrite_target() {
-        let steps = [0u8, 3, 0, 1, 2, 60, 2, 4, 76, 3, 0, 1];
+        let steps = [
+            0u8, 3, 0, 1, 2, 60, 2, 4, 76, 3, 0, 1, 4, 1, 0, 5, 0, 0, 6, 2, 30, 4, 5, 0, 7, 0, 0,
+            8, 1, 1, 8, 2, 2,
+        ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_rewrite");
         // The hand texts, and every tenth layout of the generator with and without `$TTL`.
         let texts = rewrite_texts();

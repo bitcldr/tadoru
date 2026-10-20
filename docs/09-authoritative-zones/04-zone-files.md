@@ -176,9 +176,9 @@ span of each entry and the record that each entry made. It builds one only on re
 `Zone::read_files`, which every generation runs, builds none. Only the entries of `records.zone` are
 entries of it, and it notes whether the text has an `$INCLUDE` line. The span of an entry starts at
 the line of its first word, or at the line of a `(` that opens the entry before its owner. The
-types stay inside the crate until `apply` uses them. `Held::Off` holds each `;off` line. No change
-removes it in this build, it passes no owner and no lifetime on, and an added record goes beside the
-served records. An ANAME is held as the `Aname` the reader makes.
+types stay inside the crate until `apply` uses them. `Held::Off` holds each `;off` line. A change
+turns it on in place, removes it, or adds one (rule 9). It passes no owner and no lifetime on, and
+an added record goes beside the served records. An ANAME is held as the `Aname` the reader makes.
 
 ```rust
 /// A master file as it was written, with each record mapped to the lines that hold it.
@@ -211,7 +211,7 @@ impl Document {
 }
 ```
 
-`apply` follows eight rules:
+`apply` follows nine rules:
 
 1. A removed record loses its entry: the lines of its span go. A comment on a line of its own above
    the entry stays, because it can describe the next entry as well.
@@ -246,6 +246,19 @@ impl Document {
    So the next record entry after an `;off` line names its owner, whatever blank and comment lines
    come between. The reader refuses an inherited owner there. `apply` writes the owner out on that
    entry whenever it turns a record off, as rule 2 does for a removal.
+9. A record that the change turns off, written on one line with no parenthesis, takes the mark
+   `;off ` at the start of its line. The rest of the line stays: its comment, its names as written,
+   and a lifetime that it takes from `$TTL`. Where it took its owner from the line above, the owner
+   is written after the mark, and where rule 7 asks, its lifetime. A record turned on loses the
+   mark and the blanks before it in the same way. The record is the one of the list by the identity
+   of a record of a set: its owner in any case, its type and its canonical data, and not its
+   lifetime. Where the record turned off or on is not the one of the text as written, or spans
+   parentheses, its entry goes and a line of the record goes in its place, written as an added
+   record is. A record removed off alone loses its line, and one added off alone goes after the
+   last entry of its owner, or at the end of the text. A record removed off that no `;off` line
+   holds does not map. After a checkpoint, the order of a set and of the records turned off is the
+   order of the file. It can differ from the order that the replay served, which puts a record
+   turned on at the end of its set and a record turned off at the end of the list.
 
 A change that `apply` cannot map returns `Rewrite::Canonical`: a removed record with no entry, a
 zone that `$INCLUDE` splits, and a text whose last byte is a lone backslash with no line end, which
@@ -457,7 +470,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] The canonical fallback, `Rewrite::Canonical`, for a zone that `$INCLUDE` splits.
 - [x] `apply` with rule 8 for a removal: the first kept entry after an `;off` line names its owner.
       Rule 7 covers an `;off` line too: `apply` writes the inherited lifetime out on it. Turning a
-      record off through the journal comes with the checkpoint task of `07-zone-types.md`.
+      record off or on through the journal is rule 9.
 - [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of
       `10-dynamic-updates-later.md`).
 - [x] The reader reads an entry that opens with `(` as BIND does wherever it refused that entry

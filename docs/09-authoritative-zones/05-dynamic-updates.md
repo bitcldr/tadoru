@@ -451,8 +451,10 @@ What is built (`crates/zone/src/update.rs`):
   gives the code of each, and the command applier files `Unreplayable` as `Failed`.
 - `Change` lists the records removed and the records added, each counted by its owner, type, data
   and lifetime as written. A record deleted and added again the same is in neither list. A new
-  lifetime is a removal and an add. The flags of `;off` and the refresh times join it with
-  `07-zone-types.md` and with aging.
+  lifetime is a removal and an add. `Change` also lists the records that leave and join the list of
+  records turned off (`off_removed`, `off_added`), which an update leaves empty.
+  `journal::Transaction::change` writes the flag of each record from the four lists
+  (`07-zone-types.md`). The refresh times join it with aging.
 - The prerequisites read the records that `Zone::holds` gives, the records of the cuts and their
   glue included, and an ANAME counts as a record of its owner. The rule of a CNAME beside data reads
   an ANAME as data too, so a CNAME added at an ANAME owner is ignored, as section 3.4.2.2 ignores
@@ -510,8 +512,11 @@ What is built (`crates/zone/src/update.rs`):
   holds the result to the zone after, record by record as written. It also holds that the same
   transaction onto the zone after is refused. A transaction that does not fit is a `ReplayError`,
   and the zone before stays. A freeze replays as the same zone (`06-freeze-thaw.md`). A thaw and a
-  base are refused, because no replay crosses a base. A record turned off or on, and a refresh
-  time, wait for the tasks that write them. `Zone::with_records` rebuilds a zone from records for both,
+  base are refused, because no replay crosses a base. A transaction carries a flag for each record.
+  An update writes Deleted and New alone. A record turned off, turned on, deleted while off or
+  added off moves between the records and the list of records turned off, as `07-zone-types.md`
+  says, and the replay refuses a flag that does not fit the zone (`ReplayError::NotOff`,
+  `OffSoa`). A refresh time waits for the task that writes it. `Zone::with_records` rebuilds a zone from records for both,
   with its ANAME sets, the warnings about its files and its policy.
 
 `update` builds a new `Zone` from the old one and the change. A zone of 100,000 records costs a copy
@@ -826,8 +831,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   match in the ledger serves a resubmission of one command. A client that sends an update again
   sends a new update, which the zone decides again, its prerequisites included. RFC 2136 allows
   that, as an update is not idempotent. The serial moves by the scheme of `[zones]` in the active
-  generation, read per update (`08-zone-defaults.md`). Each transaction holds its added records with no refresh time and its removed records
-  as deleted, until the aging task. Before it decides, each update, one that changes nothing
+  generation, read per update (`08-zone-defaults.md`). For an RFC 2136 update, each transaction
+  holds its added records with no refresh time and its removed records as deleted, until the aging
+  task. Before it decides, each update, one that changes nothing
   included, decodes the record of the live revision, and where the journal exists opens it with
   three syncs of directories and reads the whole of it. An update that changes the zone also copies
   the snapshot when it publishes. The benchmark task measures both. The channel of the binary
@@ -1636,7 +1642,9 @@ Three triggers make a zone due: more than 1,000 transactions past its base, more
 or a work of their replay past `CHECKPOINT_REPLAY`, 4,000,000 (ADR-081). A start and the check of a
 generation rebuild the whole zone for each transaction, at about 7 µs a record. So the work is the
 size of the zone after each transaction past the base, summed, and the third trigger holds the
-replay of one zone to about 28 s. The work only grows, so a zone that shrinks does not fall back
+replay of one zone to about 28 s. The work of a replay counts the records turned off with the rest.
+A record turned off or on counts 0, one added off adds one, and one deleted while off takes one
+away. The work only grows, so a zone that shrinks does not fall back
 below the limit, and the tick that reads it again keeps it due. Against the strict limit, a zone of
 100,000 records that keeps its size is due at its 41st transaction, one of 10,000 at its 401st, and
 one of 4,000 records or fewer at its 1,001st, by the limit of transactions. The bound is per zone,
@@ -2065,8 +2073,8 @@ they run one after another in the first lane.
       and gives the zone after it or the reason it does not fit: a record not of class IN, an added
       type that a zone does not hold, a serial that does not move ahead or differs before or after,
       a removed record that the zone does not hold as written, an added record that it holds, a
-      freeze, a thaw, a base, a record turned off or on or a refresh time (later tasks), or a zone
-      that breaks a rule. `Zone::update` builds its zone by replaying its own change, so the change
+      freeze, a thaw, a base, a refresh time (a later task), a flag that does not fit the zone, or
+      a zone that breaks a rule. `Zone::update` builds its zone by replaying its own change, so the change
       of an update, replayed onto the zone before it, gives the zone after it, which the fuzz target
       `zone_update` holds.
 - [x] The start reads the journal of each zone after the base of its marks and replays it onto the
