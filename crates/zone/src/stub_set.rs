@@ -323,6 +323,27 @@ impl Stubs {
     }
 }
 
+/// The stub zones whose routes the query path has in force, as it built them, for a reader beside
+/// it: the zone routes of the API (`09-authoritative-zones/07-zone-types.md`). A plain value, which
+/// the query path publishes with each policy that it puts in force.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StubsInForce {
+    /// The revision of the configuration that the routes come from.
+    pub revision: u64,
+    /// Each stub zone that is on, by its id. A stub that is off has no route, so it is not here.
+    pub stubs: std::collections::BTreeMap<ZoneId, StubInForce>,
+}
+
+/// The route of one stub zone in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StubInForce {
+    /// The apex of the stub.
+    pub apex: Name<'static>,
+    /// What a stub that learns its servers starts at: its last refresh, `None` before the first.
+    /// `None` for a static stub, whose servers are in its `records.zone`.
+    pub learned: Option<Arc<crate::LearnedStub>>,
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
