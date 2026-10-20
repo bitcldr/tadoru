@@ -153,12 +153,12 @@ so a change answers 403. `SameSite=Strict` keeps the session cookie off it as we
 
 Four settings in `node.toml`. All four belong to this machine, as the other listeners do.
 
-| Setting             | Default             | What it does                                       |
-| ------------------- | ------------------- | -------------------------------------------------- |
-| `console_listen`    | `[]`                | Addresses for the console and the API. Port 8443   |
-| `api_listen`        | `[]`                | Addresses for the API alone. Port 8453             |
-| `api_trust`         | `[]`                | Proxies whose client header the two lists believe  |
-| `api_client_header` | `"X-Forwarded-For"` | Where a proxy of `api_trust` names the client      |
+| Setting             | Default             | What it does                                      |
+| ------------------- | ------------------- | ------------------------------------------------- |
+| `console_listen`    | `[]`                | Addresses for the console and the API. Port 8443  |
+| `api_listen`        | `[]`                | Addresses for the API alone. Port 8453            |
+| `api_trust`         | `[]`                | Proxies whose client header the two lists believe |
+| `api_client_header` | `"X-Forwarded-For"` | Where a proxy of `api_trust` names the client     |
 
 `console_listen` and `api_listen` take the entries of `listen`, with its refusals: a name, a
 wildcard address and port zero. A wildcard is refused here too, although TCP can serve one. An
@@ -353,26 +353,26 @@ The reads. Each one takes `GET` and `HEAD` and reads no body:
 
 The changes:
 
-| Route                                  | Methods       | Needs    | Socket | Body, at most |
-| -------------------------------------- | ------------- | -------- | ------ | ------------- |
-| `/api/server`, `/api/node`             | PATCH, PUT    | Operator | Yes    | 1 MiB         |
-| `/api/revisions/{revision}/rollback`   | POST          | Operator | Yes    | 16 KiB        |
-| `/api/blocking/sources/{id}/refresh`   | POST          | Operator | Yes    | 16 KiB        |
-| `/api/blocking/sources/{id}/accept`    | POST          | Operator | Yes    | 16 KiB        |
-| `/api/blocking/state`                  | PUT           | Operator | Yes    | 16 KiB        |
-| `/api/cache/flush`                     | POST          | Operator | Yes    | 16 KiB        |
-| `/api/zones`                           | POST          | Operator | Yes    | 16 KiB        |
-| `/api/zones/{id}`                      | PATCH         | Operator | Yes    | 1 MiB         |
-| `/api/zones/{id}`                      | DELETE        | Operator | Yes    | 16 KiB        |
-| `/api/zones/{id}/freeze`, `.../thaw`   | POST          | Operator | Yes    | 16 KiB        |
-| `/api/zones/{id}/records`              | POST          | Operator | No     | 8 MiB         |
-| `/api/queries/redact`                  | POST          | Operator | No     | 16 KiB        |
-| `/api/accounts`                        | POST          | Admin    | No     | 16 KiB        |
-| `/api/accounts/{account}`              | PATCH, DELETE | Admin    | No     | 16 KiB        |
-| `/api/accounts/{account}/password`     | PUT           | Own      | No     | 16 KiB        |
-| `/api/session`                         | DELETE        | Own      | No     | 16 KiB        |
-| `/api/tokens`                          | POST          | Own      | No     | 16 KiB        |
-| `/api/tokens/{token}`                  | DELETE        | Own      | No     | 16 KiB        |
+| Route                                | Methods       | Needs    | Socket | Body, at most |
+| ------------------------------------ | ------------- | -------- | ------ | ------------- |
+| `/api/server`, `/api/node`           | PATCH, PUT    | Operator | Yes    | 1 MiB         |
+| `/api/revisions/{revision}/rollback` | POST          | Operator | Yes    | 16 KiB        |
+| `/api/blocking/sources/{id}/refresh` | POST          | Operator | Yes    | 16 KiB        |
+| `/api/blocking/sources/{id}/accept`  | POST          | Operator | Yes    | 16 KiB        |
+| `/api/blocking/state`                | PUT           | Operator | Yes    | 16 KiB        |
+| `/api/cache/flush`                   | POST          | Operator | Yes    | 16 KiB        |
+| `/api/zones`                         | POST          | Operator | Yes    | 16 KiB        |
+| `/api/zones/{id}`                    | PATCH         | Operator | Yes    | 1 MiB         |
+| `/api/zones/{id}`                    | DELETE        | Operator | Yes    | 16 KiB        |
+| `/api/zones/{id}/freeze`, `.../thaw` | POST          | Operator | Yes    | 16 KiB        |
+| `/api/zones/{id}/records`            | POST          | Operator | No     | 8 MiB         |
+| `/api/queries/redact`                | POST          | Operator | No     | 16 KiB        |
+| `/api/accounts`                      | POST          | Admin    | No     | 16 KiB        |
+| `/api/accounts/{account}`            | PATCH, DELETE | Admin    | No     | 16 KiB        |
+| `/api/accounts/{account}/password`   | PUT           | Own      | No     | 16 KiB        |
+| `/api/session`                       | DELETE        | Own      | No     | 16 KiB        |
+| `/api/tokens`                        | POST          | Own      | No     | 16 KiB        |
+| `/api/tokens/{token}`                | DELETE        | Own      | No     | 16 KiB        |
 
 The freeze, the thaw and the change of records come with phase 09 (`07-zone-types.md`,
 `06-freeze-thaw.md`). Their rows land with their routes. ADR-087 admits the socket for the freeze
@@ -605,7 +605,16 @@ counts only from a trusted sender.
    `Connection: close`, and the connection starts its bounded shutdown. Served as an ordinary
    client instead, that peer keeps connections that its cap never counted. This is the rule of
    DoH (`crates/server/src/https.rs`, `answer`).
-5. The audit rows do not carry the address yet. Phase 15 owns the audit log
+5. `guard::remote` makes it, a route layer outside the guard of the role, and the guard, a
+   login, a setup, a change of one's own password and `/api/health` count their failures under
+   `Remote::client`. A handler that proves its caller again takes `guard::Client`, the client of
+   its request, because the credential can end while the body arrives, and that failure counts
+   under the client too. On a TCP door with no `Remote`, `guard::Client` answers 500. The socket
+   has no `Remote`. The 400 `proxy-header` names neither the proxy nor the header, because it
+   goes back to a client nobody knows yet, and the log line of the server names both. A test
+   builds a TCP router with `testing::router`, which gives each request the peer `192.0.2.9` as
+   the accept loop would.
+6. The audit rows do not carry the address yet. Phase 15 owns the audit log
    (`15-authn-authz/05-audit-log.md`).
 
 `api_trust` is a list apart from `http_trust` of DoH. The two lists grant two powers. A proxy in
@@ -637,14 +646,14 @@ address. One host or one home network holds a whole IPv6 `/64`, so a key per add
 attacker 2^64 fresh counts. A home connection often gets a `/56` or a `/48`, so a second key covers
 the `/48`:
 
-| Key                     | What it counts                                    | Limit a minute |
-| ----------------------- | ------------------------------------------------- | -------------- |
-| `name <prefix> <name>`  | Failed logins of one name from one prefix         | 10             |
-| `login <prefix>`        | Every failed login from one prefix                | 30             |
-| `login <v6 /48>`        | Every failed login from one IPv6 `/48`            | 120            |
-| `id <token or session>` | Failed tries of one identifier, as today          | 10             |
-| `cred <prefix>`         | Every failed token or session from one prefix     | 30             |
-| `cred <v6 /48>`         | Every failed token or session from one IPv6 `/48` | 120            |
+| Key                         | What it counts                                    | Limit a minute |
+| --------------------------- | ------------------------------------------------- | -------------- |
+| `name <prefix> user <name>` | Failed logins of one name from one prefix         | 10             |
+| `login <prefix>`            | Every failed login from one prefix                | 30             |
+| `login <v6 /48>`            | Every failed login from one IPv6 `/48`            | 120            |
+| `id <token or session>`     | Failed tries of one identifier, as today          | 10             |
+| `cred <prefix>`             | Every failed token or session from one prefix     | 30             |
+| `cred <v6 /48>`             | Every failed token or session from one IPv6 `/48` | 120            |
 
 The key of a name bounds the guesses at one name from one prefix to 10, where the key of the prefix
 allows 30. No key counts one name across addresses. Such a key lets any stranger lock that name
@@ -656,9 +665,10 @@ identifier. With a shared first word, a setup token named `2001:db8:1:2::/64` co
 logins of that prefix, and one named `uid:1000 alice` locked out the logins of alice from uid 1000.
 On the socket, the key of a login is `name socket uid:<n> <name>`, a setup token counts under
 `name socket setup <id>`, and a change of one's own password under `name socket account <id>`. The
-socket has no key of an address. `auth::Key::of` builds the keys of one attempt from its class, its
-address and its name or identifier. Until `Remote` reads the client of a TCP door, every caller
-passes no address.
+socket has no key of an address. On a TCP door, the key of a login is `name <prefix> user <name>`,
+so a login of the name `setup <id>` cannot lock the setup token of that identifier. Review found
+that. `auth::Key::of` builds the keys of one attempt from its class, its address and its name or
+identifier.
 
 **Reserve, then settle.** Each key holds two numbers in its window: the failures that are done,
 and the reservations of attempts in flight. `Attempts::allow` takes the keys of one attempt and,
@@ -925,19 +935,19 @@ server sends the one list that the console tests.
 
 ### Where the code lives
 
-| Part                                                        | Crate or file                  |
-| ----------------------------------------------------------- | ------------------------------ |
-| The four settings and their refusals                        | `crates/config/src/node.rs`    |
-| `Door`, `Remote`, `ROUTES` and the guards                   | `crates/api/src/guard.rs`      |
-| The cookie function and the two classes of attempts         | `crates/api/src/auth.rs`       |
-| The TLS configuration and the handshake                     | `crates/api/src/tls.rs`        |
-| The accept loop, the caps, the timeouts                     | `crates/api/src/tcp.rs`        |
-| The metric names                                            | `crates/api/src/telemetry.rs`  |
-| The answer of a console path                                | `crates/api/src/console.rs`    |
-| The pin, the checks, the table, the policy                  | `crates/console-files/`        |
-| The bind, the certificate slot, the trust                   | `tadoru/src/listeners.rs`      |
-| The refusal of `console_listen` with no console             | `tadoru/src/main.rs`           |
-| The download, the check and the unpack of the release      | `scripts/fetch-console.sh`     |
+| Part                                                  | Crate or file                 |
+| ----------------------------------------------------- | ----------------------------- |
+| The four settings and their refusals                  | `crates/config/src/node.rs`   |
+| `Door`, `Remote`, `ROUTES` and the guards             | `crates/api/src/guard.rs`     |
+| The cookie function and the two classes of attempts   | `crates/api/src/auth.rs`      |
+| The TLS configuration and the handshake               | `crates/api/src/tls.rs`       |
+| The accept loop, the caps, the timeouts               | `crates/api/src/tcp.rs`       |
+| The metric names                                      | `crates/api/src/telemetry.rs` |
+| The answer of a console path                          | `crates/api/src/console.rs`   |
+| The pin, the checks, the table, the policy            | `crates/console-files/`       |
+| The bind, the certificate slot, the trust             | `tadoru/src/listeners.rs`     |
+| The refusal of `console_listen` with no console       | `tadoru/src/main.rs`          |
+| The download, the check and the unpack of the release | `scripts/fetch-console.sh`    |
 
 The raw form of the four settings is in `crates/config/src/raw.rs`, beside `node.rs`.
 
@@ -1108,17 +1118,16 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       tests run it through a small router of its own. They hold the 401, the 429 and the 403. They
       hold the socket's word for a row that takes it, and a credential that wins over that word.
       Exit criterion 3 needs it.
-- [x] The guard of the role on every door. The routers of the API take the layer. A test sends
-      8 MiB with no credential to `PATCH /api/server` and gets 401, and with a viewer token gets
-      403. Both hold that the server read the head alone. A test on the socket holds that the uid of
-      the server still writes. The OpenAPI document declares the 401 and the 429 on every
-      protected route, and the 403 on each one that can refuse a caller who proved who they are,
-      with the order before 400 and 415. Where a handler gives the same answer for a reason of its
-      own, the document says that reason comes from the handler, after the guard. A test walks every row through the
-      real router with no credential. This ticks the body task of
-      `09-http-api.md`. The probe route `/door` of the tests gets an open row under `cfg(test)`,
-      and the module comment of `auth` stops saying that axum reads the body first. Exit
-      criterion 3 needs it.
+- [x] The guard of the role on every door. The routers of the API take the layer. A test sends 8 MiB
+      with no credential to `PATCH /api/server` and gets 401, and with a viewer token gets 403. Both
+      hold that the server read the head alone. A test on the socket holds that the uid of the
+      server still writes. The OpenAPI document declares the 401 and the 429 on every protected
+      route, and the 403 on each one that can refuse a caller who proved who they are, with the
+      order before 400 and 415. Where a handler gives the same answer for a reason of its own, the
+      document says that reason comes from the handler, after the guard. A test walks every row
+      through the real router with no credential. This ticks the body task of `09-http-api.md`. The
+      probe route `/door` of the tests gets an open row under `cfg(test)`, and the module comment of
+      `auth` stops saying that axum reads the body first. Exit criterion 3 needs it.
 - [x] The limits of a body and the two budgets of bodies in flight. A test holds a head that
       declares one byte past the limit of its row to 413, with nothing taken from a budget. A test
       holds a body with no length that runs past the limit to 413. A test fills the open budget with
@@ -1173,16 +1182,21 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       one function writes every form of the cookie. A test holds every route that takes the
       socket's word to 401 over TCP with no credential. A test holds the `Secure` flag of a login
       over TCP, and its absence on the socket. Exit criterion 3 needs it.
-- [ ] `Remote` for each request, `api_trust` and `api_client_header`, and `/api/health` on a TCP
-      door. A test sends two requests on one connection of a trusted proxy, with two client
-      addresses, and holds them to two keys. A test holds a header from a peer outside `api_trust`
-      to no effect, and a trusted proxy with no header to 400. A test drops the proxy from
-      `api_trust`, and holds its open connection to a close at its next request. An open health
-      read gets `Liveness`. A dead cookie gets 401, and the cookie is cleared. A viewer token gets
-      the whole report. The failed attempts of `/api/health`, which reads a token or a session on a
-      TCP door, take the address too. The OpenAPI document declares the 400. `manual/troubleshooting.md`
-      gains `proxy-header`. This ticks the task of `09-http-api.md` that shrinks `/health` and its
-      `X-Forwarded-For` task. Exit criterion 3 needs it.
+- [x] `Remote` for each request, `api_trust` and `api_client_header`, and `/api/health` on a TCP
+      door. A test sends two requests of a trusted proxy, with two client addresses, and holds them
+      to two keys. A test holds ten wrong passwords of one client to that client alone. A test holds
+      a header from a peer outside `api_trust` to no effect, and a trusted proxy with no header to 400. An open health read gets `Liveness`. A dead cookie gets 401, and the cookie is cleared. A
+      viewer token gets the whole report. The failed attempts of `/api/health`, of a login and of a
+      setup take the address of `Remote`. The OpenAPI document declares the 400.
+      `manual/troubleshooting.md` gains `proxy-header`. This ticks the task of `09-http-api.md` that
+      shrinks `/health` and its `X-Forwarded-For` task. The task as planned held the close of an
+      exempt connection as well, which is a task of its own. Exit criterion 3 needs it.
+- [ ] A proxy dropped from `api_trust` loses its exempt connection: `api::tcp::serve` reads the
+      trust of each request, and a request on an exempt connection whose peer is no longer in
+      `api_trust` gets no answer. HTTP/2 resets its stream, HTTP/1.1 answers 503 with
+      `Connection: close`, and the connection starts its bounded shutdown. A test drops the proxy
+      from `api_trust`, and holds its open connection to a close at its next request. Exit
+      criterion 3 needs it.
 - [ ] The listener set holds `api_listen`, still refused by `node_refusals`. `Kind::Api`, the bind
       in the preflight, the serve after the commit and the stop of a dropped address.
       `Configurations` gains `management`, and `Served::store` and `Served::clear` write its slot.
@@ -1301,8 +1315,8 @@ that uses each.
 
 **Watch it fail.** The test of the socket's word over TCP fails with the extensions inserted on the
 TCP door. The test of ten wrong passwords fails with the second count put back. The test of a
-hundred good requests fails with the refund taken out. The test of two clients on one connection
-fails with `Remote` made once per connection. The test of a viewer's 8 MiB fails with the role
+hundred good requests fails with the refund taken out. The test of two clients of one proxy fails
+with the header ignored. The test of a viewer's 8 MiB fails with the role
 checked in the handler alone. The test of good and bad tries at once fails with `succeeded` that
 clears the whole key, as today.
 
