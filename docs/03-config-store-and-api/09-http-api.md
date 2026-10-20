@@ -410,10 +410,10 @@ history must not delay a configuration change.
       type, and a `PUT` body that is not text each answer with a problem document naming
       the part that is wrong. The size limit and the timeout are still the framework's
       bare statuses, because no extractor of ours sees them, and the manual says so.
-- [ ] No route reads its body or its path before the credential. Every write route takes its body
-      as `Bytes` and its path as `Path`, so axum reads both before the handler checks the caller,
-      up to the limit of a body. A layer of the router that checks the credential first would do it
-      for every route at once (review ZW1-06 of the zone routes, 2026-10-19).
+- [x] No route reads its body or its path before the credential. The guard of the role of
+      phase 10 checks the credential and the role on every route, after the route matched and
+      before axum reads the path or the body (`10-web-console/01-console-listener.md`, "The guards
+      of every door"). It came from review ZW1-06 of the zone routes, 2026-10-19.
 - [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
       the TCP listener, and ADR-018 holds that until phase 10 gives it TLS
       (ADR-086). Nothing reaches the socket through a proxy.
