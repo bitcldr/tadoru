@@ -32,11 +32,11 @@ the last good configuration keeps serving:
 tadoru config: ./data/config/zones/home/records.zone, setting configuration: is 16777300 bytes, and one zone file holds 16777216
 ```
 
-| The refusal says                                       | What to change                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------- |
-| `one zone file holds 16777216`                         | Make the master file smaller, or move a subtree of its names into a zone of its own |
-| `one configuration file holds 4194304`                 | Make the file smaller                                       |
-| `the most that a file of its kind holds`               | The same two bounds, met while the server read the file     |
+| The refusal says                                       | What to change                                                                                       |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `one zone file holds 16777216`                         | Make the master file smaller, or move a subtree of its names into a zone of its own                  |
+| `one configuration file holds 4194304`                 | Make the file smaller                                                                                |
+| `the most that a file of its kind holds`               | The same two bounds, met while the server read the file                                              |
 | `bytes in total` or `what a whole configuration holds` | Make the configuration smaller, the largest zones first. Sixteen master files at their bound fill it |
 
 ## A blocklist this server will not take
@@ -178,18 +178,18 @@ The rest of the group refusals read `clients.toml` alone:
 `zone.toml` names the kind of the zone, and some keys belong to one kind alone. The message names
 the key, and `tadoru config validate` reports a mistake in `zone.toml` before you apply anything.
 
-| The refusal says                                    | What to change                                                               |
-| --------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `that zone replication brings in a later release`   | Set `kind = "primary"`. This build has no secondary zones                    |
-| `is not a kind of zone`                             | Write `primary` or `stub`                                                    |
-| `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                       |
-| `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                                 |
-| `so this command has nothing to read`               | Give the command a primary zone. A stub holds no records of this server      |
-| `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there       |
-| `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                      |
-| `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`                    |
-| `holds no address` or `addresses, and a stub holds` | Write one to eight primaries                                                 |
-| `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like        |
+| The refusal says                                    | What to change                                                          |
+| --------------------------------------------------- | ----------------------------------------------------------------------- |
+| `that zone replication brings in a later release`   | Set `kind = "primary"`. This build has no secondary zones               |
+| `is not a kind of zone`                             | Write `primary` or `stub`                                               |
+| `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                  |
+| `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                            |
+| `so this command has nothing to read`               | Give the command a primary zone. A stub holds no records of this server |
+| `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there  |
+| `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                 |
+| `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`               |
+| `holds no address` or `addresses, and a stub holds` | Write one to eight primaries                                            |
+| `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like   |
 
 ## A static stub that is refused
 
@@ -204,21 +204,21 @@ file where no server is reachable, name no line, because the refusal is about th
 tadoru config: ./data/config/zones/corp/records.zone, line 5: the stub holds an address of www.corp.example., and no NS record of corp.example. names it. Name it in an NS record, or delete the address
 ```
 
-| The refusal says                                     | What to change                                                       |
-| ---------------------------------------------------- | -------------------------------------------------------------------- |
-| `holds no NS record`                                 | Write an NS record at `@` for each server                            |
-| `holds the NS set of its apex and the A and AAAA`    | Delete the record. A stub holds its servers alone                    |
-| `no NS record of`                                    | Name the server in an NS record, or delete the address               |
-| `every server of the stub`                           | Write an A or AAAA record for a server inside the zone               |
-| `more than 8 servers` or `more than 8 addresses`     | Keep at most eight servers, and at most eight addresses for each     |
-| `outside the zone`                                   | Delete the record. The address of a server outside comes from DNS    |
-| `under localhost`                                    | Name the servers of the zone, not this machine                       |
-| `sends no query there`                               | Write the address of the server on its network                       |
-| `that this server can ask`                           | Give one server an address it can use, or a way to its address      |
-| `twice`                                              | Delete one of the two lines                                          |
-| `reads no $INCLUDE`                                  | Write the records of that file in `records.zone`                     |
-| `turned off` or `an ANAME record`                    | Delete the line                                                      |
-| `is a master file, and a static stub holds`          | Write its records in `records.zone`, and delete that file            |
+| The refusal says                                  | What to change                                                    |
+| ------------------------------------------------- | ----------------------------------------------------------------- |
+| `holds no NS record`                              | Write an NS record at `@` for each server                         |
+| `holds the NS set of its apex and the A and AAAA` | Delete the record. A stub holds its servers alone                 |
+| `no NS record of`                                 | Name the server in an NS record, or delete the address            |
+| `every server of the stub`                        | Write an A or AAAA record for a server inside the zone            |
+| `more than 8 servers` or `more than 8 addresses`  | Keep at most eight servers, and at most eight addresses for each  |
+| `outside the zone`                                | Delete the record. The address of a server outside comes from DNS |
+| `under localhost`                                 | Name the servers of the zone, not this machine                    |
+| `sends no query there`                            | Write the address of the server on its network                    |
+| `that this server can ask`                        | Give one server an address it can use, or a way to its address    |
+| `twice`                                           | Delete one of the two lines                                       |
+| `reads no $INCLUDE`                               | Write the records of that file in `records.zone`                  |
+| `turned off` or `an ANAME record`                 | Delete the line                                                   |
+| `is a master file, and a static stub holds`       | Write its records in `records.zone`, and delete that file         |
 
 A file that reads makes the stub, and this server sends the questions under its name to those
 servers.
@@ -233,14 +233,14 @@ stub at a cut of your zone, or below it, is served. The message names the file a
 tadoru config: ./data/config/server.toml, setting forward[0].suffix: is the name of the stub zone corp. A forward and a stub cannot both answer one name. Delete the forward, or turn the stub off
 ```
 
-| The refusal says                         | What to change                                                   |
-| ---------------------------------------- | ---------------------------------------------------------------- |
-| `is the name of the stub zone`           | Delete the `[[forward]]`, or set `enabled = false` on the stub   |
-| `the name of the zone`                   | Delete the stub or the zone, or turn the zone off                |
-| `inside the zone`                        | Write a cut in the zone at the name of the stub, or delete it    |
-| `are both called`                        | Delete one of the two stubs                                      |
-| `and this server answers`                | Name the zone of the stub, not a name that this server keeps     |
-| `stub zones, and this build holds`       | Keep at most 32 stub zones                                       |
+| The refusal says                   | What to change                                                 |
+| ---------------------------------- | -------------------------------------------------------------- |
+| `is the name of the stub zone`     | Delete the `[[forward]]`, or set `enabled = false` on the stub |
+| `the name of the zone`             | Delete the stub or the zone, or turn the zone off              |
+| `inside the zone`                  | Write a cut in the zone at the name of the stub, or delete it  |
+| `are both called`                  | Delete one of the two stubs                                    |
+| `and this server answers`          | Name the zone of the stub, not a name that this server keeps   |
+| `stub zones, and this build holds` | Keep at most 32 stub zones                                     |
 
 A stub turned off still counts against a zone, so turning the stub off does not clear `the name of
 the zone`. A dynamic update that deletes the cut over a stub is refused with `inside the zone`, and
@@ -284,20 +284,20 @@ A rule of `[[update.allow]]` in `zone.toml` is checked when the zone is read and
 tadoru: ./data/config/zones/home/zone.toml, setting names: "laptop.example.net" is outside the zone home.arpa.
 ```
 
-| Refused                                                   | Why                                                          |
-| --------------------------------------------------------- | ------------------------------------------------------------ |
-| `[update]` with no `[[update.allow]]`                     | It reads like a policy and allows nothing                    |
-| A rule with no `from`, or with no `names`                 | A rule covers the networks and the names it names            |
-| A `from` entry that is not an address or a range          | A range is written as `192.168.1.0/24`, with no bit past it  |
-| An IPv4 range written in IPv6 form in `from`              | A sender of it arrives as an IPv4 address                    |
-| `::/96` or a range inside it in `from`, but `::/127`      | It writes IPv4 addresses in IPv6 form                        |
-| A link-local IPv6 address or range in `from`              | `fe80::1` names a different machine on every link            |
-| `0.0.0.0/0` or `::/0` in `from`                           | A rule names the networks it trusts                          |
-| A name outside the zone in `names`                        | A rule covers names of its own zone                          |
-| A `*` anywhere but as the whole first label of a name     | `*.` and a name is the one pattern; `host*` matches nothing  |
-| No `types`                                                | A rule covers the types it names, or `*` for every type      |
-| `*` with another entry in `types`                         | `*` already covers every type                                |
-| A type that only a question, a message or a signer makes  | An update never writes such a record                         |
+| Refused                                                  | Why                                                         |
+| -------------------------------------------------------- | ----------------------------------------------------------- |
+| `[update]` with no `[[update.allow]]`                    | It reads like a policy and allows nothing                   |
+| A rule with no `from`, or with no `names`                | A rule covers the networks and the names it names           |
+| A `from` entry that is not an address or a range         | A range is written as `192.168.1.0/24`, with no bit past it |
+| An IPv4 range written in IPv6 form in `from`             | A sender of it arrives as an IPv4 address                   |
+| `::/96` or a range inside it in `from`, but `::/127`     | It writes IPv4 addresses in IPv6 form                       |
+| A link-local IPv6 address or range in `from`             | `fe80::1` names a different machine on every link           |
+| `0.0.0.0/0` or `::/0` in `from`                          | A rule names the networks it trusts                         |
+| A name outside the zone in `names`                       | A rule covers names of its own zone                         |
+| A `*` anywhere but as the whole first label of a name    | `*.` and a name is the one pattern; `host*` matches nothing |
+| No `types`                                               | A rule covers the types it names, or `*` for every type     |
+| `*` with another entry in `types`                        | `*` already covers every type                               |
+| A type that only a question, a message or a signer makes | An update never writes such a record                        |
 
 ## An update that is refused
 
@@ -305,15 +305,15 @@ A client such as `nsupdate` or a DHCP server reads the answer code. NOERROR mean
 applied the update: the change is in the journal of the zone on the disk, and the next query reads
 it. An update that changes nothing gets NOERROR too. The other answers:
 
-| Answer                               | Why                                                                                   |
-| ------------------------------------ | ------------------------------------------------------------------------------------- |
-| REFUSED, with code 18                | A rule names you, and the update needs a name, type or transport it lacks. A name outside the zone is such a case, because no rule can name it. The code comes only over a connection, and only with an OPT record |
+| Answer                                           | Why                                                                                                                                                                                                                 |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| REFUSED, with code 18                            | A rule names you, and the update needs a name, type or transport it lacks. A name outside the zone is such a case, because no rule can name it. The code comes only over a connection, and only with an OPT record  |
 | REFUSED, with code 18 and the text `zone frozen` | A rule lets the update in, and the zone is frozen, or was frozen while the update waited: it takes no update until `tadoru zone thaw <zone-id>`. The code comes only over a connection, and only with an OPT record |
-| REFUSED, with no code                | No rule names you, or the zone section names no zone here, or one of the cases above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)) |
-| NOTAUTH                              | A rule names you, and the zone section names a name below the apex                    |
-| FORMERR                              | The zone section is not one SOA entry, or a rule names you and a record is broken     |
-| BADVERS                              | The OPT record of the update names an EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) version that this server does not speak    |
-| NXDOMAIN, YXDOMAIN, NXRRSET, YXRRSET | A prerequisite of the update does not hold, and nothing changed                       |
+| REFUSED, with no code                            | No rule names you, or the zone section names no zone here, or one of the cases above over UDP (User Datagram Protocol, [RFC 768](https://datatracker.ietf.org/doc/html/rfc768))                                     |
+| NOTAUTH                                          | A rule names you, and the zone section names a name below the apex                                                                                                                                                  |
+| FORMERR                                          | The zone section is not one SOA entry, or a rule names you and a record is broken                                                                                                                                   |
+| BADVERS                                          | The OPT record of the update names an EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) version that this server does not speak                                        |
+| NXDOMAIN, YXDOMAIN, NXRRSET, YXRRSET             | A prerequisite of the update does not hold, and nothing changed                                                                                                                                                     |
 
 SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already, or
 the update reached the deadline of its query, half a second past `resolution_deadline_ms`. The
@@ -371,10 +371,10 @@ the same refusal:
 tadoru config: ./data/config/zones/home-arpa, setting zones: zone home-arpa takes dynamic updates, and an edit of its records by hand could repeat or undo them, so freeze the zone first: tadoru zone freeze home-arpa. Then edit its files, and run tadoru zone thaw home-arpa
 ```
 
-| The refusal says                        | What to do                                                       |
-| --------------------------------------- | ---------------------------------------------------------------- |
-| `takes dynamic updates`                 | Run `tadoru zone freeze <zone-id>`, which writes the updates into `records.zone`. Edit the files, then run `tadoru zone thaw <zone-id>` |
-| `five minutes after the last change`    | A zone without an update rule took a change through the API or an ACME challenge. The server writes it into `records.zone` five minutes after the last one. Edit the file after that, or freeze the zone first |
+| The refusal says                             | What to do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `takes dynamic updates`                      | Run `tadoru zone freeze <zone-id>`, which writes the updates into `records.zone`. Edit the files, then run `tadoru zone thaw <zone-id>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `five minutes after the last change`         | A zone without an update rule took a change through the API or an ACME challenge. The server writes it into `records.zone` five minutes after the last one. Edit the file after that, or freeze the zone first                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `its journal does not read`, or `is stopped` | The server cannot read the journal of the zone, or it stops the zone, so it cannot say which changes the file lacks, and the zone takes no freeze. [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) has the way out, such as `tadoru zone journal cut` and `tadoru zone journal remake`. A stopped zone whose journal ends in a freeze names `tadoru zone journal cut` where the cut can work: with the server stopped, the cut at the freeze keeps it, and the next start finds the zone frozen, so `tadoru zone thaw` works again. Where the cut cannot work, such as over a journal header that the ledger does not match, the message says `known dead end` and names a backup. A frozen zone whose freeze frame is damaged, or whose journal is gone, is a known dead end in this release: restore it from a backup |
 
 A frozen zone takes no command that changes one of its files, whatever the file:
@@ -422,13 +422,13 @@ updates of its journal applied. These refusals come from that check:
 tadoru config: ./data/config/zones, setting zones: zone home changes, and the next start would stop it for its journal: transaction 1 starts from serial 1, and the zone is at 2
 ```
 
-| The refusal says                            | What to change                                                  |
-| ------------------------------------------- | --------------------------------------------------------------- |
-| `the next start would stop it for its journal` | The edit of `records.zone` does not fit the updates that the zone took since the last change. Undo the edit, or leave out the records that the updates changed. `tadoru zone journal cut` and `tadoru zone journal remake` take a journal only where the start stops the zone for it |
-| `The change can be submitted again`         | The server failed to open or read `control.sqlite`, the journal file of the zone, or a directory above it. Those directories are the directory of the zone, `zones/` and the state root. A start opens each of them for writing or for a sync, so give the server read and write access to them. Then apply the change again |
-| `break a rule of a set of zones`            | The zones as the change serves them break the rule after the colon, such as an MX at a name that is an alias. Each zone counts with the updates of its journal, at its files where nothing says which updates the files hold, or by its name alone where it is stopped. A rule that only the files break, where an update mends it, refuses nothing. Change or remove the record that the rule names |
-| `changed on the disk during this change`    | The `zone.toml` of the zone in the running generation, under `generations/` in the state root, changed while the server applied the change. Submit the change again. If the server then says that the revision does not match what was recorded, roll back with `tadoru config rollback` or restore from a backup |
-| `zone.toml of the running generation ... cannot be read` | The server cannot read that file under `generations/` in the state root. Give the server read access to it, or look at the disk, then submit the change again |
+| The refusal says                                         | What to change                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the next start would stop it for its journal`           | The edit of `records.zone` does not fit the updates that the zone took since the last change. Undo the edit, or leave out the records that the updates changed. `tadoru zone journal cut` and `tadoru zone journal remake` take a journal only where the start stops the zone for it                                                                                                                 |
+| `The change can be submitted again`                      | The server failed to open or read `control.sqlite`, the journal file of the zone, or a directory above it. Those directories are the directory of the zone, `zones/` and the state root. A start opens each of them for writing or for a sync, so give the server read and write access to them. Then apply the change again                                                                         |
+| `break a rule of a set of zones`                         | The zones as the change serves them break the rule after the colon, such as an MX at a name that is an alias. Each zone counts with the updates of its journal, at its files where nothing says which updates the files hold, or by its name alone where it is stopped. A rule that only the files break, where an update mends it, refuses nothing. Change or remove the record that the rule names |
+| `changed on the disk during this change`                 | The `zone.toml` of the zone in the running generation, under `generations/` in the state root, changed while the server applied the change. Submit the change again. If the server then says that the revision does not match what was recorded, roll back with `tadoru config rollback` or restore from a backup                                                                                    |
+| `zone.toml of the running generation ... cannot be read` | The server cannot read that file under `generations/` in the state root. Give the server read access to it, or look at the disk, then submit the change again                                                                                                                                                                                                                                        |
 
 A `[[forward]]` can be refused for a name that an update changed, while the zone file still holds
 the delegation:
@@ -460,13 +460,13 @@ zone or keeps it at its files. Where an update did not finish, it marks the zone
 the server stops. The rest of the server answers in each case. `tadoru health` counts these zones,
 and the `zones` list of the health route names each zone with the reason.
 
-| State       | The zone answers           | Why                                                                                   |
-| ----------- | -------------------------- | ------------------------------------------------------------------------------------- |
-| `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again |
+| State       | The zone answers           | Why                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again                                                                                                                                                                                                                       |
 | `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
-| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
-| `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration |
-| `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw` |
+| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal                                 |
+| `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                  |
+| `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                  |
 
 `tadoru zone freeze` refuses a zone that is `off`, `stopped`, `at_files` or `unsettled`, and a zone
 that the configuration does not hold, with the reason after `takes no freeze:`. A frozen zone
@@ -511,7 +511,7 @@ The server stops a zone whose journal is lost, and writes nothing for it. The re
   journal of the zone, or a journal of the zone that the server does not know as its current one.
   A file of another zone stops the zone with `the journal belongs to another zone`.
 - `the journal is missing or its header is cut short, and a waiting command can have written to
-  it`: a command that the last run did not finish can be in the missing file.
+it`: a command that the last run did not finish can be in the missing file.
 - `the journal is missing, and the ledger cannot be read`: `control.sqlite` cannot be read, and
   something says that the zone had a journal.
 
@@ -575,15 +575,15 @@ the `$INCLUDE`, and the last good configuration keeps serving:
 tadoru config: ./data/config/zones/home/records.zone, line 6: iot.zone is not a file of the zone's directory
 ```
 
-| The refusal says                          | What to change                                                       |
-| ----------------------------------------- | -------------------------------------------------------------------- |
-| `is not a file of this zone`              | Name a `*.zone` file of the zone's directory, in letters, digits, `-` and `_`, with no leading dot |
-| `is not a file of the zone's directory`   | Write the file beside `records.zone`, or correct the name            |
-| `is already open above this line`         | Remove the `$INCLUDE` that leads back to a file above it              |
-| `levels one zone nests`                   | Move the records of the deepest file into the file that includes it  |
-| `files one zone reads`                    | Join small files, or move a subtree into a zone of its own            |
-| `bytes of text one zone reads`            | Include a large file once, or move a subtree into a zone of its own   |
-| `takes a file and an origin`              | Remove the third value from the `$INCLUDE` line                       |
+| The refusal says                        | What to change                                                                                     |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `is not a file of this zone`            | Name a `*.zone` file of the zone's directory, in letters, digits, `-` and `_`, with no leading dot |
+| `is not a file of the zone's directory` | Write the file beside `records.zone`, or correct the name                                          |
+| `is already open above this line`       | Remove the `$INCLUDE` that leads back to a file above it                                           |
+| `levels one zone nests`                 | Move the records of the deepest file into the file that includes it                                |
+| `files one zone reads`                  | Join small files, or move a subtree into a zone of its own                                         |
+| `bytes of text one zone reads`          | Include a large file once, or move a subtree into a zone of its own                                |
+| `takes a file and an origin`            | Remove the third value from the `$INCLUDE` line                                                    |
 
 A refusal on a line of an included file names that file, such as `zones/home/iot.zone, line 2`.
 
@@ -641,15 +641,15 @@ file and the line:
 tadoru config: ./data/config/zones/home/records.zone, line 7: it starts with a space after an ;off line, so it takes the owner of the line above the ;off line and not the owner of the record turned off. Write its owner
 ```
 
-| The refusal says                                | What to change                                                |
-| ----------------------------------------------- | ------------------------------------------------------------- |
-| `holds no record`                               | Write the record after the mark, or delete the line           |
-| `starts with a space. A record turned off`      | Write the owner of the record after the mark                  |
-| `holds a directive`                             | Delete the mark. Only a record is turned off                  |
-| `turns no ANAME off`                            | Delete the line, or write the ANAME record without the mark   |
-| `holds a SOA record`                            | Delete the line, and change the SOA record itself              |
-| `starts with a space after an ;off line`        | Write the owner at the start of the line                      |
-| `both served and turned off`                    | Delete the record or its `;off` line                          |
+| The refusal says                           | What to change                                              |
+| ------------------------------------------ | ----------------------------------------------------------- |
+| `holds no record`                          | Write the record after the mark, or delete the line         |
+| `starts with a space. A record turned off` | Write the owner of the record after the mark                |
+| `holds a directive`                        | Delete the mark. Only a record is turned off                |
+| `turns no ANAME off`                       | Delete the line, or write the ANAME record without the mark |
+| `holds a SOA record`                       | Delete the line, and change the SOA record itself           |
+| `starts with a space after an ;off line`   | Write the owner at the start of the line                    |
+| `both served and turned off`               | Delete the record or its `;off` line                        |
 
 The last refusal is for the line after an `;off` line. Another server reads the `;off` line as a
 comment and gives the next line the owner of the line above it. The line looks like it belongs to the
@@ -703,14 +703,14 @@ tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home h
 
 The message names the rule. Find the words of the left column in it:
 
-| The refusal says                                      | What to change                                              |
-| ----------------------------------------------------- | ----------------------------------------------------------- |
-| `holds no A or AAAA record`                           | Delete the A and AAAA records of the name. The ANAME gives both |
-| `a CNAME owner holds nothing else`                    | Keep the CNAME or the ANAME at the name, not both           |
-| `a cut holds NS, DS and glue only`                    | Move the ANAME off the delegation                           |
-| `the names below a cut belong to the zone below it`   | Write the ANAME in the zone that the delegation leads to    |
-| `a DNAME maps every name below its owner`             | Move the ANAME out from under the DNAME                     |
-| `one name holds at most 8 ANAME records`              | Delete records until eight are left                         |
+| The refusal says                                    | What to change                                                  |
+| --------------------------------------------------- | --------------------------------------------------------------- |
+| `holds no A or AAAA record`                         | Delete the A and AAAA records of the name. The ANAME gives both |
+| `a CNAME owner holds nothing else`                  | Keep the CNAME or the ANAME at the name, not both               |
+| `a cut holds NS, DS and glue only`                  | Move the ANAME off the delegation                               |
+| `the names below a cut belong to the zone below it` | Write the ANAME in the zone that the delegation leads to        |
+| `a DNAME maps every name below its owner`           | Move the ANAME out from under the DNAME                         |
+| `one name holds at most 8 ANAME records`            | Delete records until eight are left                             |
 
 A target that leads to an ANAME is refused as well. It can be a name with an ANAME, or a name that a
 wildcard ANAME covers. It can also be a name that a CNAME or a DNAME of your zones leads to:
@@ -835,18 +835,18 @@ tadoru: ./data/config/server.toml, setting forward[0].suffix: is localhost or a 
 
 The common refusals come from `server.toml` alone, so `tadoru config validate` reports them:
 
-| The refusal says                      | What to change                                                         |
-| ------------------------------------- | ---------------------------------------------------------------------- |
-| `is not a name`                       | The suffix. An empty string and a label over 63 characters are refused |
-| `is the root`                         | Use `forwarders` for every name, which is the list that means that     |
-| `is localhost or a name under it`     | Another suffix. This server answers `localhost` itself                 |
-| `is invalid or a name under it`       | Another suffix. Every name there answers that it does not exist        |
-| `is resolver.arpa or a name under it` | Delete the entry. This server answers what its own encrypted endpoints are, and a forward for `arpa` still leaves `resolver.arpa` here |
-| `already sends that suffix somewhere` | Delete one of the two entries with the same suffix                     |
-| `holds no address`                    | Write an address in `to`, or delete the entry                          |
-| `holds a control character`           | The note. Write one line of plain text                                 |
-| `mixes plain and encrypted destinations` | Make every destination of the forward encrypted, or every one plain  |
-| `addresses in all`                    | A forward carries 8 addresses. Each address in the parentheses of an encrypted destination counts |
+| The refusal says                         | What to change                                                                                                                         |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `is not a name`                          | The suffix. An empty string and a label over 63 characters are refused                                                                 |
+| `is the root`                            | Use `forwarders` for every name, which is the list that means that                                                                     |
+| `is localhost or a name under it`        | Another suffix. This server answers `localhost` itself                                                                                 |
+| `is invalid or a name under it`          | Another suffix. Every name there answers that it does not exist                                                                        |
+| `is resolver.arpa or a name under it`    | Delete the entry. This server answers what its own encrypted endpoints are, and a forward for `arpa` still leaves `resolver.arpa` here |
+| `already sends that suffix somewhere`    | Delete one of the two entries with the same suffix                                                                                     |
+| `holds no address`                       | Write an address in `to`, or delete the entry                                                                                          |
+| `holds a control character`              | The note. Write one line of plain text                                                                                                 |
+| `mixes plain and encrypted destinations` | Make every destination of the forward encrypted, or every one plain                                                                    |
+| `addresses in all`                       | A forward carries 8 addresses. Each address in the parentheses of an encrypted destination counts                                      |
 
 An encrypted destination in `to` is refused for the reasons an encrypted entry of `forwarders` is.
 The refusal names it by its place, such as `forward[0].to[1]`. [Configuration](configuration.md)
@@ -908,18 +908,18 @@ tadoru: ./data/config/server.toml, setting negative_trust_anchor[0].until: is "2
 
 These refusals come from `server.toml` alone, so `tadoru config validate` reports them:
 
-| The refusal says                           | What to change                                              |
-| ------------------------------------------ | ----------------------------------------------------------- |
-| `holds 33 entries`                         | Delete entries that ended. A file carries 32 at most        |
-| `is missing`                               | Write the `suffix` or the `until` that the entry lacks      |
-| `is not a name`                            | The suffix. Write one domain name                           |
-| `is the root`                              | Use `dnssec_validation = false` to stop validation for all  |
-| `already names that suffix`                | Delete one of the two entries with the same suffix          |
-| `it has no offset`                         | Add an offset to `until`, such as `Z` for UTC               |
-| `it needs both a date and a time of day`   | Add a time of day to `until`                                |
-| `that is not a date and time`              | Write `until` as a date, a time and an offset               |
-| `that is before 1970 or after 9999`        | Write an `until` between those years                        |
-| `holds a control character`                | The note. Write one line of plain text                      |
+| The refusal says                         | What to change                                             |
+| ---------------------------------------- | ---------------------------------------------------------- |
+| `holds 33 entries`                       | Delete entries that ended. A file carries 32 at most       |
+| `is missing`                             | Write the `suffix` or the `until` that the entry lacks     |
+| `is not a name`                          | The suffix. Write one domain name                          |
+| `is the root`                            | Use `dnssec_validation = false` to stop validation for all |
+| `already names that suffix`              | Delete one of the two entries with the same suffix         |
+| `it has no offset`                       | Add an offset to `until`, such as `Z` for UTC              |
+| `it needs both a date and a time of day` | Add a time of day to `until`                               |
+| `that is not a date and time`            | Write `until` as a date, a time and an offset              |
+| `that is before 1970 or after 9999`      | Write an `until` between those years                       |
+| `holds a control character`              | The note. Write one line of plain text                     |
 
 A note over 255 bytes is refused with a message that gives its size. Write one sentence, and put
 the rest in a `#` comment.
@@ -927,11 +927,11 @@ the rest in a `#` comment.
 Three more refusals come from a change you apply, and not from `tadoru config validate`. Each is
 about a new or changed entry. An entry that the running file already holds is not checked again.
 
-| The refusal says                                       | What to change                                   |
-| ------------------------------------------------------ | ------------------------------------------------ |
-| `which is not in the future`                           | Write an `until` after now, or delete the entry  |
-| `An entry ends at most 7 days after it is written`     | Write an `until` within 7 days of now            |
-| `cannot be checked, because the clock of this machine` | Wait until a time client sets the clock          |
+| The refusal says                                       | What to change                                  |
+| ------------------------------------------------------ | ----------------------------------------------- |
+| `which is not in the future`                           | Write an `until` after now, or delete the entry |
+| `An entry ends at most 7 days after it is written`     | Write an `until` within 7 days of now           |
+| `cannot be checked, because the clock of this machine` | Wait until a time client sets the clock         |
 
 While the clock is not trusted, you can still delete an entry. A shorter `until` is a changed entry,
 so it waits for the clock.
@@ -965,20 +965,20 @@ The server also reads both files every hour. A file that is wrong then leaves th
 serving. The log shows the warning `the TLS certificate did not reload`, with the same line in it.
 The warning comes again every hour until the file is right.
 
-| The refusal says                                | What to change                                                       |
-| ----------------------------------------------- | -------------------------------------------------------------------- |
-| `which does not open`                           | The path, or the permissions of a directory on it                    |
-| `which is not a regular file`                   | The path. A directory or a named pipe is not a certificate           |
-| `which uid ... owns`                            | The owner. Root or the account that runs the server must own it     |
-| `with mode ...`                                 | The mode. Run `chmod` without the bits that the line names          |
-| `which is larger than 1 MiB` or `which is not PEM` | The path. It names a file that is not the certificate or the key |
-| `whose first certificate does not parse`        | The certificate path. It names a file that holds no X.509 certificate |
-| `which holds no certificate`                    | The certificate path. It names the key, or a file with no chain      |
-| `which holds no private key`                    | The key path. It names the certificate, or a file with no key       |
-| `private keys. It must hold one`                | The key file. Keep the key of the leaf alone                        |
-| `is not a kind the server signs with`           | The key. Order a certificate with ECDSA P-256 or RSA of 2048 bits   |
-| `is RSA of ... bits`                            | The key. Order a certificate with an RSA key of 2048 bits or more   |
-| `is not the key of the first certificate`       | One of the two paths. The leaf and its key belong together, leaf first |
+| The refusal says                                   | What to change                                                         |
+| -------------------------------------------------- | ---------------------------------------------------------------------- |
+| `which does not open`                              | The path, or the permissions of a directory on it                      |
+| `which is not a regular file`                      | The path. A directory or a named pipe is not a certificate             |
+| `which uid ... owns`                               | The owner. Root or the account that runs the server must own it        |
+| `with mode ...`                                    | The mode. Run `chmod` without the bits that the line names             |
+| `which is larger than 1 MiB` or `which is not PEM` | The path. It names a file that is not the certificate or the key       |
+| `whose first certificate does not parse`           | The certificate path. It names a file that holds no X.509 certificate  |
+| `which holds no certificate`                       | The certificate path. It names the key, or a file with no chain        |
+| `which holds no private key`                       | The key path. It names the certificate, or a file with no key          |
+| `private keys. It must hold one`                   | The key file. Keep the key of the leaf alone                           |
+| `is not a kind the server signs with`              | The key. Order a certificate with ECDSA P-256 or RSA of 2048 bits      |
+| `is RSA of ... bits`                               | The key. Order a certificate with an RSA key of 2048 bits or more      |
+| `is not the key of the first certificate`          | One of the two paths. The leaf and its key belong together, leaf first |
 
 certbot names the pair `fullchain.pem` and `privkey.pem`. `cert.pem` holds the leaf alone and
 works too. `chain.pem` holds no leaf, and its key never matches.
@@ -988,36 +988,36 @@ works too. `chain.pem` holds no leaf, and its key never matches.
 The settings that start with `acme_` are checked when a revision is applied, as every setting is.
 The refusal names `node.toml` and the setting. The old revision keeps serving.
 
-| The refusal says                                   | What to change                                                  |
-| -------------------------------------------------- | --------------------------------------------------------------- |
-| `acme_names` `names a certificate to order, and tls_certificate_file names one to read` | Keep the files or `acme_names`, not both |
-| `acme_terms_agreed` `is not true`                  | Read the terms of the authority, and set it to `true`           |
-| `acme_names` `no encrypted listener would serve it` | Name an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen` |
-| `acme_http_listen` `is empty`                      | Name the address for port 80, or set `acme_challenge = "tls-alpn-01"` |
-| `acme_challenge` `is not a challenge`              | Write `"http-01"`, `"tls-alpn-01"` or `"dns-01"`                 |
-| `too long for dns-01`                              | Shorten the base name, without `*.`, to 237 characters. Its record name adds `_acme-challenge.` in front |
-| `which is in no zone of this server`               | Add a zone that holds `_acme-challenge.` and the name, or choose another challenge |
-| `no zone of this server holds the target`          | Add a zone that holds the target of the CNAME at `_acme-challenge`, or point the CNAME into a zone of yours |
-| `is answered by the built-in zone`                 | Hold the record in another zone. A built-in zone, such as the one of `resolver.arpa`, answers that name ahead of yours |
-| `holds a record of type`                           | Move that record off the name of the challenge, or point the challenge elsewhere with a CNAME |
-| `holds an ANAME at`                                | Move the ANAME off the name of the challenge, or point the challenge elsewhere with a CNAME |
-| `has a lifetime of` ... `seconds`                  | Give each TXT record at the name of the challenge a lifetime of 60 seconds, or point the challenge elsewhere with a CNAME. A TXT set keeps one lifetime, and the record of the challenge has 60 |
-| `is turned off`                                    | Turn the zone on, or let another zone hold the record           |
-| `is split by $INCLUDE`                             | Put the records of the zone in `records.zone` alone, or give `_acme-challenge` a zone of its own |
-| `answers only the networks of its query_from`      | Write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone |
-| `hands` ... `to other servers`                     | The owner is at or below a delegation. Hold the record in the zone below, or delete the NS records |
-| `maps every name below` ... `with a DNAME`         | Move the name out from under the DNAME                          |
-| `finds no address for it`                          | Give the name server an A or AAAA record in a zone of yours, add a `[[forward]]` for its name, or set `forwarders` |
-| `holds a CNAME at` ... `as well`                   | Point the CNAME at `_acme-challenge` at the name that takes the record |
-| `acme_challenge` `is "tls-alpn-01"`                | Name an address in `tls_listen` or `https_listen`. The check runs over TCP |
-| `is an IP address`                                 | Name a host name. The server orders certificates for names alone |
-| `is a wildcard`                                    | Set `acme_challenge = "dns-01"`, or name each host. An authority proves a wildcard through DNS-01 alone |
-| `is not a host name`                               | The name. Labels of letters, digits and hyphens                 |
-| `is named twice`                                   | Remove the second entry, in `acme_names`, `acme_contact` or `acme_http_listen` |
-| `one certificate holds 100 at most`                | Split the names across two servers, or remove some              |
-| `acme_directory` `is not "letsencrypt"`            | Write `letsencrypt`, `letsencrypt-staging` or an `https://` URL  |
-| `acme_contact` `is not a mailto: address`          | Write `mailto:` and the address                                 |
-| `acme_http_listen` `is also in`                    | Choose another address or port. One TCP port serves one protocol |
+| The refusal says                                                                        | What to change                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `acme_names` `names a certificate to order, and tls_certificate_file names one to read` | Keep the files or `acme_names`, not both                                                                                                                                                        |
+| `acme_terms_agreed` `is not true`                                                       | Read the terms of the authority, and set it to `true`                                                                                                                                           |
+| `acme_names` `no encrypted listener would serve it`                                     | Name an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`                                                                                                                |
+| `acme_http_listen` `is empty`                                                           | Name the address for port 80, or set `acme_challenge = "tls-alpn-01"`                                                                                                                           |
+| `acme_challenge` `is not a challenge`                                                   | Write `"http-01"`, `"tls-alpn-01"` or `"dns-01"`                                                                                                                                                |
+| `too long for dns-01`                                                                   | Shorten the base name, without `*.`, to 237 characters. Its record name adds `_acme-challenge.` in front                                                                                        |
+| `which is in no zone of this server`                                                    | Add a zone that holds `_acme-challenge.` and the name, or choose another challenge                                                                                                              |
+| `no zone of this server holds the target`                                               | Add a zone that holds the target of the CNAME at `_acme-challenge`, or point the CNAME into a zone of yours                                                                                     |
+| `is answered by the built-in zone`                                                      | Hold the record in another zone. A built-in zone, such as the one of `resolver.arpa`, answers that name ahead of yours                                                                          |
+| `holds a record of type`                                                                | Move that record off the name of the challenge, or point the challenge elsewhere with a CNAME                                                                                                   |
+| `holds an ANAME at`                                                                     | Move the ANAME off the name of the challenge, or point the challenge elsewhere with a CNAME                                                                                                     |
+| `has a lifetime of` ... `seconds`                                                       | Give each TXT record at the name of the challenge a lifetime of 60 seconds, or point the challenge elsewhere with a CNAME. A TXT set keeps one lifetime, and the record of the challenge has 60 |
+| `is turned off`                                                                         | Turn the zone on, or let another zone hold the record                                                                                                                                           |
+| `is split by $INCLUDE`                                                                  | Put the records of the zone in `records.zone` alone, or give `_acme-challenge` a zone of its own                                                                                                |
+| `answers only the networks of its query_from`                                           | Write `query_from = ["0.0.0.0/0", "::/0"]` in the `zone.toml` of the zone                                                                                                                       |
+| `hands` ... `to other servers`                                                          | The owner is at or below a delegation. Hold the record in the zone below, or delete the NS records                                                                                              |
+| `maps every name below` ... `with a DNAME`                                              | Move the name out from under the DNAME                                                                                                                                                          |
+| `finds no address for it`                                                               | Give the name server an A or AAAA record in a zone of yours, add a `[[forward]]` for its name, or set `forwarders`                                                                              |
+| `holds a CNAME at` ... `as well`                                                        | Point the CNAME at `_acme-challenge` at the name that takes the record                                                                                                                          |
+| `acme_challenge` `is "tls-alpn-01"`                                                     | Name an address in `tls_listen` or `https_listen`. The check runs over TCP                                                                                                                      |
+| `is an IP address`                                                                      | Name a host name. The server orders certificates for names alone                                                                                                                                |
+| `is a wildcard`                                                                         | Set `acme_challenge = "dns-01"`, or name each host. An authority proves a wildcard through DNS-01 alone                                                                                         |
+| `is not a host name`                                                                    | The name. Labels of letters, digits and hyphens                                                                                                                                                 |
+| `is named twice`                                                                        | Remove the second entry, in `acme_names`, `acme_contact` or `acme_http_listen`                                                                                                                  |
+| `one certificate holds 100 at most`                                                     | Split the names across two servers, or remove some                                                                                                                                              |
+| `acme_directory` `is not "letsencrypt"`                                                 | Write `letsencrypt`, `letsencrypt-staging` or an `https://` URL                                                                                                                                 |
+| `acme_contact` `is not a mailto: address`                                               | Write `mailto:` and the address                                                                                                                                                                 |
+| `acme_http_listen` `is also in`                                                         | Choose another address or port. One TCP port serves one protocol                                                                                                                                |
 
 ## An ACME order that fails
 
@@ -1033,26 +1033,26 @@ A refusal of the authority reads `the <step> step failed with <type>: <detail>`.
 that RFC 8555 defines, such as `urn:ietf:params:acme:error:connection`. The detail is the text of
 the authority, and it usually names the address it tried.
 
-| The type ends in        | What it means, and what to do                                                    |
-| ----------------------- | -------------------------------------------------------------------------------- |
-| `connection`            | The authority did not reach the server. Forward port 80, or 443 for `tls-alpn-01`, to this server, and open the firewall |
-| `unauthorized`          | Another server answered the check. The forward or the name points somewhere else, such as a reverse proxy on port 80 |
-| `dns`                   | The name did not resolve at the authority. Check the public record of the name   |
-| `caa`                   | A CAA record of the domain does not allow this authority. Add the authority to it, or remove the record |
-| `tls`                   | The `tls-alpn-01` handshake failed. Port 443 reaches another server              |
-| `rejectedIdentifier`    | The authority does not issue for this name, such as a name under `.local`        |
-| `rateLimited`           | A limit of the authority. The server waits for the time the authority names, where that is longer than its own wait, up to 7 days |
+| The type ends in     | What it means, and what to do                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `connection`         | The authority did not reach the server. Forward port 80, or 443 for `tls-alpn-01`, to this server, and open the firewall          |
+| `unauthorized`       | Another server answered the check. The forward or the name points somewhere else, such as a reverse proxy on port 80              |
+| `dns`                | The name did not resolve at the authority. Check the public record of the name                                                    |
+| `caa`                | A CAA record of the domain does not allow this authority. Add the authority to it, or remove the record                           |
+| `tls`                | The `tls-alpn-01` handshake failed. Port 443 reaches another server                                                               |
+| `rejectedIdentifier` | The authority does not issue for this name, such as a name under `.local`                                                         |
+| `rateLimited`        | A limit of the authority. The server waits for the time the authority names, where that is longer than its own wait, up to 7 days |
 
 Other failures name what went wrong on the way:
 
-| The problem says                                   | What to do                                                       |
-| -------------------------------------------------- | ---------------------------------------------------------------- |
-| `the authority could not be reached`               | Check the network of the server, and that the directory URL is right |
-| `requires external account binding`                | The authority needs a key from you, which the server does not support. Use another authority |
-| `the order took longer than 10 minutes`            | The authority did not finish. The next attempt starts over      |
-| `the store failed`                                 | The server failed to write `pki/acme/`. Check the disk and the owner of the state root |
+| The problem says                                                | What to do                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the authority could not be reached`                            | Check the network of the server, and that the directory URL is right                                                                                                                                                                                                                                                                                                        |
+| `requires external account binding`                             | The authority needs a key from you, which the server does not support. Use another authority                                                                                                                                                                                                                                                                                |
+| `the order took longer than 10 minutes`                         | The authority did not finish. The next attempt starts over                                                                                                                                                                                                                                                                                                                  |
+| `the store failed`                                              | The server failed to write `pki/acme/`. Check the disk and the owner of the state root                                                                                                                                                                                                                                                                                      |
 | `the name servers did not all hold the record within 5 minutes` | Read the server, the address and the reason that the problem names for each. `no answer` from an address of this network is often a router without NAT loopback: list that address in `acme_dns01_skip`. `has no AA bit` means a resolver answered at that address, not the zone. `holds no TXT record` or `holds no CNAME` means that server holds an old copy of the zone |
-| `the name servers of zone` ... `are not known`     | The server found no address for a name server of the zone. Give the name server an A or AAAA record in a zone of yours, or a `[[forward]]` for its name |
+| `the name servers of zone` ... `are not known`                  | The server found no address for a name server of the zone. Give the name server an A or AAAA record in a zone of yours, or a `[[forward]]` for its name                                                                                                                                                                                                                     |
 
 A second warning reads `the retry of a DNS-01 order waits the negative lifetime of its zone`. It
 comes after a failed `dns-01` order whose record the authority was told to read. A resolver of the
@@ -1073,16 +1073,16 @@ A DoH request that the server cannot answer gets an HTTP status other than 200, 
 answer. The status says which part of the request failed. The server checks in the order of this
 table, and the first failure answers. A GET skips the row of 408, because it has no body.
 
-| Status | What it means                                                                   |
-| ------ | ------------------------------------------------------------------------------- |
-| 403    | The peer of `http_listen` is not in `http_trust`                                |
-| 404    | The path is not `http_path`                                                     |
-| 408    | A POST body did not arrive in 10 seconds                                        |
-| 405    | The method is not GET or POST                                                   |
-| 400    | A trusted proxy named no client, or the request does not carry one DNS query    |
-| 406    | The `Accept` header does not allow `application/dns-message`                    |
-| 415    | A POST has another `Content-Type` than `application/dns-message`                |
-| 413    | A POST body is longer than 65535 octets                                         |
+| Status | What it means                                                                |
+| ------ | ---------------------------------------------------------------------------- |
+| 403    | The peer of `http_listen` is not in `http_trust`                             |
+| 404    | The path is not `http_path`                                                  |
+| 408    | A POST body did not arrive in 10 seconds                                     |
+| 405    | The method is not GET or POST                                                |
+| 400    | A trusted proxy named no client, or the request does not carry one DNS query |
+| 406    | The `Accept` header does not allow `application/dns-message`                 |
+| 415    | A POST has another `Content-Type` than `application/dns-message`             |
+| 413    | A POST body is longer than 65535 octets                                      |
 
 403 on every request means that the proxy is not in `http_trust`. The address in that list must
 be the address that the server sees the proxy connect from. A proxy on the same machine that
@@ -1287,16 +1287,17 @@ sqlite3 /path/to/state/control.sqlite \
 
 ## The API refuses
 
-| Answer | Means                                                                                                                                                                                                                                                                                                                          | Do                                                                                                                                                                                                          |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 401    | No credentials, or none this server knows                                                                                                                                                                                                                                                                                      | Log in again, or use a token that exists                                                                                                                                                                    |
-| 403    | A role that is not allowed, or a cookie without its forgery token                                                                                                                                                                                                                                                              | Use an account with the role, or send `x-csrf-token`                                                                                                                                                        |
-| 408    | The body did not arrive within 10 seconds of the head (`body-too-slow`)                                                                                                                                                                                                                                                        | Send the request again from a faster link                                                                                                                                                                   |
-| 409    | The revision moved, that change was already refused, or the key names a change of the records of a zone                                                                                                                                                                                                                        | Read again and send the new `If-Match`, or a new `Idempotency-Key`                                                                                                                                          |
-| 413    | The body passes the limit of the route (`body-too-large`)                                                                                                                                                                                                                                                                      | Send a smaller body. The answer names the limit                                                                                                                                                             |
-| 422    | A setting the server cannot use                                                                                                                                                                                                                                                                                                | Read the `setting` and `line` in the problem document                                                                                                                                                       |
-| 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)                                                                                                                                                                                                                             | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                                                                                                                       |
-| 503    | The query log is off, a change did not settle in time (`still-writing`), too many changes wait (`too-many-changes`), the server is stopping (`stopping`), too many bodies arrive at once (`busy`), the request ran out of time with nothing recorded (`out-of-time`), or the ledger did not answer for a key (`ledger-unread`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions`. After `stopping`, send it again once the server is back. Otherwise try again in a moment |
+| Answer | Means                                                                                                                                                                                                                                                                                                                          | Do                                                                                                                                                                                                                                               |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 400    | A proxy of `api_trust` named no single client in `api_client_header` (`proxy-header`)                                                                                                                                                                                                                                          | Make the proxy add the address it saw as the last entry of that header, as Caddy and Traefik do and nginx does with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. The warning in the server log names the proxy and the header |
+| 401    | No credentials, or none this server knows                                                                                                                                                                                                                                                                                      | Log in again, or use a token that exists                                                                                                                                                                                                         |
+| 403    | A role that is not allowed, or a cookie without its forgery token                                                                                                                                                                                                                                                              | Use an account with the role, or send `x-csrf-token`                                                                                                                                                                                             |
+| 408    | The body did not arrive within 10 seconds of the head (`body-too-slow`)                                                                                                                                                                                                                                                        | Send the request again from a faster link                                                                                                                                                                                                        |
+| 409    | The revision moved, that change was already refused, or the key names a change of the records of a zone                                                                                                                                                                                                                        | Read again and send the new `If-Match`, or a new `Idempotency-Key`                                                                                                                                                                               |
+| 413    | The body passes the limit of the route (`body-too-large`)                                                                                                                                                                                                                                                                      | Send a smaller body. The answer names the limit                                                                                                                                                                                                  |
+| 422    | A setting the server cannot use                                                                                                                                                                                                                                                                                                | Read the `setting` and `line` in the problem document                                                                                                                                                                                            |
+| 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)                                                                                                                                                                                                                             | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                                                                                                                                                            |
+| 503    | The query log is off, a change did not settle in time (`still-writing`), too many changes wait (`too-many-changes`), the server is stopping (`stopping`), too many bodies arrive at once (`busy`), the request ran out of time with nothing recorded (`out-of-time`), or the ledger did not answer for a key (`ledger-unread`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions`. After `stopping`, send it again once the server is back. Otherwise try again in a moment                                      |
 
 The blocking routes have six of their own. The `type` in the document says which:
 
@@ -1449,19 +1450,19 @@ These five commands work on the zones of the running server, over its socket. Ea
 revision, and the server refuses what it refuses for the same edit of the files. Each refusal says
 what the server said, and the notes below follow it:
 
-| The refusal says                                         | What it means, and what to do                                                                                                                                                                  |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no server is answering on`                              | The commands need the server running. Start it, then run the command again. Run the command as the user of the server or as root                                                               |
-| `A create of zone ... sent before can have landed`       | A zone of that id exists. Where a create sent before lost its answer, it landed: `tadoru zone list` shows the zone. The id can also name a stub zone, which these commands do not make         |
-| `A delete of zone ... sent before can have landed`       | The server holds no zone of that id. Where a delete sent before lost its answer, it landed. The id can also name a stub zone: change a stub through the files of its directory              |
-| `is a stub zone, which`                                  | `enable` and `disable` do not change a stub zone. Set `enabled` in its `zone.toml` under `zones/` in the configuration root                                                                    |
-| `The configuration moved after this read zone`           | Another change landed between the read of the zone and the change, such as the same command sent before. Run the command again, which reads the zone again                                     |
-| `The change can have landed`                             | The server had not settled the change when it answered. `tadoru zone list` shows whether it landed. Where it did not, run the command again                                                    |
-| `Nothing was applied`                                    | Other changes landed each time the server checked this one. Run the command again                                                                                                              |
-| `did not say whether zone ... is on`                     | The answer of the server to the read of the zone holds no `enabled`, such as from a build that does not match this one. Run the `tadoru` of the running server                                 |
-| `said nothing about a revision`                          | The answer to the change holds no revision, so the command cannot tell whether it landed. `tadoru zone list` shows the zones as they stand                                                     |
-| `the list of zones is not JSON this build reads`         | The answer of the server to the list does not read. Run the `tadoru` of the running server                                                                                                     |
-| `frozen`                                                 | The zone is frozen, and a delete or a change of it waits for its thaw: `tadoru zone thaw <zone>`                                                                                              |
+| The refusal says                                   | What it means, and what to do                                                                                                                                                          |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no server is answering on`                        | The commands need the server running. Start it, then run the command again. Run the command as the user of the server or as root                                                       |
+| `A create of zone ... sent before can have landed` | A zone of that id exists. Where a create sent before lost its answer, it landed: `tadoru zone list` shows the zone. The id can also name a stub zone, which these commands do not make |
+| `A delete of zone ... sent before can have landed` | The server holds no zone of that id. Where a delete sent before lost its answer, it landed. The id can also name a stub zone: change a stub through the files of its directory         |
+| `is a stub zone, which`                            | `enable` and `disable` do not change a stub zone. Set `enabled` in its `zone.toml` under `zones/` in the configuration root                                                            |
+| `The configuration moved after this read zone`     | Another change landed between the read of the zone and the change, such as the same command sent before. Run the command again, which reads the zone again                             |
+| `The change can have landed`                       | The server had not settled the change when it answered. `tadoru zone list` shows whether it landed. Where it did not, run the command again                                            |
+| `Nothing was applied`                              | Other changes landed each time the server checked this one. Run the command again                                                                                                      |
+| `did not say whether zone ... is on`               | The answer of the server to the read of the zone holds no `enabled`, such as from a build that does not match this one. Run the `tadoru` of the running server                         |
+| `said nothing about a revision`                    | The answer to the change holds no revision, so the command cannot tell whether it landed. `tadoru zone list` shows the zones as they stand                                             |
+| `the list of zones is not JSON this build reads`   | The answer of the server to the list does not read. Run the `tadoru` of the running server                                                                                             |
+| `frozen`                                           | The zone is frozen, and a delete or a change of it waits for its thaw: `tadoru zone thaw <zone>`                                                                                       |
 
 ## One name answers SERVFAIL and the rest work
 
@@ -1492,14 +1493,14 @@ because a QUIC listener never reads a header. `doh.sock` never reads one either.
 
 The counter `dns_proxy_header_failures_total` says why, with its `reason` label:
 
-| `reason`      | What happened                                                              |
-| ------------- | -------------------------------------------------------------------------- |
-| `missing`     | A listed source sent something other than a header                         |
-| `malformed`   | A listed source sent a header that breaks the format                       |
-| `unsupported` | A listed source sent a header form the server does not read                |
-| `too_long`    | A listed source sent a header past 512 octets, or a text line past 107     |
-| `timeout`     | A listed source sent no whole header in 10 seconds                         |
-| `untrusted`   | A source outside the list sent a header to `listen`                        |
+| `reason`      | What happened                                                          |
+| ------------- | ---------------------------------------------------------------------- |
+| `missing`     | A listed source sent something other than a header                     |
+| `malformed`   | A listed source sent a header that breaks the format                   |
+| `unsupported` | A listed source sent a header form the server does not read            |
+| `too_long`    | A listed source sent a header past 512 octets, or a text line past 107 |
+| `timeout`     | A listed source sent no whole header in 10 seconds                     |
+| `untrusted`   | A source outside the list sent a header to `listen`                    |
 
 `missing` from a load balancer means that its configuration sends no header. In HAProxy, add
 `send-proxy-v2` to the `server` line. `untrusted` means that a load balancer sends a header and is
@@ -1747,12 +1748,12 @@ the other upstreams, and it tries this one again five seconds later.
 
 The reason at the end says what rustls refused:
 
-| The reason says                  | What to change                                                                                     |
-| -------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `certificate not valid for name` | The name before the parentheses. Write a name the certificate holds, which the reason lists        |
+| The reason says                  | What to change                                                                                                                             |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `certificate not valid for name` | The name before the parentheses. Write a name the certificate holds, which the reason lists                                                |
 | `UnknownIssuer`                  | The trust store. Add the root of a private authority, as "A resolver with a private certificate" in [Encrypted DNS](encrypted-dns.md) says |
-| `certificate expired`            | The certificate of the upstream, or the clock of this machine where the certificate is current    |
-| `certificate not valid yet`      | The clock of this machine, which runs behind                                                       |
+| `certificate expired`            | The certificate of the upstream, or the clock of this machine where the certificate is current                                             |
+| `certificate not valid yet`      | The clock of this machine, which runs behind                                                                                               |
 
 A name that is an IP address, as in `tls://1.1.1.1 (1.1.1.1)`, needs a certificate that lists that
 address. Most upstreams list their name alone, so write the name.
@@ -1941,11 +1942,11 @@ them to remove a signature, so the server does not probe that route.
 The server does not turn validation off by itself. An answer that turned it off is an attack that
 anybody can send. So change the route:
 
-| Route        | What to do                                                                                 |
-| ------------ | ------------------------------------------------------------------------------------------ |
-| `upstreams`  | Name forwarders that keep the signatures. Or empty `forwarders` and set `resolution = "recurse"` in the same change |
-| A suffix     | Point the `[[forward]]` at a server that keeps the signatures                              |
-| A suffix of a local zone | Set `dnssec = "insecure"` on its `[[forward]]`, because the zone has no chain to the root |
+| Route                    | What to do                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `upstreams`              | Name forwarders that keep the signatures. Or empty `forwarders` and set `resolution = "recurse"` in the same change |
+| A suffix                 | Point the `[[forward]]` at a server that keeps the signatures                                                       |
+| A suffix of a local zone | Set `dnssec = "insecure"` on its `[[forward]]`, because the zone has no chain to the root                           |
 
 `dnssec_validation = false` in `server.toml` turns validation off for every name, and the
 `dnssec` object goes away. The server asks the routes again at the reload that applies a change.
@@ -2005,25 +2006,25 @@ sets it only for a client that asks with the DO bit or the AD bit. `dig` sets th
 default, so `dig` sees it. Many programs set neither, and those programs never see the AD bit. The
 `dnssec` column of the query log says what the server found for each answer:
 
-| `dnssec`        | Why the AD bit is clear                                                           |
-| --------------- | --------------------------------------------------------------------------------- |
-| `secure`        | The program asked with neither DO nor AD. Ask the same name with `dig` to see the bit |
-| `insecure`      | The server proved that the answer has no chain to the root. The next table says why |
-| `bogus`         | The check failed. The program got SERVFAIL. With CD set, it got the records       |
-| `unchecked`     | `dnssec_validation = false` in `server.toml`                                      |
+| `dnssec`        | Why the AD bit is clear                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------------------ |
+| `secure`        | The program asked with neither DO nor AD. Ask the same name with `dig` to see the bit                  |
+| `insecure`      | The server proved that the answer has no chain to the root. The next table says why                    |
+| `bogus`         | The check failed. The program got SERVFAIL. With CD set, it got the records                            |
+| `unchecked`     | `dnssec_validation = false` in `server.toml`                                                           |
 | `indeterminate` | The server did not decide. Code 5 or 14 with a text is the clock. Code 5 with no text is the root keys |
-| empty           | The server wrote the answer itself: a zone of yours, a blocked name, or a refusal |
+| empty           | The server wrote the answer itself: a zone of yours, a blocked name, or a refusal                      |
 
 An `insecure` answer has one of six causes. The code in `dig` tells most of them apart:
 
-| Code in `dig` | Cause                                                                            |
-| ------------- | -------------------------------------------------------------------------------- |
-| None          | The zone is not signed, or an NSEC3 opt-out record covers its delegation         |
-| None          | A `[[forward]]` with `dnssec = "insecure"` takes the name                        |
-| 1             | The zone uses an algorithm that the server does not check                        |
-| 2             | The DS record of the zone uses a digest that the server does not check           |
-| 27            | The zone asks for too many NSEC3 iterations                                      |
-| 33            | A `[[negative_trust_anchor]]` covers the name                                    |
+| Code in `dig` | Cause                                                                    |
+| ------------- | ------------------------------------------------------------------------ |
+| None          | The zone is not signed, or an NSEC3 opt-out record covers its delegation |
+| None          | A `[[forward]]` with `dnssec = "insecure"` takes the name                |
+| 1             | The zone uses an algorithm that the server does not check                |
+| 2             | The DS record of the zone uses a digest that the server does not check   |
+| 27            | The zone asks for too many NSEC3 iterations                              |
+| 33            | A `[[negative_trust_anchor]]` covers the name                            |
 
 An NSEC3 opt-out record says that the parent did not sign the delegation to an unsigned zone.
 "A signed zone answers without the AD bit" below covers the algorithms. The two
@@ -2116,27 +2117,27 @@ has that column. The counter `dns_extended_errors_total` counts each code sent, 
 its `code` label. A count of code 6 or 9 that climbs is a signature problem that no user reported
 yet. The server sends these codes and no others:
 
-| Code | What it says                                                                              | What to do                                                                                     |
-| ---- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| 1    | The zone is signed with an algorithm this server does not check, so the AD bit is clear    | Read "A signed zone answers without the AD bit" above                                           |
-| 2    | The DS record of the zone uses a digest this server does not check, so the AD bit is clear | Nothing. If the zone is yours, publish a DS record with SHA-256                                 |
-| 3    | An old answer from the cache, because no upstream answered in time                         | Read "A name keeps its old address while the upstreams are down" above                          |
-| 4    | A blocked name, answered with records such as `0.0.0.0`                                     | Read the query log row. [Blocking](blocking.md) has how to allow a name                     |
-| 5    | The server did not check the answer, and the text says why                                  | Read the text. The cases follow the table                                                      |
-| 6    | A signature that fails, or a check that stopped at the work limit of this server           | Read the text. The two cases follow the table                                                  |
-| 7    | The only signatures of the answer expired                                                   | Make sure that the clock of this machine is correct. If it is, the zone owner must sign again  |
-| 8    | The only signatures of the answer are not valid yet                                         | Make sure that the clock of this machine is correct. If it is, the zone owner must fix it      |
+| Code | What it says                                                                                                   | What to do                                                                                                                                                                                                |
+| ---- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | The zone is signed with an algorithm this server does not check, so the AD bit is clear                        | Read "A signed zone answers without the AD bit" above                                                                                                                                                     |
+| 2    | The DS record of the zone uses a digest this server does not check, so the AD bit is clear                     | Nothing. If the zone is yours, publish a DS record with SHA-256                                                                                                                                           |
+| 3    | An old answer from the cache, because no upstream answered in time                                             | Read "A name keeps its old address while the upstreams are down" above                                                                                                                                    |
+| 4    | A blocked name, answered with records such as `0.0.0.0`                                                        | Read the query log row. [Blocking](blocking.md) has how to allow a name                                                                                                                                   |
+| 5    | The server did not check the answer, and the text says why                                                     | Read the text. The cases follow the table                                                                                                                                                                 |
+| 6    | A signature that fails, or a check that stopped at the work limit of this server                               | Read the text. The two cases follow the table                                                                                                                                                             |
+| 7    | The only signatures of the answer expired                                                                      | Make sure that the clock of this machine is correct. If it is, the zone owner must sign again                                                                                                             |
+| 8    | The only signatures of the answer are not valid yet                                                            | Make sure that the clock of this machine is correct. If it is, the zone owner must fix it                                                                                                                 |
 | 9    | No key of the zone matches its DS record at the parent, or the key that matches has a size this server refuses | Nothing. The zone owner must fix the key or the DS record. A text names the size, and the case follows the table. If every name fails, read "Every name fails validation, because of the root keys" below |
-| 10   | A set of records in a signed zone has no signature                                          | Nothing. The zone owner must sign the zone again. If every signed name fails, read "Every signed name answers SERVFAIL, and the health endpoint names a route" above |
-| 11   | The key that matches has the Zone Key flag clear                                            | Nothing. The zone owner must fix the key                                                       |
-| 12   | A denial of a name has no proof                                                             | Nothing. The zone owner must sign the zone again                                               |
-| 14   | SERVFAIL, because the server does not trust its clock yet                                   | Let a time client set the clock. The text says what the server knows of the clock              |
-| 15   | A blocked name, answered with no record, such as NXDOMAIN                                   | Read the query log row. [Blocking](blocking.md) has how to allow a name                     |
-| 18   | REFUSED, because the client is outside `allow_recursion`                                    | Read "A client this server does not resolve for" above                                          |
-| 19   | An old NXDOMAIN from the cache, because no upstream answered in time                        | Read "A name keeps its old address while the upstreams are down" above                          |
-| 20   | REFUSED for a query with RD clear, or NXDOMAIN from a server with no upstream               | Read "A client this server does not resolve for" and "Nothing resolves" above                   |
-| 27   | The zone asks for too much work for each denial, so the server treats it as unsigned       | Nothing. The zone owner must lower its NSEC3 iteration count to 150 or fewer. RFC 9276 asks for 0 |
-| 33   | A `[[negative_trust_anchor]]` entry covers the name, so the server did not check it        | Read the text: the suffix, the end and the note. With `probe` on, the entry ends once the zone is fixed |
+| 10   | A set of records in a signed zone has no signature                                                             | Nothing. The zone owner must sign the zone again. If every signed name fails, read "Every signed name answers SERVFAIL, and the health endpoint names a route" above                                      |
+| 11   | The key that matches has the Zone Key flag clear                                                               | Nothing. The zone owner must fix the key                                                                                                                                                                  |
+| 12   | A denial of a name has no proof                                                                                | Nothing. The zone owner must sign the zone again                                                                                                                                                          |
+| 14   | SERVFAIL, because the server does not trust its clock yet                                                      | Let a time client set the clock. The text says what the server knows of the clock                                                                                                                         |
+| 15   | A blocked name, answered with no record, such as NXDOMAIN                                                      | Read the query log row. [Blocking](blocking.md) has how to allow a name                                                                                                                                   |
+| 18   | REFUSED, because the client is outside `allow_recursion`                                                       | Read "A client this server does not resolve for" above                                                                                                                                                    |
+| 19   | An old NXDOMAIN from the cache, because no upstream answered in time                                           | Read "A name keeps its old address while the upstreams are down" above                                                                                                                                    |
+| 20   | REFUSED for a query with RD clear, or NXDOMAIN from a server with no upstream                                  | Read "A client this server does not resolve for" and "Nothing resolves" above                                                                                                                             |
+| 27   | The zone asks for too much work for each denial, so the server treats it as unsigned                           | Nothing. The zone owner must lower its NSEC3 iteration count to 150 or fewer. RFC 9276 asks for 0                                                                                                         |
+| 33   | A `[[negative_trust_anchor]]` entry covers the name, so the server did not check it                            | Read the text: the suffix, the end and the note. With `probe` on, the entry ends once the zone is fixed                                                                                                   |
 
 Code 5 has two texts. `not validated: no time client has set the clock yet` is a grace name,
 which answers before the clock is set. `not validated: the clock reads earlier than this build` is
@@ -2264,12 +2265,12 @@ IANA page of the root keys, https://www.iana.org/dnssec/files, that the root pub
 its keys, but no refresh of them worked for three refresh intervals, about three days. `problem`
 says why the last refresh failed, and the server tries again later:
 
-| `problem`                                                        | What to do                                                                 |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `no root key set came back`                                      | Make sure that the server can reach the root, or its upstream              |
-| `no trusted key signed the root's key set`                       | Read the case of old keys above                                            |
-| `the check of the root's key set ran out of its crypto budget`   | Nothing. The root's key set holds more signatures than the server checks   |
-| `the resolver was too busy to ask for the root's key set`        | Read "SERVFAIL for new names when the server is busy" above                |
+| `problem`                                                      | What to do                                                               |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `no root key set came back`                                    | Make sure that the server can reach the root, or its upstream            |
+| `no trusted key signed the root's key set`                     | Read the case of old keys above                                          |
+| `the check of the root's key set ran out of its crypto budget` | Nothing. The root's key set holds more signatures than the server checks |
+| `the resolver was too busy to ask for the root's key set`      | Read "SERVFAIL for new names when the server is busy" above              |
 
 The counter `dns_trust_anchor_refreshes_total` counts each refresh by its `outcome`, so a panel
 shows which problem repeats. The second cause is a clock that reads earlier than this build. Read

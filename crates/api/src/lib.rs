@@ -177,6 +177,12 @@ pub fn router(state: ApiState, door: Door) -> Router {
             state.clone(),
             guard::role,
         ))
+        // The address of each request of a TCP door, outside the guard, which counts failed
+        // attempts under it. The socket passes.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            guard::remote,
+        ))
         // A path nobody serves and a method a path does not take both answer with a
         // problem document, like every other failure here. Without this they answered
         // with an empty body and a bare status, so a client with one way of reading a
@@ -685,6 +691,28 @@ pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testing {
+    /// [`crate::router`] for a test, with a TCP peer of `192.0.2.9` in every request of a TCP door
+    /// that carries none, as the accept loop of the door gives one. A test of a missing peer builds
+    /// the router itself.
+    pub(crate) fn router(state: ApiState, door: Door) -> axum::Router {
+        async fn with_peer(mut request: axum::extract::Request) -> axum::extract::Request {
+            if request.extensions().get::<crate::tcp::TcpPeer>().is_none() {
+                request
+                    .extensions_mut()
+                    .insert(crate::tcp::TcpPeer(std::net::SocketAddr::from((
+                        [192, 0, 2, 9],
+                        40000,
+                    ))));
+            }
+            request
+        }
+        let router = crate::router(state, door);
+        match door {
+            Door::Socket => router,
+            Door::Api | Door::Console => router.layer(axum::middleware::map_request(with_peer)),
+        }
+    }
+
     use tadoru_core::Secret;
 
     use super::*;

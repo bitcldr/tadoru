@@ -608,13 +608,16 @@ pub struct Liveness {
 async fn health(
     State(state): State<ApiState>,
     crate::FromDoor(door): crate::FromDoor,
+    crate::guard::Client(address): crate::guard::Client,
     headers: HeaderMap,
 ) -> axum::response::Response {
     if door != crate::Door::Socket {
         if !auth::presented(&headers) {
             return Json(Liveness { live: true }).into_response();
         }
-        if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        // The failures of a credential that health reads count under the client of the door too.
+        let read = auth::caller(&state, &headers, address, now_seconds(), auth::Changes::No);
+        if let Err(problem) = read {
             let status = problem.status;
             let mut answer = problem.into_response();
             // The cookie goes only where it is what proved nobody: a 401, and no bearer token in
@@ -1116,8 +1119,9 @@ async fn blocking_sources(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     let running = match state.blocking.as_ref() {
@@ -1263,8 +1267,9 @@ async fn refresh_blocklist_source(
     Path(id): Path<String>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    pass_over_one(state, id, headers, local, Asked::Refresh).await
+    pass_over_one(state, id, headers, local, client, Asked::Refresh).await
 }
 
 /// The body an operator accepted, named by its checksum.
@@ -1309,6 +1314,7 @@ async fn accept_blocklist_source(
     Path(id): Path<String>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     pass_over_one(
@@ -1316,6 +1322,7 @@ async fn accept_blocklist_source(
         id,
         headers.clone(),
         local,
+        client,
         Asked::Accept(headers, body),
     )
     .await
@@ -1346,11 +1353,12 @@ async fn pass_over_one(
     id: String,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     asked: Asked,
 ) -> axum::response::Response {
     // A change rather than a read: it fetches, it publishes, and it writes a record. So the role has
     // to be one that may write, and the kernel's word on the socket counts for that here (ADR-031).
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1580,8 +1588,9 @@ async fn blocking_state(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     Json(blocking_state_of(
@@ -1639,11 +1648,12 @@ async fn set_blocking_state(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     // Read after the credential is checked below, so a stranger learns about their rights
     // rather than about their JSON (the same order `set_password` and `create_account` use).
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1839,8 +1849,9 @@ async fn read_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     // From the snapshot, so this answers what the server is using rather than what
@@ -1886,8 +1897,9 @@ async fn read_node(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     let snapshot = state.live.snapshot();
@@ -1918,10 +1930,11 @@ async fn read_node(
 async fn read_accounts(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
     // Never a verifier. The rows carry who exists and what they may do, and nothing
     // that proves an identity: no endpoint reads a verifier out (ADR-012, ADR-021).
-    let caller = match auth::reader(&state, &headers, now_seconds()) {
+    let caller = match auth::reader(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1962,6 +1975,7 @@ async fn read_accounts(
 async fn create_account(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
     // Optional, so the caller is authenticated before the body is read. A stranger
     // told that their content type is wrong has learned that the endpoint exists and
     // that nothing checked who they are first.
@@ -1970,7 +1984,7 @@ async fn create_account(
     // Changing who exists is more than changing a setting, so it takes the role that
     // says so. An operator can point this server somewhere else; only an
     // administrator can decide who is allowed to.
-    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2061,9 +2075,10 @@ async fn patch_account(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2161,8 +2176,9 @@ async fn delete_account(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2239,10 +2255,11 @@ async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state::StoreErro
 async fn account_history(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
     // An account is not configuration, so its history is not in the revisions
     // (ADR-021). It is here instead, beside the object it describes.
-    let caller = match auth::reader(&state, &headers, now_seconds()) {
+    let caller = match auth::reader(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2480,9 +2497,10 @@ async fn patch_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2634,9 +2652,10 @@ async fn patch_node(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2693,9 +2712,10 @@ async fn replace_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2747,9 +2767,10 @@ async fn replace_node(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2822,6 +2843,7 @@ pub struct Identity {
 )]
 async fn setup(
     State(state): State<ApiState>,
+    crate::guard::Client(address): crate::guard::Client,
     crate::problem::Body(asked): crate::problem::Body<Setup>,
 ) -> axum::response::Response {
     let now = now_seconds();
@@ -2831,7 +2853,7 @@ async fn setup(
     };
     let keys = crate::auth::Key::of(
         crate::auth::Class::Login,
-        None,
+        address,
         &format!("setup {}", token.id),
     );
     let attempt = match state.attempts.allow(&keys) {
@@ -3053,6 +3075,7 @@ async fn log_in(
     State(state): State<ApiState>,
     crate::FromDoor(door): crate::FromDoor,
     crate::auth::FromPeer(from): crate::auth::FromPeer,
+    crate::guard::Client(address): crate::guard::Client,
     crate::problem::Body(asked): crate::problem::Body<Login>,
 ) -> axum::response::Response {
     let now = now_seconds();
@@ -3067,15 +3090,16 @@ async fn log_in(
     // every other member of the group sharing one bucket per name. Review found that as well.
     //
     // A connection whose uid nothing could read shares one bucket per name, which is what every
-    // caller did before. Nothing ships a listener that produces one: the socket is the only
-    // door, and `api_listen` and `console_listen` are refused (ADR-018).
-    let guessing = match from {
-        Some(local) => format!("uid:{} {name}", local.uid),
-        None => format!("unknown {name}"),
+    // caller did before. On a TCP door the client of `Remote` takes the place of the uid, with
+    // the keys of its address as well.
+    let guessing = match (address, from) {
+        (Some(_), _) => format!("user {name}"),
+        (None, Some(local)) => format!("uid:{} {name}", local.uid),
+        (None, None) => format!("unknown {name}"),
     };
     // A check before the wait, so a stranger past a limit costs no hash, and the reservation
     // after it, so the logins that wait hold no room of the tries in flight.
-    let keys = crate::auth::Key::of(crate::auth::Class::Login, None, &guessing);
+    let keys = crate::auth::Key::of(crate::auth::Class::Login, address, &guessing);
     if let Err(problem) = state.attempts.check(&keys) {
         return problem.into_response();
     }
@@ -3256,12 +3280,13 @@ async fn log_out(
     State(state): State<ApiState>,
     crate::FromDoor(door): crate::FromDoor,
     headers: HeaderMap,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
     // Not `writer`: ending your own session is not a configuration change, and a
     // viewer who could not log out would be a viewer who cannot stop being logged
     // in. It still needs the forgery token, because another site must not be able
     // to log somebody out. Found by review.
-    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -3386,7 +3411,11 @@ pub struct ClientGroup {
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
-async fn clients(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
+async fn clients(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+) -> axum::response::Response {
     // A credential, and not the kernel's word on the socket. ADR-025 admits the peer credential for
     // the configuration routes and the revisions routes and says "for nothing else", and ADR-031
     // extended it to the blocklist routes "and for no other route this phase adds". This route is
@@ -3394,7 +3423,7 @@ async fn clients(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
     // a running server, and no command reads this route yet: the command that wants it is where
     // that extension belongs, with the workflow in front of it. A plain comment rather than a doc
     // comment, because this reasoning is for whoever changes the code (`06-client-groups.md`).
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
         return problem.into_response();
     }
 
@@ -3635,11 +3664,12 @@ pub const MAX_QUERY_ROWS: usize = 1000;
 async fn queries(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
     axum::extract::Query(asked): axum::extract::Query<Range>,
 ) -> axum::response::Response {
     // Every role reads the log, including `viewer`. That is what `viewer` is for
     // (`10-auth-tokens.md`).
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
         return problem.into_response();
     }
 
@@ -3773,12 +3803,13 @@ pub struct Redacted {
 async fn redact(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // A change to what is stored, so it needs a role that changes things. Not the
     // administrator role: removing data is what an operator does with the log they
     // are responsible for.
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -3964,9 +3995,10 @@ pub const MAX_RANKED: usize = 1000;
 async fn hourly(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
     axum::extract::Query(asked): axum::extract::Query<Hours>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
         return problem.into_response();
     }
     let Some(store) = state.queries.clone() else {
@@ -4020,9 +4052,10 @@ async fn hourly(
 async fn top(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
     axum::extract::Query(asked): axum::extract::Query<TopOf>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
         return problem.into_response();
     }
     let Some(store) = state.queries.clone() else {
@@ -4124,10 +4157,11 @@ pub struct NewPassword {
 async fn set_password(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    client: crate::guard::Client,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -4167,7 +4201,7 @@ async fn set_password(
     // count, as a login does. It checks before the wait and reserves after it, as a login does.
     let keys = crate::auth::Key::of(
         crate::auth::Class::Login,
-        None,
+        client.0,
         &format!("account {}", caller.id),
     );
     if own && let Err(problem) = state.attempts.check(&keys) {
@@ -4303,8 +4337,9 @@ pub struct Created {
 async fn list_tokens(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::reader(&state, &headers, now_seconds()) {
+    let caller = match auth::reader(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -4363,11 +4398,12 @@ async fn list_tokens(
 async fn create_token(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     // A token that acts as you can do no more than you can, so making one is
     // self-service rather than a configuration change. A viewer's token reads.
-    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -4461,11 +4497,12 @@ async fn revoke_token(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
     // Self-service, with the ownership check below. Revoking your own token is not
     // a configuration change, and somebody else's is refused whatever the role
     // says, unless it is an administrator.
-    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+    let caller = match auth::self_service(&state, &headers, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -4582,8 +4619,9 @@ async fn revisions(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
     // On a blocking thread, because SQLite is synchronous and a transaction must
@@ -4657,8 +4695,9 @@ async fn rollback(
     Path(revision): Path<u64>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -5612,7 +5651,11 @@ mod tests {
         std::sync::Arc<config::ConfigManager>,
     ) {
         let (dir, state, manager, _) = crate::testing::served();
-        (dir, crate::router(state, crate::Door::Socket), manager)
+        (
+            dir,
+            crate::testing::router(state, crate::Door::Socket),
+            manager,
+        )
     }
 
     /// Wait until the query log holds this many rows.
@@ -6020,7 +6063,7 @@ mod tests {
             std::time::SystemTime::now() + Duration::from_secs(86_400),
         )));
         state.anchors = Some(Arc::clone(&published));
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let (_, body) = call(&router, get("/api/health")).await;
         let health: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -6147,7 +6190,7 @@ mod tests {
             std::time::Instant::now(),
             std::time::Duration::ZERO,
         )));
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let (status, body) = call(&router, get("/api/health")).await;
         assert_eq!(status, StatusCode::OK);
         let health: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -6350,7 +6393,7 @@ mod tests {
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             refresher: None,
         });
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let response = router
             .clone()
@@ -6445,7 +6488,7 @@ mod tests {
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             refresher: None,
         });
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let (status, body) = call(
             &router,
             signed()
@@ -6480,7 +6523,7 @@ mod tests {
             // could run a pass.
             refresher: None,
         });
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let (status, body) = call(
             &router,
@@ -6516,7 +6559,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_names_the_body_it_accepts() {
         let (_dir, state, _manager, _token) = crate::testing::served();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         // No body at all.
         let (status, body) = call(
@@ -6550,7 +6593,7 @@ mod tests {
     #[tokio::test]
     async fn refreshing_a_source_needs_more_than_a_reader() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         for route in [
             "/api/blocking/sources/ours/refresh",
             "/api/blocking/sources/ours/accept",
@@ -6724,7 +6767,7 @@ mod tests {
     async fn the_route_writes_the_switch_the_server_reads() {
         let (_dir, state, _manager, _token) = crate::testing::served();
         let shared = std::sync::Arc::clone(&state.switch);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         assert_eq!(**shared.load(), tadoru_core::Switch::On);
 
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
@@ -6755,7 +6798,7 @@ mod tests {
         state
             .switch
             .store(std::sync::Arc::new(tadoru_core::Switch::OffUntil(past)));
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let (status, body) = call(&router, get("/api/blocking/state")).await;
         assert_eq!(status, StatusCode::OK);
@@ -6775,7 +6818,7 @@ mod tests {
     #[tokio::test]
     async fn changing_the_switch_needs_more_than_a_reader() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         let (status, body) = call(&router, get("/api/blocking/state")).await;
@@ -6783,14 +6826,14 @@ mod tests {
         assert_eq!(body, r#"{"state":"on"}"#, "and the refusal changed nothing");
 
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
         assert_eq!(status, StatusCode::OK, "an operator turns it off: {body}");
 
         // The account behind the token is a viewer on purpose. What the server accepts here is
         // the connection, so a pass that needed the token would be the wrong pass.
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let mut request = Request::builder()
             .method("PUT")
             .uri("/api/blocking/state")
@@ -6828,7 +6871,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_in_a_later_cookie_header_wins_over_the_socket() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let login = Request::builder()
             .method("POST")
             .uri("/api/session")
@@ -6875,7 +6918,7 @@ mod tests {
     #[tokio::test]
     async fn a_bare_session_cookie_wins_over_the_socket() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let mut request = Request::builder()
             .method("PATCH")
             .uri("/api/node")
@@ -7564,7 +7607,7 @@ mod tests {
             })
             .unwrap();
 
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let (_, body) = call(&router, get("/api/health")).await;
         let health: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(health["zones"][0]["zone"], "lab-test", "{body}");
@@ -7749,7 +7792,7 @@ mod tests {
     async fn the_router_of_each_door_names_its_door() {
         let (_dir, state, _, _) = crate::testing::served();
         for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
-            let router = crate::router(state.clone(), door);
+            let router = crate::testing::router(state.clone(), door);
             let mut request = Request::builder()
                 .uri("/api/door")
                 .body(Body::empty())
@@ -7928,7 +7971,7 @@ mod tests {
     #[tokio::test]
     async fn a_viewer_cannot_change_a_setting() {
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let (read, _) = call(&router, get("/api/server")).await;
         assert_eq!(read, StatusCode::OK, "a viewer reads");
@@ -7948,7 +7991,7 @@ mod tests {
     #[tokio::test]
     async fn an_operator_cannot_change_who_exists() {
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let (setting, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
         assert_eq!(setting, StatusCode::OK, "{body}");
@@ -8090,7 +8133,7 @@ mod tests {
     async fn the_setup_token_works_once() {
         let (dir, state, manager, token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let redeem = |token: String| {
             Request::builder()
@@ -8154,7 +8197,7 @@ mod tests {
     async fn two_requests_with_one_token_make_one_administrator() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         // Both at once, which is the case the lock is for. Sequential requests are
         // refused by the spent token alone and prove nothing about the race.
@@ -8190,7 +8233,7 @@ mod tests {
     async fn setup_is_refused_once_somebody_can_administer() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
         let store = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         // An administrator who can log in: the role, and a verifier a password can
         // really be checked against. Text that is not one was enough while the store
@@ -8226,7 +8269,7 @@ mod tests {
     async fn setup_still_works_when_the_administrator_cannot_log_in() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
         let store = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         // The role, and nothing that proves it. This is the demoted-administrator
         // state that `setup::ensure` writes a token for.
@@ -8254,7 +8297,7 @@ mod tests {
     #[tokio::test]
     async fn a_setup_token_cannot_spend_the_logins_of_a_uid() {
         let (_dir, state, _manager, _token) = crate::testing::fresh();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         for _ in 0..10 {
             let forged = tadoru_core::Secret::new(String::from("uid:1000 alice.not-the-secret"));
             let (status, body) = call(&router, redeem_as(&forged, "alice")).await;
@@ -8278,7 +8321,7 @@ mod tests {
     #[tokio::test]
     async fn every_protected_row_answers_401_with_no_credential() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state, crate::Door::Api);
+        let router = crate::testing::router(state, crate::Door::Api);
         for route in crate::guard::ROUTES {
             let path: String = route
                 .path
@@ -8348,7 +8391,7 @@ mod tests {
     #[tokio::test]
     async fn the_role_comes_before_the_body() {
         let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let size = crate::MAX_BODY;
         let send = |token: Option<String>| {
             let router = router.clone();
@@ -8374,7 +8417,7 @@ mod tests {
         assert_eq!(send(Some(viewer)).await, (StatusCode::FORBIDDEN, false));
 
         let (_dir, state, _manager, operator) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let request = Request::builder()
             .method("PATCH")
@@ -8397,7 +8440,7 @@ mod tests {
     async fn every_answer_carries_the_headers_of_the_api() {
         let (_dir, state, _manager, _) = crate::testing::served();
         for door in [crate::Door::Socket, crate::Door::Api] {
-            let router = crate::router(state.clone(), door);
+            let router = crate::testing::router(state.clone(), door);
             for (path, signed_in) in [
                 ("/api/health", false),
                 ("/api/server", true),
@@ -8449,7 +8492,7 @@ mod tests {
             }
             request.body(Body::empty()).unwrap()
         };
-        let tcp = crate::router(state.clone(), crate::Door::Api);
+        let tcp = crate::testing::router(state.clone(), crate::Door::Api);
         let (status, body) = call(&tcp, health(&[])).await;
         assert_eq!(
             (status, body.as_str()),
@@ -8490,7 +8533,7 @@ mod tests {
             "tadoru_session=; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
         );
 
-        let socket = crate::router(state, crate::Door::Socket);
+        let socket = crate::testing::router(state, crate::Door::Socket);
         let (status, body) = call(&socket, health(&[])).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("\"revision\""), "{body}");
@@ -8503,7 +8546,7 @@ mod tests {
     #[tokio::test]
     async fn health_clears_a_cookie_only_when_the_session_proved_nobody() {
         let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
-        let tcp = crate::router(state.clone(), crate::Door::Api);
+        let tcp = crate::testing::router(state.clone(), crate::Door::Api);
         let health = |method: &str, headers: &[(&str, &str)]| {
             let mut request = Request::builder().method(method).uri("/api/health");
             for (name, value) in headers {
@@ -8656,7 +8699,7 @@ mod tests {
             (StatusCode::OK, ""),
             "a HEAD has no body"
         );
-        let console = crate::router(state, crate::Door::Console);
+        let console = crate::testing::router(state, crate::Door::Console);
         let (status, body) = call(&console, health("GET", &[])).await;
         assert_eq!(
             (status, body.as_str()),
@@ -8669,7 +8712,7 @@ mod tests {
     #[tokio::test]
     async fn a_dead_cookie_stands_in_the_way_of_no_open_route() {
         let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Api);
+        let router = crate::testing::router(state, crate::Door::Api);
         let dead = "tadoru_session=gone.not-a-secret";
         let with = |request: axum::http::request::Builder, cookie: bool| {
             if cookie {
@@ -8697,7 +8740,7 @@ mod tests {
             // A real setup, on a fresh server each time, so a guard that read the dead cookie
             // first would refuse the one that carries it.
             let (_fresh, fresh, _manager, token) = crate::testing::fresh();
-            let fresh = crate::router(fresh, crate::Door::Api);
+            let fresh = crate::testing::router(fresh, crate::Door::Api);
             let setup = json(
                 "POST",
                 "/api/setup",
@@ -8735,7 +8778,7 @@ mod tests {
     async fn the_socket_word_counts_for_nothing_over_tcp() {
         let (_dir, state, _manager, _) = crate::testing::served();
         for door in [crate::Door::Api, crate::Door::Console] {
-            let router = crate::router(state.clone(), door);
+            let router = crate::testing::router(state.clone(), door);
             for route in crate::guard::ROUTES.iter().filter(|route| route.socket) {
                 let path: String = route
                     .path
@@ -8774,7 +8817,7 @@ mod tests {
             (crate::Door::Console, true),
             (crate::Door::Socket, false),
         ] {
-            let router = crate::router(state.clone(), door);
+            let router = crate::testing::router(state.clone(), door);
             let login = router
                 .clone()
                 .oneshot(
@@ -8843,6 +8886,222 @@ mod tests {
         }
     }
 
+    /// Trust the TCP peer of the test router, `192.0.2.9`, as a proxy of `api_trust`.
+    fn trust_the_test_peer(manager: &config::ConfigManager) {
+        let path = manager.roots().config.path.join("node.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("trust-the-peer").unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: PathBuf::from("node.toml"),
+                        content: format!("api_trust = [\"192.0.2.0/24\"]\n{text}"),
+                    },
+                },
+                300,
+            )
+            .unwrap();
+    }
+
+    /// A read of `/api/server` with a token that this server does not know, and `forwarded` in
+    /// `X-Forwarded-For`.
+    fn guess_through(forwarded: Option<&str>) -> Request<Body> {
+        let mut request = Request::builder()
+            .uri("/api/server")
+            .header("authorization", "Bearer guess.not-a-secret");
+        if let Some(forwarded) = forwarded {
+            request = request.header("x-forwarded-for", forwarded);
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    /// Two requests of one trusted proxy, with two client addresses, count under two keys of the
+    /// address, and none under the proxy. A header from a peer outside `api_trust` changes
+    /// nothing: its failure counts under the peer.
+    #[tokio::test]
+    async fn the_client_of_a_trusted_proxy_keys_its_failures() {
+        let (_dir, state, manager, _) = crate::testing::served();
+        let attempts = std::sync::Arc::clone(&state.attempts);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
+        let (status, _) = call(&router, guess_through(Some("198.51.100.1"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            attempts.count("cred 192.0.2.9"),
+            (1, 0),
+            "an untrusted peer is the client"
+        );
+        assert_eq!(
+            attempts.count("cred 198.51.100.1"),
+            (0, 0),
+            "its header counted"
+        );
+
+        trust_the_test_peer(&manager);
+        for client in ["198.51.100.1", "203.0.113.7, 198.51.100.2"] {
+            let (status, _) = call(&router, guess_through(Some(client))).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{client}");
+        }
+        assert_eq!(attempts.count("cred 198.51.100.1"), (1, 0));
+        assert_eq!(
+            attempts.count("cred 198.51.100.2"),
+            (1, 0),
+            "the last entry is the proxy's"
+        );
+        assert_eq!(
+            attempts.count("cred 203.0.113.7"),
+            (0, 0),
+            "an earlier entry counted"
+        );
+        assert_eq!(
+            attempts.count("cred 192.0.2.9"),
+            (1, 0),
+            "the proxy counted the clients"
+        );
+    }
+
+    /// A trusted proxy that names no single client answers 400 `proxy-header`, before anything
+    /// reads a credential.
+    #[tokio::test]
+    async fn a_trusted_proxy_with_no_single_client_is_400() {
+        let (_dir, state, manager, _) = crate::testing::served();
+        trust_the_test_peer(&manager);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
+        for forwarded in [
+            None,
+            Some("198.51.100.1:443"),
+            Some("[2001:db8::1]"),
+            Some("a.example"),
+        ] {
+            let (status, body) = call(&router, guess_through(forwarded)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{forwarded:?}: {body}");
+            assert!(body.contains("proxy-header"), "{body}");
+            for secret in ["192.0.2", "x-forwarded-for", "X-Forwarded-For"] {
+                assert!(!body.contains(secret), "the answer names {secret}: {body}");
+            }
+        }
+        let attempts = std::sync::Arc::clone(&state.attempts);
+        let (status, _) = call(&router, guess_through(Some("::ffff:198.51.100.1"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            attempts.count("cred 198.51.100.1"),
+            (1, 0),
+            "a mapped address is its IPv4 address"
+        );
+    }
+
+    /// The failures of a credential that `/api/health` reads on a TCP door count under the
+    /// client of the door.
+    #[tokio::test]
+    async fn health_counts_its_failures_under_the_client() {
+        let (_dir, state, manager, _) = crate::testing::served();
+        trust_the_test_peer(&manager);
+        let attempts = std::sync::Arc::clone(&state.attempts);
+        let router = crate::testing::router(state, crate::Door::Api);
+        let request = Request::builder()
+            .uri("/api/health")
+            .header("authorization", "Bearer guess.not-a-secret")
+            .header("x-forwarded-for", "198.51.100.4")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, request).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(attempts.count("cred 198.51.100.4"), (1, 0));
+    }
+
+    /// A request of a TCP door with no TCP peer fails closed: the accept loop gives every request
+    /// one, so a router without it is a defect.
+    #[tokio::test]
+    async fn a_tcp_request_with_no_peer_fails_closed() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state, crate::Door::Api);
+        let (status, body) = call(&router, get("/api/server")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(body.contains("no-peer"), "{body}");
+    }
+
+    /// A login of `user` with `password` through the test peer, which names `client`.
+    fn log_in_through(client: &str, user: &str, password: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", client)
+            .body(Body::from(
+                serde_json::json!({"user": user, "password": password}).to_string(),
+            ))
+            .unwrap()
+    }
+
+    /// Ten wrong passwords for alice from one client lock her name for that client alone: another
+    /// client behind the same proxy still logs in.
+    #[tokio::test]
+    async fn the_logins_of_one_client_leave_another_open() {
+        let (_dir, state, manager, token) = crate::testing::fresh();
+        let socket = crate::testing::router(state.clone(), crate::Door::Socket);
+        let (status, body) = call(&socket, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        trust_the_test_peer(&manager);
+        let router = crate::testing::router(state, crate::Door::Api);
+        for _ in 0..10 {
+            let wrong = log_in_through("198.51.100.1", "alice", "a wrong passphrase");
+            let (status, body) = call(&router, wrong).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        }
+        let right = "a long enough passphrase";
+        let (status, _) = call(&router, log_in_through("198.51.100.1", "alice", right)).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the guesser is locked"
+        );
+        let (status, body) = call(&router, log_in_through("198.51.100.2", "alice", right)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "another client is locked too: {body}"
+        );
+    }
+
+    /// On a TCP door the name of a login has a word of its own in its key, so logins of the name
+    /// `setup <id>` cannot lock the setup token of that identifier. Found by review.
+    #[tokio::test]
+    async fn a_login_cannot_spend_the_setup_of_a_client() {
+        let (_dir, state, manager, token) = crate::testing::fresh();
+        trust_the_test_peer(&manager);
+        let router = crate::testing::router(state, crate::Door::Api);
+        let id = tadoru_core::Presented::parse(token.expose()).unwrap().id;
+        for _ in 0..10 {
+            let forged = log_in_through("198.51.100.1", &format!("setup {id}"), "a guess");
+            let (status, body) = call(&router, forged).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        }
+        let mut setup = redeem_as(&token, "alice");
+        setup
+            .headers_mut()
+            .insert("x-forwarded-for", "198.51.100.1".parse().unwrap());
+        let (status, body) = call(&router, setup).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A handler that proves its caller again counts a failure under the client, as the guard
+    /// does: the credential can end while the body arrives. Found by review.
+    #[tokio::test]
+    async fn the_check_of_a_handler_counts_under_the_client() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            "Bearer guess.not-a-secret".parse().unwrap(),
+        );
+        let client = crate::guard::Client(Some("198.51.100.5".parse().unwrap()));
+        for check in [auth::reader, auth::writer, auth::self_service] {
+            assert!(check(&state, &headers, client, now_seconds()).is_err());
+        }
+        assert_eq!(state.attempts.count("cred 198.51.100.5"), (3, 0));
+    }
+
     /// A setup request for one name, with the token as it is.
     fn redeem_as(token: &tadoru_core::Secret, user: &str) -> Request<Body> {
         Request::builder()
@@ -8865,7 +9124,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_is_refused_does_not_spend_the_token() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let redeem = |user: &str, password: &str| {
             Request::builder()
                 .method("POST")
@@ -8900,7 +9159,7 @@ mod tests {
     #[tokio::test]
     async fn a_cookie_needs_the_forgery_token_to_change_anything() {
         let (_dir, state, manager, token) = crate::testing::fresh();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let setup = Request::builder()
             .method("POST")
@@ -9011,7 +9270,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_password_costs_what_a_right_one_costs() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let setup = Request::builder()
             .method("POST")
             .uri("/api/setup")
@@ -9068,7 +9327,7 @@ mod tests {
     async fn a_token_nobody_issued_writes_nothing() {
         let (_dir, state, manager, _token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let invented = Request::builder()
             .method("POST")
@@ -9102,7 +9361,7 @@ mod tests {
     async fn a_spent_token_cannot_make_a_second_administrator() {
         let (_dir, state, manager, token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let redeem = |user: &str| {
             Request::builder()
                 .method("POST")
@@ -9144,7 +9403,7 @@ mod tests {
     #[tokio::test]
     async fn an_operator_can_roll_back_and_a_viewer_cannot() {
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let (status, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
         assert_eq!(
@@ -9165,7 +9424,7 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), Some(3));
 
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let (refused, body) = call(&router, back()).await;
         assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
         assert_eq!(manager.generations().current().unwrap(), Some(1));
@@ -9177,7 +9436,7 @@ mod tests {
     async fn the_last_administrator_cannot_be_demoted() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         // By identifier: a request names an account by the thing a rename does not move
         // (ADR-021).
         let demote = |name: &str| {
@@ -9237,7 +9496,7 @@ mod tests {
     async fn the_api_cannot_leave_nobody_who_can_administer() {
         let (dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let token = crate::setup::path(&dir.path().join("state"));
         assert!(!token.exists(), "a served harness needs no token");
 
@@ -9309,7 +9568,7 @@ mod tests {
             )
             .unwrap()
         );
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let with = |cookie: String, csrf: Option<&str>| {
             let mut builder = Request::builder()
@@ -9369,7 +9628,7 @@ mod tests {
     async fn removing_an_account_takes_away_what_proved_it() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         // A second account with a password and a token of their own.
         let (status, body) = call(
@@ -9472,7 +9731,7 @@ mod tests {
             now_seconds(),
         )
         .unwrap();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let login = Request::builder()
             .method("POST")
@@ -9513,7 +9772,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_another_account_has_is_a_conflict_and_not_a_failure() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let add = || {
             signed()
@@ -9538,7 +9797,7 @@ mod tests {
     async fn a_password_makes_an_account_usable() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let accounts = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let add = signed()
             .method("POST")
@@ -9622,7 +9881,7 @@ mod tests {
             100,
         )
         .unwrap();
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let tester = auth.account_named("tester").unwrap().expect("the tester");
         let change = |body: serde_json::Value| {
@@ -9689,7 +9948,7 @@ mod tests {
             )
             .unwrap()
         );
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let out = Request::builder()
             .method("DELETE")
@@ -9766,7 +10025,7 @@ mod tests {
     async fn the_clients_answer_names_every_group_and_what_it_uses() {
         let (_dir, state, _manager, _token) = crate::testing::served();
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         live.publish(house());
 
         let (status, body) = call(&router, get("/api/clients")).await;
@@ -9844,7 +10103,7 @@ mod tests {
     async fn a_group_answering_an_address_names_it() {
         let (_dir, state, _manager, _token) = crate::testing::served();
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let clients = config::clients::from_text(
             "[[group]]\nname = \"kids\"\nsources = []\nmode = \"address\"\n\
              block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\ncname_blocking = false\n\
@@ -9910,7 +10169,7 @@ mod tests {
     async fn a_viewer_reads_the_client_policy() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         live.publish(house());
 
         let (status, body) = call(&router, get("/api/clients")).await;
@@ -9998,7 +10257,7 @@ mod tests {
     #[tokio::test]
     async fn the_query_log_needs_credentials_and_any_role() {
         let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         assert_eq!(call(&router, get("/api/queries")).await.0, StatusCode::OK);
 
@@ -10015,7 +10274,7 @@ mod tests {
     async fn no_query_log_is_not_an_empty_log() {
         let (_dir, mut state, _manager, _) = crate::testing::served();
         state.queries = None;
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let (status, body) = call(&router, get("/api/queries")).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -10026,7 +10285,7 @@ mod tests {
     #[tokio::test]
     async fn turning_a_setting_off_says_what_is_still_there() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         let (status, body) = call(&router, patch(r#"{"store_names":false}"#)).await;
@@ -10056,7 +10315,7 @@ mod tests {
     #[tokio::test]
     async fn a_redaction_clears_the_old_rows() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         let ask = |body: &str| {
@@ -10099,7 +10358,7 @@ mod tests {
     #[tokio::test]
     async fn an_operator_can_clear_the_client_column() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Operator);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         let request = signed()
@@ -10136,7 +10395,7 @@ mod tests {
     #[tokio::test]
     async fn keeping_is_what_happens_without_a_redaction() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         call(&router, patch(r#"{"store_names":false}"#)).await;
@@ -10157,7 +10416,7 @@ mod tests {
     #[tokio::test]
     async fn a_redaction_is_checked_and_needs_a_role_that_writes() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
 
         let request = signed()
             .method("POST")
@@ -10170,7 +10429,7 @@ mod tests {
         drop(writer);
 
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let request = signed()
             .method("POST")
             .uri("/api/queries/redact")
@@ -10189,7 +10448,7 @@ mod tests {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
         let store = state.queries.clone().expect("a query log");
         let log = state.query_log.clone().expect("a writer");
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         // The folding is on a five-minute timer, and a test asks for it now. A pass
@@ -10234,7 +10493,7 @@ mod tests {
     #[tokio::test]
     async fn the_stats_need_credentials_and_a_log() {
         let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         for path in ["/api/stats/hourly", "/api/stats/top"] {
             assert_eq!(call(&router, get(path)).await.0, StatusCode::OK, "{path}");
             let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
@@ -10247,7 +10506,7 @@ mod tests {
 
         let (_dir, mut state, _manager, _) = crate::testing::served();
         state.queries = None;
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         assert_eq!(
             call(&router, get("/api/stats/hourly")).await.0,
             StatusCode::SERVICE_UNAVAILABLE
@@ -10285,7 +10544,7 @@ mod tests {
         let (_dir, state, manager) =
             crate::zones::tests::four_zones_state(tadoru_core::Role::Operator);
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state, crate::Door::Socket);
+        let router = crate::testing::router(state, crate::Door::Socket);
         let freeze = Request::builder()
             .method("POST")
             .uri("/api/zones/static-zone/freeze")

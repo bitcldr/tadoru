@@ -158,6 +158,7 @@ pub fn writer_or_socket(
     state: &ApiState,
     headers: &HeaderMap,
     local: FromSocket,
+    client: crate::guard::Client,
     now: i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
@@ -167,7 +168,7 @@ pub fn writer_or_socket(
             role: Role::Operator,
             how: How::Local,
         }),
-        _ => writer(state, headers, now),
+        _ => writer(state, headers, client, now),
     }
 }
 
@@ -176,6 +177,7 @@ pub fn reader_or_socket(
     state: &ApiState,
     headers: &HeaderMap,
     local: FromSocket,
+    client: crate::guard::Client,
     now: i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
@@ -185,7 +187,7 @@ pub fn reader_or_socket(
             role: Role::Operator,
             how: How::Local,
         }),
-        _ => reader(state, headers, now),
+        _ => reader(state, headers, client, now),
     }
 }
 
@@ -238,15 +240,22 @@ pub fn judged_by_session(headers: &HeaderMap) -> bool {
     bearer(headers).is_none() && carries_session(headers)
 }
 
-/// Who is calling, for a request that reads.
+/// Who is calling, for a request that reads. A failure counts under `client` as well, which a
+/// handler takes from its request even after the guard let it in: the credential can end while
+/// the body arrives. Found by review.
 ///
 /// The store is read on this thread, and that is deliberate. It is one indexed
 /// row from a small database, and moving it to a blocking thread would put a task
 /// handover in front of every request to save nothing. The slow part of
 /// authentication is the password hash, which is only on the login path and does
 /// go to a blocking thread.
-pub fn reader(state: &ApiState, headers: &HeaderMap, now: i64) -> Result<Caller, Problem> {
-    caller(state, headers, now, Changes::No)
+pub fn reader(
+    state: &ApiState,
+    headers: &HeaderMap,
+    client: crate::guard::Client,
+    now: i64,
+) -> Result<Caller, Problem> {
+    caller(state, headers, client.0, now, Changes::No)
 }
 
 /// Who is calling, for a request that changes something.
@@ -255,8 +264,13 @@ pub fn reader(state: &ApiState, headers: &HeaderMap, now: i64) -> Result<Caller,
 /// token, and the role has to be one that may write. Both are here rather than in
 /// each handler, because a handler that forgets one of them looks exactly like a
 /// handler that does not need it.
-pub fn writer(state: &ApiState, headers: &HeaderMap, now: i64) -> Result<Caller, Problem> {
-    let caller = caller(state, headers, now, Changes::Yes)?;
+pub fn writer(
+    state: &ApiState,
+    headers: &HeaderMap,
+    client: crate::guard::Client,
+    now: i64,
+) -> Result<Caller, Problem> {
+    let caller = caller(state, headers, client.0, now, Changes::Yes)?;
     caller.may_write()?;
     Ok(caller)
 }
@@ -268,8 +282,13 @@ pub fn writer(state: &ApiState, headers: &HeaderMap, now: i64) -> Result<Caller,
 /// viewer who could not log out would be a viewer who cannot stop being logged in.
 /// A session still has to echo its forgery token, because another site must not be
 /// able to log somebody out. Found by review.
-pub fn self_service(state: &ApiState, headers: &HeaderMap, now: i64) -> Result<Caller, Problem> {
-    caller(state, headers, now, Changes::Yes)
+pub fn self_service(
+    state: &ApiState,
+    headers: &HeaderMap,
+    client: crate::guard::Client,
+    now: i64,
+) -> Result<Caller, Problem> {
+    caller(state, headers, client.0, now, Changes::Yes)
 }
 
 /// Whether the request being authenticated changes something.
@@ -279,17 +298,20 @@ pub(crate) enum Changes {
     No,
 }
 
+/// Who is calling, proved from the headers. A failure counts under the keys of its credential and
+/// of `address`, the client of a TCP door (`guard::Remote`), or of none on the socket.
 pub(crate) fn caller(
     state: &ApiState,
     headers: &HeaderMap,
+    address: Option<std::net::IpAddr>,
     now: i64,
     changes: Changes,
 ) -> Result<Caller, Problem> {
     let (id, how) = if let Some(presented) = bearer(headers) {
-        (from_token(state, &presented, now)?, How::Token)
+        (from_token(state, &presented, address, now)?, How::Token)
     } else if let Some(presented) = cookie(headers) {
         (
-            from_session(state, &presented, headers, now, changes)?,
+            from_session(state, &presented, headers, address, now, changes)?,
             How::Session,
         )
     } else {
@@ -325,12 +347,15 @@ pub(crate) fn caller(
 }
 
 /// Which account a bearer token acts as.
-fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<String, Problem> {
-    // No address yet. Until `Remote` reads the client of a TCP door, a token that `/api/health`
-    // reads there counts under its identifier alone, from every address.
+fn from_token(
+    state: &ApiState,
+    presented: &Presented,
+    address: Option<std::net::IpAddr>,
+    now: i64,
+) -> Result<String, Problem> {
     let attempt = state
         .attempts
-        .allow(&Key::of(Class::Credential, None, &presented.id))?;
+        .allow(&Key::of(Class::Credential, address, &presented.id))?;
 
     let refuse = || unauthenticated("that API token is not one this server knows");
     let Some(token) = state
@@ -365,14 +390,13 @@ fn from_session(
     state: &ApiState,
     presented: &Presented,
     headers: &HeaderMap,
+    address: Option<std::net::IpAddr>,
     now: i64,
     changes: Changes,
 ) -> Result<String, Problem> {
-    // No address yet. Until `Remote` reads the client of a TCP door, a session that `/api/health`
-    // reads there counts under its identifier alone, from every address.
     let attempt = state
         .attempts
-        .allow(&Key::of(Class::Credential, None, &presented.id))?;
+        .allow(&Key::of(Class::Credential, address, &presented.id))?;
 
     let refuse = || unauthenticated("that session is not one this server knows, or it has ended");
     let Some(session) = state
@@ -507,8 +531,8 @@ const IN_FLIGHT: usize = TRACKED / 2;
 /// caller chose the length of is still memory somebody else decides the size of. A
 /// login carries a user name, which this server refuses past 64 characters, and a
 /// token carries an identifier, which it refuses past 64 as well. The longest key of a
-/// name is a login over TCP: `name `, a `/64` of up to 24 characters, a space and the
-/// name, which is 94. So nothing this server accepts reaches this bound, with room to spare.
+/// name is a change of one's own password over TCP: `name `, a `/64` of up to 24 characters,
+/// ` account ` and the identifier, which is 102. So nothing this server accepts reaches this bound, with room to spare.
 /// Found by review, three times: once for the bound, and twice for a prefix that pushed a
 /// long name over it and into the shared bucket below.
 const KEY_LONGEST: usize = 128;
@@ -836,7 +860,7 @@ impl Attempts {
 
     /// The failures and the reservations of the key whose text is `text`, for a test.
     #[cfg(test)]
-    fn count(&self, text: &str) -> (u32, u32) {
+    pub(crate) fn count(&self, text: &str) -> (u32, u32) {
         self.locked()
             .get(bucket(text))
             .map_or((0, 0), |count| (count.failures, count.reserved))
@@ -1368,11 +1392,21 @@ mod tests {
             .map(|key| key.text)
             .collect();
         assert_eq!(socket, ["name socket uid:1000 alice"]);
-        let widest = format!("name ffff:ffff:ffff:ffff::/64 {}", "a".repeat(64));
-        assert!(
-            widest.len() <= KEY_LONGEST,
-            "a real name falls in the shared bucket"
-        );
+        let prefix = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".parse().ok();
+        for (what, widest) in [
+            ("a login", format!("user {}", "a".repeat(64))),
+            (
+                "a change of a password",
+                format!("account {}", "a".repeat(64)),
+            ),
+            ("a setup", format!("setup {}", "a".repeat(64))),
+        ] {
+            let key = &Key::of(Class::Login, prefix, &widest)[0].text;
+            assert!(
+                key.len() <= KEY_LONGEST,
+                "{what} falls in the shared bucket"
+            );
+        }
     }
 
     /// Two addresses of one `/64` share every count, and two `/64`s of one `/48` share the count
