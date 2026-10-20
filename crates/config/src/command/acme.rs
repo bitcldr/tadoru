@@ -786,7 +786,9 @@ mod tests {
             manager.checkpoints.lock().unwrap().due.contains_key(&other),
             "the other zone is due"
         );
-        manager.checkpoint(&other, 210).unwrap();
+        manager
+            .checkpoint(&other, crate::command::tests::by_hand(), 210)
+            .unwrap();
         let outcome = manager.submit_acme_record(record_of(), acme_id(), 220);
         assert_eq!(outcome, AcmeOutcome::Applied);
     }
@@ -1121,7 +1123,9 @@ mod tests {
     fn a_removal_is_proved_past_a_checkpoint() {
         let (_dir, manager, live) = serving();
         let add = added(&manager, &live, VALUE);
-        manager.checkpoint(&example_test(), 300).unwrap();
+        manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+            .unwrap();
         assert!(held(&manager, &add));
         let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 310);
         assert_eq!(outcome, AcmeOutcome::Applied);
@@ -1263,7 +1267,9 @@ mod tests {
             let (_dir, manager, live) = serving();
             let add = added(&manager, &live, VALUE);
             change(&manager, name, payload);
-            manager.checkpoint(&example_test(), 300).unwrap();
+            manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+                .unwrap();
             let snapshot = live.load();
             let zone = snapshot
                 .zones

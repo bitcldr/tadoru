@@ -8901,7 +8901,13 @@ mod tests {
                 300,
             );
             manager
-                .checkpoint(&zone::ZoneId::new("example-test").unwrap(), 400)
+                .checkpoint(
+                    &zone::ZoneId::new("example-test").unwrap(),
+                    config::ChangeOrigin::Api {
+                        user: "operator".to_string(),
+                    },
+                    400,
+                )
                 .unwrap();
         }
         backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();

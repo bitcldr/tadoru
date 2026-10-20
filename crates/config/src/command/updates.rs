@@ -5907,7 +5907,8 @@ pub(super) mod tests {
                 .submit_update(command(name, add(label, last)), 200)
                 .unwrap();
         }
-        let applied = made(manager.checkpoint(&example_test(), 300));
+        let applied =
+            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
         let (marks, listed) = marks_at(&manager, applied.revision);
         let marks = marks.expect("the checkpoint marks the zone");
         assert!(!listed);
@@ -5923,7 +5924,9 @@ pub(super) mod tests {
         assert!(serves(&live, "a") && serves(&live, "b"));
         let revisions = manager.control.revisions(10).unwrap().len();
         assert_eq!(
-            manager.checkpoint(&example_test(), 310).unwrap(),
+            manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
+                .unwrap(),
             super::super::Checkpointed::Already {
                 revision: applied.revision
             }
@@ -6031,7 +6034,7 @@ pub(super) mod tests {
         manager
             .submit_update(command("u4", add("h4", 1)), 220)
             .unwrap();
-        made(manager.checkpoint(&example_test(), 230));
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 230));
         manager
             .submit_update(command("u5", add("h5", 1)), 240)
             .unwrap();
@@ -6725,7 +6728,7 @@ pub(super) mod tests {
         manager.live = None;
         manager.set_room_for_tests(u64::MAX, 1);
         let warned = room_warnings();
-        made(manager.checkpoint(&example_test(), 300));
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
         assert_eq!(room_warnings(), warned, "not counted");
     }
 
@@ -6834,7 +6837,11 @@ pub(super) mod tests {
         };
         assert!(reason.contains("a whole configuration holds"), "{reason}");
 
-        made(manager.checkpoint(&zone::ZoneId::new("other-test").unwrap(), 230));
+        made(manager.checkpoint(
+            &zone::ZoneId::new("other-test").unwrap(),
+            crate::command::tests::by_hand(),
+            230,
+        ));
         manager
             .submit_update(command("u3", add("h2", 2)), 240)
             .unwrap();
@@ -6867,7 +6874,8 @@ pub(super) mod tests {
             if let Some(set) = set {
                 manager.set_room_for_tests(u64::MAX, set);
             }
-            let applied = made(manager.checkpoint(&example_test(), 300));
+            let applied =
+                made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
             let files = manager.files_of(applied.revision).unwrap();
             let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
             assert!(serves(&live, "h1"));
@@ -6938,10 +6946,71 @@ pub(super) mod tests {
         let removal = update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 9], b"\x03old");
         manager.submit_update(command("u1", removal), 200).unwrap();
         assert!(!serves(&live, "old"));
-        let applied = made(manager.checkpoint(&example_test(), 300));
+        let applied =
+            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
         let files = manager.files_of(applied.revision).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         assert!(text.len() <= 2000, "{}", String::from_utf8_lossy(text));
+    }
+
+    /// A checkpoint by hand records the origin that its caller gives, where the tick records the
+    /// zone. It refuses while the ledger holds a command that a start settles first, as a freeze
+    /// does, because a revision before that would leave the command overtaken. It refuses a
+    /// running revision whose files do not match their record before its fast path of a zone at
+    /// its files. Review found all three.
+    #[test]
+    fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_first() {
+        let by_hand = crate::command::tests::by_hand;
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let applied = made(manager.checkpoint(&example_test(), by_hand(), 300));
+        let row = manager.control.get(&applied.id).unwrap().unwrap();
+        assert_eq!(row.origin, by_hand());
+
+        manager
+            .submit_update(command("u2", add("b", 2)), 310)
+            .unwrap();
+        super::super::CRASH_BEFORE.with(|crash| crash.set(Some(super::super::CrashBefore::Flip)));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit(
+                super::super::tests::command("staged", sized_note("staged", 10)),
+                320,
+            )
+        }));
+        assert!(crashed.is_err(), "the crash came");
+        super::super::CRASH_BEFORE.with(|crash| crash.set(None));
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
+            .unwrap()
+            .with_live(Arc::new(Live::starting()));
+        let before = manager.generations.current().unwrap();
+        let error = manager
+            .checkpoint(&example_test(), by_hand(), 330)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("a start settles it first"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), before);
+        manager.recover(340).unwrap();
+        assert_ne!(manager.generations.current().unwrap(), before, "activated");
+
+        // The zone at its files, so the next checkpoint takes the fast path.
+        made(manager.checkpoint(&example_test(), by_hand(), 345));
+        let revision = manager.generations.current().unwrap().unwrap();
+        let file = manager
+            .generations
+            .directory(revision)
+            .join("zones/example-test/zone.toml");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str("# changed in place\n");
+        std::fs::write(&file, text).unwrap();
+        let error = manager
+            .checkpoint(&example_test(), by_hand(), 350)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("zone.toml"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), Some(revision));
     }
 
     /// A checkpoint is refused for a zone that it cannot bind: one with nothing past its base, one
@@ -6951,14 +7020,16 @@ pub(super) mod tests {
     #[test]
     fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
         let refusal = |manager: &ConfigManager, words: &str| {
-            let error = manager.checkpoint(&example_test(), 300).expect_err(words);
+            let error = manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+                .expect_err(words);
             assert!(error.to_string().contains(words), "{words}: {error}");
         };
         // No revision is spent where the refusal comes before the row.
         let spent = |manager: &ConfigManager| manager.control.revisions(10).unwrap().len();
         let (dir, manager, _live) = serving();
         let before = spent(&manager);
-        refusal(&manager, "its journal cannot be read");
+        refusal(&manager, "it has no journal");
         assert_eq!(spent(&manager), before);
         let header = Header {
             zone: example_test(),
@@ -6998,7 +7069,7 @@ pub(super) mod tests {
         // Once a generation marks the empty journal at its base, the checkpoint is done already.
         generation(&manager, "note", note(), 250);
         assert!(matches!(
-            manager.checkpoint(&example_test(), 300),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
             Ok(super::super::Checkpointed::Already { .. })
         ));
 
@@ -7048,9 +7119,13 @@ pub(super) mod tests {
         let mut torn = whole.clone();
         torn.extend_from_slice(&whole[whole.len() - 3..]);
         std::fs::write(journal(&dir), &torn).unwrap();
-        refusal(&manager, "does not end whole");
+        refusal(&manager, "ends in a torn append");
         std::fs::write(journal(&dir), &whole).unwrap();
-        assert!(manager.checkpoint(&example_test(), 310).is_ok());
+        assert!(
+            manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
+                .is_ok()
+        );
     }
 
     /// A checkpoint that fails after its row is no answer for the next one: the second attempt at
@@ -7069,13 +7144,15 @@ pub(super) mod tests {
         manager
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
-        let error = manager.checkpoint(&example_test(), 300).unwrap_err();
+        let error = manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+            .unwrap_err();
         assert!(error.to_string().contains("fails once"), "{error}");
         assert!(
             !fail.load(std::sync::atomic::Ordering::SeqCst),
             "the row was written"
         );
-        made(manager.checkpoint(&example_test(), 310));
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 310));
     }
 
     /// A rollback to the generation before a checkpoint lists the zone again at the same head, and
@@ -7088,12 +7165,13 @@ pub(super) mod tests {
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let before = manager.generations.current().unwrap().unwrap();
-        made(manager.checkpoint(&example_test(), 300));
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
         generation(&manager, "back", Payload::Rollback { to: before }, 310);
         let running = manager.generations.current().unwrap().unwrap();
         assert!(marks_at(&manager, running).1, "the rollback lists the zone");
 
-        let applied = made(manager.checkpoint(&example_test(), 320));
+        let applied =
+            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 320));
         let (marks, listed) = marks_at(&manager, applied.revision);
         assert!(!listed);
         assert_eq!(marks.expect("marked").base.sequence, 1);
@@ -7154,7 +7232,8 @@ pub(super) mod tests {
                 )
                 .unwrap();
             }
-            let applied = made(manager.checkpoint(&example_test(), 300));
+            let applied =
+                made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
             let marks = marks_at(&manager, applied.revision).0.expect("marked");
             let current = if step == "written" {
                 old
@@ -7199,7 +7278,8 @@ pub(super) mod tests {
         let (manager, live, _replayed) = restarted(&dir);
         assert!(!manager.zone_states(&live.snapshot()).is_empty());
 
-        let applied = made(manager.checkpoint(&example_test(), 300));
+        let applied =
+            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
         assert!(manager.zone_states(&live.snapshot()).is_empty());
         let (marks, listed) = marks_at(&manager, applied.revision);
         assert!(!listed);
@@ -7838,7 +7918,7 @@ pub(super) mod tests {
         update_n(&manager, 1, 200);
         checkpoint_counts_from_zero();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert_eq!(checkpoint_replays(), 0, "no replay");
@@ -7857,7 +7937,7 @@ pub(super) mod tests {
         generation_of_files(&manager, "note", note(), 210);
         checkpoint_counts_from_zero();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert_eq!(checkpoint_replays(), 1);
@@ -7888,7 +7968,7 @@ pub(super) mod tests {
         );
         checkpoint_counts_from_zero();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert_eq!(checkpoint_replays(), 1);
@@ -7904,7 +7984,7 @@ pub(super) mod tests {
         update_n(&manager, 0, 200);
         checkpoint_counts_from_zero();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert_eq!(
@@ -7921,7 +8001,7 @@ pub(super) mod tests {
         update_n(&manager, 0, 200);
         super::super::checkpoint::PANIC_BEFORE_STAGING.with(|panic| panic.set(true));
         let checkpointed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            manager.checkpoint(&example_test(), 250)
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
         }));
         assert!(checkpointed.is_err());
         assert!(manager.checkpoints.lock().unwrap().prepared.is_none());
@@ -7955,7 +8035,7 @@ pub(super) mod tests {
         generation(&manager, "note", note(), 210);
         checkpoint_counts_from_zero();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert_eq!(checkpoint_replays(), 0, "after a generation");
@@ -7969,7 +8049,7 @@ pub(super) mod tests {
         let (manager, _live, _replayed) = restarted(&dir);
         checkpoint_counts_from_zero();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert_eq!(checkpoint_replays(), 0, "after a start");
@@ -7989,7 +8069,7 @@ pub(super) mod tests {
         live.publish(other);
         checkpoint_counts_from_zero();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert_eq!(checkpoint_replays(), 1);
@@ -8358,7 +8438,8 @@ pub(super) mod tests {
         let (manager, live, replayed) = restarted(&dir);
         assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
         assert!(!serves(&live, "h0"));
-        let applied = made(manager.checkpoint(&example_test(), 300));
+        let applied =
+            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
         let files = manager.files_of(applied.revision).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         let text = String::from_utf8_lossy(text);
@@ -8373,7 +8454,8 @@ pub(super) mod tests {
         );
         assert!(serves(&live, "h0"));
         assert!(example_served(&live).turned_off().is_empty());
-        let applied = made(manager.checkpoint(&example_test(), 320));
+        let applied =
+            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 320));
         let files = manager.files_of(applied.revision).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         let text = String::from_utf8_lossy(text);
@@ -10164,7 +10246,9 @@ pub(super) mod tests {
                 && text.contains("freeze the zone first: tadoru zone freeze example-test"),
             "{text}"
         );
-        manager.checkpoint(&example_test(), 220).unwrap();
+        manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 220)
+            .unwrap();
         generation(&manager, "late", edit("late"), 230);
 
         // A journal that does not read says nothing of what its zone holds.
@@ -10248,7 +10332,9 @@ pub(super) mod tests {
         );
         let text = refused_edit(&manager, "early", edit("early"));
         assert!(text.contains("five minutes"), "{text}");
-        manager.checkpoint(&example_test(), 620).unwrap();
+        manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 620)
+            .unwrap();
         generation(&manager, "late", edit("late"), 630);
     }
 
@@ -11503,7 +11589,9 @@ pub(super) mod tests {
             .submit_update(command("u-after", add("after", 7)), 410)
             .unwrap();
         assert!(matches!(
-            manager.checkpoint(&example_test(), 420).unwrap(),
+            manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 420)
+                .unwrap(),
             super::super::Checkpointed::Made(_)
         ));
         generation(
@@ -12226,7 +12314,9 @@ pub(super) mod tests {
         let (dir, manager, _live) = serving();
         update_n(&manager, 0, 200);
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250).unwrap(),
+            manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+                .unwrap(),
             super::super::Checkpointed::Made(_)
         ));
         let revision = manager.generations.current().unwrap();
@@ -12478,7 +12568,7 @@ pub(super) mod tests {
 
         let (_dir, manager, _live, _replayed, _serial) = frozen_start();
         let error = manager
-            .checkpoint(&example_test(), 400)
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 400)
             .expect_err("a frozen zone takes no checkpoint by hand");
         assert!(error.to_string().contains("frozen"), "{error}");
     }
@@ -12880,7 +12970,7 @@ pub(super) mod tests {
         update_n(&manager, 1, 200);
         assert!(due(&manager));
         assert!(matches!(
-            manager.checkpoint(&example_test(), 250),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
             Ok(super::super::Checkpointed::Made(_))
         ));
         assert!(!due(&manager), "the checkpoint by hand drops its entry");
@@ -13123,7 +13213,7 @@ pub(super) mod tests {
         let (dir, manager, _live) = serving();
         update_n(&manager, 0, 200);
         assert!(matches!(
-            manager.checkpoint(&example_test(), 210),
+            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 210),
             Ok(super::super::Checkpointed::Made(_))
         ));
         update_n(&manager, 1, 220);
@@ -19388,7 +19478,9 @@ pub(super) mod tests {
             .unwrap();
         generation(&manager, "stub", stub_at_iot("example.test"), 260);
         assert!(matches!(
-            manager.checkpoint(&example_test(), 300).unwrap(),
+            manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+                .unwrap(),
             crate::Checkpointed::Made(_)
         ));
         drop(manager);
@@ -24663,7 +24755,11 @@ pub(super) mod tests {
         }
         let checkpoint = |million: &mut Million| {
             let now = million.tick();
-            let (took, done) = timed(|| million.manager.checkpoint(&id0, now));
+            let (took, done) = timed(|| {
+                million
+                    .manager
+                    .checkpoint(&id0, crate::command::tests::by_hand(), now)
+            });
             let done = done.expect("the checkpoint");
             assert!(
                 matches!(done, super::super::Checkpointed::Made(_)),

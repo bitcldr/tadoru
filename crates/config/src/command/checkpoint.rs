@@ -52,7 +52,7 @@ pub(super) struct CheckpointFiles {
 
 impl ConfigManager {
     /// Checkpoint zone `zone` at the last whole transaction of its journal, as a revision of its
-    /// own.
+    /// own, by hand: a person or a command asked for it, and `origin` names who, for the audit.
     ///
     /// Under the lock of the applier, it first finishes what a writer of the journal left
     /// (ADR-079), as the applier and the journal commands do. Where the running revision already
@@ -61,14 +61,26 @@ impl ConfigManager {
     /// the files are built once to check, and the command stages that build. Each attempt
     /// is a command of its own, with a random part in its id, so a failed one does not stand in for
     /// the next. After the publish, the head of the zone moves to the new revision.
-    pub fn checkpoint(&self, zone: &zone::ZoneId, now: i64) -> Result<Checkpointed, CommandError> {
+    ///
+    /// It refuses while the ledger holds an unfinished command of a revision or of the zone, which
+    /// a start settles first, as a freeze does: a revision before it would leave that command
+    /// overtaken. It verifies the running revision against its record before anything else.
+    pub fn checkpoint(
+        &self,
+        zone: &zone::ZoneId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<Checkpointed, CommandError> {
         let _applying = self.hold_applying()?;
-        let current = self.generations.current().map_err(CommandError::Invalid)?;
-        self.checkpoint_locked(zone, now, current, Asked::Hand)
+        self.nothing_unfinished(zone, "")?;
+        let current = self.verified_current()?;
+        self.checkpoint_kept(zone, now, current, Asked::Hand, origin)
+            .map(|(checkpointed, _)| checkpointed)
     }
 
     /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
-    /// `current` that the caller read before any check that can fail.
+    /// `current` that the caller read before any check that can fail, for a trigger or a freeze.
+    /// Its command has the origin of the zone.
     pub(super) fn checkpoint_locked(
         &self,
         zone: &zone::ZoneId,
@@ -76,6 +88,23 @@ impl ConfigManager {
         current: Option<u64>,
         asked: Asked,
     ) -> Result<Checkpointed, CommandError> {
+        let origin = ChangeOrigin::DynamicUpdate {
+            zone: zone.as_str().to_string(),
+        };
+        self.checkpoint_kept(zone, now, current, asked, origin)
+            .map(|(checkpointed, _)| checkpointed)
+    }
+
+    /// [`ConfigManager::checkpoint_locked`] with the origin of its command, and whether the text
+    /// of a checkpoint that it made kept the layout of the file. `true` where it made none.
+    fn checkpoint_kept(
+        &self,
+        zone: &zone::ZoneId,
+        now: i64,
+        current: Option<u64>,
+        asked: Asked,
+        origin: ChangeOrigin,
+    ) -> Result<(Checkpointed, bool), CommandError> {
         self.settled(zone)?;
         // A trigger never checkpoints a frozen zone, whatever path brought it here: the scans
         // pass over it, and a reading that does not read reaches this (`06-freeze-thaw.md`).
@@ -95,6 +124,19 @@ impl ConfigManager {
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
+        // A person who names a zone hears first that the revision does not hold it, or turns it
+        // off, rather than why its journal does not read.
+        if asked == Asked::Hand {
+            let files = self.current_files(Some(revision))?;
+            let parts = crate::zones::parts_in_set(&self.roots.config.path, &files, zone)?;
+            if parts.meta.is_none() {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!("revision {revision} holds no such zone"),
+                ));
+            }
+        }
         self.finish_journal(zone, revision)
             .map_err(|failure| match failure {
                 UpdateFailed::Command(error) => error,
@@ -124,7 +166,7 @@ impl ConfigManager {
             })
         {
             self.forget_checkpointed(zone, head);
-            return Ok(Checkpointed::Already { revision });
+            return Ok((Checkpointed::Already { revision }, true));
         }
         let checked = self.checkpoint_files(zone, head, current, asked)?;
         let (layout_kept, history) = (checked.layout_kept, checked.history);
@@ -137,9 +179,7 @@ impl ConfigManager {
         .ok_or_else(|| refused(self, zone, "the command of the checkpoint has no name"))?;
         let command = Command {
             id,
-            origin: ChangeOrigin::DynamicUpdate {
-                zone: zone.as_str().to_string(),
-            },
+            origin,
             revision: None,
             payload: Payload::Checkpoint {
                 zone: zone.clone(),
@@ -186,7 +226,7 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(zone);
         self.forget_checkpointed(zone, head);
-        Ok(Checkpointed::Made(applied))
+        Ok((Checkpointed::Made(applied), layout_kept))
     }
 
     /// Drop the due and failed entries of `zone` at or below `head`, which a checkpoint reached,
@@ -212,6 +252,17 @@ impl ConfigManager {
             .is_some_and(|failed| covered(&failed.place))
         {
             checkpoints.failed.remove(zone);
+        }
+    }
+
+    /// Refuse a checkpoint by hand while the ledger holds an unfinished command of a revision, or
+    /// of `zone`, as a freeze does: a start settles it first, and a revision before that would
+    /// leave the command overtaken ([`ConfigManager::waiting_command`]).
+    /// `way_out` follows the reason, for the caller to say what the person does next.
+    fn nothing_unfinished(&self, zone: &zone::ZoneId, way_out: &str) -> Result<(), CommandError> {
+        match self.waiting_command(zone, None)? {
+            Some(problem) => Err(refused(self, zone, &format!("{problem}{way_out}"))),
+            None => Ok(()),
         }
     }
 
@@ -259,8 +310,13 @@ impl ConfigManager {
             .join(crate::zones::DIR)
             .join(zone.as_str())
             .join(FILE);
-        let bytes = std::fs::read(&path).map_err(|error| {
-            refused(self, zone, &format!("its journal cannot be read: {error}"))
+        let bytes = std::fs::read(&path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => refused(
+                self,
+                zone,
+                "it has no journal, so no update waits to be written into its files",
+            ),
+            _ => refused(self, zone, &format!("its journal cannot be read: {error}")),
         })?;
         let reading = zone::journal::read(&bytes).map_err(|error| {
             refused(
@@ -269,14 +325,36 @@ impl ConfigManager {
                 &format!("the header of its journal does not read: {error}"),
             )
         })?;
-        if reading.header.zone != *zone || reading.end != zone::journal::End::Whole {
+        if reading.header.zone != *zone {
             return Err(refused(
                 self,
                 zone,
-                "its journal belongs to another zone or does not end whole",
+                &format!(
+                    "its journal belongs to zone {}. `tadoru zone journal remake {zone}` makes \
+                     its journal again",
+                    reading.header.zone
+                ),
             ));
         }
-        Ok(reading)
+        match reading.end {
+            zone::journal::End::Whole => Ok(reading),
+            zone::journal::End::Short { .. } => Err(refused(
+                self,
+                zone,
+                "its journal ends in a torn append, which the next start cuts first. Start the \
+                 server once, and run this again",
+            )),
+            zone::journal::End::Damaged { .. } => Err(refused(
+                self,
+                zone,
+                &format!(
+                    "its journal is damaged after its last whole transaction. Where the ledger \
+                     anchors the journal, `tadoru zone journal cut {zone}` keeps the whole frames \
+                     before the damage. Otherwise `tadoru zone journal remake {zone}` makes it \
+                     again"
+                ),
+            )),
+        }
     }
 
     /// The file set of a checkpoint of `zone` at `head` over the running revision `current`.
