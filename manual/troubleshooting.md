@@ -1440,6 +1440,26 @@ at a start. Each refusal names the file or the answer:
 | `no server answers on the socket`                       | Another command line holds the state root, such as a restore. Run the export again once it ends                                                               |
 | `did not finish`                                        | A restore of this state root did not finish. Finish the restore first                                                                                         |
 
+## `tadoru zone list`, `create`, `delete`, `enable` or `disable` refuses
+
+These five commands work on the zones of the running server, over its socket. Each change is one
+revision, and the server refuses what it refuses for the same edit of the files. Each refusal says
+what the server said, and the notes below follow it:
+
+| The refusal says                                         | What it means, and what to do                                                                                                                                                                  |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no server is answering on`                              | The commands need the server running. Start it, then run the command again. Run the command as the user of the server or as root                                                               |
+| `A create of zone ... sent before can have landed`       | A zone of that id exists. Where a create sent before lost its answer, it landed: `tadoru zone list` shows the zone. The id can also name a stub zone, which these commands do not make         |
+| `A delete of zone ... sent before can have landed`       | The server holds no zone of that id. Where a delete sent before lost its answer, it landed. The id can also name a stub zone: change a stub through the files of its directory              |
+| `is a stub zone, which`                                  | `enable` and `disable` do not change a stub zone. Set `enabled` in its `zone.toml` under `zones/` in the configuration root                                                                    |
+| `The configuration moved after this read zone`           | Another change landed between the read of the zone and the change, such as the same command sent before. Run the command again, which reads the zone again                                     |
+| `The change can have landed`                             | The server had not settled the change when it answered. `tadoru zone list` shows whether it landed. Where it did not, run the command again                                                    |
+| `Nothing was applied`                                    | Other changes landed each time the server checked this one. Run the command again                                                                                                              |
+| `did not say whether zone ... is on`                     | The answer of the server to the read of the zone holds no `enabled`, such as from a build that does not match this one. Run the `tadoru` of the running server                                 |
+| `said nothing about a revision`                          | The answer to the change holds no revision, so the command cannot tell whether it landed. `tadoru zone list` shows the zones as they stand                                                     |
+| `the list of zones is not JSON this build reads`         | The answer of the server to the list does not read. Run the `tadoru` of the running server                                                                                                     |
+| `frozen`                                                 | The zone is frozen, and a delete or a change of it waits for its thaw: `tadoru zone thaw <zone>`                                                                                              |
+
 ## One name answers SERVFAIL and the rest work
 
 The server tests the alias chain of an answer, and three shapes of answer are refused rather than

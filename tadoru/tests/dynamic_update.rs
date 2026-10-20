@@ -445,3 +445,175 @@ fn a_zone_freezes_and_thaws_while_the_server_runs() {
     stop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Run `tadoru zone <args>` against these roots, and give whether it succeeded and what it said.
+fn zone_cli(dir: &Path, runtime: &Path, args: &[&str]) -> (bool, String) {
+    let output = Command::new(BINARY)
+        .arg("zone")
+        .args(args)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(runtime)
+        .output()
+        .expect("the command runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), said)
+}
+
+/// The line of zone `id` in the output of `tadoru zone list`, or an empty line where it has none.
+fn listed(said: &str, id: &str) -> String {
+    said.lines()
+        .find(|line| line.split_whitespace().next() == Some(id))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `tadoru zone list`, `create`, `delete`, `enable` and `disable` work against the running server
+/// over its socket. A second create and a second delete are refused and say that the first can
+/// have landed. A second disable changes nothing. A frozen zone is listed with the time of its
+/// freeze, and its delete is refused. The id of a stub zone is refused by each change, which says
+/// that the id can name a stub. With the server stopped, each says that it needs the server.
+#[test]
+fn the_zone_commands_work_while_the_server_runs() {
+    let dir = std::env::temp_dir().join(format!("tadoru-zone-commands-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = lab_zone(&dir);
+    let stub = dir.join("config/zones/corp-stub");
+    std::fs::create_dir_all(&stub).expect("the stub directory can be made");
+    std::fs::write(
+        stub.join("zone.toml"),
+        "name = \"corp.example\"\nkind = \"stub\"\n",
+    )
+    .expect("zone.toml of the stub can be written");
+    std::fs::write(
+        stub.join("records.zone"),
+        "corp.example. 300 IN NS ns.corp.example.\nns.corp.example. 300 IN A 192.0.2.53\n",
+    )
+    .expect("records.zone of the stub can be written");
+    let (server, _listen) = started(&dir, &runtime);
+
+    // A stub zone: the list names it with its kind where the server lists stubs, and each change
+    // refuses its id and says that the id can name a stub.
+    let (ok, said) = zone_cli(&dir, &runtime, &["list"]);
+    assert!(ok, "the list: {said}");
+    let corp = listed(&said, "corp-stub");
+    assert!(corp.is_empty() || corp.contains(" stub "), "{said}");
+    for args in [
+        &["delete", "corp-stub"][..],
+        &[
+            "create",
+            "corp-stub",
+            "--name",
+            "corp.example",
+            "--name-server",
+            "ns.corp.example",
+        ],
+        &["disable", "corp-stub"],
+    ] {
+        let (ok, said) = zone_cli(&dir, &runtime, args);
+        assert!(!ok, "{args:?} of a stub: {said}");
+        assert!(said.contains("stub zone"), "{args:?}: {said}");
+    }
+
+    let (ok, said) = zone_cli(&dir, &runtime, &["list"]);
+    assert!(ok, "the list: {said}");
+    let lab = listed(&said, "lab-test");
+    assert!(
+        lab.contains("lab.test.") && lab.contains("dynamic"),
+        "{said}"
+    );
+    assert!(lab.contains("serial 1"), "{said}");
+
+    let create = [
+        "create",
+        "new-test",
+        "--name",
+        "new.test",
+        "--name-server",
+        "ns.new.test",
+        "--address",
+        "192.0.2.5",
+    ];
+    let (ok, said) = zone_cli(&dir, &runtime, &create);
+    assert!(ok, "the create: {said}");
+    assert!(
+        said.contains("made zone new-test for new.test as revision"),
+        "{said}"
+    );
+    let (ok, said) = zone_cli(&dir, &runtime, &create);
+    assert!(!ok, "a second create: {said}");
+    assert!(
+        said.contains("exists") && said.contains("can have landed"),
+        "{said}"
+    );
+    let (ok, said) = zone_cli(&dir, &runtime, &["list", "--json"]);
+    assert!(ok, "the list as JSON: {said}");
+    let rows: serde_json::Value = serde_json::from_str(said.trim()).expect("the list is JSON");
+    assert!(
+        rows.as_array()
+            .expect("a list")
+            .iter()
+            .any(|row| row["id"] == "new-test" && row["state"] == "static"),
+        "{said}"
+    );
+
+    let (ok, said) = zone_cli(&dir, &runtime, &["disable", "new-test"]);
+    assert!(ok, "the disable: {said}");
+    assert!(
+        said.contains("turned zone new-test off as revision"),
+        "{said}"
+    );
+    let (ok, said) = zone_cli(&dir, &runtime, &["disable", "new-test"]);
+    assert!(ok, "a second disable: {said}");
+    assert!(said.contains("off already"), "{said}");
+    let (_, said) = zone_cli(&dir, &runtime, &["list"]);
+    assert!(listed(&said, "new-test").contains("off: "), "{said}");
+    let (ok, said) = zone_cli(&dir, &runtime, &["enable", "new-test"]);
+    assert!(ok, "the enable: {said}");
+    assert!(
+        said.contains("turned zone new-test on as revision"),
+        "{said}"
+    );
+    let (_, said) = zone_cli(&dir, &runtime, &["list"]);
+    assert!(!listed(&said, "new-test").contains("off: "), "{said}");
+
+    let (ok, said) = zone_cli(&dir, &runtime, &["freeze", "lab-test"]);
+    assert!(ok, "the freeze: {said}");
+    let (_, said) = zone_cli(&dir, &runtime, &["list"]);
+    let lab = listed(&said, "lab-test");
+    assert!(
+        lab.contains("frozen since ") && lab.contains(" UTC"),
+        "{said}"
+    );
+    let (ok, said) = zone_cli(&dir, &runtime, &["delete", "lab-test"]);
+    assert!(!ok, "a delete of a frozen zone: {said}");
+    assert!(said.contains("frozen"), "{said}");
+
+    let (ok, said) = zone_cli(&dir, &runtime, &["delete", "new-test"]);
+    assert!(ok, "the delete: {said}");
+    assert!(said.contains("deleted zone new-test as revision"), "{said}");
+    let (ok, said) = zone_cli(&dir, &runtime, &["delete", "new-test"]);
+    assert!(!ok, "a second delete: {said}");
+    assert!(said.contains("can have landed"), "{said}");
+    let (_, said) = zone_cli(&dir, &runtime, &["list"]);
+    assert!(listed(&said, "new-test").is_empty(), "{said}");
+
+    stop(server);
+    for args in [
+        &["list"][..],
+        &["create", "other-test", "--name", "other.test"],
+        &["delete", "lab-test"],
+        &["enable", "lab-test"],
+        &["disable", "lab-test"],
+    ] {
+        let (ok, said) = zone_cli(&dir, &runtime, args);
+        assert!(!ok, "{args:?} with no server: {said}");
+        assert!(said.contains("no server is answering"), "{args:?}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
