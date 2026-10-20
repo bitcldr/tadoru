@@ -526,10 +526,10 @@ browser automatically, and a bearer token is not.
       command line is a second writer now (ADR-026). Making an account, changing one,
       removing one, a password, a token written or revoked, a session started or ended,
       and the pruning of expired sessions: all of them. Found by review.
-- [ ] Rate limit failed attempts per address. Counted per identifier instead: the
-      only listener is a socket, and a socket has no address. **Phase 10** brings the
-      TCP listener that gives a caller an address, because ADR-018 holds one back until
-      it carries TLS (ADR-086). Until then there is no address to count.
+- [x] Rate limit failed attempts per address. Phase 10 counts them per prefix and per
+      IPv6 `/48`, with a budget for logins and one for credentials
+      (`10-web-console/01-console-listener.md`, "Failed attempts"). A TCP door feeds the
+      address when `Remote` reads it.
 - [x] A `Secret` type that redacts itself in `Debug` and `Display`.
 - [ ] A node that joins a cluster takes an authentication snapshot before its
       management API answers, and later account changes arrive as ordered secret
