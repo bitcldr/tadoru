@@ -812,7 +812,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -855,7 +855,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The configuration without the zone would not be valid |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X DELETE --unix-socket $S -H "$A" \
@@ -934,7 +934,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X PATCH --unix-socket $S -H "$A" \
@@ -1004,7 +1004,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the freeze failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -1094,7 +1094,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
