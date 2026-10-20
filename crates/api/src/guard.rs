@@ -111,6 +111,18 @@ fn no_peer() -> Problem {
     )
 }
 
+/// Whether `peer` is a proxy of `api_trust` in `node`.
+///
+/// The one reader of the trust: this layer calls it, and so does the test of an exempt peer that
+/// the binary gives the accept loop of a door. Both read the same `Live`, but each takes its own
+/// snapshot, so one request at the moment of a commit can meet two generations. The next request
+/// reads the new one. The plan had the binary store a copy of the list at each commit, a second
+/// copy that could disagree with this layer for longer. Found by review.
+pub fn trusts(node: &config::Node, peer: std::net::IpAddr) -> bool {
+    let peer = peer.to_canonical();
+    node.api_trust().iter().any(|range| range.contains(peer))
+}
+
 /// The layer of a TCP door that makes the [`Remote`] of each request, outside the guard of the
 /// role, which counts failed attempts under its client. The socket has none, and passes.
 ///
@@ -136,11 +148,7 @@ pub async fn remote(
     };
     let peer_ip = peer.ip().to_canonical();
     let node = state.live.snapshot();
-    let trusted = node
-        .node
-        .api_trust()
-        .iter()
-        .any(|range| range.contains(peer_ip));
+    let trusted = trusts(&node.node, peer_ip);
     let client = if trusted {
         let name = node.node.api_client_header();
         match named_client(request.headers(), name) {
@@ -934,6 +942,18 @@ pub fn allow(template: &str) -> Option<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A proxy of `api_trust` is trusted as its IPv4 address mapped into IPv6 too, and an address
+    /// outside the list is not.
+    #[test]
+    fn trusts_reads_the_list_of_the_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.toml");
+        std::fs::write(&path, "api_trust = [\"192.0.2.0/24\"]\n").unwrap();
+        let node = config::Node::read(&path).unwrap();
+        assert!(super::trusts(&node, "::ffff:192.0.2.9".parse().unwrap()));
+        assert!(!super::trusts(&node, "198.51.100.1".parse().unwrap()));
+    }
+
     /// The client of a request: none on the socket, the client of `Remote` on a TCP door, and a
     /// 500 on a TCP door with no `Remote` or with no door at all.
     #[tokio::test]
