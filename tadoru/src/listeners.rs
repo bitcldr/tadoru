@@ -30,7 +30,7 @@ use crate::certificates;
 
 /// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
 /// from a proxy, plain HTTP from a proxy on `doh.sock`, DNS over QUIC, DNS over HTTPS on HTTP/3,
-/// or the management API on a door of `api_listen`.
+/// or the management API on a door of `api_listen` or `console_listen`.
 ///
 /// Part of the key of a running listener. The configuration refuses one address and port in
 /// two lists of one revision, but a revision can move an address from one list to another.
@@ -48,6 +48,9 @@ enum Kind {
     Acme,
     /// A door of `api_listen`.
     Api,
+    /// A door of `console_listen`, which serves the router of the API until the console files
+    /// arrive (`10-web-console/01-console-listener.md`).
+    Console,
 }
 
 /// The key of `doh.sock` among the running listeners. A socket has no address, and there is one
@@ -68,8 +71,42 @@ enum Sockets {
     Quic(server::quic::Bound),
     Http3(server::quic::Bound),
     Acme(acme::responder::Bound),
-    /// A door of `api_listen`.
-    Api(api::tcp::Bound),
+    /// A door of the API.
+    Door(TcpDoor, api::tcp::Bound),
+}
+
+/// A door of the API that the listener set binds: one of `api_listen` or of `console_listen`. Its
+/// own type rather than [`api::Door`], which also names the socket, which this set never binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TcpDoor {
+    Api,
+    Console,
+}
+
+impl TcpDoor {
+    /// The kind of the running listener of this door.
+    fn kind(self) -> Kind {
+        match self {
+            Self::Api => Kind::Api,
+            Self::Console => Kind::Console,
+        }
+    }
+
+    /// The door that the router of this door serves as.
+    fn api(self) -> api::Door {
+        match self {
+            Self::Api => api::Door::Api,
+            Self::Console => api::Door::Console,
+        }
+    }
+
+    /// The name of this door in the log.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Api => "API",
+            Self::Console => "console",
+        }
+    }
 }
 
 /// One address, bound and serving nothing yet.
@@ -89,7 +126,7 @@ impl Prepared {
             Sockets::Quic(_) => Kind::Quic,
             Sockets::Http3(_) => Kind::Http3,
             Sockets::Acme(_) => Kind::Acme,
-            Sockets::Api(_) => Kind::Api,
+            Sockets::Door(door, _) => door.kind(),
         }
     }
 }
@@ -329,14 +366,19 @@ impl Served {
 
 /// One address that is being served.
 struct Running {
-    /// Aborting these stops the listener. A `JoinHandle` rather than a channel,
-    /// because a listener has nothing to say when it is asked to stop and the
-    /// sockets close with the task.
+    /// Aborting these stops every listener but a door. A `JoinHandle` rather than a channel,
+    /// because such a listener has nothing to say when it is asked to stop and the sockets close
+    /// with the task. A door gets its stop instead, its handle is dropped, and its task ends on its
+    /// own after the drain.
     tasks: Vec<JoinHandle<()>>,
     /// The endpoint of a QUIC listener, closed with the no-error code of its protocol before its
     /// tasks are aborted. A client then learns at once that the connection ended, rather than at
     /// its idle timeout (`08-encrypted-transports/03-doq.md`).
     quic: Option<(quinn::Endpoint, server::quic::Protocol)>,
+    /// The stop of a door, which is not aborted. Its task closes the listening socket, gives each
+    /// open connection the bounded graceful shutdown of `api::tcp`, and ends on its own, so the
+    /// answer to a request in flight still arrives (`10-web-console/01-console-listener.md`).
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 /// The certificate parts of `report`, from the leaf that `served` serves, or `None` where none
@@ -564,16 +606,27 @@ impl Listeners {
                 sockets: Sockets::Acme(bound),
             });
         }
-        for address in snapshot.node.api_listen() {
-            if served.contains(&(Kind::Api, *address)) {
-                continue;
+        // The doors of the API. A move between the two lists in one revision is refused like the
+        // move from `listen` to `tls_listen` above.
+        for (door, list) in [
+            (TcpDoor::Console, snapshot.node.console_listen()),
+            (TcpDoor::Api, snapshot.node.api_listen()),
+        ] {
+            for address in list {
+                if served.contains(&(door.kind(), *address)) {
+                    continue;
+                }
+                let tcp = api::tcp::bind(*address).map_err(|error| {
+                    format!(
+                        "cannot listen on {address} for the {}: {error}",
+                        door.name()
+                    )
+                })?;
+                prepared.push(Prepared {
+                    address: *address,
+                    sockets: Sockets::Door(door, tcp),
+                });
             }
-            let tcp = api::tcp::bind(*address)
-                .map_err(|error| format!("cannot listen on {address} for the API: {error}"))?;
-            prepared.push(Prepared {
-                address: *address,
-                sockets: Sockets::Api(tcp),
-            });
         }
         if snapshot.node.http_socket() && !served.contains(&(Kind::Socket, SOCKET_KEY)) {
             let path = self.runtime_dir.join(server::https::SOCKET);
@@ -655,7 +708,7 @@ impl Listeners {
     /// Serve what was bound for this revision, and stop what it does not want.
     ///
     /// Neither half can fail: serving is handing over a socket that is already
-    /// bound, and stopping is aborting a task.
+    /// bound, and stopping is aborting a task, or for a door, sending its stop.
     pub fn commit(&self, snapshot: &Snapshot, service: &DnsService) {
         // What the preflight for this revision bound. Anything bound for another
         // one belonged to a command that was refused, and dropping it here gives
@@ -777,21 +830,38 @@ impl Listeners {
                         Running {
                             tasks: vec![task],
                             quic: Some((endpoint, protocol)),
+                            stop: None,
                         },
                     );
                     continue;
                 }
-                Sockets::Api(tcp) => {
-                    // The same reason as TLS: `api_listen` needs a source of a certificate.
+                Sockets::Door(door, tcp) => {
+                    // The same reason as TLS: both lists need a source of a certificate.
                     let Some(lives) = lives.clone() else {
                         tracing::error!(%address, "no certificate for a door of the API");
                         continue;
                     };
-                    tracing::info!(%address, transport = "API", "listening");
-                    vec![self.spawn_door(address, api::Door::Api, tcp, lives.management)]
+                    tracing::info!(%address, transport = door.name(), "listening");
+                    let (task, stop) = self.spawn_door(address, door, tcp, lives.management);
+                    running.insert(
+                        (kind, address),
+                        Running {
+                            tasks: vec![task],
+                            quic: None,
+                            stop: Some(stop),
+                        },
+                    );
+                    continue;
                 }
             };
-            running.insert((kind, address), Running { tasks, quic: None });
+            running.insert(
+                (kind, address),
+                Running {
+                    tasks,
+                    quic: None,
+                    stop: None,
+                },
+            );
         }
 
         // What the new snapshot does not ask for. Aborted after the new
@@ -811,16 +881,21 @@ impl Listeners {
                 Kind::Http3 => !node.http3_listen().contains(address),
                 Kind::Acme => !http01_listen(node).contains(address),
                 Kind::Api => !node.api_listen().contains(address),
+                Kind::Console => !node.console_listen().contains(address),
             })
             .collect();
         for key in gone {
-            if let Some(Running { tasks, quic }) = running.remove(&key) {
+            if let Some(Running { tasks, quic, stop }) = running.remove(&key) {
                 if let Some((endpoint, protocol)) = quic {
                     self.forget_endpoint(&endpoint);
                     endpoint.close(protocol.no_error(), b"");
                 }
-                for task in tasks {
-                    task.abort();
+                match stop {
+                    // The door bounds its own drain, so its task is left to end.
+                    Some(stop) => {
+                        let _ = stop.send(());
+                    }
+                    None => tasks.iter().for_each(JoinHandle::abort),
                 }
                 let (kind, address) = key;
                 tracing::info!(%address, ?kind, "stopped listening");
@@ -1305,47 +1380,50 @@ impl Listeners {
         self.api.send_replace(None);
     }
 
-    /// Serve the door on `bound`, once [`Listeners::serve_doors`] gave it the state of the API. A
-    /// peer is exempt from the cap of a peer while `api_trust` of the running generation holds it,
-    /// read at each call through [`api::guard::trusts`], the reader of the guard. So a new list
-    /// needs no new door. The door and the guard read the same `Live`, but each takes its own
-    /// snapshot, so one request at the moment of a commit can meet two generations. The next
-    /// request reads the new one.
+    /// Serve the door on `bound` until its stop fires, once [`Listeners::serve_doors`] gave it the
+    /// state of the API. A peer is exempt from the cap of a peer while `api_trust` of the running
+    /// generation holds it, read at each call through [`api::guard::trusts`], the reader of the
+    /// guard. So a new list needs no new door. The door and the guard read the same `Live`, but
+    /// each takes its own snapshot, so one request at the moment of a commit can meet two
+    /// generations. The next request reads the new one.
     fn spawn_door(
         &self,
         address: SocketAddr,
-        door: api::Door,
+        door: TcpDoor,
         bound: api::tcp::Bound,
         certificate: api::tls::Live,
-    ) -> JoinHandle<()> {
+    ) -> (JoinHandle<()>, tokio::sync::oneshot::Sender<()>) {
+        let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
         let mut api = self.api.subscribe();
         let stopped = self.stopped.clone();
-        self.runtime.spawn(async move {
-            let waited = api.wait_for(Option::is_some).await;
-            let Some(state) = waited.ok().and_then(|state| Option::clone(&state)) else {
+        let task = self.runtime.spawn(async move {
+            // A dropped sender stops the door too, so a door never outlives its entry.
+            let mut stopping = std::pin::pin!(async {
+                let _ = stopping.await;
+            });
+            let state = tokio::select! {
+                () = &mut stopping => return,
+                state = api.wait_for(Option::is_some) => {
+                    state.ok().and_then(|state| Option::clone(&state))
+                }
+            };
+            let Some(state) = state else {
                 return;
             };
             tracing::debug!(%address, "a door of the API serves");
             let live = Arc::clone(&state.live);
             let exempt = move |peer| api::guard::trusts(&live.snapshot().node, peer);
-            // A dropped door is aborted as every other listener is, and unlike a DNS listener,
-            // whose connections live in tasks of their own, the abort cuts the open connections of
-            // the door too. No build meets it, because `node_refusals` still refuses `api_listen`,
-            // and the task "The doors drain" fixes it.
-            let outcome = api::tcp::serve(
-                bound,
-                door,
-                state,
-                certificate,
-                exempt,
-                std::future::pending(),
-            )
-            .await;
-            let _ = stopped.send(match outcome {
-                Ok(()) => format!("the API listener on {address} stopped"),
-                Err(error) => format!("the API listener on {address} failed: {error}"),
-            });
-        })
+            // The loop ends with `Ok` only when it was asked to stop, which is no news.
+            if let Err(error) =
+                api::tcp::serve(bound, door.api(), state, certificate, exempt, stopping).await
+            {
+                let _ = stopped.send(format!(
+                    "the {} listener on {address} failed: {error}",
+                    door.name()
+                ));
+            }
+        });
+        (task, stop)
     }
 
     fn spawn_acme(&self, address: SocketAddr, bound: acme::responder::Bound) -> JoinHandle<()> {
@@ -3734,22 +3812,28 @@ pub(crate) mod tests {
         (dir, state)
     }
 
-    /// A snapshot with one plain address, these doors of the API, and the two certificate files.
+    /// A snapshot with one plain address, these doors of the API and of the console, and the two
+    /// certificate files.
     fn serving_doors(
         revision: u64,
         plain: SocketAddr,
         api: &[SocketAddr],
+        console: &[SocketAddr],
         (certificate, key): (&std::path::Path, &std::path::Path),
     ) -> Snapshot {
-        let api = api
-            .iter()
-            .map(|address| format!("\"{address}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let list = |addresses: &[SocketAddr]| {
+            addresses
+                .iter()
+                .map(|address| format!("\"{address}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let raw: config::raw::Node = toml::from_str(&format!(
             "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
-             api_listen = [{api}]\n\
+             api_listen = [{}]\nconsole_listen = [{}]\n\
              tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            list(api),
+            list(console),
             certificate.display().to_string(),
             key.display().to_string(),
         ))
@@ -3840,7 +3924,7 @@ pub(crate) mod tests {
         let door = free_address();
         let dropped = free_address();
 
-        let first = serving_doors(1, plain, &[door, dropped], (&chain, &key));
+        let first = serving_doors(1, plain, &[door, dropped], &[], (&chain, &key));
         listeners.bind_for(&first, loaded(&first)).unwrap();
         listeners.commit(&first, &service);
         assert_eq!(listeners.serving(), 3, "plain and the two doors");
@@ -3848,7 +3932,7 @@ pub(crate) mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(!client.is_finished(), "the door served with no state");
 
-        let second = serving_doors(2, plain, &[door], (&chain, &key));
+        let second = serving_doors(2, plain, &[door], &[], (&chain, &key));
         listeners.bind_for(&second, loaded(&second)).unwrap();
         listeners.commit(&second, &service);
         let (_state_dir, state) = api_state();
@@ -3860,6 +3944,103 @@ pub(crate) mod tests {
             stopping.try_recv().is_err(),
             "a dropped door said it stopped"
         );
+    }
+
+    /// A revision that drops a door still delivers the answer to the request in flight on it: the
+    /// door closes its listening socket and drains its connections rather than dying with them.
+    #[tokio::test]
+    async fn a_dropped_door_finishes_the_request_in_flight() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let door = free_address();
+        let (_state_dir, state) = api_state();
+        listeners.serve_doors(state);
+
+        let first = serving_doors(1, plain, &[door], &[], (&chain, &key));
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+
+        // A login whose body has not arrived. hyper answers `100 Continue` when the handler starts
+        // to read the body, so the request is in the router when the revision lands.
+        let mut stream = door_connection(door).await.expect("the door answers");
+        stream
+            .write_all(
+                b"POST /api/session HTTP/1.1\r\nhost: dns.example.test\r\n\
+                  content-type: application/json\r\ncontent-length: 2\r\n\
+                  expect: 100-continue\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut read = vec![0u8; 4096];
+        let continued =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut read))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            read[..continued].starts_with(b"HTTP/1.1 100"),
+            "{:?}",
+            String::from_utf8_lossy(&read[..continued])
+        );
+
+        let second = serving_doors(2, plain, &[], &[], (&chain, &key));
+        listeners.bind_for(&second, loaded(&second)).unwrap();
+        listeners.commit(&second, &service);
+        assert_eq!(listeners.addresses(), vec![plain]);
+
+        stream.write_all(b"{}").await.unwrap();
+        // Read until the head and the body of its `content-length` are in. A cut before that
+        // fails here, and only after it may the close lack the TLS alert.
+        let mut answer = Vec::new();
+        let length = loop {
+            if let Some(length) = whole_answer(&answer) {
+                break length;
+            }
+            let mut chunk = [0u8; 4096];
+            let read =
+                tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut chunk))
+                    .await
+                    .expect("the answer arrives");
+            match read {
+                Ok(0) | Err(_) => panic!(
+                    "the door cut the answer: {:?}",
+                    String::from_utf8_lossy(&answer)
+                ),
+                Ok(read) => answer.extend_from_slice(&chunk[..read]),
+            }
+        };
+        assert_eq!(answer.len(), length, "more than one answer");
+        // A login with no name: the body was read whole, and the route refused what it holds.
+        let text = String::from_utf8_lossy(&answer);
+        assert!(text.starts_with("HTTP/1.1 422 "), "{text:?}");
+        assert!(
+            text.contains(r#""type":"/problems/unreadable-body""#),
+            "{text:?}"
+        );
+        let mut rest = [0u8; 16];
+        let closed =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut rest))
+                .await
+                .expect("the connection closes after its answer");
+        assert!(matches!(closed, Ok(0) | Err(_)), "{closed:?}");
+
+        // The listening socket closed before the drain, so no new client waits on it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::net::TcpStream::connect(door).await.is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dropped door still accepts"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     /// A revision with other certificate files reaches a door without a new listener: the next
@@ -3880,16 +4061,106 @@ pub(crate) mod tests {
         let (_state_dir, state) = api_state();
         listeners.serve_doors(state);
 
-        let first = serving_doors(1, plain, &[door], (&first_pair.0, &first_pair.1));
+        let first = serving_doors(1, plain, &[door], &[], (&first_pair.0, &first_pair.1));
         listeners.bind_for(&first, loaded(&first)).unwrap();
         listeners.commit(&first, &service);
         assert_eq!(read_server(door).await.unwrap().1, made(0).leaf);
 
-        let other = serving_doors(2, plain, &[door], (&second_pair.0, &second_pair.1));
+        let other = serving_doors(2, plain, &[door], &[], (&second_pair.0, &second_pair.1));
         listeners.bind_for(&other, loaded(&other)).unwrap();
         listeners.commit(&other, &service);
         let (status, leaf) = read_server(door).await.expect("the door answers");
         assert_eq!(status, http::StatusCode::OK);
         assert_eq!(leaf, made(1).leaf);
+    }
+
+    /// A door of `console_listen` serves the API with a token, keeps serving across a revision that
+    /// keeps it, and stops when a revision drops it from the list.
+    #[tokio::test]
+    async fn a_door_of_the_console_serves_and_stops_with_its_list() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let door = free_address();
+        let (_state_dir, state) = api_state();
+        listeners.serve_doors(state);
+
+        for revision in [1, 2] {
+            let kept = serving_doors(revision, plain, &[], &[door], (&chain, &key));
+            listeners.bind_for(&kept, loaded(&kept)).unwrap();
+            listeners.commit(&kept, &service);
+            assert_eq!(listeners.addresses(), sorted(&[plain, door]));
+            assert_eq!(
+                read_server(door).await.map(|(status, _)| status),
+                Some(http::StatusCode::OK),
+                "revision {revision}"
+            );
+        }
+
+        let dropped = serving_doors(3, plain, &[], &[], (&chain, &key));
+        listeners.bind_for(&dropped, loaded(&dropped)).unwrap();
+        listeners.commit(&dropped, &service);
+        assert_eq!(listeners.addresses(), vec![plain]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::net::TcpStream::connect(door).await.is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dropped console door still accepts"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The length of the whole HTTP/1.1 answer at the start of `read`, its head and the body of its
+    /// `content-length`, or `None` while part of it has still to arrive.
+    fn whole_answer(read: &[u8]) -> Option<usize> {
+        let head = read.windows(4).position(|window| window == b"\r\n\r\n")? + 4;
+        let text = String::from_utf8_lossy(&read[..head]).to_ascii_lowercase();
+        let body: usize = text
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(0, |length| length.trim().parse().unwrap());
+        (read.len() >= head + body).then_some(head + body)
+    }
+
+    /// An address that moves from `api_listen` to `console_listen` in one revision is refused,
+    /// because the door of the API holds the port until the commit, and that door keeps serving.
+    #[tokio::test]
+    async fn a_door_moved_to_the_console_in_one_revision_is_refused() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let door = free_address();
+        let (_state_dir, state) = api_state();
+        listeners.serve_doors(state);
+
+        let first = serving_doors(1, plain, &[door], &[], (&chain, &key));
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+
+        let moved = serving_doors(2, plain, &[], &[door], (&chain, &key));
+        let refusal = listeners
+            .bind_for(&moved, loaded(&moved))
+            .expect_err("the door of the API holds the port");
+        assert!(refusal.contains(&door.to_string()), "{refusal}");
+        assert!(refusal.contains("for the console"), "{refusal}");
+        assert!(refusal.contains("in use"), "{refusal}");
+        assert_eq!(
+            read_server(door).await.map(|(status, _)| status),
+            Some(http::StatusCode::OK),
+            "the refused revision stopped the door"
+        );
     }
 }
