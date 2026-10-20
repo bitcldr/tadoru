@@ -1805,28 +1805,33 @@ fourth row exists because a zone id survives a change of its apex. The current r
 outside the apex of G, and no difference of records turns one into the other.
 
 A row that writes the zone out takes G's own files instead where G's zone was static. Static here
-means no change transaction between G's base and G's head. Those files are the zone, and they keep its
-comments, its order and its `$INCLUDE` files. The base transaction is appended as in the row. The
-restore writes the new serial into G's file through rule 4 of `Document::apply`
-(`04-zone-files.md`). An SOA in an included file takes the canonical fallback, with its warning.
+means no change transaction between G's base and G's head. Those files are the zone, and they keep
+its comments, its order and its `$INCLUDE` files. The base transaction is appended as in the row.
+The restore writes the new serial into G's file through rule 4 of `Document::apply`
+(`04-zone-files.md`). An SOA in an included file takes the canonical fallback, with its warning. The
+rollback that is built does not take the fallback yet: where an `$INCLUDE` line splits
+`records.zone`, the serial stays, with a warning.
 
-A rollback by the other rows restores every record of G but the serial. The serial of the new zone moves forward from
-the last serial that the zone served, by the scheme of the zone (`08-zone-defaults.md`). For a zone
-that exists now, that is its current serial. A hand edit of a static zone writes no transaction, so
-the journal is not the source. For a deleted zone, the generation that deletes it records its last
-serial in its manifest. Each later generation carries that record forward while a kept generation
-holds the zone. G's own serial is older, and a
-secondary that already holds the current serial never transfers a zone with an older one. The same
-holds for the rows that write the zone out.
+A rollback by the other rows restores every record of G but the serial. The serial of the new zone
+moves forward from the last serial that the zone served, by the scheme of the zone
+(`08-zone-defaults.md`). For a zone that exists now, that is its current serial. What is built takes
+the current serial as the one ahead of the others, of those that a secondary can hold: the serial of
+the zone in the live snapshot, and the serial of the files of the running revision, read zone by
+zone against its record (`08-zone-defaults.md`). A hand edit of a static zone writes no transaction,
+so the journal is not the source. For a deleted zone, the generation that deletes it records its
+last serial in its manifest. Each later generation carries that record forward while a kept
+generation holds the zone. G's own serial is older, and a secondary that already holds the current
+serial never transfers a zone with an older one. The same holds for the rows that write the zone
+out.
 
 The first row keeps a static zone static. A zone that was static in G and is static now rolls back
 like any other file. The new generation takes the current head as its base, so replay reads nothing,
-and no change made after G comes back. The zone keeps the serial of G's file, because nothing
-reads the serial of a static zone in this phase (`06-freeze-thaw.md`). Phase 11 decides the serial of
-a rollback of a zone that a secondary transfers. A zone that does not meet all three conditions takes
-one of the other rows. A zone that an operator edits by hand with `$INCLUDE` is
-the common case. A transaction there makes it dynamic, and a dynamic zone refuses `$INCLUDE`
-(`04-zone-files.md`).
+and no change made after G comes back. Its serial moves forward as the paragraph above says, in the
+SOA line of G's file alone, where G's serial is behind a serial that the zone serves now. G's serial
+stays where it is ahead of each, and where it is the served serial with the same records. A zone
+that does not meet all three conditions takes one of the other rows. A zone that an operator edits
+by hand with `$INCLUDE` is the common case. A transaction there makes it dynamic, and a dynamic zone
+refuses `$INCLUDE` (`04-zone-files.md`).
 
 The second row is the reason for the exception. The transaction turns the zone at the head into the
 zone at the head of G, and it applies on top of the current file. G's file with that transaction on

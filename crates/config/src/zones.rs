@@ -1590,7 +1590,7 @@ pub(crate) fn same_records(one: &Zone, other: &Zone) -> bool {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use super::*;
@@ -2004,7 +2004,7 @@ mod tests {
     }
 
     /// What `run` logs at the level of a warning and above.
-    fn logged(run: impl FnOnce()) -> String {
+    pub(crate) fn logged(run: impl FnOnce()) -> String {
         use std::sync::{Arc, Mutex};
 
         /// Somewhere to keep what was logged, so the test can read it.

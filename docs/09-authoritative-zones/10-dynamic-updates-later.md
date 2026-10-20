@@ -33,7 +33,10 @@ the design of each stays in `05-dynamic-updates.md`.
       that an empty journal needs no first revision. (Needs an ADR of its own first.)
 - [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
       the transaction appended at the start where it is missing, and the refusal where the journal
-      no longer reaches. The current journal must hold the marks of the generation (ADR-079).
+      no longer reaches. The rows will keep the serial that the rollback already moves forward from
+      the served serials (`08-zone-defaults.md`): the base transaction of a row, and a zone that a
+      row writes out, will carry that serial rather than G's. The current journal must hold the
+      marks of the generation (ADR-079).
       Otherwise the rollback is refused, and the refusal names the cut or the remake that dropped
       the mark, where one replaced the journal. The rollback records the marks of its generation.
       Until then, `journal::marks` lists as `unmarked` each zone that the parent marked or listed,
