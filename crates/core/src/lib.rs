@@ -4,6 +4,7 @@
 //! cache keys live here so `resolver` can depend on `cache` and never the
 //! reverse). See docs/00-project/01-architecture.md.
 pub mod account;
+pub mod aname;
 pub mod anchors;
 pub mod blocked;
 pub mod cached;
@@ -31,6 +32,7 @@ pub mod value;
 pub mod verifier;
 
 pub use account::{Role, check_display, check_name};
+pub use aname::{AnameOwnerReport, AnameReport, AnameSetState};
 pub use anchors::{AnchorProblem, AnchorReport, AnchorStates, PendingAnchor};
 pub use blocked::Blocked;
 pub use cached::{Flushes, Seen};
