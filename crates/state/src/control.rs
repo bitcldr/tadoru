@@ -354,6 +354,59 @@ impl ControlStore {
         &self.path
     }
 
+    /// Open the record under the state root to read and nothing else, for a command line that
+    /// holds the lock of the state root and reads the ledger as the start reads it: `tadoru zone
+    /// export` with the server stopped (`09-authoritative-zones/04-zone-files.md`).
+    ///
+    /// The lock holds every writer off, so the database is read as a file that nothing changes
+    /// (`immutable=1`), which makes no `-wal` or `-shm` file. The connection is read-only and runs
+    /// no migration, so every write of this store fails, and it makes no file in the state root.
+    /// A missing database is refused, and so is a `-wal` that is not empty: a log that the last
+    /// run left, which only an owner folds in. The schema must be the newest of this build,
+    /// because the reads of the ledger name every table of it.
+    pub fn open_read_only(state_root: &Path) -> Result<Self, StoreError> {
+        let path = state_root.join(FILE);
+        readable(&path)?;
+        let wal = side_file(&path, "-wal");
+        if std::fs::metadata(&wal).is_ok_and(|metadata| metadata.len() > 0) {
+            return Err(StoreError::Unopenable {
+                path: wal,
+                problem: "holds a log that the last run did not fold into the database, which \
+                          only its owner does. Start the server once, which recovers it"
+                    .to_string(),
+            });
+        }
+        let connection = Connection::open_with_flags(
+            format!("file:{}?mode=ro&immutable=1", uri_path(&path)),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
+        let found: Option<u32> = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        let found = found.unwrap_or(0);
+        let known = MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0);
+        if found > known {
+            return Err(StoreError::SchemaFromTheFuture { path, found, known });
+        }
+        if found < known {
+            return Err(StoreError::Unopenable {
+                path,
+                problem: format!(
+                    "is at schema version {found}, older than version {known} of this build, \
+                     whose ledger this reads. Restart the server with this build, which brings \
+                     it forward"
+                ),
+            });
+        }
+        Ok(Self {
+            connection: Mutex::new(connection),
+            path,
+        })
+    }
+
     /// The connection, for a test that has to write a row this API cannot.
     ///
     /// Recovery has to cope with rows an earlier version or an interrupted run
@@ -1940,6 +1993,52 @@ where
     Ok(out)
 }
 
+/// Refuse the database at `path` where it is missing, or where this user cannot read it. Looked
+/// at before SQLite opens it, so a refusal says why: SQLite gives one message for both.
+fn readable(path: &Path) -> Result<(), StoreError> {
+    let Err(error) = std::fs::File::open(path) else {
+        return Ok(());
+    };
+    let problem = match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "does not exist, so nothing records the revisions of this state root".to_string()
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "cannot be read by this user. It is the server's alone: run the command as the user \
+             of the server, or as root"
+                .to_string()
+        }
+        _ => error.to_string(),
+    };
+    Err(StoreError::Unopenable {
+        path: path.to_path_buf(),
+        problem,
+    })
+}
+
+/// The side file `suffix` of the database at `path`, such as `-wal`.
+fn side_file(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// `path` as the path of a `file:` URI: each byte outside the unreserved set of RFC 3986, and
+/// other than `/`, written as `%XX`.
+fn uri_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut out = String::new();
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(char::from(byte));
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -2189,6 +2288,158 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ControlStore::open(dir.path()).unwrap();
         (dir, store)
+    }
+
+    /// A staged command at revision 1, whose generation is `generation`.
+    fn staged(store: &ControlStore, generation: &[u8]) {
+        assert_eq!(
+            revision(store.record(&id("c1"), &api(), "one", 100).unwrap()),
+            1
+        );
+        store.stage(&id("c1"), generation).unwrap();
+    }
+
+    /// One entry as [`entries`] keeps it: its name, its bytes, its size, its mode, its owner and
+    /// its two times of change.
+    type Entry = (String, Vec<u8>, u64, u32, u32, i64, i64);
+
+    /// Every entry of a directory with its bytes, its size, its mode, its owner and its times of
+    /// change, which a read must leave as they were. The time of the last read is left out.
+    fn entries(dir: &Path) -> Vec<Entry> {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let metadata = std::fs::symlink_metadata(entry.path()).unwrap();
+                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    bytes,
+                    metadata.len(),
+                    metadata.mode(),
+                    metadata.uid(),
+                    metadata.mtime_nsec() + metadata.mtime() * 1_000_000_000,
+                    metadata.ctime_nsec() + metadata.ctime() * 1_000_000_000,
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// Under the lock, the record reads as an immutable file: the row reads, no file is made or
+    /// changed, and a write through the store fails.
+    #[test]
+    fn a_locked_read_makes_no_file() {
+        let (dir, store) = store();
+        staged(&store, b"generation one");
+        drop(store);
+        let before = entries(dir.path());
+        let read = ControlStore::open_read_only(dir.path()).unwrap();
+        let row = read.by_revision(1).unwrap().expect("the row");
+        assert_eq!(row.generation.as_deref(), Some(&b"generation one"[..]));
+        assert!(
+            read.record(&id("c2"), &api(), "two", 120).is_err(),
+            "a write"
+        );
+        drop(read);
+        assert_eq!(
+            entries(dir.path()),
+            before,
+            "the read changed the state root"
+        );
+    }
+
+    /// A read of the ledger needs the newest schema: an older one is refused with what to do,
+    /// and a newer one is refused. A missing record is refused and stays missing, and one that
+    /// this user cannot read is refused with the user to run as.
+    #[test]
+    fn a_read_of_the_ledger_needs_the_newest_schema() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let known = MIGRATIONS.iter().map(|m| m.version).max().unwrap();
+        for (version, word) in [
+            (known - 1, "Restart the server"),
+            (known + 1, "this build knows"),
+        ] {
+            let (dir, store) = store();
+            store
+                .lock_for_tests()
+                .execute("UPDATE schema_version SET version = ?1", params![version])
+                .unwrap();
+            drop(store);
+            let before = entries(dir.path());
+            let Err(refused) = ControlStore::open_read_only(dir.path()) else {
+                panic!("schema {version}");
+            };
+            assert!(refused.to_string().contains(word), "{refused}");
+            assert_eq!(entries(dir.path()), before);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let Err(missing) = ControlStore::open_read_only(dir.path()) else {
+            panic!("a missing record");
+        };
+        assert!(missing.to_string().contains("does not exist"), "{missing}");
+        assert!(!dir.path().join(FILE).exists(), "the read made a database");
+        let (dir, store) = store();
+        drop(store);
+        let path = dir.path().join(FILE);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that reads every file, as root does, cannot test this.
+        if std::fs::File::open(&path).is_err() {
+            let Err(refused) = ControlStore::open_read_only(dir.path()) else {
+                panic!("an unreadable record opened");
+            };
+            assert!(
+                refused.to_string().contains("the user of the server"),
+                "{refused}"
+            );
+        }
+    }
+
+    /// A log that a server which crashed left, the database and its `-wal` with no `-shm`, is
+    /// refused under the lock, because only an owner folds it in, and the read changes no file.
+    /// The next owner reads the row from it.
+    #[test]
+    fn a_log_that_a_crash_left_is_refused_and_kept() {
+        let (dir, store) = store();
+        store
+            .lock_for_tests()
+            .execute_batch("PRAGMA wal_autocheckpoint = 0")
+            .unwrap();
+        staged(&store, b"generation one");
+        let crashed = tempfile::tempdir().unwrap();
+        for side in ["", "-wal"] {
+            std::fs::copy(
+                dir.path().join(format!("{FILE}{side}")),
+                crashed.path().join(format!("{FILE}{side}")),
+            )
+            .unwrap();
+        }
+        drop(store);
+        let wal = crashed.path().join(format!("{FILE}-wal"));
+        assert!(
+            std::fs::metadata(&wal).unwrap().len() > 0,
+            "the log is empty"
+        );
+        let before = entries(crashed.path());
+        let Err(refused) = ControlStore::open_read_only(crashed.path()) else {
+            panic!("a log that a crash left");
+        };
+        assert!(
+            refused.to_string().contains("Start the server once"),
+            "{refused}"
+        );
+        assert_eq!(
+            entries(crashed.path()),
+            before,
+            "the read changed the state root"
+        );
+        let owner = ControlStore::open(crashed.path()).unwrap();
+        assert!(
+            owner.by_revision(1).unwrap().is_some(),
+            "the owner reads the log"
+        );
     }
 
     fn id(text: &str) -> CommandId {
