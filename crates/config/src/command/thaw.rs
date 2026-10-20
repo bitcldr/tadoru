@@ -407,6 +407,7 @@ impl ConfigManager {
         match document.apply(&zone::Change {
             removed: vec![old],
             added: vec![new],
+            ..zone::Change::default()
         }) {
             Ok(text) => Ok(Some(text)),
             Err(zone::Rewrite::Canonical) => Err(refused(

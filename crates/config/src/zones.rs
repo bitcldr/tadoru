@@ -1530,25 +1530,35 @@ fn identity(record: &dns_proto::Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
 }
 
 /// The change from the records of `before` to those of `after`: `removed` in the order of
-/// `before`, and `added` in the order of `after`, as [`zone::Change`] orders them.
+/// `before`, and `added` in the order of `after`, as [`zone::Change`] orders them. The records
+/// turned off go the same way, so a record turned off or on between the two is in both lists, and
+/// the text keeps it in its place (`07-zone-types.md`).
 fn change_between(before: &Zone, after: &Zone) -> zone::Change {
-    let ids = |zone: &Zone| {
-        zone.holds()
+    let ids = |records: &mut dyn Iterator<Item = &dns_proto::Record<'static>>| {
+        records
             .map(identity)
             .collect::<std::collections::HashSet<_>>()
     };
-    let (had, has) = (ids(before), ids(after));
+    let gone = |from: &[dns_proto::Record<'static>], kept: &std::collections::HashSet<_>| {
+        from.iter()
+            .filter(|record| !kept.contains(&identity(record)))
+            .cloned()
+            .collect()
+    };
+    let (had, has) = (ids(&mut before.holds()), ids(&mut after.holds()));
+    let (had_off, has_off) = (
+        ids(&mut before.turned_off().iter()),
+        ids(&mut after.turned_off().iter()),
+    );
+    let (served_before, served_after): (Vec<_>, Vec<_>) = (
+        before.holds().cloned().collect(),
+        after.holds().cloned().collect(),
+    );
     zone::Change {
-        removed: before
-            .holds()
-            .filter(|record| !has.contains(&identity(record)))
-            .cloned()
-            .collect(),
-        added: after
-            .holds()
-            .filter(|record| !had.contains(&identity(record)))
-            .cloned()
-            .collect(),
+        removed: gone(&served_before, &has),
+        added: gone(&served_after, &had),
+        off_removed: gone(before.turned_off(), &has_off),
+        off_added: gone(after.turned_off(), &had_off),
     }
 }
 
@@ -3377,12 +3387,88 @@ mod tests {
         assert_eq!(at_head.turned_off().len(), 1);
         assert!(reads_as(&files, &text, &at_head), "{text}");
 
+        // A record turned off that the zone at the head no longer holds loses its line.
         let (text, at_head) = rewrite(&files, HEAD);
-        let Some(Rewritten::Whole(text)) = text else {
+        let Some(Rewritten::Kept(text)) = text else {
             panic!("the record turned off is gone at the head: {text:?}");
         };
         assert!(!text.contains(";off"), "{text}");
         assert!(reads_as(&files, &text, &at_head), "{text}");
+    }
+
+    /// A record that the zone at the head holds turned off takes the mark `;off ` in its line, and
+    /// a record turned on loses it, each with its comment and its lifetime as written
+    /// (`07-zone-types.md`). Review found the line written anew and its comment gone (OF1-002).
+    #[test]
+    fn a_checkpoint_turns_a_record_off_and_on_in_its_place() {
+        let files_text = format!("{FILES};off www 60 IN A 192.0.2.7 ; the old one\n");
+        let files = checkpoint_parts(&files_text, &[]);
+        let head = "$TTL 300\n\
+            @   IN SOA ns.example.test. admin.example.test. ( 3 3600 600 604800 300 )\n\
+            @   IN NS  ns.example.test.\n\
+            ns  IN A   192.0.2.1\n\
+            ;off old IN A 192.0.2.9\n\
+            www 60 IN A 192.0.2.7\n";
+        let (text, at_head) = rewrite(&files, head);
+        let Some(Rewritten::Kept(text)) = text else {
+            panic!("the layout is kept: {text:?}");
+        };
+        assert!(
+            text.contains("; the house") && text.contains("; the server"),
+            "{text}"
+        );
+        assert!(
+            text.contains("ns  IN A   192.0.2.1 ; the server\n;off old IN A   192.0.2.9\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\nwww 60 IN A 192.0.2.7 ; the old one\n"),
+            "{text}"
+        );
+        assert!(reads_as(&files, &text, &at_head), "{text}");
+    }
+
+    /// A record turned on in another case, with another lifetime, or with a name of its data in
+    /// another case is the record of its `;off` line by the identity of a record of a set. The
+    /// change between the files and the head names it, its transaction turns it on, and the
+    /// checkpoint writes it in the place of that line (OF1-001).
+    #[test]
+    fn a_checkpoint_turns_on_a_record_by_its_identity() {
+        let files_text = format!(
+            "{FILES};off www 60 IN A 192.0.2.7 ; the old one\n;off mx IN MX 10 Mail.example.test.\n"
+        );
+        let files = checkpoint_parts(&files_text, &[]);
+        let head = "$TTL 300\n\
+            @   IN SOA ns.example.test. admin.example.test. ( 3 3600 600 604800 300 )\n\
+            @   IN NS  ns.example.test.\n\
+            ns  IN A   192.0.2.1\n\
+            old IN A   192.0.2.9\n\
+            WWW 61 IN A 192.0.2.7\n\
+            mx IN MX 10 mail.example.test.\n";
+        let (text, at_head) = rewrite(&files, head);
+        let Some(Rewritten::Kept(text)) = text else {
+            panic!("the layout is kept: {text:?}");
+        };
+        assert!(!text.contains(";off"), "{text}");
+        assert!(text.contains("\nWWW 61 IN A 192.0.2.7\n"), "{text}");
+        assert!(reads_as(&files, &text, &at_head), "{text}");
+
+        let (at_files, _) = document_of(Path::new(""), &checkpoint_id(), &files).unwrap();
+        let change = change_between(&at_files, &at_head);
+        let transaction = zone::journal::Transaction::change(1, (1, 3), 1, [0; 16], &change);
+        let turned_on = transaction
+            .added
+            .iter()
+            .filter(|added| added.how == zone::journal::Addition::TurnedOn)
+            .count();
+        assert_eq!(turned_on, 2, "{transaction:?}");
+        assert!(
+            transaction
+                .removed
+                .iter()
+                .all(|removed| removed.how != zone::journal::Removal::DeletedWhileOff),
+            "{transaction:?}"
+        );
     }
 
     /// A zone written whole keeps its records turned off, as the `;off` lines of its export.

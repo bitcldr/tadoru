@@ -7,7 +7,7 @@
 //! replay of the journal gives the zone that the update served. A transaction that does not fit
 //! gives no zone at all, so a caller cannot serve half of one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Class, Name, Record, RecordType};
 
@@ -15,7 +15,7 @@ use crate::journal::{Addition, Kind, Removal, Transaction};
 use crate::master::not_record_data;
 use crate::serial::is_ahead;
 use crate::update::Replaying;
-use crate::{Origin, Zone, ZoneError, made_by_a_signer, record_key};
+use crate::{Origin, RecordKey, Zone, ZoneError, made_by_a_signer, record_key};
 
 /// Why a transaction of the journal does not replay onto a zone.
 ///
@@ -55,11 +55,10 @@ pub enum ReplayError {
         transaction: u32,
         zone: u32,
     },
-    /// A record turned off or on, which a later task replays (`07-zone-types.md`).
-    #[error(
-        "transaction {sequence} turns a record off or on, which this build does not replay yet"
-    )]
-    TurnedOffOrOn { sequence: u64 },
+    /// A SOA turned off or added off. A zone holds one SOA, and the reader refuses an `;off` line
+    /// that holds one (`07-zone-types.md`).
+    #[error("transaction {sequence} turns off a SOA record, and a zone holds one SOA")]
+    OffSoa { sequence: u64 },
     /// An added record with a refresh time, which the task of aging replays.
     #[error(
         "transaction {sequence} adds a record with a refresh time, which this build does not \
@@ -113,6 +112,18 @@ pub enum ReplayError {
         name: Name<'static>,
         rtype: RecordType,
     },
+    /// A record that the transaction turns on or deletes while off, which the zone does not hold
+    /// turned off: no record of the list has its owner in any case, its type and its canonical
+    /// data.
+    #[error(
+        "transaction {sequence} turns on or deletes a {rtype} record at {name} that the zone does \
+         not hold turned off"
+    )]
+    NotOff {
+        sequence: u64,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
     /// A record that the transaction adds, which the zone already holds.
     #[error("transaction {sequence} adds a {rtype} record at {name} that the zone already holds")]
     Held {
@@ -144,6 +155,14 @@ impl Zone {
     /// record of a set keeps its place, and an added record goes after the others. [`Zone::update`]
     /// builds the zone after the same way from its change, so the replay of the change of an
     /// update, onto the zone before it, gives the zone after it, set by set in order.
+    ///
+    /// A record turned off leaves the served records as a removed record does, and joins the end of
+    /// the records turned off. A record deleted while off leaves that list, and one turned on leaves
+    /// it and joins its set as an added record does, as the transaction writes it. Each is taken
+    /// from the list by its owner in any case, its type and its canonical data, whatever its
+    /// lifetime. A record added off joins the
+    /// list, and the zone refuses one that it serves or holds off already. No SOA is turned off.
+    /// An add of a record that is off changes nothing.
     ///
     /// A freeze changes no record: the zone after it is the same zone, where the freeze holds no
     /// record and records the serial of the zone. A thaw and a base are refused, because no
@@ -197,17 +216,6 @@ impl Zone {
                 });
             }
         }
-        let turned = transaction
-            .removed
-            .iter()
-            .any(|removed| removed.how != Removal::Deleted)
-            || transaction
-                .added
-                .iter()
-                .any(|added| added.how != Addition::New);
-        if turned {
-            return Err(ReplayError::TurnedOffOrOn { sequence });
-        }
         if transaction
             .added
             .iter()
@@ -241,6 +249,22 @@ impl Zone {
                 rtype: added.record.record_type(),
             });
         }
+        let turned_off = transaction
+            .removed
+            .iter()
+            .filter(|removed| removed.how == Removal::TurnedOff)
+            .map(|removed| &removed.record);
+        let added_off = transaction
+            .added
+            .iter()
+            .filter(|added| added.how == Addition::AddedOff)
+            .map(|added| &added.record);
+        if turned_off
+            .chain(added_off)
+            .any(|record| record.record_type() == RecordType::SOA)
+        {
+            return Err(ReplayError::OffSoa { sequence });
+        }
         if !is_ahead(transaction.serial_after, transaction.serial_before) {
             return Err(ReplayError::SerialNotAhead {
                 sequence,
@@ -256,31 +280,69 @@ impl Zone {
                 zone: serial,
             });
         }
+        // The records removed, in order, then the records added. A record turned off leaves the
+        // served set as written and joins the end of the list of records turned off, and a record
+        // turned on goes the other way. A record of the list is taken by the identity of a record
+        // of a set, as the reader holds the list (`07-zone-types.md`). Review found it taken as
+        // written, so a record turned on with another lifetime stopped the zone.
         let mut replaying = Replaying::of_zone(self);
+        let mut off = Off::of(self.turned_off());
         for removed in &transaction.removed {
-            if !replaying.remove_as_written(&removed.record) {
-                return Err(not_held(sequence, &removed.record));
+            let record = &removed.record;
+            match removed.how {
+                Removal::Deleted | Removal::TurnedOff => {
+                    if !replaying.remove_as_written(record) {
+                        return Err(not_held(sequence, record));
+                    }
+                    if removed.how == Removal::TurnedOff {
+                        off.push(record.clone());
+                    }
+                }
+                Removal::DeletedWhileOff => {
+                    if !off.take(record) {
+                        return Err(not_off(sequence, record));
+                    }
+                }
             }
         }
-        // An add of a record that the files hold turned off changes nothing, as in an update
-        // (`07-zone-types.md`, ADR-069): the record stays off. A SOA is never turned off, so the
-        // serial still moves.
+        // An add of a record that is turned off changes nothing, as in an update
+        // (`07-zone-types.md`, ADR-069): the record stays off, and only turning it on brings it
+        // back. The list is read as the removals left it, and for the types that the adds hold
+        // alone, so the check costs the records and not their pairs. A SOA is never turned off,
+        // so the serial still moves.
         let types: HashSet<RecordType> = transaction
             .added
             .iter()
             .map(|added| added.record.record_type())
             .collect();
-        let off = self.turned_off_keys(&types);
+        let mut keys: HashSet<_> = off
+            .records()
+            .filter(|record| types.contains(&record.record_type()))
+            .map(record_key)
+            .collect();
         for added in &transaction.added {
-            if off.contains(&record_key(&added.record)) {
-                continue;
+            let record = &added.record;
+            match added.how {
+                Addition::New if keys.contains(&record_key(record)) => continue,
+                Addition::New => {}
+                Addition::TurnedOn => {
+                    if !off.take(record) {
+                        return Err(not_off(sequence, record));
+                    }
+                    keys.remove(&record_key(record));
+                }
+                Addition::AddedOff => {
+                    keys.insert(record_key(record));
+                    off.push(record.clone());
+                    continue;
+                }
             }
-            if !replaying.insert_new(added.record.clone()) {
-                return Err(held(sequence, &added.record));
+            if !replaying.insert_new(record.clone()) {
+                return Err(held(sequence, record));
             }
         }
         let zone = self
-            .with_records(replaying.into_records())
+            .with_records_and_off(replaying.into_records(), off.into_records())
             .map_err(|error| ReplayError::Broken { sequence, error })?;
         let after = zone.soa().serial;
         if after != transaction.serial_after {
@@ -294,8 +356,71 @@ impl Zone {
     }
 }
 
+/// The records turned off while a replay changes them, each taken by its [`record_key`], the
+/// identity of a record of the list: its owner in any case, its type and its canonical data, and
+/// not its lifetime (`07-zone-types.md`). Through an index, so a transaction costs its records and
+/// not their pairs with the list.
+struct Off {
+    records: Vec<Option<Record<'static>>>,
+    /// The places of each key, built at the first take, as most transactions take none.
+    index: Option<HashMap<RecordKey, Vec<usize>>>,
+}
+
+impl Off {
+    fn of(records: &[Record<'static>]) -> Self {
+        Self {
+            records: records.iter().cloned().map(Some).collect(),
+            index: None,
+        }
+    }
+
+    /// Whether the list held a record of the key of `record`, which it no longer does.
+    fn take(&mut self, record: &Record<'static>) -> bool {
+        let records = &self.records;
+        let index = self.index.get_or_insert_with(|| {
+            let mut index: HashMap<RecordKey, Vec<usize>> = HashMap::new();
+            for (at, held) in records.iter().enumerate().rev() {
+                if let Some(held) = held {
+                    index.entry(record_key(held)).or_default().push(at);
+                }
+            }
+            index
+        });
+        let Some(at) = index.get_mut(&record_key(record)).and_then(Vec::pop) else {
+            return false;
+        };
+        self.records.get_mut(at).and_then(Option::take).is_some()
+    }
+
+    fn push(&mut self, record: Record<'static>) {
+        if let Some(index) = &mut self.index {
+            index
+                .entry(record_key(&record))
+                .or_default()
+                .insert(0, self.records.len());
+        }
+        self.records.push(Some(record));
+    }
+
+    fn records(&self) -> impl Iterator<Item = &Record<'static>> {
+        self.records.iter().flatten()
+    }
+
+    fn into_records(self) -> Vec<Record<'static>> {
+        self.records.into_iter().flatten().collect()
+    }
+}
+
 fn not_held(sequence: u64, record: &Record<'static>) -> ReplayError {
     ReplayError::NotHeld {
+        sequence,
+        name: record.name.clone(),
+        rtype: record.record_type(),
+    }
+}
+
+fn not_off(sequence: u64, record: &Record<'static>) -> ReplayError {
+    ReplayError::NotOff {
         sequence,
         name: record.name.clone(),
         rtype: record.record_type(),
@@ -314,4 +439,300 @@ fn held(sequence: u64, record: &Record<'static>) -> ReplayError {
 /// OPT, a meta or reserved type, or a type that a signer makes.
 fn zone_data(rtype: RecordType) -> bool {
     !(not_record_data(rtype) || made_by_a_signer(rtype))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::journal::{Added, Removed};
+    use crate::update::identity;
+    use crate::{Change, ZoneId};
+
+    const TEXT: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                        ns IN A 192.0.2.1\nwww 60 IN A 192.0.2.80\n;off old 60 IN A 192.0.2.9\n\
+                        mail IN A 192.0.2.25\n";
+
+    fn zone() -> Zone {
+        Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            TEXT,
+        )
+        .unwrap()
+    }
+
+    /// The one record of `line`, read in a zone at home.arpa with `$TTL 300`.
+    fn record(line: &str) -> Record<'static> {
+        let text =
+            format!("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n{line}\n");
+        let zone = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &text,
+        )
+        .unwrap();
+        let mut records: Vec<Record<'static>> = zone
+            .holds()
+            .filter(|record| !matches!(record.record_type(), RecordType::SOA | RecordType::NS))
+            .cloned()
+            .collect();
+        assert_eq!(records.len(), 1, "{line}");
+        records.remove(0)
+    }
+
+    /// The transaction of `change` on `zone`, which moves the serial on by one.
+    fn moving(zone: &Zone, mut change: Change) -> Transaction {
+        let before = zone
+            .holds()
+            .find(|r| r.record_type() == RecordType::SOA)
+            .unwrap()
+            .clone();
+        let mut after = before.clone();
+        if let dns_proto::RData::Soa(soa) = &mut after.rdata {
+            soa.serial += 1;
+        }
+        let serial = zone.soa().serial;
+        change.removed.insert(0, before);
+        change.added.insert(0, after);
+        Transaction::change(1, (serial, serial + 1), 1, [0; 16], &change)
+    }
+
+    fn served(zone: &Zone, line: &str) -> bool {
+        let record = record(line);
+        zone.holds().any(|held| identity(held) == identity(&record))
+    }
+
+    fn off(zone: &Zone, line: &str) -> bool {
+        let record = record(line);
+        zone.turned_off()
+            .iter()
+            .any(|held| identity(held) == identity(&record))
+    }
+
+    /// A record turned off leaves the served records and joins the list, and one turned on goes
+    /// the other way. A record deleted while off leaves the list, and one added off joins it. An
+    /// add of a record that is off changes nothing. Each flag goes into the transaction as the
+    /// change says (`07-zone-types.md`).
+    #[test]
+    fn a_replay_turns_records_off_and_on() {
+        let www = record("www 60 IN A 192.0.2.80");
+        let old = record("old 60 IN A 192.0.2.9");
+        let zone = zone();
+
+        let turned_off = moving(
+            &zone,
+            Change {
+                removed: vec![www.clone()],
+                off_added: vec![www.clone()],
+                ..Change::default()
+            },
+        );
+        assert_eq!(turned_off.removed[1].how, Removal::TurnedOff);
+        assert_eq!(turned_off.added.len(), 1, "no record added off");
+        let after = zone.replay(&turned_off).unwrap();
+        assert!(!served(&after, "www 60 IN A 192.0.2.80"));
+        assert!(off(&after, "www 60 IN A 192.0.2.80"));
+        assert!(matches!(
+            after.look_up(&www.name, RecordType::A),
+            crate::Found::Missing
+        ));
+
+        let turned_on = moving(
+            &after,
+            Change {
+                added: vec![old.clone()],
+                off_removed: vec![old.clone()],
+                ..Change::default()
+            },
+        );
+        assert_eq!(turned_on.added[1].how, Addition::TurnedOn);
+        assert_eq!(turned_on.removed.len(), 1, "no record deleted off");
+        let after = after.replay(&turned_on).unwrap();
+        assert!(served(&after, "old 60 IN A 192.0.2.9"));
+        assert!(!off(&after, "old 60 IN A 192.0.2.9"));
+
+        let deleted = moving(
+            &after,
+            Change {
+                off_removed: vec![www.clone()],
+                ..Change::default()
+            },
+        );
+        assert_eq!(deleted.removed[1].how, Removal::DeletedWhileOff);
+        let after = after.replay(&deleted).unwrap();
+        assert!(after.turned_off().is_empty());
+
+        let new = record("new IN A 192.0.2.30");
+        let added_off = moving(
+            &after,
+            Change {
+                off_added: vec![new.clone()],
+                ..Change::default()
+            },
+        );
+        assert_eq!(added_off.added[1].how, Addition::AddedOff);
+        let after = after.replay(&added_off).unwrap();
+        assert!(off(&after, "new IN A 192.0.2.30"));
+        assert!(!served(&after, "new IN A 192.0.2.30"));
+
+        // An add of a record that is off changes nothing: only turning it on brings it back.
+        let again = moving(
+            &after,
+            Change {
+                added: vec![new.clone()],
+                ..Change::default()
+            },
+        );
+        let same = after.replay(&again).unwrap();
+        assert!(off(&same, "new IN A 192.0.2.30"));
+        assert!(!served(&same, "new IN A 192.0.2.30"));
+    }
+
+    /// A record of the list is found by the identity of a record of a set: its owner in any case,
+    /// its type and its canonical data, and not its lifetime. A record turned on in another case
+    /// and with another lifetime is served as the transaction writes it, and one deleted while
+    /// off with a name of its data in another case leaves the list. `Transaction::change` reads
+    /// the pair as turned on, and a record removed and added off with another lifetime as a
+    /// deletion and an add off, because the replay moves the record removed as it is. Review found
+    /// the list taken as written, so such a record turned on stopped the zone (OF1-001).
+    #[test]
+    fn a_record_of_the_list_is_found_by_its_identity() {
+        let zone = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\
+             www 60 IN A 192.0.2.80\n;off old 60 IN A 192.0.2.9\n;off mx IN MX 10 Mail.home.arpa.\n",
+        )
+        .unwrap();
+        let old = record("old 60 IN A 192.0.2.9");
+        let again = record("OLD 61 IN A 192.0.2.9");
+        let turned_on = moving(
+            &zone,
+            Change {
+                added: vec![again.clone()],
+                off_removed: vec![old],
+                ..Change::default()
+            },
+        );
+        assert_eq!(turned_on.added[1].how, Addition::TurnedOn);
+        assert_eq!(turned_on.removed.len(), 1, "no record deleted while off");
+        let after = zone.replay(&turned_on).unwrap();
+        assert!(served(&after, "OLD 61 IN A 192.0.2.9"));
+        assert!(!off(&after, "old 60 IN A 192.0.2.9"));
+
+        let mx = record("mx 300 IN MX 10 mail.home.arpa.");
+        let deleted = moving(
+            &after,
+            Change {
+                off_removed: vec![mx],
+                ..Change::default()
+            },
+        );
+        assert_eq!(deleted.removed[1].how, Removal::DeletedWhileOff);
+        let after = after.replay(&deleted).unwrap();
+        assert!(after.turned_off().is_empty());
+
+        let www = record("www 60 IN A 192.0.2.80");
+        let longer = record("www 61 IN A 192.0.2.80");
+        let off_longer = moving(
+            &after,
+            Change {
+                removed: vec![www],
+                off_added: vec![longer],
+                ..Change::default()
+            },
+        );
+        let hows: Vec<Removal> = off_longer.removed.iter().map(|r| r.how).collect();
+        assert_eq!(hows, [Removal::Deleted, Removal::Deleted]);
+        assert_eq!(off_longer.added[1].how, Addition::AddedOff);
+        let after = after.replay(&off_longer).unwrap();
+        assert!(off(&after, "www 61 IN A 192.0.2.80"));
+        assert!(!served(&after, "www 60 IN A 192.0.2.80"));
+    }
+
+    /// A flag that does not fit the zone is refused, and names the record: a record turned on or
+    /// deleted while off that the list does not hold, a record turned off that the zone does not
+    /// serve, and a record added off that the zone serves.
+    #[test]
+    fn a_flag_that_does_not_fit_the_zone_is_refused() {
+        let zone = zone();
+        let refused = |transaction: Transaction| zone.replay(&transaction).unwrap_err();
+        let www = record("www 60 IN A 192.0.2.80");
+        let other_ttl = record("old 60 IN A 192.0.2.10");
+        let name = |record: &Record<'static>| record.name.clone();
+        assert_eq!(
+            refused(moving(
+                &zone,
+                Change {
+                    added: vec![other_ttl.clone()],
+                    off_removed: vec![other_ttl.clone()],
+                    ..Change::default()
+                }
+            )),
+            ReplayError::NotOff {
+                sequence: 1,
+                name: name(&other_ttl),
+                rtype: RecordType::A
+            }
+        );
+        assert_eq!(
+            refused(moving(
+                &zone,
+                Change {
+                    off_removed: vec![www.clone()],
+                    ..Change::default()
+                }
+            )),
+            ReplayError::NotOff {
+                sequence: 1,
+                name: name(&www),
+                rtype: RecordType::A
+            }
+        );
+        let gone = record("gone IN A 192.0.2.99");
+        assert_eq!(
+            refused(moving(
+                &zone,
+                Change {
+                    removed: vec![gone.clone()],
+                    off_added: vec![gone.clone()],
+                    ..Change::default()
+                }
+            )),
+            ReplayError::NotHeld {
+                sequence: 1,
+                name: name(&gone),
+                rtype: RecordType::A
+            }
+        );
+        assert!(matches!(
+            refused(moving(
+                &zone,
+                Change {
+                    off_added: vec![www.clone()],
+                    ..Change::default()
+                }
+            )),
+            ReplayError::Broken {
+                error: ZoneError::OffAndServed { .. },
+                ..
+            }
+        ));
+        // A transaction holds what the flags say, so one written by another writer with both
+        // a removal and an add of one record read as turning it off and on fits too.
+        let mut both = moving(&zone, Change::default());
+        both.removed.push(Removed {
+            record: www.clone(),
+            how: Removal::TurnedOff,
+        });
+        both.added.push(Added {
+            record: www.clone(),
+            refreshed: None,
+            how: Addition::TurnedOn,
+        });
+        let after = zone.replay(&both).unwrap();
+        assert!(served(&after, "www 60 IN A 192.0.2.80"));
+        assert!(!off(&after, "www 60 IN A 192.0.2.80"));
+    }
 }
