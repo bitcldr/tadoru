@@ -3806,3 +3806,113 @@ with the phase files, and asked that each of its functions work in the server an
   - Tests in `crates/config`, `crates/state` and `crates/api` hold each point. A test over the
     socket restores an archive that brings a revision number back. A change against the tag from
     before is then a 409, and a change against the tag of a new read applies.
+
+## ADR-150: The kernel's word on the socket also proves an operator for the import of a zone (extends ADR-087)
+
+Decided 2026-10-20, with `tadoru zone import` against a running server
+(`09-authoritative-zones/04-zone-files.md`).
+
+- **Context:**
+  - `tadoru zone import` reads a master file and makes a zone of it, or replaces the records of a
+    zone that exists. It runs with the server stopped, under the lock of the state root. Against
+    a running server it refuses, and names two ways out: stop the server, or write the files of
+    the zone into the configuration root.
+  - ADR-087 admits the peer credential of the socket for the zone routes of `07-zone-types.md`.
+    None of them takes a master file or replaces records, so its Consequences say the import
+    waits for a route of its own.
+  - The uid that the socket admits can already do what the route does. It can write the
+    directory of the zone into the configuration root, and the watcher applies it as one
+    revision. Or it can stop the server and run the import. So the route is the narrower form of
+    a power the uid has, and it refuses what the watcher and the command applier refuse.
+  - A master file is up to 16 MiB, the bound of a `records.zone` (`MAX_ZONE_FILE_BYTES`). The
+    limit of a body of a change is 1 MiB, and of the whole API 8 MiB. The protected bodies in
+    flight share a budget of 28 MiB.
+  - The guard of the role checks the credential before any route reads its body (review ZW1-06),
+    so a larger limit on one route is not one that a caller with no credential can fill.
+- **Decision:**
+  1. `PUT /api/zones/{id}/import` takes the text of a master file as its body. With the query
+     `name=<apex>`, it makes zone `id`: `zone.toml` with that name and the kind `primary`, and
+     `records.zone` with the text, in one revision. With no `name`, it replaces the records of
+     zone `id`: `records.zone` takes the text, and every other master file of the zone goes, in
+     one revision. It goes through the command write path (ADR-005), so every rule of a revision
+     applies. These are the check of the set and the room of the set (ADR-096). They are also the
+     refusal of a hand edit of a dynamic zone, and of a change of a frozen zone
+     (`06-freeze-thaw.md`). So a zone that takes updates takes no import in any state. Its way is
+     the freeze, a copy of the file into the configuration root, and the thaw.
+  2. Without an `Idempotency-Key`, the same text again with no other file is no change, and makes
+     no revision. It still meets the rules of a frozen zone and of a hand edit first, under the
+     lock of the applier, as any other text does. With a key, every request is recorded, as for every change with a key
+     (`04-command-write-path.md`). So the same text again is a revision of its own, with the same
+     files. That record is what lets a try of the key, after one that landed, get the answer of
+     that one.
+  3. The body is read as UTF-8 text, whatever its `Content-Type` says, as `PUT /api/server` reads
+     its file, so `curl --data-binary` works. No answer is a 415.
+  4. The route makes the cheap checks first: the headers, the name, whether the zone is there, and
+     an `If-Match` that does not name the revision of the view. That `If-Match` is a 409 before
+     the master file is parsed. The guard still reads the whole body first, as it reads every
+     body, and holds the place of a large body for it. Then the route parses the text once, on a
+     blocking thread, by the deadline of the change. It parses the text again only where a
+     revision that moved changed the apex. The digest of the text names it in the command, in place of the text. The files of
+     the zone and the digest of its `records.zone` come from the record of the revision, not from
+     its generation. So a generation pruned meanwhile is a revision that moved.
+  5. The peer credential proves a caller for this route, through `writer_or_socket`, and for no
+     other new route. The rest of ADR-025 and ADR-087 applies unchanged. Two uids count: the uid
+     that the server runs as, and root. The role is `operator`. A credential that arrives wins
+     over the kernel's word. A change records its actor as `uid:<n>` of the peer.
+  6. On the TCP doors of phase 10, an account alone proves a caller: a session with its forgery
+     token, or a bearer token, with the role `operator` or `admin`. The kernel's word exists on
+     the socket alone. The route opens no listener and binds nothing.
+  7. The body of this route is up to 16 MiB, the bound of a `records.zone`, and one byte more is
+     a 413 before any handler. The route sets the same bound on its extractor, and every other
+     route keeps its limit, so `MAX_BODY` stays 8 MiB. The guard checks the credential and the
+     role before it reads a byte of the body. So a large body with no credential gets 401, not
+     413.
+  8. A body that its row lets take more than half of its budget is a large body. It takes the one
+     place of the large bodies before it reads a byte. A second large body waits 1 second for it,
+     then answers 503 `busy`. So it never waits in the budget ahead of the small bodies behind it.
+     The place and the bytes of a large body go with a `Charge`. Each blocking task that holds the
+     text keeps a `Charge`, the change included, so they stay taken until the last such task ends.
+     A declared length is taken whole at the first part, not by doubling the buffer.
+  9. The command line departs from ADR-087 point 3 for this command alone, and sends an
+     `Idempotency-Key`. Each run makes one random key, and sends the import with it, with the same
+     body and the same `If-Match`, at each try. Where an answer is lost, or is a 503, it tries
+     again, up to four times, a second apart. It does not read the zone again. A try after
+     one that landed gets the answer of that one. So no retry writes over a change that landed
+     after it, and a zone that exists for `--name` is never one that this run made. The client
+     waits 40 seconds for an answer, past the 35 seconds that the server gives a request. A
+     replace sends the entity tag of `GET /api/zones/{id}` as `If-Match`, so it is not written
+     over a change between the read and the import.
+- **Why not a token for this:** the reason of ADR-031 and ADR-087. A token is right for a program,
+  and wrong for a person at a shell who imports a zone on the machine.
+- **Why not a field of `POST /api/zones`:** a master file in JSON is escaped, which makes the body
+  up to twice the file, and the replace needs a route of its own anyway. One route does both, as
+  the two forms of the command do.
+- **Why not the import without a key, as the other zone commands:** a replace whose answer is lost
+  cannot tell, by a read, an import that never landed from one that landed with a change after it.
+  A retry that reads the zone again sends the old text against the tag of the newer change, and
+  writes over it. A key derived from the text answers a later import of the same text as a
+  repeat of an older one, the fault that `Running::change` names. So the key is random for each
+  run.
+- **Why not a parse inside the applier alone:** the applier refuses a hand edit or a text that is
+  no zone in the words of a configuration error. The route gives `invalid-import` with the line
+  and the reason, as the offline command does, and it refuses an `$INCLUDE` in its own words.
+- **Consequences:**
+  - `tadoru zone import` works against a running server with no account, through the socket. With
+    no server, it keeps the offline path under the lock.
+  - Any program that runs as one of the two uids can import a zone with no credential. That is
+    the premise of ADR-025: such a program owns the roots already.
+  - One import runs at a time. A second gets 503 `busy` while the first runs, and while the write
+    path holds a change of the first that already answered `still-writing`. Its memory is one
+    import. That is the buffer of the body, which becomes the text without a copy. It is also one
+    copy in the payload of the change in flight, and the zone that the parse builds.
+  - The body has to arrive within 10 seconds of the head, on every door, its wait for the place
+    included. A file of 16 MiB then takes about 13.4 Mbit/s, which a TCP door over a slow link
+    does not reach. The socket is local, and the reference says so.
+  - The same file again through the command line is a revision of its own, because the command
+    sends a key. With the server stopped, it is no change.
+  - A run of the command that ends between two tries takes its key with it. The next run is a
+    new import, which reads the zone again, and an operator reads `tadoru zone records` first.
+  - The record change of `POST /api/zones/{id}/records` stays out, as ADR-087 says. It comes
+    later, with a limit of its own.
+  - The task of `04-zone-files.md` for a larger body on the zone routes reads 16 MiB, for this route
+    alone.

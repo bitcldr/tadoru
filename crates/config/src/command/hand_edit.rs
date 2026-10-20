@@ -119,6 +119,28 @@ impl ConfigManager {
         }
     }
 
+    /// Refuse `payload` where the applier refuses it for a frozen zone, or as a hand edit of a
+    /// zone that takes updates, where revision `base` still runs, under the lock of the applier.
+    /// It applies and records nothing, and gives [`CommandError::Moved`] where another revision
+    /// runs.
+    ///
+    /// For a route whose change is the same files again, which [`ConfigManager::submit_on`]
+    /// answers as no change before it makes either check: the import of the same text into a
+    /// zone (ADR-150). Review found such an import of a frozen zone, and of a zone that takes
+    /// updates, answered 200 rather than refused.
+    pub fn check_zone_edit_on(&self, payload: &Payload, base: u64) -> Result<(), CommandError> {
+        let _applying = self.hold_applying()?;
+        let current = self.generations.current().map_err(CommandError::Invalid)?;
+        if current != Some(base) {
+            return Err(CommandError::Moved { base });
+        }
+        let mut files = self.files_of(base)?;
+        super::apply_payload(payload, &mut files, &self.roots)?;
+        self.check_frozen(payload, current, &files)?;
+        let parent = self.recorded_generation(base)?;
+        self.check_hand_edit(payload, parent.as_ref(), &files)
+    }
+
     /// Refuse `payload` where it touches a file of a zone that the running revision `current`
     /// holds and that is frozen, before its files are built. The applier calls it where the files
     /// do not build, so a change of a frozen zone meets the freeze first, as [`check_frozen`] says.

@@ -581,6 +581,7 @@ journal turns a record off or on, until a checkpoint holds that history in the f
 | `GET /api/zones/{id}/records`          | The records at the head, in text form, in pages              | Viewer   |
 | `POST /api/zones/{id}/records`         | One change: records to add, remove, turn off and turn on     | Operator |
 | `GET /api/zones/{id}/export`           | The zone as a master file (`04-zone-files.md`)               | Viewer   |
+| `PUT /api/zones/{id}/import`           | A master file as a new zone, or as its records (ADR-150)     | Operator |
 | `POST /api/zones/{id}/freeze` and `thaw` | `06-freeze-thaw.md`                                         | Operator |
 
 The list, one zone, the records and the export read the view of the zones (`config::command::view`).

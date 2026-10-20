@@ -707,7 +707,11 @@ impl ConfigManager {
     /// [`ConfigManager::verified_base`], which refuses the damaged revision with its way out.
     /// So trusting the manifest trusts nothing that a command does not check first. With no
     /// record of the revision, the pass judges nothing, as a command applies nothing.
-    pub(crate) fn recorded_digests(
+    ///
+    /// The import of a zone reads it too: the files of the zone and the digest of its
+    /// `records.zone`, from the record alone, so the prune of the generation of a revision that
+    /// stopped running does not fail the import (ADR-150).
+    pub fn recorded_digests(
         &self,
         revision: u64,
     ) -> Result<crate::generation::Digests, CommandError> {

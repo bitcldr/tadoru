@@ -170,9 +170,10 @@ connection. `SO_PEERCRED` says which uid connected, the server accepts its own u
 root, and that caller acts as an operator. The configuration and revisions routes take it
 (ADR-025), for `tadoru config apply` against a running server, which cannot take the state
 root's lock while the server holds it. So do the blocklist routes and the switch of
-blocking (ADR-031, ADR-032), the cache routes (ADR-041), and the seven zone routes: `GET
+blocking (ADR-031, ADR-032), the cache routes (ADR-041), and the zone routes: `GET
 /api/zones`, `GET /api/zones/{id}`, its records and its export, `POST /api/zones`, and
-`DELETE` and `PATCH` of `/api/zones/{id}` (ADR-087). `HEAD` of a read follows its `GET`.
+`DELETE` and `PATCH` of `/api/zones/{id}` (ADR-087). So does `PUT /api/zones/{id}/import`, the
+import of a master file (ADR-150). `HEAD` of a read follows its `GET`.
 
 A credential wins over the kernel's word. A credential counts in any `Authorization` header and
 in any `Cookie` header of the request. Somebody who sends a token means to act as that

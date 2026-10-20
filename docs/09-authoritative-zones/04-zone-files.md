@@ -364,6 +364,32 @@ What is built until the zone routes of `07-zone-types.md` exist:
   change through the command write path. A running server holds the lock, so the import refuses and
   names two ways out: stop the server, or write the files of the zone into the config root, which
   the watcher applies as one revision. The socket serves `server.toml` and `node.toml` alone.
+- `PUT /api/zones/{id}/import` takes the text of the file as its body (ADR-150). With the query
+  `name`, it makes the zone, and with none it replaces its records. It sends the `Batch` that the
+  command sends, which `config::zone_import` builds for both, and so it gives the same refusals:
+  an `$INCLUDE` line, a line that does not read, a text that is no zone of its apex, a zone that
+  exists for `name` and one that is not there without it. The rules of a revision hold, so a frozen
+  zone is a 409 and a hand edit of a zone that takes updates a 422. The kernel's word on the socket
+  proves an operator, and on a TCP door an account alone does.
+- The route makes the cheap checks first: the headers, the name, whether the zone is there, and an
+  `If-Match` that does not name the revision of the view, which is a 409 before the master file is
+  parsed. The guard still reads the whole body first, as it reads every body. The route then
+  parses the text once, on a blocking thread, by the deadline of the change, and again only where
+  a revision that moved changed the apex. Review found the text parsed on a worker of the runtime,
+  up to three times.
+- The digest of the text names it in the command, in place of the text, so the route holds the
+  text once. The files of the zone, and the digest of its `records.zone`, come from the record of
+  the revision (`ConfigManager::recorded_digests`), not from its generation. So the same text tells
+  itself from the file without a read, and a generation pruned between the view and that read is a
+  revision that moved, not a 500.
+- Without an `Idempotency-Key`, the same text again is no change, and records no row. It still
+  meets the rules of a frozen zone and of a hand edit first, under the lock of the applier
+  (`ConfigManager::check_zone_edit_on`), because the applier answers no change before them. With a
+  key, every request is recorded, as for every change with a key, so the same text again is a
+  revision of its own. A request with a key that is sent again gets the answer of its first try,
+  whatever landed after it.
+- The body is read as UTF-8 text, whatever its `Content-Type` says, as `PUT /api/server` reads its
+  file, so `curl --data-binary` works and no answer is a 415.
 - `--name` makes `zone.toml` with that name and the kind `primary`, and sends one `Batch` of two
   `CreateFile`. A zone that exists is refused, and the message names `--replace`.
 - `--replace` sends `ReplaceFile` for `records.zone` and `DeleteFile` for each other master file of

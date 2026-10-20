@@ -220,8 +220,8 @@ pub struct Route {
     /// What the caller needs.
     pub needs: Needs,
     /// Whether the kernel's word on the socket counts for this route: ADR-025, ADR-031, ADR-032,
-    /// ADR-041 and ADR-087, with ADR-093 to come. Over TCP only the role counts. A row changes with
-    /// the check of its handler, in the same commit.
+    /// ADR-041, ADR-087 and ADR-150, with ADR-093 to come. Over TCP only the role counts. A row
+    /// changes with the check of its handler, in the same commit.
     pub socket: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
     pub body: usize,
@@ -369,6 +369,13 @@ pub const ROUTES: &[Route] = &[
         Needs::Operator,
         true,
         SMALL_BODY,
+    ),
+    change(
+        Method::PUT,
+        "/api/zones/{id}/import",
+        Needs::Operator,
+        true,
+        SETTINGS_BODY,
     ),
     change(
         Method::POST,
