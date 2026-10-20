@@ -59,6 +59,133 @@ fn no_door() -> Problem {
     )
 }
 
+/// The address that a request over TCP counts under, made for each request
+/// (`10-web-console/01-console-listener.md`, "The address of a caller and `api_trust`").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remote {
+    /// The TCP peer: the client, or a proxy in front of it. Nothing reads it yet. The audit rows
+    /// of a login will carry it (`01-console-listener.md`, "The address of a caller").
+    pub peer: std::net::SocketAddr,
+    /// The client. The peer, or the address that a proxy of `api_trust` named in this request.
+    pub client: std::net::IpAddr,
+}
+
+/// The client that the failures of a request count under: [`Remote::client`] on a TCP door, and
+/// none on the socket, whose keys carry the uid instead.
+///
+/// It fails closed. A request of a TCP door with no [`Remote`] answers 500, because counting its
+/// failures under no address would put every client of the door in the buckets of the socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Client(pub Option<std::net::IpAddr>);
+
+impl<S> axum::extract::FromRequestParts<S> for Client
+where
+    S: Send + Sync,
+{
+    type Rejection = Problem;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match parts.extensions.get::<Door>().copied() {
+            Some(Door::Socket) => Ok(Self(None)),
+            Some(_) => parts
+                .extensions
+                .get::<Remote>()
+                .map(|remote| Self(Some(remote.client)))
+                .ok_or_else(no_peer),
+            None => Err(no_door()),
+        }
+    }
+}
+
+/// The answer to a request of a TCP door that came with no peer.
+fn no_peer() -> Problem {
+    Problem::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "no-peer",
+        "The request came with no TCP peer",
+        "the accept loop of this door gave the request no peer, so the server cannot tell whose \
+         failures it counts",
+    )
+}
+
+/// The layer of a TCP door that makes the [`Remote`] of each request, outside the guard of the
+/// role, which counts failed attempts under its client. The socket has none, and passes.
+///
+/// A peer in `api_trust` is a proxy, and the client is the last entry of the last field of
+/// `api_client_header`: the proxy appends the address that it saw, so that entry is its own, and
+/// the ones before it are the client's word. A proxy that names no single address answers 400
+/// `proxy-header`, so a proxy set up wrong shows at once rather than as one user. Any other peer
+/// is the client, and its header changes nothing (ADR-033). A request of a TCP door with no
+/// `TcpPeer` fails closed with 500.
+pub async fn remote(
+    axum::extract::State(state): axum::extract::State<crate::ApiState>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if request.extensions().get::<Door>() == Some(&Door::Socket) {
+        return next.run(request).await;
+    }
+    let Some(crate::tcp::TcpPeer(peer)) =
+        request.extensions().get::<crate::tcp::TcpPeer>().copied()
+    else {
+        return no_peer().into_response();
+    };
+    let peer_ip = peer.ip().to_canonical();
+    let node = state.live.snapshot();
+    let trusted = node
+        .node
+        .api_trust()
+        .iter()
+        .any(|range| range.contains(peer_ip));
+    let client = if trusted {
+        let name = node.node.api_client_header();
+        match named_client(request.headers(), name) {
+            Some(client) => client,
+            None => {
+                // The answer goes back through the proxy to a client nobody knows yet, so the
+                // address of the proxy and the name of the header go to the log instead.
+                tracing::warn!(
+                    %peer,
+                    header = name,
+                    "a proxy of api_trust named no single client, so its request is refused"
+                );
+                return Problem::new(
+                    axum::http::StatusCode::BAD_REQUEST,
+                    "proxy-header",
+                    "The proxy named no single client",
+                    "the proxy in front of this door has to name the address of one client in \
+                     its client header",
+                )
+                .into_response();
+            }
+        }
+    } else {
+        peer_ip
+    };
+    request.extensions_mut().insert(Remote {
+        peer,
+        client: client.to_canonical(),
+    });
+    next.run(request).await
+}
+
+/// The client a proxy named: the last entry of the last field of `name`, one address alone, the
+/// rule of DoH (`08-encrypted-transports/02-doh.md`). An entry with a port, a name or brackets does
+/// not count, and neither does the IPv4-compatible form `::192.0.2.1`, which no proxy writes.
+fn named_client(headers: &axum::http::HeaderMap, name: &str) -> Option<std::net::IpAddr> {
+    let field = headers.get_all(name).iter().next_back()?;
+    let entry = field.to_str().ok()?.rsplit(',').next()?.trim();
+    let address: std::net::IpAddr = entry.parse().ok()?;
+    if dns_proto::ip_net::embeds_ipv4_address(address.to_canonical()) {
+        return None;
+    }
+    Some(address)
+}
+
 /// What a route needs from the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
@@ -377,7 +504,14 @@ fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<()
     } else {
         crate::auth::Changes::Yes
     };
-    let caller = crate::auth::caller(state, headers, crate::routes::now_seconds(), changes)?;
+    let address = extensions.get::<Remote>().map(|remote| remote.client);
+    let caller = crate::auth::caller(
+        state,
+        headers,
+        address,
+        crate::routes::now_seconds(),
+        changes,
+    )?;
     match route.needs {
         Needs::Open | Needs::Viewer | Needs::Own => Ok(()),
         Needs::Operator => caller.may_write(),
@@ -597,12 +731,13 @@ fn no_route_row() -> Problem {
 /// Every protected operation declares the 401 and the 429 of the guard, and the 403 where its row
 /// can refuse a caller who proved who they are: a role above viewer, or a change, which a session
 /// makes only with its forgery token. A read that a viewer may make has no 403. Each of the three
-/// says that it comes before any 400 or 415, because the guard reads no body.
+/// says that it comes before any 400 or 415 of the body, because the guard reads no body. The 400
+/// `proxy-header` of a TCP door comes before all of them, because its layer runs first.
 pub struct TheGuardAnswers;
 
 /// What each answer of the guard adds to its description.
-const BEFORE_THE_BODY: &str =
-    "the guard answers that before it reads the body, so it comes before any 400 or 415";
+const BEFORE_THE_BODY: &str = "the guard answers that before it reads the body, so it comes before any 400 or 415 of the \
+     body";
 
 /// The texts of the handlers that give the reason of the guard itself. Where a handler declared one
 /// of them, the answer keeps it and says that it comes before the body, with no other reason.
@@ -637,6 +772,12 @@ impl utoipa::Modify for TheGuardAnswers {
             let Some(operation) = operation else {
                 continue;
             };
+            add(
+                &mut operation.responses,
+                "400",
+                "On a TCP door, a proxy of `api_trust` named no single client in its header \
+                 (`proxy-header`). This comes before every other answer",
+            );
             if route.body > 0 {
                 let limit = if route.body % (1024 * 1024) == 0 {
                     format!("{} MiB", route.body / (1024 * 1024))
@@ -793,6 +934,74 @@ pub fn allow(template: &str) -> Option<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// The client of a request: none on the socket, the client of `Remote` on a TCP door, and a
+    /// 500 on a TCP door with no `Remote` or with no door at all.
+    #[tokio::test]
+    async fn the_client_of_a_request_fails_closed() {
+        use axum::extract::FromRequestParts;
+        let client = |door: Option<Door>, remote: Option<Remote>| async move {
+            let mut parts = axum::http::Request::new(()).into_parts().0;
+            if let Some(door) = door {
+                parts.extensions.insert(door);
+            }
+            if let Some(remote) = remote {
+                parts.extensions.insert(remote);
+            }
+            super::Client::from_request_parts(&mut parts, &()).await
+        };
+        let remote = Remote {
+            peer: "192.0.2.9:40000".parse().unwrap(),
+            client: "198.51.100.1".parse().unwrap(),
+        };
+        assert_eq!(client(Some(Door::Socket), None).await.unwrap().0, None);
+        assert_eq!(
+            client(Some(Door::Api), Some(remote)).await.unwrap().0,
+            Some(remote.client)
+        );
+        for (door, remote) in [
+            (Some(Door::Api), None),
+            (Some(Door::Console), None),
+            (None, Some(remote)),
+        ] {
+            let refused = client(door, remote).await.unwrap_err();
+            assert_eq!(
+                refused.status,
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
+    }
+
+    /// The client a proxy names: the last entry of the last field, one address alone, as DoH
+    /// reads it (`server::https::request`).
+    #[test]
+    fn a_proxy_names_its_client_in_the_last_entry_of_the_last_field() {
+        let read = |fields: &[&str]| {
+            let mut headers = axum::http::HeaderMap::new();
+            for field in fields {
+                headers.append("x-forwarded-for", field.parse().unwrap());
+            }
+            super::named_client(&headers, "x-forwarded-for")
+        };
+        let ip = |text: &str| Some(text.parse::<std::net::IpAddr>().unwrap());
+        assert_eq!(read(&["198.51.100.1"]), ip("198.51.100.1"));
+        assert_eq!(read(&["203.0.113.7, 198.51.100.2"]), ip("198.51.100.2"));
+        assert_eq!(read(&["198.51.100.3", "198.51.100.4"]), ip("198.51.100.4"));
+        assert_eq!(read(&["::1"]), ip("::1"));
+        assert_eq!(read(&["::ffff:198.51.100.1"]), ip("::ffff:198.51.100.1"));
+        for refused in [
+            &[][..],
+            &["198.51.100.1, "],
+            &["198.51.100.1:443"],
+            &["[2001:db8::1]"],
+            &["fe80::1%eth0"],
+            &["a.example"],
+            &["::192.0.2.1"],
+            &["198.51.100.1", ""],
+        ] {
+            assert_eq!(read(refused), None, "{refused:?}");
+        }
+    }
+
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -1159,7 +1368,7 @@ mod tests {
         assert_eq!(
             answer("get", "/api/server", "401")["description"],
             "No credentials, or none this server knows: the guard answers that before it reads \
-             the body, so it comes before any 400 or 415."
+             the body, so it comes before any 400 or 415 of the body."
         );
         // A change of one's own credentials is refused for its forgery token, never for a role.
         for (method, path) in [("delete", "/api/session"), ("post", "/api/tokens")] {
@@ -1316,7 +1525,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn one_byte_past_the_limit_is_413_and_takes_nothing() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
         let start = tokio::time::Instant::now();
         assert_eq!(
@@ -1337,7 +1546,7 @@ mod tests {
     #[tokio::test]
     async fn a_body_with_no_length_past_the_limit_is_413() {
         let (_dir, state, _manager, admin) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         for (method, path, limit) in [
             ("PATCH", "/api/server", SETTINGS_BODY),
             ("POST", "/api/zones", SMALL_BODY),
@@ -1381,7 +1590,7 @@ mod tests {
     #[tokio::test]
     async fn heads_that_send_no_body_take_nothing() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let held: Vec<_> = (0..(OPEN_BUDGET / SMALL_BODY))
             .map(|_| {
                 let router = router.clone();
@@ -1410,7 +1619,7 @@ mod tests {
     #[tokio::test]
     async fn a_full_open_budget_leaves_the_protected_routes_their_own() {
         let (_dir, state, _manager, admin) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let change = || {
             Request::builder()
                 .method("PATCH")
@@ -1434,7 +1643,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_body_that_does_not_arrive_is_408_and_gives_its_bytes_back() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let start = tokio::time::Instant::now();
         assert_eq!(
             problem(&router, login(SMALL_BODY, Parts::trickle(100))).await,
@@ -1451,7 +1660,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_full_budget_is_503() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
         let start = tokio::time::Instant::now();
         assert_eq!(
@@ -1501,7 +1710,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_wait_for_room_counts_against_the_body() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
         let start = tokio::time::Instant::now();
         let waiting = {
@@ -1529,7 +1738,7 @@ mod tests {
     #[tokio::test]
     async fn a_body_of_many_parts_reaches_the_handler_whole() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let text = r#"{"user": "tester", "password": "a wrong passphrase"}"#;
         let parts = Parts {
             parts: text
@@ -1549,7 +1758,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_leaves_its_body_unread() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state.clone(), Door::Api);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
         let request = Request::builder()
             .uri("/api/health")
             .header("content-length", 1)

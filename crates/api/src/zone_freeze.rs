@@ -95,9 +95,10 @@ pub async fn freeze(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    let (caller, id) = match entered(&state, &headers, local, path) {
+    let (caller, id) = match entered(&state, &headers, local, client, path) {
         Ok(entered) => entered,
         Err(problem) => return problem.into_response(),
     };
@@ -189,10 +190,11 @@ pub async fn thaw(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let (caller, id) = match entered(&state, &headers, local, path) {
+    let (caller, id) = match entered(&state, &headers, local, client, path) {
         Ok(entered) => entered,
         Err(problem) => return problem.into_response(),
     };
@@ -334,9 +336,10 @@ fn entered(
     state: &ApiState,
     headers: &HeaderMap,
     local: auth::FromSocket,
+    client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<(auth::Caller, zone::ZoneId), Problem> {
-    let caller = auth::writer_or_socket(state, headers, local, now_seconds())?;
+    let caller = auth::writer_or_socket(state, headers, local, client, now_seconds())?;
     let id = crate::zones::zone_id(path)?;
     if headers.contains_key(axum::http::header::IF_MATCH) {
         return Err(Problem::bad_request(
