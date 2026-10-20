@@ -1649,8 +1649,12 @@ a cap by its bound can shrink. A zone past a cap by its export needs a freeze, a
 runs after the zone after is built and before the checks across files. A client update, the record of
 an ACME challenge and the record change of the API all meet it. Past one file, a client update gets
 REFUSED and the ACME record is refused for good. Past the set, the zones with updates are noted due,
-a client update gets REFUSED, and the ACME record is tried again. A bound less than the records that a
-change removes refuses the change, and the next update counts it again. The bound is kept under three
+a client update gets REFUSED, and the ACME record is tried again. The zones are noted due for room
+(`Why::Room`). The tick checkpoints such a zone whatever its limits say, because its checkpoint gives
+back the room past its file. It still gives way to waiting updates, as any due zone does. Review
+found the tick dropping a zone with a policy that was below its limits, so the set stayed full for
+good. A bound less than the records that a change removes refuses the change, and the next update
+counts it again. The bound is kept under three
 things: the place of the head, the digest of the journal up to it, and the digests of the files of
 the zone. A revision that changes neither keeps
 it, and a checkpoint keeps it under the file it writes. A checkpoint writes a text that fits one file
