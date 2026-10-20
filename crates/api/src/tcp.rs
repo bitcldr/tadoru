@@ -1,0 +1,894 @@
+//! The accept loop of a TCP door (`10-web-console/01-console-listener.md`, "The limits of a
+//! request").
+//!
+//! It follows the accept loop of `server` where the two face the same problem, and shares no code
+//! with it, because `api` never depends on `server`. Each connection takes a place of the door,
+//! 256, and a place of its peer, 16, before its handshake. It reads its ClientHello within the 10
+//! seconds of the handshake, its head within 30 seconds, and it closes after 30 seconds with
+//! nothing in flight. A shutdown closes every connection gracefully, and drops what is left 10
+//! seconds later. No accept error ends the loop.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
+use tokio::time::Instant;
+
+use crate::{ApiState, Door};
+
+/// The most connections of one door at once.
+pub const CONNECTIONS: usize = 256;
+
+/// The most connections of one TCP peer at once. A browser opens six over HTTP/1.1, and one over
+/// HTTP/2. A peer that the door exempts, such as a proxy of `api_trust`, has the cap of the door
+/// alone.
+pub const PER_PEER: usize = 16;
+
+/// How long a connection lives with nothing in flight, and how long a head may take to arrive.
+/// The console polls 15 seconds after each read, so it keeps one connection. hyper starts the
+/// timer of the head while it waits on a kept connection, so the two are one value (`02-doh.md`).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest head of a request, as a header list of HTTP/2 and as the buffer of HTTP/1.1.
+const HEAD: usize = 16 * 1024;
+
+/// The most streams of HTTP/2 at once on one connection.
+const STREAMS: u32 = 32;
+
+/// The receive window of HTTP/2 for a whole connection. h2 holds what a peer sent up to the window
+/// before the handler reads it, outside the budgets of bodies, so the window is small: 256
+/// connections hold 64 MiB of payload at most, beside the budget of framing that h2 keeps, half
+/// the window. hyper's own window is 1 MiB. Found by review.
+const CONNECTION_WINDOW: u32 = 256 * 1024;
+
+/// The receive window of HTTP/2 for one stream: the window of the connection, which bounds what h2
+/// holds already. A smaller one only slowed an upload: each round trip moves one window.
+const STREAM_WINDOW: u32 = CONNECTION_WINDOW;
+
+/// How long a shutdown waits for its connections before it drops them.
+pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(10);
+
+/// After how many failures in a row the loop waits a moment between accepts: the number of
+/// `server`, where a failure with a success near it costs nothing, and 100 in a row is a loop that
+/// makes no progress.
+const FAILURES_BEFORE_WAITING: u32 = 100;
+
+/// The moment that it waits.
+const BUSY_WAIT: Duration = Duration::from_millis(1);
+
+/// How often a run of failures logs at `warn` again.
+const WARN_EVERY: u32 = 10_000;
+
+/// The limits of a door: [`CONNECTIONS`], [`PER_PEER`], [`IDLE_TIMEOUT`] and [`SHUTDOWN_BOUND`]
+/// by default. A test passes smaller ones, because a paused clock moves on whenever a task waits on
+/// a socket, and 256 sockets of a test can pass the limit of open files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most connections of the door at once.
+    pub connections: usize,
+    /// The most connections of one peer at once.
+    pub per_peer: usize,
+    /// How long a connection lives with nothing in flight, and how long a head may take.
+    pub idle: Duration,
+    /// How long a shutdown, or the close of an idle connection, waits before it drops.
+    pub shutdown: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: CONNECTIONS,
+            per_peer: PER_PEER,
+            idle: IDLE_TIMEOUT,
+            shutdown: SHUTDOWN_BOUND,
+        }
+    }
+}
+
+/// The address of the TCP peer of a request: the client, or a proxy in front of it. The accept
+/// loop inserts it into every request of the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcpPeer(pub SocketAddr);
+
+/// A door that is bound and not yet serving, so a change binds before it publishes anything.
+#[derive(Debug)]
+pub struct Bound {
+    listener: std::net::TcpListener,
+}
+
+impl Bound {
+    /// The address that the door listens on, its port included where the request named 0.
+    pub fn address(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+}
+
+/// Bind a door on `address`, and accept nothing yet.
+pub fn bind(address: SocketAddr) -> io::Result<Bound> {
+    let listener = std::net::TcpListener::bind(address)?;
+    listener.set_nonblocking(true)?;
+    Ok(Bound { listener })
+}
+
+/// Answer on `bound` as `door`, with the TLS of `tls`, until `stop` resolves. A peer for which
+/// `exempt` holds has no cap of its own.
+pub async fn serve(
+    bound: Bound,
+    door: Door,
+    state: ApiState,
+    tls: crate::tls::Live,
+    exempt: impl Fn(IpAddr) -> bool,
+    stop: impl std::future::Future<Output = ()>,
+) -> io::Result<()> {
+    serve_with(bound, door, state, tls, exempt, stop, Limits::default()).await
+}
+
+/// [`serve`], with `limits`.
+pub async fn serve_with(
+    bound: Bound,
+    door: Door,
+    state: ApiState,
+    tls: crate::tls::Live,
+    exempt: impl Fn(IpAddr) -> bool,
+    stop: impl std::future::Future<Output = ()>,
+    limits: Limits,
+) -> io::Result<()> {
+    let listener = tokio::net::TcpListener::from_std(bound.listener)?;
+    let app = crate::router(state, door);
+    let places = Arc::new(tokio::sync::Semaphore::new(limits.connections));
+    let peers = Peers::new(limits.per_peer);
+    let (closing, closed) = tokio::sync::watch::channel(false);
+    let mut connections = tokio::task::JoinSet::new();
+    let mut failures = Failures::default();
+    tokio::pin!(stop);
+    loop {
+        tokio::select! {
+            () = &mut stop => break,
+            Some(ended) = connections.join_next(), if !connections.is_empty() => reaped(ended),
+            accepted = listener.accept() => {
+                let (stream, peer) = match accepted {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        failures.absorb(&error).await;
+                        continue;
+                    }
+                };
+                failures.cleared();
+                // A place of the door and a place of the peer, before the handshake, so a refused
+                // connection costs nothing but its accept.
+                let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
+                    tracing::debug!(%peer, "a door is full, so it closed a connection");
+                    continue;
+                };
+                // An IPv4 peer of a door on `[::]` arrives as `::ffff:a.b.c.d`, and counts as its
+                // IPv4 address.
+                let ip = peer.ip().to_canonical();
+                let Some(seat) = peers.take(ip, exempt(ip)) else {
+                    tracing::debug!(%peer, "a peer of a door is at its cap, so it closed a connection");
+                    continue;
+                };
+                connections.spawn(connection(
+                    stream,
+                    // The peer as the door counts it, so `TcpPeer` and `exempt` agree on it.
+                    SocketAddr::new(ip, peer.port()),
+                    app.clone(),
+                    Arc::clone(&tls),
+                    closed.clone(),
+                    (place, seat),
+                    limits,
+                ));
+            }
+        }
+    }
+    // The listening socket closes first, so no client waits in its backlog through the drain, and
+    // a revision that moves the port finds it free.
+    drop(listener);
+    let _ = closing.send(true);
+    let bound = Instant::now() + limits.shutdown;
+    while !connections.is_empty() {
+        tokio::select! {
+            Some(ended) = connections.join_next() => reaped(ended),
+            () = tokio::time::sleep_until(bound) => {
+                tracing::debug!(
+                    left = connections.len(),
+                    "a door dropped the connections that outlived its shutdown"
+                );
+                connections.abort_all();
+                // The door has stopped once every connection let go of its socket and its places,
+                // not once each was asked to. Found by review. A handler of HTTP/2 runs in a task
+                // of hyper's own, outside this set, so it ends at its own timeout,
+                // `REQUEST_TIMEOUT` at most: a caller cannot assume that no request of the door
+                // runs after this returns.
+                while connections.join_next().await.is_some() {}
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Log a connection task that ended in a panic. An aborted one is no news.
+fn reaped(ended: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = ended
+        && error.is_panic()
+    {
+        tracing::warn!(%error, "a connection of a door panicked");
+    }
+}
+
+/// Serve one connection: its handshake, then HTTP until it ends, idles out or the door closes.
+async fn connection(
+    stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    app: axum::Router,
+    tls: crate::tls::Live,
+    mut closed: tokio::sync::watch::Receiver<bool>,
+    _places: (tokio::sync::OwnedSemaphorePermit, Seat),
+    limits: Limits,
+) {
+    let deadline = Instant::now() + crate::tls::HANDSHAKE_TIMEOUT;
+    let stream = match crate::tls::handshake(stream, &tls, deadline).await {
+        Ok(stream) => stream,
+        Err(failure) => {
+            tracing::debug!(%peer, reason = failure.reason(), "a handshake of a door failed");
+            return;
+        }
+    };
+    let activity = Arc::new(Activity::new(limits.idle));
+    let handler = handler(app, peer, Arc::clone(&activity));
+    let mut builder = auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.idle)
+        .max_buf_size(HEAD);
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_concurrent_streams(STREAMS)
+        .max_header_list_size(u32::try_from(HEAD).unwrap_or(u32::MAX))
+        .initial_connection_window_size(CONNECTION_WINDOW)
+        .initial_stream_window_size(STREAM_WINDOW);
+    let served = builder.serve_connection(TokioIo::new(stream), handler);
+    tokio::pin!(served);
+    // Set once the connection starts to close. At this instant it is dropped, whatever the peer
+    // does, so a peer that never acknowledges the PING of HTTP/2 holds nothing past it.
+    let mut ends: Option<Instant> = None;
+    loop {
+        let wake = ends.unwrap_or_else(|| activity.idle_at());
+        tokio::select! {
+            done = served.as_mut() => {
+                if let Err(error) = done {
+                    tracing::debug!(%peer, %error, "a connection of a door ended with an error");
+                }
+                break;
+            }
+            _ = closed.changed(), if ends.is_none() => {
+                ends = Some(Instant::now() + limits.shutdown);
+                activity.close();
+                served.as_mut().graceful_shutdown();
+            }
+            () = tokio::time::sleep_until(wake) => {
+                if ends.is_some() {
+                    tracing::debug!(%peer, "a connection of a door outlived its close");
+                    break;
+                }
+                // A request that started and ended since the last look moved the moment the
+                // connection idles, so the sleep looks again rather than close. Without this, a
+                // console that polled every 15 seconds lost its connection 30 seconds after it
+                // opened. Found by review.
+                if activity.idle_at() > Instant::now() {
+                    continue;
+                }
+                // The idle close lets hyper close gracefully and refuses nothing itself: a
+                // browser retries a stream that the GOAWAY of hyper refuses, and not one that a
+                // refusal here resets. Found by review.
+                if activity.in_flight.load(Ordering::SeqCst) == 0 {
+                    ends = Some(Instant::now() + limits.shutdown);
+                    served.as_mut().graceful_shutdown();
+                } else {
+                    activity.touch();
+                }
+            }
+        }
+    }
+}
+
+/// The service of one connection: each request carries [`TcpPeer`] and counts as in flight. A
+/// request that arrives once the connection started to close is refused before the router, so a
+/// peer of HTTP/2 that withholds the acknowledgment of the shutdown cannot keep sending changes on
+/// new streams through the drain. hyper resets the stream of a refused request. Found by review.
+fn handler(
+    app: axum::Router,
+    peer: SocketAddr,
+    activity: Arc<Activity>,
+) -> impl hyper::service::Service<
+    hyper::Request<hyper::body::Incoming>,
+    Response = axum::response::Response,
+    Error = io::Error,
+    Future = impl std::future::Future<Output = io::Result<axum::response::Response>> + Send,
+> + Clone {
+    hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        request.extensions_mut().insert(TcpPeer(peer));
+        let app = app.clone();
+        let activity = Arc::clone(&activity);
+        async move {
+            use tower::ServiceExt as _;
+            if activity.closed.load(Ordering::SeqCst) {
+                return Err(io::Error::other("the connection is closing"));
+            }
+            let flight = Flight::start(&activity);
+            let answer = app.oneshot(request).await;
+            drop(flight);
+            answer.map_err(|never| match never {})
+        }
+    })
+}
+
+/// What a connection is doing, for its idle timeout.
+#[derive(Debug)]
+struct Activity {
+    /// Requests that started and did not finish.
+    in_flight: AtomicUsize,
+    /// When the last request started or finished, or the connection opened.
+    last: Mutex<Instant>,
+    /// How long the connection lives with nothing in flight.
+    idle: Duration,
+    /// Set once the connection starts to close. No request starts after it.
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl Activity {
+    fn new(idle: Duration) -> Self {
+        Self {
+            in_flight: AtomicUsize::new(0),
+            last: Mutex::new(Instant::now()),
+            idle,
+            closed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    fn touch(&self) {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+    }
+
+    fn idle_at(&self) -> Instant {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            + self.idle
+    }
+}
+
+/// One request in flight, counted until it is dropped, so a request that the client cancels
+/// counts no longer.
+struct Flight(Arc<Activity>);
+
+impl Flight {
+    fn start(activity: &Arc<Activity>) -> Self {
+        activity.in_flight.fetch_add(1, Ordering::SeqCst);
+        activity.touch();
+        Self(Arc::clone(activity))
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.0.touch();
+    }
+}
+
+/// The connections of each peer of a door, with the cap of one peer.
+#[derive(Debug, Clone)]
+struct Peers {
+    counted: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    cap: usize,
+}
+
+/// What a peer counts under: the whole IPv4 address, or the first 64 bits of an IPv6 address, as
+/// the failed attempts count. One host holds a whole `/64`, so a cap per IPv6 address gave one
+/// machine every place of a door. Found by review.
+fn peer_key(peer: IpAddr) -> IpAddr {
+    match peer.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let mut kept = [0u16; 8];
+            kept[..4].copy_from_slice(&v6.segments()[..4]);
+            IpAddr::V6(std::net::Ipv6Addr::from(kept))
+        }
+    }
+}
+
+impl Peers {
+    fn new(cap: usize) -> Self {
+        Self {
+            counted: Arc::default(),
+            cap,
+        }
+    }
+
+    /// A seat for a connection of `peer`, or `None` where its key has the cap already. An `exempt`
+    /// peer takes a seat that counts nothing.
+    fn take(&self, peer: IpAddr, exempt: bool) -> Option<Seat> {
+        if exempt {
+            return Some(Seat(None));
+        }
+        let peer = peer_key(peer);
+        let mut counted = self
+            .counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = counted.entry(peer).or_insert(0);
+        if *count >= self.cap {
+            return None;
+        }
+        *count += 1;
+        Some(Seat(Some((self.clone(), peer))))
+    }
+}
+
+/// The seat of one connection of a peer, given back when the connection ends.
+#[derive(Debug)]
+struct Seat(Option<(Peers, IpAddr)>);
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let Some((peers, peer)) = self.0.take() else {
+            return;
+        };
+        let mut counted = peers
+            .counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = counted.get_mut(&peer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counted.remove(&peer);
+            }
+        }
+    }
+}
+
+/// True for an error about one peer rather than about the socket, as `server` reads it.
+pub(crate) fn is_peer_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NetworkDown
+            | io::ErrorKind::Interrupted
+    )
+}
+
+/// The failures of an accept loop since its last success: the rule of `Failures::absorb` in
+/// `crates/server/src/lib.rs`, copied for the doors and for the socket, which `api` cannot call
+/// (`01-wire-format-and-transports/06-tcp-transport.md`). No accept error ends a loop. An error
+/// about one peer is a line at `debug`. A run of other errors logs at `warn` at its start and at
+/// every 10000th failure, and after its first few failures it waits a moment between accepts.
+#[derive(Debug, Default)]
+pub(crate) struct Failures {
+    in_a_row: u32,
+}
+
+impl Failures {
+    /// An accept worked, so the run of failures is over.
+    pub(crate) fn cleared(&mut self) {
+        self.in_a_row = 0;
+    }
+
+    /// Absorb one failure, and leave the listener open.
+    pub(crate) async fn absorb(&mut self, error: &io::Error) {
+        if is_peer_error(error) {
+            tracing::debug!(%error, "a listener of the API ignored an error about one peer");
+            return;
+        }
+        self.in_a_row = self.in_a_row.saturating_add(1);
+        if self.in_a_row == 1 || self.in_a_row.is_multiple_of(WARN_EVERY) {
+            tracing::warn!(%error, failures = self.in_a_row, "a listener of the API cannot accept");
+        } else {
+            tracing::debug!(%error, failures = self.in_a_row, "a listener of the API failed again");
+        }
+        if self.in_a_row > FAILURES_BEFORE_WAITING {
+            tokio::time::sleep(BUSY_WAIT).await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    use tokio::io::AsyncReadExt as _;
+
+    /// A certificate for `console.example.test`, as the slot of the door and as the root of a
+    /// client.
+    fn certificate() -> (crate::tls::Live, CertificateDer<'static>) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params =
+            rcgen::CertificateParams::new(vec!["console.example.test".to_owned()]).unwrap();
+        let der = params.self_signed(&key).unwrap().der().clone();
+        let signing = rustls::crypto::ring::default_provider()
+            .key_provider
+            .load_private_key(PrivateKeyDer::Pkcs8(key.serialize_der().into()))
+            .unwrap();
+        let certified = rustls::sign::CertifiedKey::new(vec![der.clone()], signing);
+        let config = crate::tls::server_config(certified).unwrap();
+        (Arc::new(arc_swap::ArcSwapOption::from_pointee(config)), der)
+    }
+
+    /// A door on loopback that serves until `stop` fires, and the task that serves it.
+    fn door(
+        state: ApiState,
+        tls: crate::tls::Live,
+        exempt: bool,
+    ) -> (
+        SocketAddr,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<io::Result<()>>,
+    ) {
+        door_with(state, tls, exempt, Limits::default())
+    }
+
+    /// [`door`], with `limits`.
+    fn door_with(
+        state: ApiState,
+        tls: crate::tls::Live,
+        exempt: bool,
+        limits: Limits,
+    ) -> (
+        SocketAddr,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<io::Result<()>>,
+    ) {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(serve_with(
+            bound,
+            Door::Api,
+            state,
+            tls,
+            move |_| exempt,
+            async {
+                let _ = stopped.await;
+            },
+            limits,
+        ));
+        (address, stop, task)
+    }
+
+    /// A TLS connection to `address` that offers `alpn`.
+    async fn connect(
+        address: SocketAddr,
+        root: &CertificateDer<'static>,
+        alpn: &[u8],
+    ) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(root.clone()).unwrap();
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        client.alpn_protocols = vec![alpn.to_vec()];
+        let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(
+                ServerName::try_from("console.example.test").unwrap(),
+                stream,
+            )
+            .await
+            .unwrap()
+    }
+
+    fn read_server(token: &str) -> hyper::Request<axum::body::Body> {
+        hyper::Request::builder()
+            .uri("https://console.example.test/api/server")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    /// A rustls client with a bearer token reads `/api/server` through a door, over HTTP/2 and
+    /// over HTTP/1.1, and the answer carries the headers of every door.
+    #[tokio::test]
+    async fn a_client_reads_the_server_through_a_door() {
+        let (_dir, state, _manager, token) = crate::testing::served();
+        let (tls, root) = certificate();
+        let (address, _stop, _task) = door(state, tls, false);
+
+        let stream = connect(address, &root, b"h2").await;
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let answer = sender.send_request(read_server(&token)).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        assert_eq!(answer.version(), hyper::Version::HTTP_2);
+        assert_eq!(answer.headers()["cache-control"], "no-store");
+
+        let stream = connect(address, &root, b"http/1.1").await;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let mut request = read_server(&token);
+        *request.uri_mut() = "/api/server".parse().unwrap();
+        request
+            .headers_mut()
+            .insert("host", "console.example.test".parse().unwrap());
+        let answer = sender.send_request(request).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        assert_eq!(answer.version(), hyper::Version::HTTP_11);
+    }
+
+    /// Small limits on a real clock, for the tests of caps and of time.
+    const SMALL: Limits = Limits {
+        connections: 4,
+        per_peer: 2,
+        idle: Duration::from_millis(600),
+        shutdown: Duration::from_millis(400),
+    };
+
+    /// The most that any wait of these tests may take, so a broken bound fails rather than hangs.
+    const AT_MOST: Duration = Duration::from_secs(5);
+
+    /// Whether the door closed `stream` at once, before any handshake: a read ends rather than
+    /// waits.
+    async fn closed_at_once(stream: &mut tokio::net::TcpStream) -> bool {
+        let mut byte = [0u8; 1];
+        matches!(
+            tokio::time::timeout(Duration::from_millis(300), stream.read(&mut byte)).await,
+            Ok(Ok(0) | Err(_))
+        )
+    }
+
+    /// A TLS connection that reads `/api/server` over HTTP/2, and keeps its sender.
+    async fn reading(
+        address: SocketAddr,
+        root: &CertificateDer<'static>,
+        token: &str,
+    ) -> (
+        hyper::client::conn::http2::SendRequest<axum::body::Body>,
+        tokio::task::JoinHandle<hyper::Result<()>>,
+    ) {
+        let stream = connect(address, root, b"h2").await;
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        let ended = tokio::spawn(connection);
+        let answer = sender.send_request(read_server(token)).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        (sender, ended)
+    }
+
+    /// A peer gets 2 connections that each read through the door, and the next one is closed at
+    /// once. When one of the two ends, a new one takes its place. An exempt peer has the cap of
+    /// the door alone, 4, and the next one past it is closed.
+    #[tokio::test]
+    async fn a_peer_and_a_door_have_their_caps() {
+        let (_dir, state, _manager, token) = crate::testing::served();
+        let (tls, root) = certificate();
+        // A long idle, so no connection idles out while the test opens the next.
+        let caps = Limits {
+            idle: Duration::from_secs(30),
+            ..SMALL
+        };
+        let (address, _stop, _task) = door_with(state.clone(), Arc::clone(&tls), false, caps);
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            held.push(reading(address, &root, &token).await);
+        }
+        let mut third = tokio::net::TcpStream::connect(address).await.unwrap();
+        assert!(
+            closed_at_once(&mut third).await,
+            "the third connection of a peer stayed"
+        );
+        drop(held.pop());
+        // The place comes back once the door saw the end of the connection.
+        let mut replaced = false;
+        for _ in 0..50 {
+            let mut next = tokio::net::TcpStream::connect(address).await.unwrap();
+            if !closed_at_once(&mut next).await {
+                replaced = true;
+                break;
+            }
+        }
+        assert!(
+            replaced,
+            "an ended connection gave its place back to nobody"
+        );
+
+        let (address, _stop, _task) = door_with(state, tls, true, caps);
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(reading(address, &root, &token).await);
+        }
+        let mut fifth = tokio::net::TcpStream::connect(address).await.unwrap();
+        assert!(
+            closed_at_once(&mut fifth).await,
+            "the fifth connection of a door stayed"
+        );
+    }
+
+    /// The seat of a peer counts an IPv6 `/64` as one peer, and a mapped IPv4 address as its
+    /// IPv4 address.
+    #[test]
+    fn a_peer_counts_by_its_slash_64() {
+        let peers = Peers::new(2);
+        let one: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let two: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+        let three: IpAddr = "2001:db8:1:2:aaaa::3".parse().unwrap();
+        let elsewhere: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        let _a = peers.take(one, false).unwrap();
+        let _b = peers.take(two, false).unwrap();
+        assert!(
+            peers.take(three, false).is_none(),
+            "a third address of one /64 took a seat"
+        );
+        assert!(peers.take(elsewhere, false).is_some());
+        let mapped: IpAddr = "::ffff:192.0.2.1".parse().unwrap();
+        let plain: IpAddr = "192.0.2.1".parse().unwrap();
+        assert_eq!(peer_key(mapped), peer_key(plain));
+    }
+
+    /// A connection that a console polls every third of its idle timeout stays open across two
+    /// timeouts, and closes once the polls stop and it has idled for its timeout.
+    #[tokio::test]
+    async fn a_polled_connection_stays_and_an_idle_one_closes() {
+        let (_dir, state, _manager, token) = crate::testing::served();
+        let (tls, root) = certificate();
+        let (address, _stop, _task) = door_with(state, tls, false, SMALL);
+        let (mut sender, ended) = reading(address, &root, &token).await;
+        for _ in 0..6 {
+            tokio::time::sleep(SMALL.idle / 3).await;
+            let answer = sender.send_request(read_server(&token)).await;
+            assert!(answer.is_ok(), "a polled connection closed: {answer:?}");
+        }
+        let start = Instant::now();
+        let done = tokio::time::timeout(AT_MOST, ended).await;
+        assert!(done.is_ok(), "an idle connection never closed");
+        let took = start.elapsed();
+        assert!(took >= SMALL.idle / 2, "it closed after {took:?}");
+    }
+
+    /// A shutdown closes the listening socket at once, drops a connection that holds on, such as
+    /// one in its handshake, at its bound, and the door stops. That the door waits for the dropped
+    /// connection to let go before it returns is held by reading: the scheduler of a test runs the
+    /// aborted task before the test resumes, with the join or without it.
+    #[tokio::test]
+    async fn a_shutdown_ends_at_its_bound() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let (tls, _) = certificate();
+        let limits = Limits {
+            connections: 1,
+            ..SMALL
+        };
+        let (address, stop, task) = door_with(state, tls, true, limits);
+        let mut silent = tokio::net::TcpStream::connect(address).await.unwrap();
+        // The door holds it: the only place of the door is taken, so the next one closes at once.
+        let mut next = tokio::net::TcpStream::connect(address).await.unwrap();
+        assert!(closed_at_once(&mut next).await);
+        let start = Instant::now();
+        stop.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            tokio::net::TcpStream::connect(address).await.is_err(),
+            "the listening socket stayed open through the drain"
+        );
+        let stopped = tokio::time::timeout(AT_MOST, task).await;
+        stopped
+            .expect("the door never stopped")
+            .expect("the task of the door panicked")
+            .expect("the door failed");
+        let took = start.elapsed();
+        assert!(
+            took >= SMALL.shutdown - Duration::from_millis(50),
+            "it took {took:?}"
+        );
+        let mut byte = [0u8; 1];
+        assert!(
+            matches!(
+                tokio::time::timeout(Duration::from_millis(300), silent.read(&mut byte)).await,
+                Ok(Ok(0) | Err(_))
+            ),
+            "the held connection outlived the door"
+        );
+    }
+
+    /// A request that arrives once its connection started to close never reaches the router. The
+    /// test runs the handler of a connection with its activity closed. That the shutdown of the
+    /// door closes it before the graceful shutdown of hyper is held by reading: a client of hyper
+    /// acknowledges the PING of the shutdown, so no client of a test sends a stream past it.
+    #[tokio::test]
+    async fn a_closing_connection_refuses_new_requests() {
+        let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let app = {
+            let reached = Arc::clone(&reached);
+            axum::Router::new().route(
+                "/api/server",
+                axum::routing::get(move || {
+                    reached.store(true, Ordering::SeqCst);
+                    async { "ran" }
+                }),
+            )
+        };
+        let activity = Arc::new(Activity::new(SMALL.idle));
+        activity.close();
+        let service = handler(app, "127.0.0.1:1".parse().unwrap(), activity);
+        let (near, far) = tokio::io::duplex(1 << 16);
+        tokio::spawn(
+            hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(far), service),
+        );
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(near))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let request = hyper::Request::builder()
+            .uri("/api/server")
+            .header("host", "console.example.test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert!(sender.send_request(request).await.is_err());
+        assert!(
+            !reached.load(Ordering::SeqCst),
+            "a request ran after the close"
+        );
+    }
+
+    /// An error about one peer costs nothing, and a run of other errors waits a moment between
+    /// accepts after 100 in a row, and `absorb` returns for each: the rule that keeps an accept
+    /// loop running. The loops call it for every error of their accept.
+    #[tokio::test(start_paused = true)]
+    async fn absorbing_accept_errors_keeps_a_loop_running() {
+        let mut failures = Failures::default();
+        let start = Instant::now();
+        for _ in 0..1000 {
+            failures
+                .absorb(&io::Error::from(io::ErrorKind::ConnectionAborted))
+                .await;
+        }
+        assert_eq!(
+            start.elapsed(),
+            Duration::ZERO,
+            "an error about one peer slowed the loop"
+        );
+        // `EMFILE`, which no rule names: the first 100 go at once, and the rest wait.
+        let busy = || io::Error::from_raw_os_error(24);
+        for _ in 0..100 {
+            failures.absorb(&busy()).await;
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        failures.absorb(&busy()).await;
+        assert_eq!(start.elapsed(), Duration::from_millis(1));
+        failures.cleared();
+        failures.absorb(&busy()).await;
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_millis(1),
+            "a success did not end the run"
+        );
+    }
+}

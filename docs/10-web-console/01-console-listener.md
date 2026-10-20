@@ -949,13 +949,26 @@ it shares no code with it. The rules that it copies are the bounded graceful shu
 
 - **Connections:** 256 for one door address, and 16 for one TCP peer. A browser opens six over
   HTTP/1.1 and one over HTTP/2. A peer in `api_trust` is exempt from the cap of 16, and the cap of
-  256 still holds it.
+  256 still holds it. A peer is the whole IPv4 address, or the first 64 bits of an IPv6 address,
+  as the failed attempts count it: one host holds a whole `/64`. A connection takes its places
+  before its handshake, so a refused one costs its accept alone.
 - **The handshake:** 10 seconds, the ClientHello included, as for DoT.
 - **An idle connection:** 30 seconds. The console polls 15 seconds after each read, so it keeps one
   connection.
 - **The head of a request:** 16 KiB, read within 30 seconds. hyper starts the timer of the head
   while it waits on a kept connection, so 10 seconds closed kept connections (`02-doh.md`).
-- **HTTP/2:** 32 streams at once on one connection.
+- **HTTP/2:** 32 streams at once on one connection, and a receive window of 256 KiB for the
+  connection and for each stream. h2 holds what a peer sent up to the window before the handler
+  reads it, outside the budgets of bodies, so 256 connections hold 64 MiB of payload at most,
+  beside the budget of framing that h2 keeps, half the window. hyper's own window is 1 MiB. h2 0.4.20 drops an empty DATA frame rather than keep it, so a peer cannot
+  fill the memory with frames that cost no window. A head of HTTP/2 that never ends reaches no
+  handler, so no timer of a request holds it. The idle timeout and the close of the connection
+  bound it, and while another request is in flight that request bounds it: `REQUEST_TIMEOUT`,
+  then the idle timeout, then the close, about 75 seconds. Its header list holds 16 KiB at most.
+- **A request after the close:** a connection of a door that shuts down refuses every new request
+  before the router, so a peer of HTTP/2 that withholds the acknowledgment of the shutdown cannot
+  keep sending changes on new streams. An idle close refuses nothing itself, because a browser
+  retries a stream that the GOAWAY of hyper refuses, and not one that a refusal resets.
 - **A body:** the limit of its route, a share of a budget of bodies in flight (4 MiB for the open
   routes, 28 MiB for the protected ones), and 10 seconds from the head to arrive. 8 MiB in 10
   seconds is about 6.7 Mbit/s.
@@ -963,8 +976,9 @@ it shares no code with it. The rules that it copies are the bounded graceful shu
   35 hold the 10 of the body, the 20 of a change and 5 more, so a slow body and a stuck change
   still answer with the problem document of the change. It was 30, which review found that the
   two could use up together.
-- **A graceful shutdown:** 10 seconds at most. A peer that never acknowledges the PING frame of
-  HTTP/2 is dropped at that bound (`02-doh.md`).
+- **A graceful shutdown:** 10 seconds at most for the connections. A peer that never acknowledges
+  the PING frame of HTTP/2 is dropped at that bound (`02-doh.md`). A handler of HTTP/2 runs in a
+  task of its own and ends at its own timeout, `REQUEST_TIMEOUT` at most.
 
 The accept loop of a door never ends on an accept error. Two examples are too many open files and
 a connection that the client reset before the accept. That is the rule of the DNS transports,
@@ -1134,14 +1148,23 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       empty certificate. The tests use a certificate from `rcgen`. A client with `h2` gets
       HTTP/2, and a client with no ALPN gets HTTP/1.1. A client with only `dot` or only
       `acme-tls/1` fails the handshake. Exit criterion 3 needs it.
-- [ ] `api::tcp`: the accept loop with its caps and timeouts, `TcpPeer`, the bounded graceful
-      shutdown, and the copy of the rule of accept errors for the doors and for the socket.
-      `auth::session_cookie` adds `Secure` on a TCP door, and replaces `auth::cleared_cookie`, so
-      one function writes every form of the cookie. A test runs a door on loopback, and a
-      rustls client with a bearer token reads `/api/server`. A test holds every route that takes
-      the socket's word to 401 over TCP with no credential. A test holds the `Secure` flag of a
-      login over TCP, and its absence on the socket. A test holds that an accept error leaves the
-      loop running. Exit criterion 3 needs it.
+- [x] `api::tcp`: the accept loop with its caps and timeouts, `TcpPeer`, the bounded graceful
+      shutdown, and the copy of the rule of accept errors for the doors and for the socket. A test
+      runs a door on loopback, and a rustls client with a bearer token reads `/api/server` over
+      HTTP/2 and over HTTP/1.1. A test holds the cap of a peer and the cap of a door, with small
+      limits. A test holds a polled connection open across two idle timeouts and an idle one to
+      its close. A test holds a shutdown to its bound, with the listening socket closed first. A
+      test holds a request after the close away from the router. A test holds the rule that keeps
+      an accept loop running, which both loops call for every error. The task as planned held
+      about 800 changed lines with the cookie, so the cookie of a TCP door is a task of its own.
+      `api::tcp::serve` takes a closure that says which peer is exempt from the cap of a peer,
+      which the task of `Remote` fills from `api_trust`. `serve_with` takes the limits, so a test
+      runs them small on a real clock: a paused clock moves on whenever a task waits on a socket,
+      and 256 sockets of a test can pass the limit of open files. Exit criterion 3 needs it.
+- [ ] `auth::session_cookie` adds `Secure` on a TCP door, and replaces `auth::cleared_cookie`, so
+      one function writes every form of the cookie. A test holds every route that takes the
+      socket's word to 401 over TCP with no credential. A test holds the `Secure` flag of a login
+      over TCP, and its absence on the socket. Exit criterion 3 needs it.
 - [ ] `Remote` for each request, `api_trust` and `api_client_header`, and `/api/health` on a TCP
       door. A test sends two requests on one connection of a trusted proxy, with two client
       addresses, and holds them to two keys. A test holds a header from a peer outside `api_trust`
