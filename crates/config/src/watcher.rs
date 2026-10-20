@@ -449,7 +449,10 @@ fn decide(
     };
 
     let mut waiting = Waiting::new(manager, &running, revision);
-    let changes = changes(root, &running, &record, &mut waiting)?;
+    // The edit that a bumped thaw of the running generation took is this server's to write over
+    // while its projection has not landed, so it is stale, not an edit (`bound_by_thaws`).
+    let bound = manager.bound_at(revision, &record)?;
+    let changes = changes(root, &running, &record, &bound, &mut waiting)?;
     let moves = std::mem::take(&mut waiting.moves);
     let waiting = waiting.zones;
     let mut commands = Vec::new();
@@ -572,6 +575,7 @@ fn changes(
     root: &Path,
     running: &Digests,
     record: &Projection,
+    bound: &std::collections::BTreeMap<PathBuf, [u8; 32]>,
     waiting: &mut Waiting<'_>,
 ) -> Result<Changes, CommandError> {
     let mut found: std::collections::BTreeMap<PathBuf, Change> = std::collections::BTreeMap::new();
@@ -607,7 +611,8 @@ fn changes(
         // is the question `03-generations.md` answers, and the answer is the
         // record of what this server last wrote. A record that cannot answer it
         // never reaches here: the pass judges nothing instead.
-        if record.matches(&path, Some(&contents)) {
+        if record.matches(&path, Some(&contents)) || bound.get(&path) == Some(&digest_of(&contents))
+        {
             // This server's. Nothing here turns it into a command, or the
             // server would keep undoing its own configuration. The projection
             // is what puts it back.
@@ -2909,7 +2914,14 @@ mod tests {
         record.set(Path::new("gone.toml"), b"# deleted by a person\n");
         let (_state, manager, _reconciler) = setup();
         let mut waiting = Waiting::new(&manager, &running, 1);
-        let found = changes(root, &running, &record, &mut waiting).unwrap();
+        let found = changes(
+            root,
+            &running,
+            &record,
+            &std::collections::BTreeMap::new(),
+            &mut waiting,
+        )
+        .unwrap();
         let described: Vec<(&str, String, String)> = found
             .changes
             .iter()

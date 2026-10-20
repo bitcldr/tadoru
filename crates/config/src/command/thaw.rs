@@ -224,6 +224,7 @@ impl ConfigManager {
                 _ => {}
             }
         }
+        let mut bumped_from = None;
         if serial == ThawSerial::Bump
             && let Some(bumped) =
                 self.bumped_records(zone, &edited, (&at_freeze, frozen.serial), (revision, now))?
@@ -231,6 +232,11 @@ impl ConfigManager {
             let path = Path::new(crate::zones::DIR)
                 .join(zone.as_str())
                 .join(crate::zones::RECORDS);
+            // The text that the bump replaces, bound to the generation of the thaw, so that its
+            // projection writes over that text alone and keeps no copy of it.
+            bumped_from = edited
+                .get(&path)
+                .map(|(text, _)| <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(text)));
             changes.retain(
                 |change| !matches!(change, Payload::ReplaceFile { path: at, .. } if *at == path),
             );
@@ -260,6 +266,7 @@ impl ConfigManager {
             serial_after: serial,
             time: u64::try_from(now).unwrap_or(0),
             command: super::updates::command_digest(&id),
+            bumped_from,
         };
         let applied = self.apply_locked(
             Command {
@@ -393,6 +400,19 @@ impl ConfigManager {
             ))
             .unwrap_or(std::time::UNIX_EPOCH);
         let next = scheme.next(frozen, at);
+        self.serial_moved(zone, &read, &document, next)
+    }
+
+    /// The text of `document`, the `records.zone` of `read`, with the serial of its SOA record
+    /// moved to `serial` and nothing else changed ([`zone::Document::apply`]). `None` where the
+    /// zone holds no SOA record. A text that `$INCLUDE` splits is refused.
+    fn serial_moved(
+        &self,
+        zone: &zone::ZoneId,
+        read: &zone::Zone,
+        document: &zone::Document,
+        serial: u32,
+    ) -> Result<Option<String>, CommandError> {
         let Some(old) = read
             .holds()
             .find(|record| matches!(record.rdata, dns_proto::RData::Soa(_)))
@@ -402,7 +422,7 @@ impl ConfigManager {
         };
         let mut new = old.clone();
         if let dns_proto::RData::Soa(soa) = &mut new.rdata {
-            soa.serial = next;
+            soa.serial = serial;
         }
         match document.apply(&zone::Change {
             removed: vec![old],
@@ -418,6 +438,53 @@ impl ConfigManager {
                  then thaw",
             )),
         }
+    }
+
+    /// Hold the bump of a thaw of `zone` to what the thaw read, whoever sends it: the
+    /// `records.zone` of the configuration root has the digest `replaced`, and the `records.zone`
+    /// of `files` is that text with the serial moved to `serial` and nothing else. The projection
+    /// writes over a text with that digest with no copy, so a digest of another text, or a staged
+    /// text that changes more than the serial, would lose an edit. Review found it unchecked.
+    fn check_bumped(
+        &self,
+        zone: &zone::ZoneId,
+        files: &crate::generation::FileSet,
+        serial: u32,
+        replaced: [u8; 32],
+    ) -> Result<(), CommandError> {
+        let root = &self.roots.config.path;
+        let path = Path::new(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(crate::zones::RECORDS);
+        // Read as the projection reads it, with no link on the way and no file that is not regular,
+        // so a pipe cannot hold the applier.
+        let read = super::safe_to_write(root, &path)
+            .and_then(|()| super::read_regular(&root.join(&path), crate::max_bytes_of(&path)));
+        let Some(text) = read.ok().filter(|bytes| {
+            <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(bytes)) == replaced
+        }) else {
+            return Err(refused(
+                self,
+                zone,
+                "the thaw names a text of records.zone that the configuration root does not hold",
+            ));
+        };
+        let mut taken = files.clone();
+        let scope = super::scope_of(&path);
+        taken.insert(path.clone(), (text, scope));
+        let parts = crate::zones::parts_in_set(root, &taken, zone)?;
+        let (read, document) = crate::zones::document_of(root, zone, &parts)?;
+        let moved = self.serial_moved(zone, &read, &document, serial)?;
+        let staged = files.get(&path).map(|(bytes, _)| bytes.as_slice());
+        if moved.is_none() || staged != moved.as_deref().map(str::as_bytes) {
+            return Err(refused(
+                self,
+                zone,
+                "the records.zone of the thaw is not the text of the configuration root with only \
+                 its serial moved",
+            ));
+        }
+        Ok(())
     }
 
     /// The zone `zone` that the file set `edited` makes, where a thaw takes it: it reads, it has a
@@ -528,6 +595,9 @@ impl ConfigManager {
                 zone,
                 "the files are at another serial than the thaw records",
             ));
+        }
+        if let Some(replaced) = thaw.bumped_from {
+            self.check_bumped(zone, files, thaw.serial_after, replaced)?;
         }
         Ok(())
     }

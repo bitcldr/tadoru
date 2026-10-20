@@ -7050,6 +7050,7 @@ pub(super) mod tests {
             serial_after: freeze.serial_after + 1,
             time,
             command: [7; 16],
+            bumped_from: None,
         };
         let mark = thaw.mark(reading.header.id.octets()).unwrap();
         let revision = manager.generations.current().unwrap().unwrap();
@@ -7820,6 +7821,7 @@ pub(super) mod tests {
             serial_after: serial,
             time: 1_791_400_000,
             command: [9; 16],
+            bumped_from: None,
         }
     }
 
@@ -8230,6 +8232,477 @@ pub(super) mod tests {
         );
         assert!(why.contains("a write that fails, for a test"), "{why}");
         assert!(example_served(&live).stopped().is_some());
+    }
+
+    /// How many copies of overwritten edits the runtime root of `dir` holds.
+    fn rescued(dir: &tempfile::TempDir) -> usize {
+        std::fs::read_dir(dir.path().join("run/overwritten")).map_or(0, Iterator::count)
+    }
+
+    /// The edit of `example-test` at the serial of `frozen`, written into the config root, and the
+    /// text that `--serial-bump` makes of it.
+    fn bump_edit(dir: &tempfile::TempDir, frozen: zone::journal::Frozen) -> (String, String) {
+        let edit = records_at(frozen.serial, "; kept by hand\nnew IN A 192.0.2.9\n");
+        std::fs::write(root_records(dir), &edit).unwrap();
+        let bumped = edit.replace(
+            &format!("( {} ", frozen.serial),
+            &format!("( {} ", frozen.serial + 1),
+        );
+        (edit, bumped)
+    }
+
+    /// Run `thaw` under a crash at `at`, as a crash leaves the roots: the panic is caught, and the
+    /// manager is dropped.
+    fn thaw_crashing(manager: ConfigManager, at: super::super::CrashBefore) {
+        super::super::CRASH_BEFORE.with(|crash| crash.set(Some(at)));
+        let thawed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+        }));
+        assert!(thawed.is_err(), "the crash at {at:?} came: {thawed:?}");
+        super::super::CRASH_BEFORE.with(|crash| crash.set(None));
+        drop(manager);
+    }
+
+    /// The start after a crash in a bumped thaw, and the first pass of the watcher: the root holds
+    /// the bumped text, no copy of the edit is kept, the pass imports nothing, and the zone serves
+    /// the bumped serial.
+    fn assert_bumped_after_start(dir: &tempfile::TempDir, bumped: &str, serial: u32) {
+        let (manager, live, _) = restarted(dir);
+        assert_eq!(std::fs::read_to_string(root_records(dir)).unwrap(), bumped);
+        assert_eq!(rescued(dir), 0, "no copy of the edit");
+        let running = manager.generations.current().unwrap();
+        let manager = Arc::new(manager);
+        let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
+            .reconcile(500)
+            .unwrap();
+        assert!(
+            done.applied.is_empty(),
+            "the pass imports nothing: {done:?}"
+        );
+        assert!(
+            done.refused.is_empty(),
+            "the pass refuses nothing: {done:?}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), running);
+        assert_eq!(example_served(&live).soa().serial, serial);
+        assert_eq!(std::fs::read_to_string(root_records(dir)).unwrap(), bumped);
+    }
+
+    /// A bumped thaw binds the digest of the text that the bump replaced to its generation, and
+    /// its projection writes the bumped text over that text with no copy of it. A later edit of
+    /// another text is an edit still, and the watcher imports it. Review found the projection
+    /// keeping the edit at the old serial as overwritten.
+    #[test]
+    fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, bumped) = bump_edit(&dir, frozen);
+        let super::super::Thaw::Made(applied) = manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), bumped);
+        assert_eq!(rescued(&dir), 0, "no copy of the edit");
+        let record = manager
+            .recorded_generation(applied.revision)
+            .unwrap()
+            .unwrap();
+        use sha2::Digest as _;
+        assert_eq!(
+            record.thaws[0].bumped_from,
+            Some(<[u8; 32]>::from(sha2::Sha256::digest(edit.as_bytes())))
+        );
+        // A thaw that moves no serial binds nothing.
+        let (dir_kept, manager_kept, _live_kept, frozen_kept) = frozen_serving();
+        std::fs::write(
+            root_records(&dir_kept),
+            records_at(frozen_kept.serial + 5, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        let super::super::Thaw::Made(kept) = manager_kept
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        let record = manager_kept
+            .recorded_generation(kept.revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.thaws[0].bumped_from, None);
+
+        // Another text after the thaw is somebody's edit: the pass takes it as one, and refuses it
+        // as a hand edit of a dynamic zone, and the text stays.
+        let later = records_at(
+            frozen.serial + 7,
+            "new IN A 192.0.2.9\nlater IN A 192.0.2.10\n",
+        );
+        std::fs::write(root_records(&dir), &later).unwrap();
+        let manager = Arc::new(manager);
+        let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
+            .reconcile(500)
+            .unwrap();
+        assert_eq!(done.refused.len(), 1, "{done:?}");
+        assert!(
+            done.refused[0].1.contains("freeze the zone first"),
+            "{done:?}"
+        );
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), later);
+    }
+
+    /// A crash after the flip of a bumped thaw and before its projection leaves the edit at the old
+    /// serial in the config root. The start writes the bumped text over it with no copy, and the
+    /// watcher imports nothing. Review found the start keeping the edit, and the next pass
+    /// importing it back at the old serial.
+    #[test]
+    fn a_crash_past_the_flip_of_a_bumped_thaw_keeps_the_bump() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, bumped) = bump_edit(&dir, frozen);
+        thaw_crashing(manager, super::super::CrashBefore::Projection);
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
+        assert_bumped_after_start(&dir, &bumped, frozen.serial + 1);
+    }
+
+    /// A crash before the flip of a bumped thaw leaves its generation staged. The recovery of the
+    /// start finishes it, and its record carries the digest, so the start writes the bumped text
+    /// over the edit with no copy, as after the flip.
+    #[test]
+    fn a_crash_before_the_flip_of_a_bumped_thaw_keeps_the_bump() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, bumped) = bump_edit(&dir, frozen);
+        thaw_crashing(manager, super::super::CrashBefore::Flip);
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
+        assert_bumped_after_start(&dir, &bumped, frozen.serial + 1);
+    }
+
+    /// `static-test`, a zone with no update policy, frozen, with an edit in the config root that
+    /// keeps the serial of the freeze. Gives the dir, the manager, the live pointer, the edit, its
+    /// bumped text and the bumped serial.
+    fn frozen_static() -> (
+        tempfile::TempDir,
+        ConfigManager,
+        Arc<Live>,
+        String,
+        String,
+        u32,
+    ) {
+        let (dir, manager, live) = serving();
+        static_zone(&manager);
+        let id = zone::ZoneId::new("static-test").unwrap();
+        let super::super::Freeze::Made(frozen) = manager
+            .freeze(&id, id_of("freeze-static"), operator(), 320)
+            .unwrap()
+        else {
+            panic!("a freeze is made");
+        };
+        let path = dir.path().join("config/zones/static-test/records.zone");
+        let edit = format!(
+            "{}hand IN A 192.0.2.86\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+        std::fs::write(&path, &edit).unwrap();
+        let bumped = edit.replace(
+            &format!("( {} ", frozen.serial),
+            &format!("( {} ", frozen.serial + 1),
+        );
+        (dir, manager, live, edit, bumped, frozen.serial + 1)
+    }
+
+    /// The command id `text`.
+    fn id_of(text: &str) -> super::super::CommandId {
+        super::super::tests::id(text)
+    }
+
+    /// The serial that `live` serves for `static-test`.
+    fn static_serial(live: &Live) -> u32 {
+        live.load()
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "static-test")
+            .unwrap()
+            .soa()
+            .serial
+    }
+
+    /// A pass of the watcher over `manager`, which must import nothing and refuse nothing.
+    fn quiet_pass(manager: ConfigManager) -> Arc<ConfigManager> {
+        let manager = Arc::new(manager);
+        let running = manager.generations.current().unwrap();
+        let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
+            .reconcile(500)
+            .unwrap();
+        assert!(
+            done.applied.is_empty(),
+            "the pass imports nothing: {done:?}"
+        );
+        assert!(
+            done.refused.is_empty(),
+            "the pass refuses nothing: {done:?}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), running);
+        manager
+    }
+
+    /// For a zone with no update policy, a crash after the flip of a bumped thaw and before its
+    /// projection: the start writes the bumped text, the watcher imports nothing at the old serial,
+    /// and the zone serves the bumped serial. Review found the import at the old serial untested.
+    #[test]
+    fn a_crash_past_the_flip_of_a_bumped_thaw_of_a_static_zone_keeps_the_bump() {
+        let (dir, manager, _live, edit, bumped, serial) = frozen_static();
+        let path = dir.path().join("config/zones/static-test/records.zone");
+        super::super::CRASH_BEFORE
+            .with(|crash| crash.set(Some(super::super::CrashBefore::Projection)));
+        let thawed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.thaw(
+                &zone::ZoneId::new("static-test").unwrap(),
+                id_of("thaw-static"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+        }));
+        assert!(thawed.is_err());
+        super::super::CRASH_BEFORE.with(|crash| crash.set(None));
+        drop(manager);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edit);
+        let (manager, live, _) = restarted(&dir);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bumped);
+        assert_eq!(rescued(&dir), 0);
+        quiet_pass(manager);
+        assert_eq!(static_serial(&live), serial);
+    }
+
+    /// A projection of a bumped thaw that fails, as on a full disk, leaves the edit at the old
+    /// serial in the config root of a running server. The pass of the watcher takes it as the
+    /// unfinished write of this server, not as an edit, imports nothing and puts the bumped text
+    /// back. Review found the watcher importing it at the old serial.
+    #[test]
+    fn a_bumped_thaw_whose_projection_fails_is_not_imported_back() {
+        let (dir, manager, live, edit, bumped, serial) = frozen_static();
+        let path = dir.path().join("config/zones/static-test/records.zone");
+        super::super::FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
+        let super::super::Thaw::Made(_) = manager
+            .thaw(
+                &zone::ZoneId::new("static-test").unwrap(),
+                id_of("thaw-static"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edit);
+        quiet_pass(manager);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bumped);
+        assert_eq!(rescued(&dir), 0);
+        assert_eq!(static_serial(&live), serial);
+    }
+
+    /// The binding of the text that a bump replaced ends once the record holds the bumped text:
+    /// the old text written back after the projection is an edit again. A start leaves it, and a
+    /// later projection keeps a copy of it. Review found it written over with no copy.
+    #[test]
+    fn the_old_text_after_the_projection_of_a_bumped_thaw_is_an_edit() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, _bumped) = bump_edit(&dir, frozen);
+        let super::super::Thaw::Made(applied) = manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        std::fs::write(root_records(&dir), &edit).unwrap();
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
+        assert_eq!(rescued(&dir), 0);
+        let generation = manager
+            .recorded_generation(applied.revision)
+            .unwrap()
+            .unwrap();
+        manager
+            .project(&generation, super::super::Overwrite::Edits)
+            .unwrap();
+        assert_eq!(rescued(&dir), 1, "the edit is kept");
+    }
+
+    /// The applier holds the bump of a thaw to what the thaw read, whoever sends it: a digest of a
+    /// text that the config root does not hold, and a staged text that changes more than the
+    /// serial, are refused. The thaw with the right digest and the serial alone moved goes
+    /// through. Review found `bumped_from` unchecked.
+    #[test]
+    fn the_applier_holds_the_bump_of_a_thaw_to_the_text_it_replaced() {
+        use sha2::Digest as _;
+        let (dir, manager, live, frozen) = frozen_serving();
+        let (edit, bumped) = bump_edit(&dir, frozen);
+        let next = frozen.serial + 1;
+        let digest = |text: &str| <[u8; 32]>::from(sha2::Sha256::digest(text.as_bytes()));
+        let bound = |replaced| crate::generation::ThawRecord {
+            bumped_from: Some(replaced),
+            ..thaw_of(frozen, next)
+        };
+        let revision = manager.generations.current().unwrap();
+        for (number, (thaw, records, says)) in [
+            (
+                bound(digest("a text the root does not hold")),
+                bumped.clone(),
+                "does not hold",
+            ),
+            (
+                bound(digest(&edit)),
+                format!("{bumped}more IN A 192.0.2.11\n"),
+                "only its serial moved",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let error = manager
+                .submit(thaw_command(&format!("thaw-{number}"), records, thaw), 400)
+                .expect_err(says);
+            assert!(error.to_string().contains(says), "{says}: {error}");
+            assert_eq!(manager.generations.current().unwrap(), revision, "{says}");
+            assert_eq!(example_served(&live).frozen(), Some(frozen), "{says}");
+        }
+        manager
+            .submit(
+                thaw_command("thaw-right", bumped, bound(digest(&edit))),
+                410,
+            )
+            .unwrap();
+        assert!(example_served(&live).frozen().is_none());
+    }
+
+    /// With the record of what this server wrote gone, a start after a crash in a bumped thaw, past
+    /// the flip or before it, writes the bumped text over the edit that the thaw took, and leaves
+    /// every other path of the config root as it is. Review found the start leaving the edit.
+    #[test]
+    fn a_start_with_no_record_writes_the_bump_alone() {
+        for at in [
+            super::super::CrashBefore::Projection,
+            super::super::CrashBefore::Flip,
+        ] {
+            let (dir, manager, _live, frozen) = frozen_serving();
+            let (_edit, bumped) = bump_edit(&dir, frozen);
+            thaw_crashing(manager, at);
+            std::fs::remove_file(dir.path().join("state/projected.toml")).unwrap();
+            let server = dir.path().join("config/server.toml");
+            std::fs::write(&server, "# an edit by hand\n").unwrap();
+            let (_manager, _live, _) = restarted(&dir);
+            assert_eq!(
+                std::fs::read_to_string(root_records(&dir)).unwrap(),
+                bumped,
+                "{at:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&server).unwrap(),
+                "# an edit by hand\n",
+                "{at:?}"
+            );
+            assert_eq!(rescued(&dir), 0, "{at:?}");
+        }
+    }
+
+    /// A start with no record, after a crash in a bumped thaw, writes the bumped text through no
+    /// link and reads no file that is not regular: a zone directory that is a link to a place out
+    /// of the config root, which holds the edit, is left as it is, and a pipe in place of the
+    /// `records.zone` does not hold the start. Review found the path read and written as it stood.
+    #[test]
+    fn a_start_with_no_record_writes_the_bump_through_no_link_and_no_pipe() {
+        // A link to a directory out of the config root that holds the edit.
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, _bumped) = bump_edit(&dir, frozen);
+        thaw_crashing(manager, super::super::CrashBefore::Projection);
+        std::fs::remove_file(dir.path().join("state/projected.toml")).unwrap();
+        let zone_dir = dir.path().join("config/zones/example-test");
+        let outside = dir.path().join("outside");
+        std::fs::rename(&zone_dir, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &zone_dir).unwrap();
+        let _ = restarted(&dir);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("records.zone")).unwrap(),
+            edit,
+            "the file out of the config root is unchanged"
+        );
+
+        // A pipe in place of the `records.zone`.
+        let (dir, manager, _live, frozen) = frozen_serving();
+        bump_edit(&dir, frozen);
+        thaw_crashing(manager, super::super::CrashBefore::Projection);
+        std::fs::remove_file(dir.path().join("state/projected.toml")).unwrap();
+        std::fs::remove_file(root_records(&dir)).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(root_records(&dir))
+            .status()
+            .unwrap();
+        assert!(made.success(), "a pipe");
+        let (sent, received) = std::sync::mpsc::channel();
+        let path = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let live = Arc::new(Live::starting());
+            let roots = crate::command::tests::roots_of_path(&path);
+            let manager = ConfigManager::open(&roots).unwrap().with_live(live);
+            let recovered = manager.recover(190).is_ok();
+            let _ = sent.send(recovered);
+        });
+        let recovered = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the start does not wait on the pipe");
+        assert!(recovered, "the recovery ends");
+    }
+
+    /// A crash before the record of a bumped thaw writes nothing: the start finds the zone frozen
+    /// and the edit in the config root, and a thaw with the bump then takes it.
+    #[test]
+    fn a_crash_before_the_record_of_a_bumped_thaw_writes_nothing() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, bumped) = bump_edit(&dir, frozen);
+        thaw_crashing(manager, super::super::CrashBefore::Record);
+        let (manager, live, _) = restarted(&dir);
+        assert!(example_served(&live).frozen().is_some(), "still frozen");
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
+        assert_eq!(rescued(&dir), 0);
+        let super::super::Thaw::Made(_) = manager
+            .thaw(
+                &example_test(),
+                id("thaw-2"),
+                operator(),
+                410,
+                crate::ThawSerial::Bump,
+            )
+            .unwrap()
+        else {
+            panic!("the thaw is made");
+        };
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), bumped);
+        assert_eq!(rescued(&dir), 0);
     }
 
     /// `--serial-bump` thaws an edit whose serial did not move: the SOA line takes the next serial

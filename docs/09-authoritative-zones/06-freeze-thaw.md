@@ -428,9 +428,38 @@ ahead already, and a change of no record, keep the serial as written. A `records
 `Document::apply` cannot rewrite, such as one that `$INCLUDE` splits, is refused, and the zone
 stays frozen. The scheme of `[zones]` comes from the live snapshot where it serves the running
 revision, and else from the revision itself, because a live set that has published nothing holds
-the defaults. After a crash past the flip of a bumped thaw, and before its projection, the start keeps the old
-file in the config root as an edit. The next pass imports it at the old serial, and for a static
-zone the warning of a serial that stays names the lowered serial.
+the defaults. The thaw binds the text that the bump replaced to its generation:
+`ThawRecord::bumped_from` is the SHA-256 digest of that `records.zone` as the thaw read it from the
+config root, and it commits with the generation in the row of the command. The applier holds it to
+what the thaw read, whoever sends the thaw (`check_thaw`): the `records.zone` of the root has that
+digest, and the staged text is that text with only the serial moved. A digest of another text, or a
+staged text that changes more, is refused.
+
+The binding is one-shot (`bound_by_thaws`). It holds while the record of what this server wrote
+does not hold the bumped text of the generation for that path. While it holds, the readers take a
+`records.zone` in the root with that digest as the unfinished write of this server, not as an edit:
+
+- The projection of the generation writes the bumped text over it with no copy, under both of its
+  modes. So a projection after the thaw keeps no copy in `overwritten`.
+- A start after a crash past the flip, or after a crash before the flip whose staged generation the
+  recovery finishes, writes the bumped text too, before the first pass of the watcher.
+- Where the record of what this server wrote is missing or does not read, the start writes that
+  file alone and leaves every other path, as it leaves them all without a record.
+- The pass of the watcher takes the text as stale, so a projection that failed, as on a full disk,
+  is put back and never imported at the old serial.
+
+Once the record holds the bumped text, the old text that comes back is an edit again, and a later
+projection keeps a copy of it. Any other text in the root, such as a new edit after the thaw, is an
+edit too. Only the thaws of the generation that is projected or running are read, so a later
+generation binds no text. One window stays: a command of the command line with the server stopped,
+after a crash before the projection and before any start. Its generation names no thaw, so its
+projection keeps a copy of the edit in `overwritten` and logs that it overwrote an edit. The root
+still ends at the bumped serial, and nothing is imported. A start before it closes the window.
+
+The field is no schema change of `control.sqlite`. An older build ignores it, and this build reads a
+record of a thaw from before it as one with no binding. Both fall back to the way this worked before
+the binding: a projection after the thaw keeps a copy, and a crash before it can import the edit at
+the old serial. That is no worse than before, and a downgrade is not supported.
 
 `tadoru zone freeze <zone-id>` and `tadoru zone thaw <zone-id>` freeze and thaw a zone with the
 server stopped. While the server runs, each is refused with the way out of the journal commands: a
@@ -610,12 +639,12 @@ update between the two.
       `unmarked`, where `journal::marks` lists the zone because its records changed.
 - [x] The start finishes a thaw whose generation is active and whose transaction is missing.
 - [x] `--serial-bump`, through `Document::apply`.
-- [ ] A crash past the flip of a `--serial-bump` thaw, and before its projection, keeps the edit
-      at the old serial and imports it back. A projection after the thaw that runs also keeps a
-      copy of the edit as overwritten. Bind the text that the bump replaced to the generation of
-      the thaw, durably, so that the projection and the start write over that text alone. Test a
-      crash before the record, before the flip and after the flip (review FZ1-002, FZ2-001 to
-      FZ2-003).
+- [x] A crash past the flip of a `--serial-bump` thaw, and before its projection, no longer keeps
+      the edit at the old serial, and a projection after the thaw keeps no copy of it.
+      `ThawRecord::bumped_from` binds the digest of the text that the bump replaced to the
+      generation of the thaw, and the projection of that generation writes over that text alone,
+      with no copy. Tested with a crash before the record, before the flip and after the flip
+      (review FZ1-002, FZ2-001 to FZ2-003).
 - [x] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
       `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file. A `Batch` that deletes a zone
       and makes it again under the same id, and a change of `name` in `zone.toml`, are hand edits

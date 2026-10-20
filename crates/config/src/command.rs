@@ -1312,6 +1312,8 @@ impl ConfigManager {
         // generation back until a start appends it, from the record of that generation, whatever
         // process made the thaw (`command/thaw.rs`).
         self.no_waiting_thaw()?;
+        #[cfg(test)]
+        crash_point(CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before.
         let summary = summarize(&command.payload);
@@ -1420,6 +1422,8 @@ impl ConfigManager {
                 // the two out of step and does not fail the command: the
                 // generation is what the server runs, and the copy a person
                 // reads is caught up by the next reconcile.
+                #[cfg(test)]
+                crash_point(CrashBefore::Projection);
                 match self.project(&generation, Overwrite::Edits) {
                     Ok(projected) if !projected.is_empty() => tracing::debug!(
                         written = projected.written.len(),
@@ -1743,6 +1747,8 @@ impl ConfigManager {
 
         // 3. Mark it staged, with what was staged, so a restart can finish it.
         self.control.stage(&command.id, &generation.to_bytes()?)?;
+        #[cfg(test)]
+        crash_point(CrashBefore::Flip);
 
         // 4. Flip the pointer. This is the point of no return. A crash between
         //    here and step 5 leaves a generation active and a command reading
@@ -3930,8 +3936,14 @@ impl ConfigManager {
             if Record::read(&self.roots.state.path).usable().is_none() {
                 tracing::error!(
                     "there is no record this server can use of what it wrote \
-                     into the config root, so it is left exactly as it is"
+                     into the config root, so it is left exactly as it is, but for the edit \
+                     that a bumped thaw took"
                 );
+                // The one text that the generation itself names as this server's: the edit that
+                // a bumped thaw took, which its projection writes over. Every other path stays.
+                if self.generations.verify(&generation).is_ok() {
+                    self.project_bound(&generation);
+                }
                 return Ok(recovered);
             }
 
@@ -4273,6 +4285,137 @@ enum Finished {
     Unservable(String),
 }
 
+/// The text of `records.zone` that each bumped thaw of `generation` replaced, by its path
+/// (`ThawRecord::bumped_from`). That text in the config root is the edit that the thaw took, and
+/// the projection writes the bumped text over it with no copy. The binding is one-shot: it holds
+/// only while `record`, what this server last wrote, does not hold the bumped text of the
+/// generation for that path. Once it does, the old text that comes back is an edit again.
+/// Without a record the binding holds.
+pub(crate) fn bound_by_thaws(
+    generation: &ConfigGeneration,
+    record: Option<&crate::projected::Projection>,
+) -> std::collections::BTreeMap<PathBuf, [u8; 32]> {
+    generation
+        .thaws
+        .iter()
+        .filter_map(|thaw| {
+            let replaced = thaw.bumped_from?;
+            let path = Path::new(crate::zones::DIR)
+                .join(&thaw.zone)
+                .join(crate::zones::RECORDS);
+            let bumped = generation
+                .manifest
+                .iter()
+                .find(|entry| entry.path == path)?
+                .digest;
+            if record.is_some_and(|record| record.holds(&path, &bumped)) {
+                return None;
+            }
+            Some((path, replaced))
+        })
+        .collect()
+}
+
+impl ConfigManager {
+    /// [`bound_by_thaws`] of the generation of `revision`, for the pass of the watcher: a file
+    /// whose text is bound is this server's unfinished write, not an edit. Nothing where the
+    /// revision has no record.
+    pub(crate) fn bound_at(
+        &self,
+        revision: u64,
+        record: &crate::projected::Projection,
+    ) -> Result<std::collections::BTreeMap<PathBuf, [u8; 32]>, CommandError> {
+        Ok(self
+            .recorded_generation(revision)?
+            .map(|generation| bound_by_thaws(&generation, Some(record)))
+            .unwrap_or_default())
+    }
+
+    /// Write the bumped text of each thaw of `generation` over the edit that it took, where the
+    /// config root holds that edit, and nothing else: for a start with no record of what this
+    /// server wrote, which leaves every other path. A file that does not read or write is logged.
+    fn project_bound(&self, generation: &ConfigGeneration) {
+        let root = &self.roots.config.path;
+        let source = self.generations.directory(generation.revision);
+        for (path, replaced) in bound_by_thaws(generation, None) {
+            let target = root.join(&path);
+            // As every write into the root: no link on the way and no file that is not regular,
+            // read without following a link and with its bound, so a link cannot take the read and
+            // the write out of the root, and a pipe cannot hold the start. Review found the path
+            // read and written as it stood.
+            let bytes = safe_to_write(root, &path)
+                .and_then(|()| read_regular(&target, max_bytes_of(&path)));
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::error!(
+                        file = %path.display(),
+                        %error,
+                        "the edit that a bumped thaw took is not a file this server writes over"
+                    );
+                    continue;
+                }
+            };
+            if <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(&bytes)) != replaced {
+                continue;
+            }
+            let Some(entry) = generation.manifest.iter().find(|entry| entry.path == path) else {
+                continue;
+            };
+            let written = read_recorded(&source, entry)
+                .and_then(|contents| atomic::write_bytes(&target, &contents, mode_for(&target)));
+            match written {
+                Ok(()) => tracing::info!(
+                    file = %path.display(),
+                    "wrote the bumped serial of a thaw over the edit that it took"
+                ),
+                Err(error) => tracing::error!(
+                    file = %path.display(),
+                    %error,
+                    "could not write the bumped serial of a thaw over the edit that it took"
+                ),
+            }
+        }
+    }
+}
+
+/// Where a test stops the applier as a crash stops it: before the record of the command, before
+/// the flip of its generation, or after the flip and before the projection into the config root.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CrashBefore {
+    Record,
+    Flip,
+    Projection,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next projection on this thread fails before it writes anything, as a full
+    /// disk or a directory that cannot be written fails it.
+    pub(crate) static FAIL_NEXT_PROJECTION: std::cell::Cell<bool> = const {
+        std::cell::Cell::new(false)
+    };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The point of the next crash that a test asked for on this thread.
+    pub(crate) static CRASH_BEFORE: std::cell::Cell<Option<CrashBefore>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+/// A panic at `at`, where a test asked for one there, so nothing after it is written: what a crash
+/// leaves. The test catches it and opens the roots again, as a start does.
+#[cfg(test)]
+fn crash_point(at: CrashBefore) {
+    if CRASH_BEFORE.with(|crash| crash.get()) == Some(at) {
+        CRASH_BEFORE.with(|crash| crash.set(None));
+        panic!("a crash before the {at:?}, for a test");
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -4312,8 +4455,13 @@ mod tests {
 
     /// The roots of a test under `dir`, as `manager` lays them out.
     pub(super) fn roots_of(dir: &tempfile::TempDir) -> Roots {
+        roots_of_path(dir.path())
+    }
+
+    /// [`roots_of`] for a path, for a test that hands the roots to another thread.
+    pub(super) fn roots_of_path(dir: &std::path::Path) -> Roots {
         let decided = |name: &str| Decided {
-            path: dir.path().join(name),
+            path: dir.join(name),
             source: Source::Flag,
         };
         Roots {
@@ -9033,6 +9181,14 @@ impl ConfigManager {
         generation: &ConfigGeneration,
         overwrite: Overwrite,
     ) -> Result<Projected, ConfigError> {
+        #[cfg(test)]
+        if FAIL_NEXT_PROJECTION.with(|fail| fail.replace(false)) {
+            return Err(ConfigError::invalid(
+                &self.roots.config.path,
+                "projection",
+                "a projection that fails, for a test",
+            ));
+        }
         let root = &self.roots.config.path;
         let state = &self.roots.state.path;
         let source = self.generations.directory(generation.revision);
@@ -9053,6 +9209,11 @@ impl ConfigManager {
         // projection left the config root equal to the generation.
         let usable = Record::read(state).usable();
         let recording = usable.is_some();
+        // The text of `records.zone` that a bumped thaw of this generation replaced, by its path.
+        // That text in the root is the edit that the thaw took, so it is this server's to write
+        // over, and no copy of it is kept, until the record holds the bumped text
+        // (`bound_by_thaws`).
+        let bumped = bound_by_thaws(generation, usable.as_ref());
         let mut written = usable.unwrap_or_default();
 
         let mut projected = Projected::default();
@@ -9071,7 +9232,6 @@ impl ConfigManager {
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
         let mut waiting = Waiting::new(self, &digests, generation.revision);
-
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
             let target = root.join(&entry.path);
@@ -9120,7 +9280,10 @@ impl ConfigManager {
                 continue;
             }
             // About to be overwritten. Whether that loses anything depends on who put it there.
-            let edited = !written.matches(&entry.path, existing.as_deref());
+            let replaced = existing.as_deref().is_some_and(|bytes| {
+                bumped.get(&entry.path) == Some(&<[u8; 32]>::from(sha2::Sha256::digest(bytes)))
+            });
+            let edited = !replaced && !written.matches(&entry.path, existing.as_deref());
             if edited && overwrite == Overwrite::NotEdits {
                 // Somebody's save, and the watcher is about to turn it into
                 // a command. Writing over it here would lose it.
