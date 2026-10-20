@@ -6,7 +6,8 @@
 //! 256, and a place of its peer, 16, before its handshake. It reads its ClientHello within the 10
 //! seconds of the handshake, its head within 30 seconds, and it closes after 30 seconds with
 //! nothing in flight. A shutdown closes every connection gracefully, and drops what is left 10
-//! seconds later. No accept error ends the loop.
+//! seconds later. No accept error ends the loop. A connection of an exempt peer reads the trust of
+//! each request, and closes once its peer is exempt no longer.
 
 use std::collections::HashMap;
 use std::io;
@@ -116,13 +117,14 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
 }
 
 /// Answer on `bound` as `door`, with the TLS of `tls`, until `stop` resolves. A peer for which
-/// `exempt` holds has no cap of its own.
+/// `exempt` holds has no cap of its own. A connection that was exempt asks `exempt` again for each
+/// request, so a revision that takes the peer out of `api_trust` closes it (`Exempt`).
 pub async fn serve(
     bound: Bound,
     door: Door,
     state: ApiState,
     tls: crate::tls::Live,
-    exempt: impl Fn(IpAddr) -> bool,
+    exempt: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
     stop: impl std::future::Future<Output = ()>,
 ) -> io::Result<()> {
     serve_with(bound, door, state, tls, exempt, stop, Limits::default()).await
@@ -134,10 +136,11 @@ pub async fn serve_with(
     door: Door,
     state: ApiState,
     tls: crate::tls::Live,
-    exempt: impl Fn(IpAddr) -> bool,
+    exempt: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
     stop: impl std::future::Future<Output = ()>,
     limits: Limits,
 ) -> io::Result<()> {
+    let exempt: Exempt = Arc::new(exempt);
     let listener = tokio::net::TcpListener::from_std(bound.listener)?;
     let app = crate::router(state, door);
     let places = Arc::new(tokio::sync::Semaphore::new(limits.connections));
@@ -168,14 +171,18 @@ pub async fn serve_with(
                 // An IPv4 peer of a door on `[::]` arrives as `::ffff:a.b.c.d`, and counts as its
                 // IPv4 address.
                 let ip = peer.ip().to_canonical();
-                let Some(seat) = peers.take(ip, exempt(ip)) else {
+                let trusted = exempt(ip);
+                let Some(seat) = peers.take(ip, trusted) else {
                     tracing::debug!(%peer, "a peer of a door is at its cap, so it closed a connection");
                     continue;
                 };
                 connections.spawn(connection(
                     stream,
-                    // The peer as the door counts it, so `TcpPeer` and `exempt` agree on it.
-                    SocketAddr::new(ip, peer.port()),
+                    Peer {
+                        // The peer as the door counts it, so `TcpPeer` and `exempt` agree on it.
+                        address: SocketAddr::new(ip, peer.port()),
+                        exempt: trusted.then(|| Arc::clone(&exempt)),
+                    },
                     app.clone(),
                     Arc::clone(&tls),
                     closed.clone(),
@@ -221,10 +228,23 @@ fn reaped(ended: Result<(), tokio::task::JoinError>) {
     }
 }
 
+/// Whether a peer has no cap of its own: a proxy of `api_trust`.
+type Exempt = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+
+/// The peer of one connection.
+struct Peer {
+    address: SocketAddr,
+    /// The test of trust, where the peer was exempt when the connection opened.
+    exempt: Option<Exempt>,
+}
+
 /// Serve one connection: its handshake, then HTTP until it ends, idles out or the door closes.
 async fn connection(
     stream: tokio::net::TcpStream,
-    peer: SocketAddr,
+    Peer {
+        address: peer,
+        exempt,
+    }: Peer,
     app: axum::Router,
     tls: crate::tls::Live,
     mut closed: tokio::sync::watch::Receiver<bool>,
@@ -240,7 +260,7 @@ async fn connection(
         }
     };
     let activity = Arc::new(Activity::new(limits.idle));
-    let handler = handler(app, peer, Arc::clone(&activity));
+    let handler = handler(app, peer, exempt, Arc::clone(&activity));
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -273,6 +293,19 @@ async fn connection(
                 activity.close();
                 served.as_mut().graceful_shutdown();
             }
+            // The handler refused a request of a peer that is exempt no longer, and closed the
+            // gate before it woke this, so no request starts in between.
+            //
+            // The requests in flight on it belong to the other users of the proxy, so each keeps
+            // the time of a request, `REQUEST_TIMEOUT`, rather than the bound of a shutdown. Cut at
+            // the bound, a change that committed lost its answer. Found by review. The timeout
+            // bounds a handler and not the delivery of its body, and every answer of the API is
+            // buffered. A peer that withholds the PING of the shutdown holds a place of the door
+            // for that long, once, which the door's cap bounds.
+            () = activity.closing.notified(), if ends.is_none() => {
+                ends = Some(Instant::now() + crate::REQUEST_TIMEOUT.max(limits.shutdown));
+                served.as_mut().graceful_shutdown();
+            }
             () = tokio::time::sleep_until(wake) => {
                 if ends.is_some() {
                     tracing::debug!(%peer, "a connection of a door outlived its close");
@@ -303,9 +336,17 @@ async fn connection(
 /// request that arrives once the connection started to close is refused before the router, so a
 /// peer of HTTP/2 that withholds the acknowledgment of the shutdown cannot keep sending changes on
 /// new streams through the drain. hyper resets the stream of a refused request. Found by review.
+///
+/// A connection that no cap of a peer counts serves a proxy of `api_trust` alone. After a
+/// revision that removes the proxy, a request on it gets no answer and the connection shuts down:
+/// HTTP/2 resets its stream, and HTTP/1.1 answers 503 with `Connection: close`, because a refusal
+/// there closes the connection with no response at all. Served as an ordinary client instead, the
+/// proxy kept connections that its cap never counted. This is the rule of DoH
+/// (`crates/server/src/https.rs`, `answer`).
 fn handler(
     app: axum::Router,
     peer: SocketAddr,
+    exempt: Option<Exempt>,
     activity: Arc<Activity>,
 ) -> impl hyper::service::Service<
     hyper::Request<hyper::body::Incoming>,
@@ -317,10 +358,27 @@ fn handler(
         request.extensions_mut().insert(TcpPeer(peer));
         let app = app.clone();
         let activity = Arc::clone(&activity);
+        let dropped = exempt.as_ref().is_some_and(|exempt| !exempt(peer.ip()));
         async move {
+            use axum::response::IntoResponse as _;
             use tower::ServiceExt as _;
+            if dropped {
+                tracing::debug!(%peer, "a proxy left api_trust, so its connection closes");
+                activity.close();
+                activity.closing.notify_one();
+                if request.version() < hyper::Version::HTTP_2 {
+                    let mut answer = axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    crate::door_headers(&mut answer);
+                    answer.headers_mut().insert(
+                        axum::http::header::CONNECTION,
+                        axum::http::HeaderValue::from_static("close"),
+                    );
+                    return Ok(answer);
+                }
+                return Err(Closed::new().into());
+            }
             if activity.closed.load(Ordering::SeqCst) {
-                return Err(io::Error::other("the connection is closing"));
+                return Err(Closed::new().into());
             }
             let flight = Flight::start(&activity);
             let answer = app.oneshot(request).await;
@@ -341,6 +399,9 @@ struct Activity {
     idle: Duration,
     /// Set once the connection starts to close. No request starts after it.
     closed: std::sync::atomic::AtomicBool,
+    /// Wakes the connection to start its shutdown, for a request of a peer that is exempt no
+    /// longer.
+    closing: tokio::sync::Notify,
 }
 
 impl Activity {
@@ -350,6 +411,7 @@ impl Activity {
             last: Mutex::new(Instant::now()),
             idle,
             closed: std::sync::atomic::AtomicBool::new(false),
+            closing: tokio::sync::Notify::new(),
         }
     }
 
@@ -370,6 +432,39 @@ impl Activity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             + self.idle
+    }
+}
+
+/// The refusal of a request that the connection does not serve. hyper resets its stream with
+/// `REFUSED_STREAM`, which RFC 9113 section 8.7 gives a request the server did not process, so the
+/// client can send it again on a new connection. hyper finds that reason in the source of the
+/// error, and uses `INTERNAL_ERROR` where it finds none. The service answers `io::Error`, whose
+/// source is the source of `Closed`, the `h2::Error`, so the walk finds it one step down. The
+/// reset of DoH (`server::https`).
+#[derive(Debug)]
+struct Closed(h2::Error);
+
+impl Closed {
+    fn new() -> Self {
+        Self(h2::Error::from(h2::Reason::REFUSED_STREAM))
+    }
+}
+
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the connection is closing, and the request was not answered")
+    }
+}
+
+impl std::error::Error for Closed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+impl From<Closed> for io::Error {
+    fn from(closed: Closed) -> Self {
+        io::Error::other(closed)
     }
 }
 
@@ -837,7 +932,7 @@ mod tests {
         };
         let activity = Arc::new(Activity::new(SMALL.idle));
         activity.close();
-        let service = handler(app, "127.0.0.1:1".parse().unwrap(), activity);
+        let service = handler(app, "127.0.0.1:1".parse().unwrap(), None, activity);
         let (near, far) = tokio::io::duplex(1 << 16);
         tokio::spawn(
             hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(far), service),
@@ -890,5 +985,166 @@ mod tests {
             Duration::from_millis(1),
             "a success did not end the run"
         );
+    }
+
+    /// A body that arrives once `go` fires, for a request that stays in flight.
+    struct Late(Option<tokio::sync::oneshot::Receiver<()>>);
+
+    impl hyper::body::Body for Late {
+        type Data = axum::body::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            use std::future::Future as _;
+            let Some(go) = self.0.as_mut() else {
+                return std::task::Poll::Ready(None);
+            };
+            if std::pin::Pin::new(go).poll(context).is_pending() {
+                return std::task::Poll::Pending;
+            }
+            self.0 = None;
+            std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(
+                axum::body::Bytes::from_static(b"{}"),
+            ))))
+        }
+    }
+
+    /// A door whose test of trust reads `trusted`.
+    fn trusting(
+        state: ApiState,
+        tls: crate::tls::Live,
+        trusted: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
+        let trust = Arc::clone(trusted);
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_with(
+            bound,
+            Door::Api,
+            state,
+            tls,
+            move |_| trust.load(Ordering::SeqCst),
+            async {
+                let _ = stopped.await;
+            },
+            Limits {
+                idle: Duration::from_secs(30),
+                ..SMALL
+            },
+        ));
+        (address, stop)
+    }
+
+    /// A proxy that leaves `api_trust` loses its exempt connection of HTTP/2 at its next request,
+    /// which gets a reset with `REFUSED_STREAM`. A request in flight still gets its answer, after
+    /// the bound of a shutdown, and then the connection ends gracefully. A new connection of the
+    /// peer is an ordinary client's, which its cap counts.
+    #[tokio::test]
+    async fn a_dropped_proxy_loses_its_exempt_connection() {
+        let (_dir, state, _manager, token) = crate::testing::served();
+        let (tls, root) = certificate();
+        let trusted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (address, _stop) = trusting(state, tls, &trusted);
+
+        let (mut sender, ended) = reading(address, &root, &token).await;
+        let (go, wait) = tokio::sync::oneshot::channel();
+        let slow = hyper::Request::builder()
+            .method("PATCH")
+            .uri("https://console.example.test/api/server")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::new(Late(Some(wait))))
+            .unwrap();
+        let in_flight = tokio::spawn(sender.send_request(slow));
+        // The head of the slow request reaches the door before the trust goes.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        trusted.store(false, Ordering::SeqCst);
+        let refused = sender.send_request(read_server(&token)).await.unwrap_err();
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&refused);
+        let mut reason = None;
+        while let Some(error) = cause {
+            if let Some(h2) = error.downcast_ref::<h2::Error>() {
+                reason = h2.reason();
+            }
+            cause = error.source();
+        }
+        assert_eq!(reason, Some(h2::Reason::REFUSED_STREAM), "{refused}");
+        tokio::time::sleep(SMALL.shutdown * 2).await;
+        assert!(
+            !in_flight.is_finished(),
+            "the slow request was answered before its body"
+        );
+        assert!(go.send(()).is_ok(), "the door dropped the slow body");
+        let answer = tokio::time::timeout(AT_MOST, in_flight).await;
+        let Ok(Ok(Ok(answer))) = answer else {
+            panic!("the request in flight lost its answer: {answer:?}");
+        };
+        // `{}` changes nothing that the schema of the server needs, so the handler read the body
+        // and answered it, rather than a guard before the body.
+        assert!(!answer.status().is_server_error(), "{}", answer.status());
+        assert!(
+            !matches!(
+                answer.status(),
+                hyper::StatusCode::UNAUTHORIZED | hyper::StatusCode::FORBIDDEN
+            ),
+            "{}",
+            answer.status()
+        );
+        let body = http_body_util::BodyExt::collect(answer.into_body()).await;
+        assert!(body.is_ok(), "the body of the answer broke off");
+        let ended = tokio::time::timeout(AT_MOST, ended).await;
+        assert!(
+            matches!(ended, Ok(Ok(Ok(())))),
+            "the connection did not end gracefully: {ended:?}"
+        );
+
+        let mut held = Vec::new();
+        for _ in 0..SMALL.per_peer {
+            held.push(reading(address, &root, &token).await);
+        }
+        let mut next = tokio::net::TcpStream::connect(address).await.unwrap();
+        assert!(
+            closed_at_once(&mut next).await,
+            "the cap of the peer did not count it"
+        );
+    }
+
+    /// Over HTTP/1.1 the request of a proxy that left `api_trust` gets 503 with `Connection:
+    /// close`, a request pipelined behind it gets nothing, and the door closes the connection.
+    #[tokio::test]
+    async fn a_dropped_proxy_of_http1_gets_503_and_a_close() {
+        use tokio::io::AsyncWriteExt as _;
+        let (_dir, state, _manager, token) = crate::testing::served();
+        let (tls, root) = certificate();
+        let trusted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (address, _stop) = trusting(state, tls, &trusted);
+        let mut stream = connect(address, &root, b"http/1.1").await;
+        trusted.store(false, Ordering::SeqCst);
+        let request = format!(
+            "GET /api/server HTTP/1.1\r\nHost: console.example.test\r\n\
+             Authorization: Bearer {token}\r\n\r\n"
+        );
+        stream
+            .write_all(format!("{request}{request}").as_bytes())
+            .await
+            .unwrap();
+        let mut read = Vec::new();
+        let closed = tokio::time::timeout(AT_MOST, stream.read_to_end(&mut read)).await;
+        assert!(
+            matches!(closed, Ok(Ok(_))),
+            "the door did not close the connection: {closed:?}"
+        );
+        let read = String::from_utf8_lossy(&read).to_ascii_lowercase();
+        assert_eq!(read.matches("http/1.1 ").count(), 1, "{read}");
+        assert!(read.starts_with("http/1.1 503"), "{read}");
+        assert!(read.contains("connection: close"), "{read}");
+        assert!(read.contains("cache-control: no-store"), "{read}");
+        // The whole answer, with its empty body, and nothing after it.
+        assert!(read.contains("content-length: 0"), "{read}");
+        assert!(read.ends_with("\r\n\r\n"), "{read}");
     }
 }
