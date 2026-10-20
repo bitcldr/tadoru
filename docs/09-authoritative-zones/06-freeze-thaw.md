@@ -536,8 +536,14 @@ thaw, a rollback and an adoption are no hand edit.
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
   `static`, and for a frozen zone the time of the freeze.
-- The health report lists the frozen zones. A zone frozen for more than a day carries a note, because
-  a forgotten freeze refuses the updates of a DHCP server without any other sign.
+- The health report lists each frozen zone of an operator in its `zones` list, with the state
+  `frozen`. A zone frozen for more than a day carries a `note`, because a forgotten freeze refuses
+  the updates of a DHCP server without any other sign. A zone that the list names in another state,
+  such as `at_files`, and that is frozen too, keeps that one entry and carries the note there. A
+  freeze whose time is before the floor of the clock gate was written under a clock that was wrong,
+  so it carries no note. The health route needs no credential, so the entry names no serial and no
+  time. `GET /api/zones` gives the time of the freeze as `frozen_since`. The list is read from the
+  live snapshot. `tadoru health` counts the frozen zones, and those frozen for more than a day.
 
 `POST /api/zones/{id}/freeze` and `POST /api/zones/{id}/thaw` submit the freeze and the thaw. The
 socket proves an operator on both (ADR-087). A freeze of a frozen zone and a thaw of a zone that is

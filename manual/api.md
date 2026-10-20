@@ -2423,7 +2423,7 @@ Whether the server is answering, and what it is answering with.
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
-| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. None of them takes a dynamic update. Absent where every zone takes updates. |
+| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
 
 <a id="schema-hour"></a>
 
@@ -3116,9 +3116,20 @@ A zone that takes no dynamic update as its journal says, or a zone that `zone.to
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `note` | string | no | What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone in another state that is frozen too carries it in that entry. The time of the freeze is on `GET /api/zones`, which needs a credential, as `frozen_since`. |
 | `reason` | string | yes | Why, in plain words. |
-| `state` | [`ZoneState`](#schema-zonestate) | yes | What the zone answers, and why it takes no update: its journal, or `zone.toml` that turns it off. |
+| `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. |
 | `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
+
+<a id="schema-zonehealthstate"></a>
+
+### ZoneHealthState
+
+What a zone of the health report answers, and why it takes no update: the states that
+`serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
+says `frozen`: a zone row says that in its `state`.
+
+One of `off`, `stopped`, `at_files`, `unsettled`, `frozen`.
 
 <a id="schema-zonekind"></a>
 
