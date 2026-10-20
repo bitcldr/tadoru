@@ -74,6 +74,9 @@ pub struct ConfigGeneration {
     /// The thaw of each zone that this generation thaws: every field of its journal transaction
     /// (`ThawRecord`, `09-authoritative-zones/06-freeze-thaw.md`).
     pub thaws: Vec<ThawRecord>,
+    /// 16 random bytes of this record alone, which the version of the records of a zone names.
+    /// `None` in a record that an older build wrote.
+    pub nonce: Option<[u8; 16]>,
 }
 
 pub struct FileEntry {
@@ -84,6 +87,15 @@ pub struct FileEntry {
     pub scope: Scope,
 }
 ```
+
+Each record has a nonce of its own, 16 random bytes that the stage step writes. A restore puts
+the ledger of the archive back, so the next revision is the one after the last of the archive,
+a number that the server can have given before to other files. The version of the records of
+a zone (`09-authoritative-zones/07-zone-types.md`) names the record by its nonce, so a version
+from before a restore never matches the records after it. A record that an older build wrote
+has no nonce, and the version names it by the digest of its stored bytes, which hold its
+revision, its parent, every file with its digest and the marks of the journals. A nonce of
+another length than 16 bytes does not read.
 
 The manifest carries a hash per file. Without it a generation that was truncated
 by a full disk looks exactly like a generation that is fine, and the server
