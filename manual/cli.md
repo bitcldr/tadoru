@@ -156,17 +156,26 @@ It is also the way out of a damaged generation, which
 [When something is refused](troubleshooting.md) covers.
 
 A rollback keeps the serial of each zone going forward, so that a secondary takes the zone that it
-puts back. Where the old `records.zone` of a zone has a serial behind the serial that the zone
-serves now, the rollback writes the next serial by the `serial` scheme of the zone into the SOA line
-of that file. The serial served now is the one of the running server, or else the one of the files
-of the running revision. A serial that is the same as the served one moves too, where the records
-differ. The rest of the file stays as the old revision wrote it.
+puts back. Where the old `records.zone` of a zone has a serial behind a serial that the zone serves
+now, the rollback writes the next serial by the `serial` scheme of the zone into the SOA line of
+that file. It counts from the served serial that is ahead of the others. The served serials are
+these:
+
+- the serial of the zone in the running server, a stopped zone with the SOA of its files
+- the serial of the files of the running revision
+- for a dynamic zone, the serial after the last whole update in its journal, where the running
+  revision marks that journal and does not list the zone as unmarked
+
+A serial that is the same as the served one moves too, where the records differ. The rest of the
+file stays as the old revision wrote it. Where an `$INCLUDE` line splits the file, the rollback
+writes the whole zone into `records.zone`, and the log has a warning. The file that the line named
+stays, and nothing reads it.
 
 The serial stays as the old revision wrote it for a zone that the running revision does not hold,
-such as one deleted since. It also stays, with a warning in the log, in three cases: an
-`$INCLUDE` line splits `records.zone`, the file with the new serial passes the size bound of one
-file or of the whole configuration, or no serial is ahead of every serial that the zone serves. A
-serial never stops a rollback.
+such as one deleted since. It also stays, with a warning in the log, in three cases: the name of
+the zone changed since, the file with the new serial passes the size bound of one file or of the
+whole configuration, or no serial is ahead of every serial that the zone serves. A serial never
+stops a rollback.
 
 It reaches the ten revisions before the one running now. Their content stays on disk, and
 each change deletes what is older than that. The history is longer than the content, because
