@@ -711,7 +711,8 @@ the change.
 - [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
       `manual/configuration.md`: the encrypted destinations of `[[forward]]`. `manual/api.md` is
       generated.
-- [ ] `docs/99-reference/admin-portal-gaps.md`: C2 is designed and built.
+- [ ] `docs/99-reference/admin-portal-gaps.md`: C2 is designed and built (needs the record change;
+      the row says what is built of the zone routes since 2026-10-19).
 
 ## Testing
 
