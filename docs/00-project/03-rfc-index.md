@@ -154,8 +154,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 8259](https://datatracker.ietf.org/doc/html/rfc8259)                     | The JavaScript Object Notation (JSON) Data Interchange Format | 08 | done |
 | [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077)                     | TLS Session Resumption without Server-Side State    | 08     | partial |
 | [RFC 7250](https://datatracker.ietf.org/doc/html/rfc7250)                     | Using Raw Public Keys in TLS and DTLS               | 08     | planned |
-| [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08     | partial |
-| [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08     | partial |
+| [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08, 10 | partial |
+| [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08, 10 | partial |
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |
 | [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110)                     | HTTP Semantics                                      | 08, 10 | partial |
 | [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111)                     | HTTP Caching                                        | 08     | partial |

@@ -103,7 +103,8 @@ that the doors speak.
 [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) is ALPN, and
 [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325) gives the rules for using TLS.
 
-- TLS 1.2 and TLS 1.3, with TLS 1.3 first (RFC 9325 section 3.1.1).
+- TLS 1.3 alone (ADR-100). RFC 9325 section 3.1.1 allows TLS 1.2 beside it, and section 3.4
+  asks for a bound on the age of a resumed session, which the TLS 1.2 of rustls does not keep.
 - ALPN (Application-Layer Protocol Negotiation) picks HTTP/2 or HTTP/1.1. A client that offers
   only other protocols fails the handshake (RFC 7301 section 3.2).
 
@@ -262,12 +263,17 @@ are under `/api`: `/api` itself, and a path that starts with `/api/`. `/apix` is
 The two doors use one TLS configuration, which the certificate of the node fills. It is a fifth
 configuration beside DoT (DNS over TLS), DoH (DNS over HTTPS), DoQ (DNS over QUIC) and DoH3:
 
-- TLS 1.2 and TLS 1.3, the defaults of rustls with the `ring` provider.
-- ALPN `h2`, then `http/1.1`. A client that offers no ALPN gets HTTP/1.1. A client that offers
+- TLS 1.3 alone, with the `ring` provider (ADR-100). The plan took TLS 1.2 as well. Review found
+  that rustls ages no TLS 1.2 session and no TLS 1.2 ticket, so a TLS 1.2 client could resume a
+  session of any age. Every current browser and `curl` speak TLS 1.3. DoT keeps TLS 1.2 for older
+  phones, which no console needs.
+- ALPN `h2`, then `http/1.1`. A client that offers no ALPN negotiates none, and the HTTP layer of
+  the door serves it HTTP/1.1. A client that offers
   only other protocols fails the handshake. A browser loads many files of the console at once, and
   one HTTP/2 connection carries them all.
-- Tickets from a ticketer of its own and a session cache of its own. No ticket of a DNS listener
-  resumes on a door, and no ticket of a door resumes on a DNS listener.
+- Tickets from a ticketer of its own. No ticket of a DNS listener resumes on a door, and no ticket
+  of a door resumes on a DNS listener. A TLS 1.3 ticket carries its age, and a resumed connection
+  derives new secrets. No cache of sessions, which TLS 1.3 with tickets does not use.
 - No early data and no client certificate. The server name of the handshake (SNI) is not read,
   because one certificate serves every name.
 
@@ -292,7 +298,8 @@ door there.
 `api` holds the handshake itself, about 40 lines, and does not depend on `server`. `server`
 depends on `pipeline`, and `api` must never depend on `pipeline` (`01-architecture.md`). The
 rejected way was the handshake of `server::tls`, which knows the challenge table. That handshake
-puts the query path under the API.
+puts the query path under the API. A failed handshake carries its reason, `api::tls::Failure`, for
+the count of the metrics task: `timeout`, `no_certificate`, `challenge`, `eof` or `protocol`.
 
 ### Routes, open and protected
 
@@ -995,7 +1002,10 @@ workspace, so `tadoru/tests/manual.rs` holds them to `manual/observability.md`:
 
 - `dns_api_connections_open`, a gauge with the label `door`: `api` or `console`.
 - `dns_api_tls_handshake_failures_total`, a counter with the labels `door` and `reason`:
-  `timeout`, `protocol`, `eof` and `no_certificate`, as the reasons of `01-dot.md`.
+  `timeout`, `protocol`, `eof`, `no_certificate` and `challenge`, the reasons of
+  `api::tls::Failure`. `timeout`, `protocol` and `eof` are the reasons of `01-dot.md`, and
+  `no_certificate` the one of `06-acme.md`. A door answers no TLS-ALPN-01 check, so a ClientHello
+  that offers `acme-tls/1` counts as `challenge`.
 - `dns_api_attempts_refused_total`, a counter with the labels `door` and `class`, for each 429.
 - `dns_api_bodies_waiting_total`, a counter with the label `door`, for each 503 `busy`.
 
@@ -1120,7 +1130,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       test holds it. A login with a dead cookie gets a new session. `manual/api.md` says that
       every answer carries `Cache-Control: no-store`. The OpenAPI document declares `anyOf` for
       the health answer, and the 401 and the 429 of a TCP door on it. Exit criterion 3 needs it.
-- [ ] `api::tls`: the TLS configuration and the handshake, with the ALPN and the slot of an
+- [x] `api::tls`: the TLS configuration and the handshake, with the ALPN and the slot of an
       empty certificate. The tests use a certificate from `rcgen`. A client with `h2` gets
       HTTP/2, and a client with no ALPN gets HTTP/1.1. A client with only `dot` or only
       `acme-tls/1` fails the handshake. Exit criterion 3 needs it.
