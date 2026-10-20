@@ -378,21 +378,51 @@ impl ConfigManager {
             }
         };
 
-        let (text, layout_kept) = match crate::zones::checkpoint_text(root, zone, &parts, at_head)?
-        {
-            Some(crate::zones::Rewritten::Kept(text)) => (text, true),
-            Some(crate::zones::Rewritten::Whole(text)) => (text, false),
-            None => {
-                return Err(refused(
-                    self,
-                    zone,
-                    "the export of the zone does not read back as the zone",
-                ));
-            }
-        };
         let path = std::path::Path::new(crate::zones::DIR)
             .join(zone.as_str())
             .join(crate::zones::RECORDS);
+        // The kept layout fits one master file and what the other zones with updates leave of
+        // the whole configuration. Otherwise the export, which the bound of the zone holds, so the
+        // set that the writers counted still fits (ADR-094).
+        let room = match self.live.as_ref().map(|live| live.snapshot()) {
+            Some(live) if live.revision == revision => {
+                self.checkpoint_room(zone, &live)
+                    .map_err(|failure| match failure {
+                        UpdateFailed::Command(error) => error,
+                        other => refused(self, zone, &other.to_string()),
+                    })?
+            }
+            _ => 0,
+        };
+        let (text, layout_kept) =
+            match crate::zones::checkpoint_text(root, zone, &parts, at_head, room)? {
+                Some(crate::zones::Rewritten::Kept(text)) => (text, true),
+                Some(crate::zones::Rewritten::Whole(text)) => (text, false),
+                None => {
+                    return Err(refused(
+                        self,
+                        zone,
+                        "the export of the zone does not read back as the zone",
+                    ));
+                }
+            };
+        // The bound of the zone at the head, kept under the files that this checkpoint writes, so
+        // the next revision does not count it again.
+        let meta = std::path::Path::new(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(crate::zones::META);
+        if let Some((meta, _)) = files.get(&meta) {
+            let place = state::JournalPlace {
+                journal: head.journal,
+                sequence: head.sequence,
+            };
+            self.note_checkpointed_bound(
+                zone,
+                (place, history),
+                (text.as_bytes(), meta),
+                at_head.text_bound(),
+            );
+        }
         let scope = super::scope_of(&path);
         files.insert(path, (text.into_bytes(), scope));
         Ok(CheckpointFiles {

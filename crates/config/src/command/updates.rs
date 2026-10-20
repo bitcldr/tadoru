@@ -6014,12 +6014,17 @@ pub(super) mod tests {
             );
         }
         assert_eq!(counts() - start, 1, "counted once");
-        // A revision that changes no file of the zone keeps the bound.
+        // A revision that changes no file of the zone keeps the bound, and so does the checkpoint
+        // of the zone, which keeps it under the files it writes.
         generation(&manager, "note", note(), 210);
         manager
             .submit_update(command("u4", add("h4", 1)), 220)
             .unwrap();
-        assert_eq!(counts() - start, 1, "carried across the revision");
+        made(manager.checkpoint(&example_test(), 230));
+        manager
+            .submit_update(command("u5", add("h5", 1)), 240)
+            .unwrap();
+        assert_eq!(counts() - start, 1, "carried across both revisions");
         assert_eq!(
             manager.kept_text_bound(&example_test()),
             Some(text_bound(&live))
@@ -6348,6 +6353,47 @@ pub(super) mod tests {
         assert!(serves(&live, "h2"));
     }
 
+    /// A checkpoint keeps the layout of a zone with a long comment after an add, where the kept
+    /// text fits one master file and the set that the other zones leave. Past the set it writes
+    /// the export, which the bound holds (ADR-094).
+    #[test]
+    fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_set() {
+        let kept = |set: Option<u64>| {
+            let (_dir, manager, live) = serving();
+            // The comment comes by a hand edit, before any update, which a test lets through.
+            crate::command::hand_edit::uncheck_hand_edits();
+            let records = format!("{ZONE_RECORDS}; {}\\n", "c".repeat(4000));
+            generation(
+                &manager,
+                "long-comment",
+                Payload::ReplaceFile {
+                    path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                    content: records.clone(),
+                },
+                150,
+            );
+            assert!(text_bound(&live) < u64::try_from(records.len()).unwrap());
+            manager
+                .submit_update(command("u1", add("h1", 1)), 200)
+                .unwrap();
+            if let Some(set) = set {
+                manager.set_room_for_tests(u64::MAX, set);
+            }
+            let applied = made(manager.checkpoint(&example_test(), 300));
+            let files = manager.files_of(applied.revision).unwrap();
+            let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
+            assert!(serves(&live, "h1"));
+            let text = String::from_utf8_lossy(text).into_owned();
+            (
+                text.contains("cccc"),
+                text.len() as u64 <= text_bound(&live),
+            )
+        };
+        assert!(kept(None).0, "the comment stays");
+        let (comment, within) = kept(Some(1500));
+        assert!(!comment && within, "past the set, the export");
+    }
+
     /// The other zone of the tests of the room: `other.test`, with the files of `example.test`.
     pub(in crate::command) fn add_room_zone(manager: &ConfigManager) {
         let file = |name: &str, content: &str| Payload::CreateFile {
@@ -6381,6 +6427,33 @@ pub(super) mod tests {
             zone: "other-test".into(),
         };
         change
+    }
+
+    /// A zone over the cap of one master file before any writer counted it shrinks by an update,
+    /// and its checkpoint keeps no layout past that cap, so it writes the export (ADR-094).
+    #[test]
+    fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
+        let (_dir, manager, live) = serving();
+        crate::command::hand_edit::uncheck_hand_edits();
+        let comment = format!("; {}\n", "c".repeat(4000));
+        let records = format!("{ZONE_RECORDS}old IN A 192.0.2.9\n{comment}");
+        generation(
+            &manager,
+            "over-the-cap",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                content: records,
+            },
+            150,
+        );
+        manager.set_room_for_tests(2000, u64::MAX);
+        let removal = update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 9], b"\x03old");
+        manager.submit_update(command("u1", removal), 200).unwrap();
+        assert!(!serves(&live, "old"));
+        let applied = made(manager.checkpoint(&example_test(), 300));
+        let files = manager.files_of(applied.revision).unwrap();
+        let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
+        assert!(text.len() <= 2000, "{}", String::from_utf8_lossy(text));
     }
 
     /// A checkpoint is refused for a zone that it cannot bind: one with nothing past its base, one

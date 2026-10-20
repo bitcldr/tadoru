@@ -245,6 +245,24 @@ impl ConfigManager {
         self.note_text_bound(id, key, carried.octets);
     }
 
+    /// Keep the bound `octets` of the zone `id` that a checkpoint at `place` writes as `records`,
+    /// with its `zone.toml` as `meta`, so the next revision does not count it again.
+    pub(super) fn note_checkpointed_bound(
+        &self,
+        id: &zone::ZoneId,
+        place: (state::JournalPlace, [u8; 32]),
+        (records, meta): (&[u8], &[u8]),
+        octets: u64,
+    ) {
+        use sha2::Digest as _;
+        let key = BoundKey {
+            place: Some(place),
+            records: sha2::Sha256::digest(records).into(),
+            meta: sha2::Sha256::digest(meta).into(),
+        };
+        self.note_text_bound(id, key, octets);
+    }
+
     fn record_of(&self, revision: u64) -> Result<ConfigGeneration, UpdateFailed> {
         self.recorded_generation(revision)
             .map_err(UpdateFailed::from)?
@@ -410,6 +428,26 @@ impl ConfigManager {
             }
         }
         Ok((carried, no_room))
+    }
+
+    /// The most octets that the checkpoint of `id` keeps as its text: one master file, and what
+    /// the whole configuration leaves once every other zone with updates is checkpointed. Zero
+    /// where the others leave nothing, so the checkpoint writes the export.
+    pub(super) fn checkpoint_room(
+        &self,
+        id: &zone::ZoneId,
+        published: &crate::live::Snapshot,
+    ) -> Result<u64, UpdateFailed> {
+        let record = self.record_of(published.revision)?;
+        let index = Index::of(&record, published);
+        let caps = self.room_caps();
+        let (others, _) = self.others_room(id, &index, caps)?;
+        // Where the others take the whole set already, the kept text has no room, and the
+        // checkpoint writes the export, which their count leaves space for.
+        Ok(match caps.set.checked_sub(others) {
+            Some(left) => left.min(caps.file),
+            None => 0,
+        })
     }
 }
 
