@@ -433,10 +433,10 @@ pub fn assemble_unchecked(
 
 /// One zone of a file set, compiled alone, or `None` where the set holds no file of it.
 ///
-/// For `tadoru zone export`, which reads one zone of the active generation. Alone, because the
-/// export is the records of the zone, and the checks across zones ran when the generation was
-/// made. `root` is only what a refusal names. A file of the zone that is not text is refused, as
-/// the write path refuses it.
+/// For the update path, which builds each zone that an update holds from the files that the record
+/// of the running revision gives it (`command::updates`). Alone, because the checks across zones
+/// ran when the generation was made. `root` is only what a refusal names. A file of the zone that
+/// is not text is refused, as the write path refuses it.
 pub fn zone_of(
     root: &Path,
     files: &crate::generation::FileSet,
