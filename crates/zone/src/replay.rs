@@ -876,8 +876,9 @@ mod tests {
         }
     }
 
-    /// A zone at home.arpa of up to 200 drawn lines past its SOA, its NS and the address of `ns`.
-    fn drawn_zone(draw: &mut Draw) -> Zone {
+    /// A zone at home.arpa of up to 200 drawn lines past its SOA, its NS and the address of `ns`,
+    /// and its text.
+    fn drawn_zone(draw: &mut Draw) -> (Zone, String) {
         let mut lines = std::collections::BTreeSet::new();
         for _ in 0..draw.below(201) {
             lines.insert(draw.line());
@@ -886,18 +887,21 @@ mod tests {
             String::from("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n"),
             |text, line| text + &line + "\n",
         );
-        Zone::read(
+        let zone = Zone::read(
             ZoneId::new("home-arpa").unwrap(),
             Name::from_text("home.arpa").unwrap(),
             &text,
         )
-        .unwrap()
+        .unwrap();
+        (zone, text)
     }
 
     /// A drawn change of `zone`: removals, adds, records turned off and on, deletions while off
     /// and adds off, with the serial moved on by one. It can break a rule, which the caller sees.
     fn drawn_change(draw: &mut Draw, zone: &Zone, sequence: u64) -> Transaction {
-        let served: Vec<Record<'static>> = zone
+        // In the order of their identity, because a zone gives its owners in no fixed order, and a
+        // seed of the fuzz target is a drawn journal that must come out the same on each run.
+        let mut served: Vec<Record<'static>> = zone
             .holds()
             .filter(|record| {
                 !matches!(record.record_type(), RecordType::SOA | RecordType::NS)
@@ -905,6 +909,7 @@ mod tests {
             })
             .cloned()
             .collect();
+        served.sort_by_cached_key(identity);
         let pick = |draw: &mut Draw, records: &[Record<'static>]| {
             (!records.is_empty()).then(|| records[draw.below(records.len())].clone())
         };
@@ -977,7 +982,7 @@ mod tests {
         let mut draw = Draw(0x5eed_f01d_0bad_cafe);
         let mut changes = 0;
         for round in 0..300 {
-            let start = drawn_zone(&mut draw);
+            let (start, _) = drawn_zone(&mut draw);
             let (journal, head) = drawn_journal(&mut draw, &start);
             changes += journal.iter().filter(|t| t.kind == Kind::Change).count();
             assert_eq!(start.replay_all(&journal), Ok(head), "round {round}");
@@ -1027,27 +1032,117 @@ mod tests {
         assert!(changes > 3_000, "{changes} changes");
     }
 
-    /// A journal whose zone breaks a rule after one transaction, and a later one mends, replays
-    /// with the fold to the mended zone, where the replay one by one refuses the first. This is the
-    /// one difference of the fold, which `05-dynamic-updates.md` names. A zone at its head that
-    /// breaks a rule is refused as the replay one by one refuses it.
+    /// The input of the fuzz target `replay_fold` for `text` and `journal`: the text, a NUL, and
+    /// the fields of each frame of the journal after two octets of their length.
+    fn fold_input(text: &str, journal: &[Transaction]) -> Vec<u8> {
+        let mut out = text.as_bytes().to_vec();
+        out.push(0);
+        for transaction in journal {
+            let mut frame = Vec::new();
+            transaction.write(&mut frame).unwrap();
+            let fields = &frame[8..frame.len() - 32];
+            out.extend_from_slice(&u16::try_from(fields.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(fields);
+        }
+        out
+    }
+
+    /// The journal of `changes` onto `zone`, each one transaction that moves the serial on by one.
+    fn chained(zone: &Zone, changes: Vec<Change>) -> Vec<Transaction> {
+        let mut zone = zone.clone();
+        let mut journal = Vec::new();
+        for change in changes {
+            let transaction = moving(&zone, change);
+            zone = zone.replay(&transaction).unwrap();
+            journal.push(transaction);
+        }
+        journal
+    }
+
+    /// The seeds of the fuzz target `replay_fold`: records turned off and on, a freeze and a change
+    /// after it, a journal that breaks a rule and mends it, the same journal ending at its break, a
+    /// removal that the zone does not hold, and a drawn journal of the property test. The tests above hold what each does. Written by
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
-    fn a_fold_checks_the_rules_of_a_zone_at_the_head() {
+    fn seeds_for_the_replay_fold_target() {
         let start = zone();
-        let alias = record("www 60 IN CNAME mail");
+        let (www, old) = (
+            record("www 60 IN A 192.0.2.80"),
+            record("old 60 IN A 192.0.2.9"),
+        );
+        let off_and_on = chained(
+            &start,
+            vec![
+                Change {
+                    removed: vec![www.clone()],
+                    off_added: vec![www.clone()],
+                    ..Change::default()
+                },
+                Change {
+                    added: vec![old.clone()],
+                    off_removed: vec![old.clone()],
+                    ..Change::default()
+                },
+                Change {
+                    off_removed: vec![www],
+                    ..Change::default()
+                },
+                Change {
+                    off_added: vec![record("new IN A 192.0.2.30")],
+                    ..Change::default()
+                },
+            ],
+        );
+        let mut frozen = vec![Transaction::freeze(1, 1, 1, [1; 16])];
+        frozen.extend(chained(
+            &start,
+            vec![Change {
+                added: vec![record("new IN A 192.0.2.30")],
+                ..Change::default()
+            }],
+        ));
+        let mut not_held = chained(&start, vec![Change::default()]);
+        not_held[0].removed.push(Removed {
+            record: record("nowhere IN A 203.0.113.1"),
+            how: Removal::Deleted,
+        });
+        let mut draw = Draw(0x5eed_f01d_0bad_cafe);
+        let (drawn, text) = drawn_zone(&mut draw);
+        let (journal, _) = drawn_journal(&mut draw, &drawn);
+        let seeds = [
+            ("off-and-on", fold_input(TEXT, &off_and_on)),
+            ("freeze-then-change", fold_input(TEXT, &frozen)),
+            ("mended", fold_input(TEXT, &mended())),
+            ("broken-last", fold_input(TEXT, &mended()[..1])),
+            ("not-held", fold_input(TEXT, &not_held)),
+            ("drawn", fold_input(&text, &journal)),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/replay_fold");
+        for (label, bytes) in seeds {
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(label), &bytes).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(dir.join(label)).unwrap(),
+                bytes,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+            );
+        }
+    }
+
+    /// A journal of two transactions onto [`zone`]: the first adds an alias at `www`, which holds
+    /// an address, so the zone after it breaks a rule, and the second removes the address.
+    fn mended() -> [Transaction; 2] {
+        let start = zone();
         let mut broken = moving(
             &start,
             Change {
-                added: vec![alias.clone()],
+                added: vec![record("www 60 IN CNAME mail")],
                 ..Change::default()
             },
         );
         broken.sequence = 1;
-        let refused = start.replay(&broken).unwrap_err();
-        assert!(
-            matches!(refused, ReplayError::Broken { sequence: 1, .. }),
-            "{refused}"
-        );
         let soa = |serial: u32| {
             let mut soa = start
                 .holds()
@@ -1064,8 +1159,23 @@ mod tests {
             added: vec![soa(3)],
             ..Change::default()
         };
-        let mended = Transaction::change(2, (2, 3), 1, [0; 16], &mended);
-        let journal = [broken.clone(), mended];
+        [broken, Transaction::change(2, (2, 3), 1, [0; 16], &mended)]
+    }
+
+    /// A journal whose zone breaks a rule after one transaction, and a later one mends, replays
+    /// with the fold to the mended zone, where the replay one by one refuses the first. This is the
+    /// one difference of the fold, which `05-dynamic-updates.md` names. A zone at its head that
+    /// breaks a rule is refused as the replay one by one refuses it.
+    #[test]
+    fn a_fold_checks_the_rules_of_a_zone_at_the_head() {
+        let start = zone();
+        let journal = mended();
+        let broken = journal[0].clone();
+        let refused = start.replay(&broken).unwrap_err();
+        assert!(
+            matches!(refused, ReplayError::Broken { sequence: 1, .. }),
+            "{refused}"
+        );
         assert_eq!(one_by_one(&start, &journal), Err(refused.clone()));
         let head = start.replay_all(&journal).unwrap();
         assert_eq!(head.soa().serial, 3);

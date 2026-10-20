@@ -13,7 +13,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-# The seal of half the inputs of `journal_read`, which random octets never pass.
+# The seal of half the inputs of `journal_read`, and of every frame of `replay_fold`, which random
+# octets never pass.
 blake3 = "1"
 
 [dependencies.dns-proto]
@@ -53,6 +54,13 @@ bench = false
 [[bin]]
 name = "stub_learn"
 path = "fuzz_targets/stub_learn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "replay_fold"
+path = "fuzz_targets/replay_fold.rs"
 test = false
 doc = false
 bench = false
