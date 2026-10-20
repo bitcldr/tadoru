@@ -643,6 +643,22 @@ impl Set {
         removed
     }
 
+    /// Drop the gaps of the removals where they outnumber the records, keeping the order of the
+    /// records, and build the index of their places again. A replay calls it after each removal,
+    /// so the work is paid for by the removals since the last time.
+    fn compact(&mut self) {
+        if self.records.len() <= 2 * self.index.len() + 8 {
+            return;
+        }
+        self.records.retain(Option::is_some);
+        self.index = self
+            .records
+            .iter()
+            .enumerate()
+            .filter_map(|(at, record)| record.as_ref().map(|record| (data_of(record), at)))
+            .collect();
+    }
+
     fn clear(&mut self) {
         self.records.clear();
         self.index.clear();
@@ -956,13 +972,19 @@ impl Replaying {
 
     /// Remove `record` where the zone holds it as written: its owner in its case, its type, its
     /// data and its lifetime, as [`Change`] counts a record. Whether it was held.
+    ///
+    /// A set drops the gaps of its removals where they outnumber its records, and an owner with
+    /// no record left goes. So a fold of a long journal holds the zone and not its history, and
+    /// the SOA set that every transaction changes stays a few places long for
+    /// [`Replaying::serial_at`]. Review found both growing with each transaction.
     pub(crate) fn remove_as_written(&mut self, record: &Record<'static>) -> bool {
         let data = data_of(record);
-        let Some(set) = self
-            .owners
-            .get_mut(&key_of(&record.name))
-            .and_then(|sets| sets.get_mut(&record.record_type().value()))
-        else {
+        let owner = key_of(&record.name);
+        let rtype = record.record_type().value();
+        let Some(sets) = self.owners.get_mut(&owner) else {
+            return false;
+        };
+        let Some(set) = sets.get_mut(&rtype) else {
             return false;
         };
         let held = set
@@ -970,10 +992,28 @@ impl Replaying {
             .get(&data)
             .and_then(|at| set.records[*at].as_ref())
             .is_some_and(|held| identity(held) == identity(record));
-        if held {
-            set.remove(&data);
+        if !held {
+            return false;
         }
-        held
+        set.remove(&data);
+        set.compact();
+        if set.is_empty() {
+            sets.remove(&rtype);
+        }
+        if sets.is_empty() {
+            self.owners.remove(&owner);
+        }
+        true
+    }
+
+    /// The places that the sets hold, records and gaps, for the test that bounds a long fold.
+    #[cfg(test)]
+    pub(crate) fn places(&self) -> usize {
+        self.owners
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(|set| set.records.len())
+            .sum()
     }
 
     /// Add `record` where the zone holds no record of its owner, type and data. Whether it was
@@ -990,6 +1030,21 @@ impl Replaying {
         }
         set.insert(record);
         true
+    }
+
+    /// The serial of the one SOA record at `apex`, or `None` where the apex holds none or more
+    /// than one, which the rules of a zone refuse. A replay that folds a journal reads the serial
+    /// of each transaction here, without building the zone.
+    pub(crate) fn serial_at(&self, apex: &Name<'_>) -> Option<u32> {
+        let set = self
+            .owners
+            .get(&key_of(apex))?
+            .get(&RecordType::SOA.value())?;
+        let mut soas = set.records().map(|record| &record.rdata);
+        match (soas.next(), soas.next()) {
+            (Some(RData::Soa(soa)), None) => Some(soa.serial),
+            _ => None,
+        }
     }
 
     /// The records after the replay: owner by owner, type by type, each set in its order.
