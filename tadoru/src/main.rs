@@ -672,7 +672,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     )));
     // Where each ANAME owner stands, which the flattening task writes and `GET /api/zones/{id}`
     // reads (`09-authoritative-zones/03-aname.md`).
-    let aname_report: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>> = Arc::default();
+    let (aname_report, aname_read) = aname_handles();
     // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
     let lifted: Arc<arc_swap::ArcSwap<HashSet<tadoru_core::NegativeAnchor>>> = Arc::default();
     {
@@ -1099,7 +1099,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             certificates: listeners.certificate_report(),
             discovery: listeners.discovery_report(),
             listeners: &listeners,
-            zones: zone_handles(&service),
+            zones: zone_handles(&service, aname_read),
         },
         &roots.runtime.path,
         stopping,
@@ -2175,15 +2175,34 @@ struct Serving<'a> {
     zones: ZoneHandles,
 }
 
-/// The read-only handle of the zone routes of the API: the stub routes that the query path has in
-/// force.
-type ZoneHandles = api::Published<zone::StubsInForce>;
+/// The two read-only handles of the zone routes of the API: the stub routes that the query path has
+/// in force, and where each ANAME owner stands.
+type ZoneHandles = (
+    api::Published<zone::StubsInForce>,
+    api::Published<tadoru_core::AnameReport>,
+);
 
-/// The handle of the zone routes of the API over what `service` publishes with each policy that it
-/// puts in force (`09-authoritative-zones/07-zone-types.md`). Built in one place, so a test holds
-/// the wiring. Review found that nothing held it.
-fn zone_handles(service: &DnsService) -> ZoneHandles {
-    api::Published::new(service.stubs_in_force())
+/// The handles of the zone routes of the API over what `service` publishes with each policy that
+/// it puts in force, and `anames`, the reading end of [`aname_handles`]
+/// (`09-authoritative-zones/07-zone-types.md`). Built in one place, so a test holds the wiring.
+/// Review found that nothing held it.
+fn zone_handles(
+    service: &DnsService,
+    anames: api::Published<tadoru_core::AnameReport>,
+) -> ZoneHandles {
+    (api::Published::new(service.stubs_in_force()), anames)
+}
+
+/// The two ends of the report of the ANAME owners, made together from one pointer: the one that
+/// `aname::watch` writes, and the read-only one of the API. So the task and the route cannot be
+/// handed two pointers. Review found a test that wrote the pointer of the route itself (ZS2-004).
+fn aname_handles() -> (
+    Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
+    api::Published<tadoru_core::AnameReport>,
+) {
+    let report: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>> = Arc::default();
+    let read = api::Published::new(Arc::clone(&report));
+    (report, read)
 }
 
 async fn run(
@@ -2208,7 +2227,7 @@ async fn run(
         certificates,
         discovery,
         listeners,
-        zones: stubs_in_force,
+        zones: (stubs_in_force, anames),
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -2300,6 +2319,7 @@ async fn run(
         certificates: Some(certificates),
         discovery: Some(discovery),
         stubs_in_force,
+        anames,
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
@@ -2474,14 +2494,21 @@ fn refuse_a_lost_pointer(
 mod tests {
     use super::*;
 
-    /// The handle of the zone routes reads what the query path puts in force, through the same
-    /// pointer: a stub route that a reload builds (ZSN1-03).
+    /// The handles of the zone routes read what the query path puts in force and what the
+    /// flattening task publishes, through the same pointers: a stub route that a reload builds,
+    /// and a report that the task stores (ZSN1-03).
     #[test]
-    fn the_zone_handles_read_what_the_query_path_puts_in_force() {
+    fn the_zone_handles_read_what_the_query_path_and_the_task_publish() {
+        let (anames, read) = aname_handles();
         let service = DnsService::new();
-        let stubs = zone_handles(&service);
+        let (stubs, read) = zone_handles(&service, read);
         service.reload(5, service.settings());
         assert_eq!(stubs.load().revision, 5);
+        anames.store(Arc::new(tadoru_core::AnameReport {
+            revision: 5,
+            ..tadoru_core::AnameReport::default()
+        }));
+        assert_eq!(read.load().revision, 5);
     }
 
     /// With no pointer, only a store listed whole and empty is a first boot. A revision, an entry

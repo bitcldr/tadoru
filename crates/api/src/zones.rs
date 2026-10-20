@@ -2,7 +2,7 @@
 //! list, one zone, the records of a zone in pages, and its export. Each reads the revision that the
 //! server runs, with the zones that its updates published since, and writes nothing. The list and
 //! one zone hold the stub zones too, and one stub zone gives where its servers come from and where
-//! its last refresh stands.
+//! its last refresh stands. One zone with ANAME records gives where the set of each owner stands.
 //!
 //! A credential of any role reads them. The kernel's word on the socket proves a caller here too,
 //! for the server's own uid and root, and a credential that arrives wins over it (ADR-087,
@@ -66,6 +66,50 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub stub: Option<StubRow>,
+    /// Each ANAME owner of the zone, in the canonical order of its names, with where its set
+    /// stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub anames: Option<Vec<AnameRow>>,
+}
+
+/// One ANAME owner of a zone, and where its set stands (`09-authoritative-zones/03-aname.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct AnameRow {
+    /// The owner, with its final dot. A wildcard owner is written as one.
+    pub owner: String,
+    /// Where its set stood at the last sample of the flattening task, which runs at each revision
+    /// and every ten seconds, as `dns_aname_sets` counts it.
+    pub state: AnameState,
+    /// When a lookup last wrote its set, in seconds since 1970, since the server started or the
+    /// ANAME records of the owner changed. Absent before the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub succeeded: Option<u64>,
+    /// When the sample that gives `state` was taken, in seconds since 1970. Absent where no
+    /// sample holds the owner yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub checked: Option<u64>,
+}
+
+/// Where the set of an ANAME owner stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnameState {
+    /// Within its lifetime, or past it and waiting for a lookup that has not failed.
+    Fresh,
+    /// Past its lifetime after a failed lookup, or a wait that ran out, and before its stale
+    /// limit of a day. It answers with a lifetime of 30 seconds.
+    Stale,
+    /// No set: none was read yet, a rule of the zone dropped it, or it passed its stale limit. An
+    /// owner that the task looks up answers SERVFAIL then. An owner that it does not look up, as in
+    /// a zone turned off or an owner that a narrower zone holds, gets whatever answers its name
+    /// instead.
+    Missing,
+    /// The report of the flattening task comes from another revision than this answer, as for a
+    /// moment after a change of the configuration. Read the zone again.
+    Pending,
 }
 
 /// What kind of zone it is.
@@ -227,10 +271,10 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands",
             headers(
-                ("etag" = String, description = "The revision this answer is from, which `If-Match` of `PATCH` and `DELETE` takes. The stub state moves with no new revision"),
-                ("cache-control" = String, description = "`no-store`, because the stub state moves with no new revision"),
+                ("etag" = String, description = "The revision this answer is from, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
+                ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
             ),
             example = json!({"id": "corp-example", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static", "stub": {"source": "learned", "primaries": ["10.0.0.53:53"], "state": "fresh", "refreshed": 1789137404, "timers": {"refresh": 3600, "retry": 600, "expire": 604800}, "servers": [{"name": "dc1.corp.example.", "addresses": ["10.0.0.53"]}]}}),
         ),
@@ -275,8 +319,16 @@ pub async fn one(
                             .flatten();
                         stub_row(stub, route, std::time::SystemTime::now())
                     });
-                // The stub state moves with the clock, with no new revision, so no cache keeps the
-                // answer. The entity tag is the revision,
+                let anames = view
+                    .snapshot
+                    .zones
+                    .iter()
+                    .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == &id)
+                    .map(|zone| aname_rows(zone, &state.anames.load(), revision))
+                    .filter(|rows| !rows.is_empty());
+                row.anames = anames;
+                // The stub state moves with the clock and the ANAME states with each sample, with
+                // no new revision, so no cache keeps the answer. The entity tag is the revision,
                 // which `If-Match` of a change takes.
                 let answer = tagged(revision, Json(row));
                 ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response()
@@ -347,7 +399,52 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         records: None,
         records_off: None,
         stub: None,
+        anames: None,
     }
+}
+
+/// Each ANAME owner of `zone`, in the canonical order of RFC 4034 section 6.1, with where its set
+/// stands in `report`, which is of the revision `revision` of the view or is pending. An owner
+/// that the report does not hold has no set: the task did not look it up yet, or does not look it
+/// up, as for a zone turned off.
+fn aname_rows(
+    zone: &zone::Zone,
+    report: &tadoru_core::AnameReport,
+    revision: u64,
+) -> Vec<AnameRow> {
+    let seconds = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    let mut owners = zone.anames();
+    owners.sort_by(|left, right| left.name().canonical_cmp(right.name()));
+    owners
+        .into_iter()
+        .map(|owner| {
+            // A report of another revision says nothing of the owners of this one: an owner whose
+            // targets changed keeps its name, and its old set is gone.
+            if report.revision != revision {
+                return AnameRow {
+                    owner: owner.name().to_string(),
+                    state: AnameState::Pending,
+                    succeeded: None,
+                    checked: None,
+                };
+            }
+            let key = (zone.id().as_str().to_owned(), owner.name().clone());
+            let held = report.owners.get(&key);
+            AnameRow {
+                owner: owner.name().to_string(),
+                state: held.map_or(AnameState::Missing, |held| match held.state {
+                    tadoru_core::AnameSetState::Fresh => AnameState::Fresh,
+                    tadoru_core::AnameSetState::Stale => AnameState::Stale,
+                    tadoru_core::AnameSetState::Missing => AnameState::Missing,
+                }),
+                succeeded: held.and_then(|held| held.succeeded).map(seconds),
+                checked: held.and(report.sampled).map(seconds),
+            }
+        })
+        .collect()
 }
 
 /// Where the servers of `stub` come from, with `route`, its route in force where the routes
@@ -488,6 +585,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         records: zone.stopped().is_none().then(|| zone.records()),
         records_off: zone.stopped().is_none().then(|| zone.turned_off().len()),
         stub: None,
+        anames: None,
     }
 }
 
@@ -1260,6 +1358,122 @@ pub(crate) mod tests {
         assert!(none.servers.is_empty() && none.timers.is_none());
     }
 
+    /// One zone with ANAME records gives each owner, in the canonical order, with the state of
+    /// its set and the time of its last success from the report of the flattening task. An owner
+    /// that the report does not hold is `missing`, an owner of another zone is not shown, and a
+    /// zone with no owner, and the list, leave the field out.
+    #[tokio::test]
+    async fn one_zone_gives_where_each_aname_owner_stands() {
+        let (_dir, mut state, manager, _token) = crate::testing::served_as(Role::Viewer);
+        let report: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>> = Arc::default();
+        state.anames = crate::Published::new(Arc::clone(&report));
+        let file = |id: &str, name: &str, content: &str| config::Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
+            content: content.into(),
+        };
+        let records = |extra: &str| {
+            format!(
+                "$TTL 300\n@ IN SOA ns admin ( 7 3600 600 604800 300 )\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n{extra}"
+            )
+        };
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("anames").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::Batch(vec![
+                        file(
+                            "flat-zone",
+                            "zone.toml",
+                            "name = \"flat.test\"\nkind = \"primary\"\n",
+                        ),
+                        file(
+                            "flat-zone",
+                            "records.zone",
+                            &records("@ IN ANAME ns\nwww IN ANAME ns\n*.dyn IN ANAME ns\n"),
+                        ),
+                        file(
+                            "plain-zone",
+                            "zone.toml",
+                            "name = \"plain.test\"\nkind = \"primary\"\n",
+                        ),
+                        file("plain-zone", "records.zone", &records("")),
+                    ]),
+                },
+                200,
+            )
+            .unwrap();
+        let revision = manager.zone_view().unwrap().snapshot.revision;
+        let router = crate::router(state, crate::Door::Socket);
+        let name = |text: &str| dns_proto::Name::from_text(text).unwrap();
+        let at = |seconds: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        let mut owners = std::collections::HashMap::new();
+        owners.insert(
+            (String::from("flat-zone"), name("flat.test")),
+            tadoru_core::AnameOwnerReport {
+                state: tadoru_core::AnameSetState::Fresh,
+                succeeded: Some(at(1_789_137_400)),
+            },
+        );
+        owners.insert(
+            (String::from("flat-zone"), name("www.flat.test")),
+            tadoru_core::AnameOwnerReport {
+                state: tadoru_core::AnameSetState::Stale,
+                succeeded: None,
+            },
+        );
+        owners.insert(
+            (String::from("plain-zone"), name("plain.test")),
+            tadoru_core::AnameOwnerReport {
+                state: tadoru_core::AnameSetState::Fresh,
+                succeeded: None,
+            },
+        );
+        let fresh = tadoru_core::AnameReport {
+            revision,
+            sampled: Some(at(1_789_137_404)),
+            owners,
+        };
+        report.store(Arc::new(fresh.clone()));
+
+        let (status, _, body) = call(&router, get("/api/zones/flat-zone")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            row["anames"],
+            serde_json::json!([
+                {"owner": "flat.test.", "state": "fresh", "succeeded": 1_789_137_400_u64, "checked": 1_789_137_404_u64},
+                {"owner": "*.dyn.flat.test.", "state": "missing"},
+                {"owner": "www.flat.test.", "state": "stale", "checked": 1_789_137_404_u64},
+            ]),
+            "{row}"
+        );
+        let (_, _, body) = call(&router, get("/api/zones/plain-zone")).await;
+        let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(row.get("anames").is_none(), "{row}");
+        // A report of the revision before says nothing of the owners of this one. Review found
+        // its states shown under the view of a later revision.
+        report.store(Arc::new(tadoru_core::AnameReport {
+            revision: revision - 1,
+            ..fresh
+        }));
+        let (_, _, body) = call(&router, get("/api/zones/flat-zone")).await;
+        let row: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            row["anames"],
+            serde_json::json!([
+                {"owner": "flat.test.", "state": "pending"},
+                {"owner": "*.dyn.flat.test.", "state": "pending"},
+                {"owner": "www.flat.test.", "state": "pending"},
+            ]),
+            "{row}"
+        );
+        let (_, _, body) = call(&router, get("/api/zones")).await;
+        assert!(!body.contains("anames"), "{body}");
+    }
+
     /// The records and the export of a stub zone are a 404 that says it is a stub zone, which
     /// holds no records that the routes read.
     #[tokio::test]
@@ -1773,8 +1987,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The schema declares the counts, the serving state, the serial and the stub of a row as
-    /// optional and never null.
+    /// The schema declares the counts, the serving state, the serial, the stub and the ANAME
+    /// owners of a row as optional and never null.
     #[test]
     fn the_optional_fields_of_a_row_are_never_null() {
         use utoipa::OpenApi as _;
@@ -1786,7 +2000,14 @@ pub(crate) mod tests {
             .iter()
             .map(|field| field.as_str().unwrap())
             .collect();
-        for field in ["records", "records_off", "serving", "serial", "stub"] {
+        for field in [
+            "records",
+            "records_off",
+            "serving",
+            "serial",
+            "stub",
+            "anames",
+        ] {
             assert!(!required.contains(&field), "{field} is required");
             let schema = &row["properties"][field];
             assert!(
