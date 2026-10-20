@@ -439,10 +439,29 @@ pub fn session_id(headers: &HeaderMap) -> Option<String> {
     cookie(headers).map(|presented| presented.id)
 }
 
-/// The `Set-Cookie` value that ends the session cookie in the browser, so it stops sending a
-/// cookie that is dead.
-pub fn cleared_cookie() -> String {
-    format!("{COOKIE}=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0")
+/// The `Set-Cookie` value of the session cookie on `door`: `value` for `max_age` seconds, or an
+/// empty value with a `max_age` of 0 to end it in the browser. Every form of the cookie comes from
+/// here, so no handler writes the flags itself.
+///
+/// A TCP door adds `Secure`, so a browser sends the cookie over TLS alone. The socket keeps it
+/// without, for a bridge of plain HTTP on the same machine, where Safari sends no `Secure` cookie.
+/// A TLS proxy in front of the socket adds the flag itself (`manual/accounts.md`,
+/// `10-web-console/01-console-listener.md`, "The session cookie on a TCP door").
+///
+/// `value` is a credential this server made, or empty. It holds the octets of a cookie value of
+/// RFC 6265 section 4.1.1 alone, so nothing in it splits the attributes.
+pub fn session_cookie(door: crate::Door, value: &str, max_age: i64) -> String {
+    debug_assert!(
+        value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b',' | b';' | b'\\')),
+        "a cookie value that would split its attributes"
+    );
+    let secure = match door {
+        crate::Door::Socket => "",
+        crate::Door::Api | crate::Door::Console => " Secure;",
+    };
+    format!("{COOKIE}={value}; Path=/api;{secure} HttpOnly; SameSite=Strict; Max-Age={max_age}")
 }
 
 /// The one answer every failure to authenticate gives.

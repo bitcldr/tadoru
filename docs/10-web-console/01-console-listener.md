@@ -81,6 +81,9 @@ that the doors speak.
 - A browser sends a cookie with `Secure` only over a secure channel (section 4.1.2.5).
 - A script in the page cannot read a cookie with `HttpOnly` (section 4.1.2.6).
 - `Path` limits the cookie to the paths under it (section 4.1.2.4).
+- `Max-Age` sets how long the cookie lives, and `Max-Age=0` ends it at once (section 4.1.2.2).
+- A browser sends the cookie back in one `Cookie` header, as `name=value` pairs that `;` divides
+  (section 5.4). The server reads its own pair by hand, as bytes.
 - A cookie is not isolated by port. A cookie that one port of a host sets goes to every port of
   that host (section 8.5).
 - `SameSite=Strict` keeps the cookie off every request that another site starts. The draft
@@ -466,10 +469,14 @@ tadoru_session=<id>.<secret>; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-
 ```
 
 A logout over a TCP door clears it with the same flags and `Max-Age=0`. The socket keeps the cookie
-without `Secure`, because a browser reaches the socket only through a bridge of plain HTTP on the
-same machine. `Secure` there stops the browser from sending the cookie at all
-(`10-auth-tokens.md`). One function, `auth::session_cookie(door, value, max_age)`, writes every
-form, so no handler writes the flags itself.
+without `Secure`, for a bridge of plain HTTP on the same machine: Safari sends no `Secure` cookie
+over plain HTTP, even to `localhost`, though Chrome and Firefox do. That is a trade-off, not a fact
+of every socket. A TLS proxy in front of `api.sock` serves the browser over HTTPS, and the cookie
+it passes on lacks `Secure`, so a browser would send it to a plain HTTP port of the same host
+name. So `manual/accounts.md` tells an operator to put a TLS proxy in front of `api_listen`, or to
+make the proxy add `Secure`. Review found the first wording, which said that a browser reaches
+the socket only through a plain bridge. One function, `auth::session_cookie(door, value, max_age)`,
+writes every form, so no handler writes the flags itself.
 
 The name stays `tadoru_session`, because console ADR-003 names it. The prefix `__Host-` was
 rejected: it needs `Path=/`, and the cookie has no use outside `/api`.
@@ -1047,8 +1054,9 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
   `no-cache` and `max-age` on the console files. The server holds no cache.
 - [RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246): `immutable` on the files under
   `/_next/static/`.
-- [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265): `Secure`, `HttpOnly` and `Path` on the
-  session cookie. `SameSite` comes from its draft successor.
+- [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265): `Secure`, `HttpOnly`, `Path` and
+  `Max-Age` on the session cookie, and the read of its pair in the `Cookie` header. Phase 03 wrote
+  the cookie and its reader. `SameSite` comes from its draft successor.
 - [CSP Level 3](https://www.w3.org/TR/CSP3/): hash sources, `default-src`, `object-src`,
   `base-uri`, `form-action` and `frame-ancestors`. No reporting.
 - [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301),
@@ -1161,7 +1169,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       which the task of `Remote` fills from `api_trust`. `serve_with` takes the limits, so a test
       runs them small on a real clock: a paused clock moves on whenever a task waits on a socket,
       and 256 sockets of a test can pass the limit of open files. Exit criterion 3 needs it.
-- [ ] `auth::session_cookie` adds `Secure` on a TCP door, and replaces `auth::cleared_cookie`, so
+- [x] `auth::session_cookie` adds `Secure` on a TCP door, and replaces `auth::cleared_cookie`, so
       one function writes every form of the cookie. A test holds every route that takes the
       socket's word to 401 over TCP with no credential. A test holds the `Secure` flag of a login
       over TCP, and its absence on the socket. Exit criterion 3 needs it.
@@ -1224,9 +1232,10 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [ ] The binary serves `console_listen`, and `node_refusals` refuses it in a build without the
       feature. A test of a build with the feature reads each inline script of each embedded page.
       It holds that the hash of each one is in the policy. That test checks the file of the
-      console. `manual/console.md` gains the console, the certificate, the proxy, `api_trust`
-      and the buffer of nginx. `manual/building.md` says how to build with the feature. Exit
-      criteria 1 and 2 need it. (#324, #328)
+      console. `manual/console.md` gains the console, the certificate, the proxy, `api_trust`,
+      the buffer of nginx, and the advice to give the console a host name that no other web
+      service shares, because a cookie is not isolated by port. `manual/building.md` says how to
+      build with the feature. Exit criteria 1 and 2 need it. (#324, #328)
 - [ ] The image build runs `scripts/fetch-console.sh` and builds with the feature, in the
       Dockerfile, `packaging.yml` and `nightly-images.yml`. A CI job runs the script and the tests
       that need the embedded files. A test of `packaging/` holds that the Dockerfile reads
