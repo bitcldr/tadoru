@@ -957,19 +957,23 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
 
 ## Tasks
 
-The first thirteen tasks give exit criterion 3, `api_listen` over TLS. The next seven give exit
+The first fourteen tasks give exit criterion 3, `api_listen` over TLS. The next seven give exit
 criteria 1 and 2, the console. The guards and the failed attempts land before the task that
 exposes `api_listen`, so no build serves a TCP door without them. Each task that adds an answer or
 a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_REFERENCE=1`.
 
-- [ ] The four settings in `node.toml`, with the refusals of "The settings" and a test for each
-      one, the refusal of `tls-alpn-01` with a door on port 443 included. `api_listen` becomes a
-      list, and the reader still takes the old string form. `acme_names` counts the two lists as
-      TLS listeners. The preflight of the binary still refuses a non-empty `api_listen` with the
-      message of ADR-018, until the task that exposes it. It refuses a non-empty `console_listen`
-      until the task that serves that. `manual/configuration.md` gains the four settings, and
-      `manual/api.md` is generated again, because `raw::Node` feeds the schema. Exit criteria 1,
-      2 and 3 need it.
+- [x] `console_listen` and `api_listen` in `node.toml`, with the refusals of "The settings" and a
+      test for each one, the refusal of `tls-alpn-01` with a door on port 443 included.
+      `api_listen` becomes a list, and the reader still takes the old string form. `acme_names`
+      counts the two lists as TLS listeners. The preflight of the binary still refuses a non-empty
+      `api_listen` with the message of ADR-018, until the task that exposes it. It refuses a
+      non-empty `console_listen` until the task that serves that. `manual/configuration.md` gains
+      the two settings, and `manual/api.md` is generated again, because `raw::Node` feeds the
+      schema. Exit criteria 1, 2 and 3 need it.
+- [ ] `api_trust` and `api_client_header` in `node.toml`, with the refusals of "The settings" and
+      a test for each one. `manual/configuration.md` gains the two settings, and `manual/api.md` is
+      generated again. The first task held about 600 changed lines with the four settings, so the
+      two of the proxy are a task of their own. Exit criterion 3 needs it.
 - [ ] `Door` as a fact of the router, the extractor that fails closed, and `ROUTES` with a row for
       every operation. A test compares `ROUTES` with the operations of the OpenAPI document in both
       directions. It fails for a second method added to a path that is already there. Every 405

@@ -1798,8 +1798,9 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// served a moment later.
 /// The refusals that belong to this node rather than to a generation.
 ///
-/// Each reads a node-local setting. `api_listen` is refused whatever it says, until the
-/// transports carry TLS (ADR-018). And a `[[forward]]` whose destination is one of this
+/// Each reads a node-local setting. An address of `api_listen` is refused, until the doors carry
+/// TLS (ADR-018), and so is an address of `console_listen`, until this server serves the console
+/// (`10-web-console/01-console-listener.md`). And a `[[forward]]` whose destination is one of this
 /// machine's own listeners is refused, because a query for that suffix would come back here and
 /// wait for itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 ///
@@ -1821,8 +1822,11 @@ pub(crate) fn node_refusals(
     node: &config::Node,
     zones: &zone::Zones,
 ) -> Result<(), String> {
-    if let Some(address) = node.api_listen() {
-        return Err(api::refuse_tcp_without_authentication(address));
+    if let Some(address) = node.api_listen().first() {
+        return Err(api::refuse_tcp_without_authentication(*address));
+    }
+    if let Some(address) = node.console_listen().first() {
+        return Err(api::refuse_console_not_served(*address));
     }
     // Each name of dns-01 must have a place for its record that the authority can read, so an
     // order never spends a limit of the authority on a record that cannot stand
@@ -2503,12 +2507,24 @@ mod tests {
 
         // And the other refusal of this function still fires.
         let (node, server) = checked(
-            "listen = [\"127.0.0.1:5300\"]\napi_listen = \"127.0.0.1:8053\"\n",
+            "listen = [\"127.0.0.1:5300\"]\napi_listen = \"127.0.0.1:8453\"\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
             "# nothing\n",
         );
+        let refusal = node_refusals(root, &server, &node, &none).expect_err("api_listen");
         assert!(
-            node_refusals(root, &server, &node, &none).is_err(),
-            "api_listen is refused whatever it says"
+            refusal.contains("api_listen names 127.0.0.1:8453"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("ADR-018"), "{refusal}");
+        // And so is an address of console_listen, until this server serves the console.
+        let (node, server) = checked(
+            "listen = [\"127.0.0.1:5300\"]\nconsole_listen = [\"127.0.0.1:8443\"]\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
+            "# nothing\n",
+        );
+        let refusal = node_refusals(root, &server, &node, &none).expect_err("console_listen");
+        assert!(
+            refusal.contains("console_listen names 127.0.0.1:8443"),
+            "{refusal}"
         );
 
         // A list of load balancers passes, because every DNS listener reads their header.
@@ -3517,7 +3533,7 @@ mod tests {
         let asked = config::Snapshot::new(
             2,
             node(&format!(
-                "listen = [\"{}\"]\napi_listen = \"127.0.0.1:8053\"\n",
+                "listen = [\"{}\"]\napi_listen = [\"127.0.0.1:8453\"]\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
                 free()
             )),
             config::Server::default(),
@@ -3530,14 +3546,14 @@ mod tests {
             .bind_for(&asked)
             .expect_err("the API on a network address is refused");
         assert!(refusal.contains("api_listen"), "{refusal}");
-        assert!(refusal.contains("127.0.0.1:8053"), "{refusal}");
+        assert!(refusal.contains("127.0.0.1:8453"), "{refusal}");
         assert_eq!(reload.listeners.serving(), 0, "it bound something anyway");
 
         // And the same generation without it is bound, so the refusal is about
         // that setting and not about everything.
         let allowed = config::Snapshot::new(
             3,
-            node(&format!("listen = [\"{}\"]\napi_listen = \"\"\n", free())),
+            node(&format!("listen = [\"{}\"]\napi_listen = []\n", free())),
             config::Server::default(),
             config::Blocking::default(),
             config::clients::Checked::default(),
