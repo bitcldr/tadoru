@@ -1442,6 +1442,10 @@ pub(super) struct Checkpoints {
     pub(super) failed: std::collections::HashMap<zone::ZoneId, Failed>,
     /// The size of each zone at its head, carried from update to update.
     sizes: std::collections::HashMap<zone::ZoneId, Size>,
+    /// The bound of the text of each zone at its head, carried the same way (ADR-094).
+    pub(super) texts: std::collections::HashMap<zone::ZoneId, super::room::TextBound>,
+    /// The caps that the room of every zone is held to (ADR-094).
+    pub(super) caps: super::room::Caps,
     limits: Limits,
     wall: fn() -> i64,
     /// The build of the checkpoint that runs, for the staging of its command.
@@ -1454,6 +1458,8 @@ impl Default for Checkpoints {
             due: std::collections::BTreeMap::new(),
             failed: std::collections::HashMap::new(),
             sizes: std::collections::HashMap::new(),
+            texts: std::collections::HashMap::new(),
+            caps: super::room::Caps::default(),
             limits: Limits::default(),
             wall: wall_clock,
             prepared: None,
@@ -1467,6 +1473,7 @@ impl Checkpoints {
         self.due.retain(|zone, _| held(zone));
         self.failed.retain(|zone, _| held(zone));
         self.sizes.retain(|zone, _| held(zone));
+        self.texts.retain(|zone, _| held(zone));
     }
 }
 

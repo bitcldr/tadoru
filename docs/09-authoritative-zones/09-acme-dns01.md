@@ -360,6 +360,10 @@ memory, as the backoff does, so a restart forgets both.
       and at the add.
 - [ ] The refusal of dns-01 in the preflight of a node that is not the primary of its cluster
       (needs cluster membership from phase 13).
+- [ ] The ACME run retries an add that the applier answers `RefusedRetry`, rather than failing
+      the order: it keeps the line of the challenge, waits, and sends the add again under a
+      fresh id while the order lives. A full set (ADR-094) and a frozen zone answer `Waits`,
+      and `publish_dns01` in `crates/acme/src/run.rs` fails the order on both today.
 - [x] At the end of `tadoru restore`, the lines and the rows of adds held to each other, and the list
       of candidate records, with `manual/backup.md`.
 - [x] The CNAME of `_acme-challenge` into another zone of this server.

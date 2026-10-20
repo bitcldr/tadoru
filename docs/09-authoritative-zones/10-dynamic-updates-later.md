@@ -9,9 +9,16 @@ the design of each stays in `05-dynamic-updates.md`.
 
 ## Tasks
 
-- [ ] A check that every writer of a zone shares, so an accepted update cannot make a checkpoint of
-      16 MiB or a generation of 256 MiB that can no longer be written. Review of the record change
-      of the API found the gap (AD4-002, 2026-10-19).
+- [x] A check that every writer of a journal shares, so an accepted update cannot make a
+      checkpoint of 16 MiB or, against the files of the running revision, a generation of 256 MiB
+      that can no longer be written. Review of the record change of the API found the gap (AD4-002,
+      2026-10-19). ADR-094 decides the room of a zone and of the set, and the design is in
+      `05-dynamic-updates.md`.
+- [ ] The check of a generation counts the room of the set (ADR-094): every file of the new
+      generation, plus the room past its file of each zone with a transaction past its base. An edit
+      by the operator, a thaw or a restore then cannot raise the files so that a later checkpoint of
+      another zone fails. With it, the check above holds for every writer of the configuration. It
+      needs the bound of every such zone at each generation.
 - [ ] A replay in `zone` that folds every change of a journal and builds the zone once, so a
       start or a generation costs the records plus the changes, not the records times the
       changes. `Zone::replay`, `Zone::update` and `Zones::with_zone` rebuild the whole zone for each

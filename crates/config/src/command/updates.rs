@@ -96,7 +96,7 @@ impl UpdateFailed {
         }
     }
 
-    fn failed(reason: impl Into<String>) -> Self {
+    pub(super) fn failed(reason: impl Into<String>) -> Self {
         Self::Failed {
             reason: reason.into(),
         }
@@ -1294,6 +1294,31 @@ impl ConfigManager {
         let serial_before = before.soa().serial;
         let serial_after = applied.zone.soa().serial;
 
+        // The room of the checkpoint, before the checks across files, which cost more: a change
+        // that grows the zone past one master file, or the set past a whole configuration once
+        // each zone with updates is checkpointed, is refused (ADR-094).
+        let (carried, no_room) =
+            self.room_after(id, (before, &applied.zone), &applied.change, &published)?;
+        match no_room {
+            None => {}
+            Some(super::room::NoRoom::File(reason)) => {
+                return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
+            }
+            // A full set waits for the checkpoints of the zones with updates, which each free the
+            // room past its file, so they are noted due. An update is refused, and the record of a
+            // challenge is tried again.
+            Some(super::room::NoRoom::Set { reason, due }) => {
+                let now = std::time::Instant::now();
+                for (zone, place) in due {
+                    self.note_due(&zone, place, now);
+                }
+                return Err(match writer {
+                    Writer::Client(..) => UpdateFailed::refused(Rcode::REFUSED, reason),
+                    Writer::Acme(_) => UpdateFailed::Waits { reason },
+                });
+            }
+        }
+
         // Every check across the zones of a set, and every check across the files that a
         // generation runs, on the set with the new zone in it: an update makes no generation, so
         // nothing else runs them. A change that breaks one is refused. Review found an update that
@@ -1390,6 +1415,7 @@ impl ConfigManager {
         // The size of the zone after this transaction is carried to the next update, so no
         // update counts the records of the zone one by one.
         self.note_size(id, place, published.revision, journal.after.size());
+        self.note_carried(id, carried, (place, history));
         if journal.after.due(self.checkpoint_limits()) {
             self.note_due(id, place, std::time::Instant::now());
         }
@@ -5913,6 +5939,448 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(transactions(&dir).last(), Some(&(3, 3, 4)));
         assert!(serves(&live, "c"));
+    }
+
+    /// The bound of the text of `example.test` as the live pointer serves it.
+    fn text_bound(live: &Live) -> u64 {
+        live.load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .text_bound()
+    }
+
+    /// An update that grows a zone past the room of one master file is REFUSED, is recorded, and
+    /// appends nothing. A removal in a zone over the room shrinks it and passes, and the room it
+    /// frees takes an add again (ADR-094).
+    #[test]
+    fn an_update_past_the_room_of_a_zone_file_is_refused() {
+        let (dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        let room = text_bound(&live);
+        manager.set_room_for_tests(room, u64::MAX);
+        let refused = manager.submit_update(command("u2", add("h2", 2)), 210);
+        let Err(UpdateFailed::Refused { rcode, reason }) = refused else {
+            panic!("an update past the room is refused: {refused:?}");
+        };
+        assert_eq!(rcode, Rcode::REFUSED);
+        assert!(reason.contains("one zone file holds"), "{reason}");
+        assert_eq!(transactions(&dir).len(), 1, "nothing appended");
+        let row = manager.control.get(&id("u2")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed);
+
+        // A cap under the bound and at the export: the zone is past it by its bound alone.
+        let export = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .export()
+            .len();
+        manager.set_room_for_tests(u64::try_from(export).unwrap(), u64::MAX);
+        let removal = update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1], b"\x02h1");
+        manager.submit_update(command("u3", removal), 220).unwrap();
+        assert!(!serves(&live, "h1"));
+        let refused = manager.submit_update(command("u4", add("h3", 1)), 230);
+        assert!(
+            matches!(refused, Err(UpdateFailed::Refused { .. })),
+            "{refused:?}"
+        );
+        manager.set_room_for_tests(room, u64::MAX);
+        manager
+            .submit_update(command("u5", add("h3", 1)), 240)
+            .unwrap();
+        assert!(serves(&live, "h3"));
+    }
+
+    /// The bound of a zone is counted record by record once, and then carried by each change,
+    /// which keeps it equal to the bound of the zone served. A new revision counts it once again.
+    #[test]
+    fn the_bound_of_a_zone_is_carried_from_update_to_update() {
+        let (_dir, manager, live) = serving();
+        let counts = || super::super::room::TEXT_COUNTS.with(std::cell::Cell::get);
+        let start = counts();
+        for (name, label) in [("u1", "h1"), ("u2", "h2"), ("u3", "h3")] {
+            manager
+                .submit_update(command(name, add(label, 1)), 200)
+                .unwrap();
+            assert_eq!(
+                manager.kept_text_bound(&example_test()),
+                Some(text_bound(&live))
+            );
+        }
+        assert_eq!(counts() - start, 1, "counted once");
+        // A revision that changes no file of the zone keeps the bound.
+        generation(&manager, "note", note(), 210);
+        manager
+            .submit_update(command("u4", add("h4", 1)), 220)
+            .unwrap();
+        assert_eq!(counts() - start, 1, "carried across the revision");
+        assert_eq!(
+            manager.kept_text_bound(&example_test()),
+            Some(text_bound(&live))
+        );
+    }
+
+    /// A bound that drifted below the records that an update removes refuses the update and is
+    /// dropped, and the next update counts it again (ADR-094).
+    #[test]
+    fn a_bound_that_drifted_refuses_and_is_counted_again() {
+        let (dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        manager.set_text_bound_for_tests(&example_test(), 1);
+        let removal = || update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1], b"\x02h1");
+        let refused = manager.submit_update(command("u2", removal()), 210);
+        let Err(UpdateFailed::Failed { reason }) = refused else {
+            panic!("a drifted bound refuses: {refused:?}");
+        };
+        assert!(reason.contains("counted again"), "{reason}");
+        assert_eq!(transactions(&dir).len(), 1, "nothing appended");
+        assert_eq!(manager.kept_text_bound(&example_test()), None);
+        manager
+            .submit_update(command("u3", removal()), 220)
+            .unwrap();
+        assert_eq!(
+            manager.kept_text_bound(&example_test()),
+            Some(text_bound(&live))
+        );
+    }
+
+    /// A zone past the cap of one master file takes no change whose export grows, though its bound
+    /// falls: the delete of a name of many short records and the add of one long TXT record
+    /// (ADR-094).
+    #[test]
+    fn a_zone_past_the_file_cap_takes_no_change_that_grows_its_text() {
+        let (_dir, manager, live) = serving();
+        crate::command::hand_edit::uncheck_hand_edits();
+        let many: String = (1..=10)
+            .map(|last| format!("big IN A 192.0.2.{last}\n"))
+            .collect();
+        generation(
+            &manager,
+            "many",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                content: format!("{ZONE_RECORDS}{many}"),
+            },
+            150,
+        );
+        manager.set_room_for_tests(1, u64::MAX);
+        // The delete of the name `big`, then an add of a TXT record of 600 octets at `t`.
+        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 2, 0, 0];
+        bytes.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
+        bytes.extend_from_slice(b"\x03big\x07example\x04test\x00\x00\xff\x00\xff\0\0\0\0\0\0");
+        bytes.extend_from_slice(b"\x01t\x07example\x04test\x00\x00\x10\x00\x01\0\0\x01\x2c");
+        bytes.extend_from_slice(&603u16.to_be_bytes());
+        for _ in 0..3 {
+            bytes.push(200);
+            bytes.extend_from_slice(&[b'x'; 200]);
+        }
+        let update = Update::parse(&bytes).unwrap().into_owned();
+        let before = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .clone();
+        let applied = before
+            .update(
+                &update,
+                zone::SerialScheme::Increment,
+                std::time::SystemTime::now(),
+            )
+            .unwrap();
+        let bound = before.text_bound();
+        assert!(
+            applied.change.text_bound_after(bound) < Some(bound),
+            "the bound falls"
+        );
+        assert!(
+            applied.zone.export().len() > before.export().len(),
+            "the text grows"
+        );
+        let refused = manager.submit_update(command("u1", update), 200);
+        let Err(UpdateFailed::Refused { reason, .. }) = refused else {
+            panic!("a change that grows the text past a cap is refused: {refused:?}");
+        };
+        assert!(reason.contains("one zone file holds"), "{reason}");
+    }
+
+    /// A zone past the cap of one file by its export takes no change that only shortens the export:
+    /// the export after must fit the file, which a checkpoint falls back to. Where it fits, the
+    /// shorter text passes, though the bound stays past the cap (ADR-094).
+    #[test]
+    fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
+        let (_dir, manager, live) = serving();
+        crate::command::hand_edit::uncheck_hand_edits();
+        let many: String = (1..=10)
+            .map(|last| format!("big IN A 192.0.2.{last}\n"))
+            .collect();
+        generation(
+            &manager,
+            "many",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                content: format!("{ZONE_RECORDS}{many}"),
+            },
+            150,
+        );
+        let removal = || update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1], b"\x03big");
+        let before = live
+            .load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .clone();
+        let after = before
+            .update(
+                &removal(),
+                zone::SerialScheme::Increment,
+                std::time::SystemTime::now(),
+            )
+            .unwrap()
+            .zone;
+        let export = u64::try_from(after.export().len()).unwrap();
+        assert!(export < u64::try_from(before.export().len()).unwrap());
+        assert!(after.text_bound() > export, "the bound stays past the cap");
+        manager.set_room_for_tests(export - 1, u64::MAX);
+        let refused = manager.submit_update(command("u1", removal()), 200);
+        assert!(
+            matches!(refused, Err(UpdateFailed::Refused { .. })),
+            "a shorter export past the file is refused: {refused:?}"
+        );
+        // The export after must fit the set too, with every other file of the revision.
+        let snapshot = live.load();
+        let record = manager
+            .recorded_generation(snapshot.revision)
+            .unwrap()
+            .unwrap();
+        let path = std::path::PathBuf::from("zones/example-test/records.zone");
+        let file = record
+            .manifest
+            .iter()
+            .find(|entry| entry.path == path)
+            .unwrap()
+            .bytes;
+        let others = record.manifest.iter().map(|entry| entry.bytes).sum::<u64>() - file;
+        manager.set_room_for_tests(export, others + export - 1);
+        let refused = manager.submit_update(command("u2", removal()), 205);
+        assert!(
+            matches!(refused, Err(UpdateFailed::Refused { .. })),
+            "a shorter export past the set is refused: {refused:?}"
+        );
+        manager.set_room_for_tests(export, others + export);
+        manager
+            .submit_update(command("u3", removal()), 210)
+            .unwrap();
+    }
+
+    /// A zone that the running revision lists as unmarked serves its files, so it counts one whole
+    /// master file in the room of the set, as a zone held stopped does: here after a rollback,
+    /// with its head from before (ADR-094).
+    #[test]
+    fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
+        let (_dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        add_room_zone(&manager);
+        let snapshot = live.load();
+        let record = manager
+            .recorded_generation(snapshot.revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.unmarked, ["example-test"]);
+        assert!(matches!(
+            manager.head(&example_test()),
+            Some(Head::At { .. })
+        ));
+        let size = |zone: &str| {
+            let path = std::path::PathBuf::from(format!("zones/{zone}/records.zone"));
+            record
+                .manifest
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+                .bytes
+        };
+        let bound = |id: &str| {
+            snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.id().as_str() == id)
+                .unwrap()
+                .text_bound()
+        };
+        let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
+        // Room for the add with `example-test` at the bound of its files, and none with a whole
+        // file for it.
+        let set = total - size("other-test")
+            + bound("other-test")
+            + (bound("example-test") - size("example-test"))
+            + 300;
+        manager.set_room_for_tests(4000, set);
+        let refused = manager.submit_update(other_command("o1", 7), 400);
+        let Err(UpdateFailed::Refused { reason, .. }) = refused else {
+            panic!("the unmarked zone takes a whole file: {refused:?}");
+        };
+        assert!(reason.contains("a whole configuration holds"), "{reason}");
+    }
+
+    /// The bound is kept under the digest of the journal up to the head, so another history at the
+    /// same place does not take it (ADR-094).
+    #[test]
+    fn the_kept_bound_names_the_history_of_its_journal() {
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let Some(Head::At { history, .. }) = manager.head(&example_test()) else {
+            panic!("a head at the append");
+        };
+        assert_eq!(manager.kept_history(&example_test()), Some(history));
+    }
+
+    /// A zone held stopped counts one whole master file in the room of the set, because the zone
+    /// served lacks its journal: the update of another zone that fits without it is refused with
+    /// it (ADR-094).
+    #[test]
+    fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
+        let (_dir, manager, live) = serving();
+        add_room_zone(&manager);
+        let other = zone::ZoneId::new("other-test").unwrap();
+        let snapshot = live.load();
+        let record = manager
+            .recorded_generation(snapshot.revision)
+            .unwrap()
+            .unwrap();
+        let size = |zone: &str| {
+            let path = std::path::PathBuf::from(format!("zones/{zone}/records.zone"));
+            record
+                .manifest
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+                .bytes
+        };
+        let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
+        let file_cap = 4000;
+        let set = total - size("example-test") + text_bound(&live) + 400;
+        assert!(file_cap - size("other-test") > 400);
+        manager.set_room_for_tests(file_cap, set);
+        manager.stopped.lock().unwrap().insert(
+            other.clone(),
+            std::sync::Arc::from("a test holds it stopped"),
+        );
+        let refused = manager.submit_update(command("u1", add("h1", 1)), 200);
+        let Err(UpdateFailed::Refused { reason, .. }) = refused else {
+            panic!("the stopped zone takes its room: {refused:?}");
+        };
+        assert!(reason.contains("a whole configuration holds"), "{reason}");
+        manager.stopped.lock().unwrap().remove(&other);
+        manager
+            .submit_update(command("u2", add("h1", 1)), 210)
+            .unwrap();
+    }
+
+    /// The room of the set counts every zone with updates past its base: two zones that each fit
+    /// alone refuse the update that their sum passes, and a checkpoint of one, which writes no more
+    /// than its room, makes the room for the other (ADR-094).
+    #[test]
+    fn the_room_of_the_set_counts_every_zone_with_updates() {
+        let (_dir, manager, live) = serving();
+        add_room_zone(&manager);
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        manager.submit_update(other_command("o1", 7), 210).unwrap();
+
+        // The set as the room counts it now: every file, and each zone at its bound in place of
+        // its file.
+        let snapshot = live.load();
+        let record = manager
+            .recorded_generation(snapshot.revision)
+            .unwrap()
+            .unwrap();
+        let size = |zone: &str| {
+            let path = std::path::PathBuf::from(format!("zones/{zone}/records.zone"));
+            record
+                .manifest
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+                .bytes
+        };
+        let other = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "other-test")
+            .unwrap()
+            .text_bound();
+        let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
+        let other_room = other - size("other-test");
+        let now = total + (text_bound(&live) - size("example-test")) + other_room;
+        assert!(
+            other_room > 200,
+            "the other zone takes more than an add: {other_room}"
+        );
+        manager.set_room_for_tests(u64::MAX, now + 50);
+        let refused = manager.submit_update(command("u2", add("h2", 2)), 220);
+        let Err(UpdateFailed::Refused { reason, .. }) = refused else {
+            panic!("an update past the room of the set is refused: {refused:?}");
+        };
+        assert!(reason.contains("a whole configuration holds"), "{reason}");
+
+        made(manager.checkpoint(&zone::ZoneId::new("other-test").unwrap(), 230));
+        manager
+            .submit_update(command("u3", add("h2", 2)), 240)
+            .unwrap();
+        assert!(serves(&live, "h2"));
+    }
+
+    /// The other zone of the tests of the room: `other.test`, with the files of `example.test`.
+    pub(in crate::command) fn add_room_zone(manager: &ConfigManager) {
+        let file = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.into(),
+        };
+        generation(
+            manager,
+            "add-other",
+            Payload::Batch(vec![
+                file(
+                    "zone.toml",
+                    &ZONE_META.replace("example.test", "other.test"),
+                ),
+                file(
+                    "records.zone",
+                    &ZONE_RECORDS.replace("example.test", "other.test"),
+                ),
+            ]),
+            150,
+        );
+    }
+
+    /// The update `name` of `a.other.test`, A 192.0.2.`last`.
+    pub(in crate::command) fn other_command(name: &str, last: u8) -> Command {
+        let mut change = command(name, other_update(last));
+        if let Payload::ZoneUpdate { zone, .. } = &mut change.payload {
+            *zone = zone::ZoneId::new("other-test").unwrap();
+        }
+        change.origin = ChangeOrigin::DynamicUpdate {
+            zone: "other-test".into(),
+        };
+        change
     }
 
     /// A checkpoint is refused for a zone that it cannot bind: one with nothing past its base, one

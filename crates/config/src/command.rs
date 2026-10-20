@@ -270,6 +270,7 @@ pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
 mod remake;
+mod room;
 mod thaw;
 mod updates;
 pub mod view;
