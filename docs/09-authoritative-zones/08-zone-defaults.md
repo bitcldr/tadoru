@@ -199,16 +199,19 @@ The scheme moves the serial for every change that the server makes: an update, a
 through the API, an aging sweep, an ACME challenge, a rollback and `thaw --serial-bump`. A hand edit
 keeps the serial that the operator wrote.
 
-What is built: the update and `thaw --serial-bump` are the producers so far. The thaw reads the
-scheme of the zone, and else of `[zones]` of the running revision, at the time of the thaw.
-`ConfigManager::apply_update` reads the scheme from `[zones]` in the snapshot that the active
-generation published, once per update, so a generation that changes `serial` counts from the next
-update with no restart. It reads the time of the serial under the lock of the applier, from the
-clock that `submit_update_while` takes, and not the moment the update arrived, which the ledger
-keeps. An update that waited for the lock across a midnight gets the new date. A transaction records
-its serial before and after, and the replay of the start checks them and computes none, so a scheme
-changed later does not change what a journal replays to. Each later producer reads the scheme the
-same way. The key of `zone.toml` adds the value of the zone in front of the table.
+What is built: the update, the ACME record of DNS-01, which goes through the path of an update, and
+`thaw --serial-bump` are the producers so far. The thaw reads the scheme of the zone, and else of
+`[zones]` of the running revision, at the time of the thaw. `ConfigManager::apply_update` reads the
+scheme from `[zones]` in the snapshot that the active generation published, once per update, so a
+generation that changes `serial` counts from the next update with no restart. It reads the time of
+the serial under the lock of the applier, from the clock that `submit_update_while` takes, and not
+the moment the update arrived, which the ledger keeps. An update that waited for the lock across a
+midnight gets the new date. A transaction records its serial before and after, and the replay of the
+start checks them and computes none, so a scheme changed later does not change what a journal
+replays to. Each later producer reads the scheme the same way. The key of `zone.toml` adds the value
+of the zone in front of the table. A rollback puts back the files of the generation that it
+restores, with their serial, until the rollback task of `10-dynamic-updates-later.md` moves it
+forward.
 
 ### `query_from`
 
@@ -337,8 +340,16 @@ The RFC index lists these rows as `partial`, and this section is their owner for
       whose target is in a narrower zone comes with it (`03-aname.md`).
 - [x] `SerialScheme` and `next`, with a property test.
 - [x] An update moves the serial by the scheme of `[zones]`.
-- [ ] Every other change that the server makes moves the serial by the scheme of its zone (needs the
-      producers of 06, 07, 09 and 10).
+- [x] The producers that exist move the serial by the scheme of their zone: the ACME record of
+      `09-acme-dns01.md` through the path of an update, and `thaw --serial-bump` of
+      `06-freeze-thaw.md`. A checkpoint and a freeze change no record, and keep the serial of the
+      head.
+- [ ] A record change and the turning of a record off or on through the record route move the
+      serial by the scheme (needs the record change of `07-zone-types.md`).
+- [ ] An aging sweep moves the serial by the scheme (needs aging of `10-dynamic-updates-later.md`).
+- [ ] A rollback moves the serial forward from the last serial that the zone served, by the scheme
+      of the zone (needs the rollback task of `10-dynamic-updates-later.md`). Until then, a rollback
+      serves the serial of the generation that it restores, which is older.
 - [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
       server, and a `name_server` inside the new zone without its address in the request. BIND
       refuses to load a primary zone whose in-zone server has no address.
