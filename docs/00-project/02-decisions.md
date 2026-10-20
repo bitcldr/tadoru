@@ -3361,3 +3361,53 @@ Decided 2026-10-19, with `10-web-console/02-session-and-node.md`.
   - A proxy that ignores `no-store` keeps one copy per cookie, because of `Vary: Cookie`. Whoever
     runs such a proxy in front of the console runs a proxy that stores secrets. The manual says so.
   - A session that grows with each request stays a separate decision. This one does not make it.
+
+## ADR-092: A `PATCH` replaces an array of tables whole, as `[[name]]` blocks
+
+Decided 2026-10-19, with `10-web-console/03-settings-forms.md`.
+
+- **Context:** `server.toml` holds two arrays of tables, `[[forward]]` and
+  `[[negative_trust_anchor]]`, and `blocking.toml` and `clients.toml` hold more. `PATCH` refuses a
+  JSON object, so these change only through a `PUT` of the whole text (gap C3). The web console
+  edits in forms and never sends a file (console ADR-008), so it cannot change a forward at all.
+  `05-storage-layout.md` says that a program edits a file with `toml_edit`, so comments and layout
+  survive. The open task of `03-config-store-and-api/09-http-api.md` planned to write each array as
+  one inline line, `forward = [{ ... }]`, and named the cost: the blocks that a person wrote come
+  back as one long line.
+- **Decision:**
+  1. A JSON array of objects replaces the whole array, for a setting that its rule marks as an
+     array of tables, and for no other setting. This is the rule of JSON Merge Patch for an array
+     ([RFC 7396](https://datatracker.ietf.org/doc/html/rfc7396) section 2). An array of objects
+     for any other setting is refused.
+  2. An array equal to the array of the file changes nothing. Both sides are compared by value,
+     after the default of each rule fills each key that an entry leaves out. The text stays as it
+     is, and a change with no `Idempotency-Key` spends no revision.
+  3. Otherwise the write puts `[[name]]` blocks in the file, not an inline array. The keys of each
+     block come in the order of the rules of its table. A key at its default is left out, unless
+     the entry at the same place of the old array wrote it.
+  4. The comment lines above the n-th block of the file stay above the n-th new block, for each
+     place that both arrays have. The comment lines inside a block are lost. An array that becomes
+     empty keeps the comments above its first block.
+  5. An empty array, and `null`, take every block out of the file.
+  6. A `PATCH` cannot change one entry. `If-Match` keeps two writers from replacing each other.
+- **Why not the alternatives:**
+  - *An inline array.* It keeps no comment either, and it turns the form that the default file and
+    the manual teach into a line a person cannot read.
+  - *A change of one entry by its index, such as `forward[1].to`.* Another writer can add an
+    entry above it, and the index then moves. `If-Match` refuses the whole change in that case
+    anyway. A forward has no identifier to name it by.
+  - *Matching the old blocks to the new ones by their content, such as by `suffix`, to keep the
+    comments inside each.* A change of the `suffix` then loses the comment, and a reader cannot
+    predict which comment stays. The rule by place is one sentence, and the manual can state it.
+- **Consequences:**
+  - The forwarders form of the console works with one `PATCH`.
+  - A form that sends the array it read, with each default filled in, changes nothing and keeps
+    every comment (point 2).
+  - A real change of an array loses the comment lines that a person wrote inside its blocks. A
+    person who keeps notes there uses `PUT` or `tadoru config edit`, which keep the text as
+    written. The manual says so.
+  - `05-storage-layout.md` gains one sentence beside its rule of `toml_edit`: a `PATCH` that changes
+    an array of tables keeps the comments above each block by its place, and loses the comments
+    inside a block.
+  - The same code serves the arrays of tables of `blocking.toml` and `clients.toml`
+    (`05-blocking-and-clients.md`).
