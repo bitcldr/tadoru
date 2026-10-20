@@ -529,10 +529,13 @@ const IN_FLIGHT: usize = TRACKED / 2;
 ///
 /// The count is bounded and the keys were not, so `TRACKED` entries of a key the
 /// caller chose the length of is still memory somebody else decides the size of. A
-/// login carries a user name, which this server refuses past 64 characters, and a
-/// token carries an identifier, which it refuses past 64 as well. The longest key of a
-/// name is a change of one's own password over TCP: `name `, a `/64` of up to 24 characters,
-/// ` account ` and the identifier, which is 102. So nothing this server accepts reaches this bound, with room to spare.
+/// login carries a user name, and no account has one past 64 characters, because the server
+/// refuses such a name when it makes the account. A login may send a longer name, and its key
+/// then passes this bound and counts in the shared bucket below: no account answers to it. A
+/// token carries an identifier, which the server refuses past 64 as well. The longest key of an
+/// account's name is a change of one's own password over TCP: `name `, a `/64` of up to 24
+/// characters, ` account ` and the identifier, which is 102. So no name of an account and no
+/// identifier reaches this bound, with room to spare.
 /// Found by review, three times: once for the bound, and twice for a prefix that pushed a
 /// long name over it and into the shared bucket below.
 const KEY_LONGEST: usize = 128;
@@ -574,6 +577,8 @@ pub struct Key {
     /// does not for an address, whose failures age out with the window, so a caller with one good
     /// account cannot clear its count between guesses at other names.
     clears: bool,
+    /// The class of the attempt, which a refusal names to the count of its door.
+    class: Class,
 }
 
 impl Key {
@@ -600,6 +605,7 @@ impl Key {
             },
             limit: FAILURES,
             clears: true,
+            class,
         }];
         let Some(prefix) = prefix else {
             return keys;
@@ -609,12 +615,14 @@ impl Key {
             text: format!("{word} {prefix}"),
             limit: PREFIX_FAILURES,
             clears: false,
+            class,
         });
         if let Some(wide) = prefix.wide() {
             keys.push(Self {
                 text: format!("{word} {wide}"),
                 limit: WIDE_FAILURES,
                 clears: false,
+                class,
             });
         }
         keys
@@ -663,6 +671,17 @@ impl std::fmt::Display for Prefix {
     }
 }
 
+/// What a line of the log says of a key: its kind and its address. The name or the identifier of
+/// the key is the caller's, and an identifier is half of a credential, so no line carries it.
+fn shown(text: &str) -> &str {
+    let mut words = text.splitn(3, ' ');
+    match (words.next(), words.next()) {
+        (Some("id"), _) => "id",
+        (Some("name"), Some(origin)) => &text[..5 + origin.len()],
+        _ => text,
+    }
+}
+
 /// The key an attempt is counted under.
 fn bucket(key: &str) -> &str {
     if key.len() > KEY_LONGEST {
@@ -695,6 +714,12 @@ struct Count {
     reserved: u32,
     /// When the window of the failures started.
     since: Instant,
+    /// Whether a refusal of this key for its failures logged in this window, so a flood logs one
+    /// line.
+    warned_locked: bool,
+    /// Whether a refusal of this key for its attempts in flight logged in this window. A flag of
+    /// its own, so a key refused in flight first still logs the lockout that follows.
+    warned_in_flight: bool,
 }
 
 impl Count {
@@ -704,6 +729,8 @@ impl Count {
             limit,
             reserved: 0,
             since: Instant::now(),
+            warned_locked: false,
+            warned_in_flight: false,
         }
     }
 
@@ -711,9 +738,21 @@ impl Count {
     /// attempts are still in flight.
     fn age(&mut self) {
         if self.since.elapsed() >= WINDOW {
-            self.failures = 0;
-            self.since = Instant::now();
+            self.restart();
         }
+    }
+
+    /// Start a new window: no failures, and no line logged in it yet.
+    fn restart(&mut self) {
+        self.failures = 0;
+        self.since = Instant::now();
+        self.unwarned();
+    }
+
+    /// Let the next refusal of each kind log again.
+    fn unwarned(&mut self) {
+        self.warned_locked = false;
+        self.warned_in_flight = false;
     }
 }
 
@@ -744,7 +783,7 @@ impl Reservation<'_> {
             count.age();
             if count.failures == 0 {
                 // The window starts at the first failure, not at the first try.
-                count.since = Instant::now();
+                count.restart();
             }
             count.failures = count.failures.saturating_add(1);
         }
@@ -761,6 +800,7 @@ impl Reservation<'_> {
                 count.reserved = count.reserved.saturating_sub(1);
                 if key.clears {
                     count.failures = 0;
+                    count.unwarned();
                 }
                 if count.reserved == 0 && count.failures == 0 {
                     counted.remove(&key.text);
@@ -800,7 +840,10 @@ impl Attempts {
         let keys = normal(keys);
         let mut counted = self.locked();
         counted.retain(|_, count| count.reserved > 0 || count.since.elapsed() < WINDOW);
-        over_limit(&mut counted, &keys)?;
+        if let Err(refused) = over_limit(&mut counted, &keys) {
+            drop(counted);
+            return Err(refused.logged());
+        }
         make_room(&mut counted, &keys)?;
         for key in &keys {
             let count = counted
@@ -823,7 +866,13 @@ impl Attempts {
     /// by the permits, and a flood of logins that wait cannot fill the room of the tries in flight
     /// that a token or a session needs. Found by review.
     pub fn check(&self, keys: &[Key]) -> Result<(), Problem> {
-        over_limit(&mut self.locked(), &normal(keys))
+        let keys = normal(keys);
+        // The lock is released at the end of this block, before the line is written.
+        let refused = {
+            let mut counted = self.locked();
+            over_limit(&mut counted, &keys)
+        };
+        refused.map_err(Refused::logged)
     }
 
     /// [`Attempts::allow`] for identifiers on the socket, one key each, for a test.
@@ -874,23 +923,25 @@ impl Attempts {
 }
 
 /// The answer to an attempt that one of its keys has no room for.
-fn too_many(detail: String) -> Problem {
+fn too_many(class: Class, detail: String) -> Problem {
     Problem::new(
         StatusCode::TOO_MANY_REQUESTS,
         "too-many-attempts",
         "Too many failed attempts",
         detail,
     )
+    .counted(crate::telemetry::Counted::Refused(class))
 }
 
 /// The answer to an attempt that the tries in flight have no room for.
-fn in_flight() -> Problem {
+fn in_flight(class: Class) -> Problem {
     Problem::new(
         StatusCode::TOO_MANY_REQUESTS,
         "too-many-in-flight",
         "Too many attempts at once",
         "too many tries are in flight at once. Wait a second and try again",
     )
+    .counted(crate::telemetry::Counted::Refused(class))
 }
 
 /// The keys of one attempt, each in its bucket, each once. Two keys of one text, such as two long
@@ -916,22 +967,77 @@ fn normal(keys: &[Key]) -> Vec<Key> {
 }
 
 /// The refusal of an attempt one of whose keys has had too many.
-fn over_limit(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), Problem> {
+fn over_limit(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), Refused> {
     for key in keys {
         let Some(count) = counted.get_mut(&key.text) else {
             continue;
         };
         count.age();
         if count.failures.saturating_add(count.reserved) >= key.limit {
-            return Err(if count.failures >= key.limit {
-                let waiting = WINDOW.saturating_sub(count.since.elapsed()).as_secs() + 1;
-                too_many(format!("wait {waiting} seconds and try again"))
+            let locked = count.failures >= key.limit;
+            let warned = if locked {
+                &mut count.warned_locked
             } else {
-                in_flight()
+                &mut count.warned_in_flight
+            };
+            let warning = (!*warned).then(|| Warning {
+                class: key.class,
+                key: shown(&key.text).to_string(),
+                locked,
             });
+            *warned = true;
+            let problem = if locked {
+                let waiting = WINDOW.saturating_sub(count.since.elapsed()).as_secs() + 1;
+                too_many(key.class, format!("wait {waiting} seconds and try again"))
+            } else {
+                in_flight(key.class)
+            };
+            return Err(Refused { problem, warning });
         }
     }
     Ok(())
+}
+
+/// A refusal of [`over_limit`], with the line it logs where it is the first of its key in its
+/// window. The line is written once the lock of the counts is dropped, so a log writer that blocks
+/// stalls no attempt of any door.
+#[must_use = "the line of the first refusal is written by `logged`"]
+struct Refused {
+    problem: Problem,
+    warning: Option<Warning>,
+}
+
+/// What the first refusal of a key in its window logs: bounded fields alone.
+struct Warning {
+    class: Class,
+    key: String,
+    /// Whether the failures reached the limit, rather than the attempts in flight.
+    locked: bool,
+}
+
+impl Refused {
+    /// Write the line, outside the lock, and give the answer.
+    fn logged(self) -> Problem {
+        if let Some(Warning { class, key, locked }) = self.warning {
+            let class = crate::telemetry::class(class);
+            if locked {
+                tracing::warn!(
+                    %class,
+                    ?key,
+                    refusal = "attempts",
+                    "a key of failed attempts reached its limit, so its attempts wait"
+                );
+            } else {
+                tracing::warn!(
+                    %class,
+                    ?key,
+                    refusal = "in_flight",
+                    "a key has as many attempts in flight as its limit, so new ones wait"
+                );
+            }
+        }
+        self.problem
+    }
 }
 
 /// Drop what matters least until the map has room for the new ones of `keys`. Refuse where the
@@ -948,6 +1054,8 @@ fn over_limit(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), 
 /// flush a victim that the attacker had just filled. Refusing new keys instead lets the same fill
 /// lock out every new key. Found by review, four times.
 fn make_room(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), Problem> {
+    // The keys of one attempt share its class.
+    let class = keys.first().map_or(Class::Credential, |key| key.class);
     let keys: Vec<String> = keys.iter().map(|key| key.text.clone()).collect();
     let busy = counted.values().filter(|count| count.reserved > 0).count();
     let idle_keys = keys
@@ -955,7 +1063,7 @@ fn make_room(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), P
         .filter(|key| counted.get(*key).is_none_or(|count| count.reserved == 0))
         .count();
     if busy + idle_keys > IN_FLIGHT {
-        return Err(in_flight());
+        return Err(in_flight(class));
     }
     let new = keys
         .iter()
@@ -968,7 +1076,7 @@ fn make_room(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), P
             .min_by_key(|(_, count)| (count.failures >= count.limit, count.failures, count.since))
             .map(|(key, _)| key.clone())
         else {
-            return Err(in_flight());
+            return Err(in_flight(class));
         };
         counted.remove(&least);
     }
@@ -1222,6 +1330,100 @@ mod tests {
     }
 
     /// `check` refuses as `allow` would, and reserves nothing.
+    /// Each kind of refusal logs once in a window, so a key refused in flight first still logs the
+    /// lockout that follows, where its failures never went back to 0. Each line is written with
+    /// the lock of the counts free, through `allow` and through `check`. Found by review.
+    #[test]
+    fn each_kind_of_refusal_logs_once_with_the_lock_free() {
+        /// Records, for each event, whether the lock of the counts was free.
+        struct Probe(Arc<Attempts>, Arc<Mutex<Vec<bool>>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Probe {
+            fn on_event(
+                &self,
+                _: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let free = self.0.counted.try_lock().is_ok();
+                self.1.lock().unwrap().push(free);
+            }
+        }
+        use std::sync::Arc;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let (kept, _logging) = crate::testing::capture();
+        let attempts = Arc::new(Attempts::default());
+        let free = Arc::new(Mutex::new(Vec::new()));
+        let sink = kept.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || sink.clone()),
+            )
+            .with(Probe(Arc::clone(&attempts), Arc::clone(&free)));
+        let _probing = tracing::subscriber::set_default(subscriber);
+        for _ in 0..3 {
+            fail(&attempts, "k");
+        }
+        let held: Vec<_> = (0..FAILURES - 3)
+            .map(|_| attempts.allow_ids(&["k"]).expect("room"))
+            .collect();
+        attempts
+            .allow_ids(&["k"])
+            .expect_err("the tries in flight fill the key");
+        attempts.check_ids(&["k"]).expect_err("still full");
+        for attempt in held {
+            attempt.failed();
+        }
+        attempts.check_ids(&["k"]).expect_err("at the limit");
+        attempts.allow_ids(&["k"]).expect_err("still at the limit");
+        let logged = kept.text();
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("WARN"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{logged}");
+        assert!(lines[0].contains(r#"refusal="in_flight""#), "{logged}");
+        assert!(lines[1].contains(r#"refusal="attempts""#), "{logged}");
+        assert_eq!(
+            *free.lock().unwrap(),
+            [true, true],
+            "a line was written under the lock"
+        );
+    }
+
+    /// The first refusal of a key logs, after the lock is dropped, and so does the first once its
+    /// window starts again: here the first failure restarts the window that the attempts in flight
+    /// refused in. Each line names its refusal, and a flood adds none.
+    #[test]
+    fn the_first_refusal_of_a_window_logs() {
+        let (kept, _logging) = crate::testing::capture();
+        let attempts = Attempts::default();
+        let held: Vec<_> = (0..FAILURES)
+            .map(|_| attempts.allow_ids(&["k"]).expect("room"))
+            .collect();
+        attempts
+            .check_ids(&["k"])
+            .expect_err("the tries in flight fill the key");
+        attempts.check_ids(&["k"]).expect_err("still full");
+        for attempt in held {
+            attempt.failed();
+        }
+        attempts.check_ids(&["k"]).expect_err("at the limit");
+        attempts.check_ids(&["k"]).expect_err("still at the limit");
+        let logged = kept.text();
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("WARN"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{logged}");
+        assert!(lines[0].contains(r#"refusal="in_flight""#), "{logged}");
+        assert!(lines[1].contains(r#"refusal="attempts""#), "{logged}");
+        assert!(
+            lines.iter().all(|line| line.contains(r#"key="id""#)),
+            "{logged}"
+        );
+    }
+
     #[test]
     fn a_check_reserves_nothing() {
         let attempts = Attempts::default();

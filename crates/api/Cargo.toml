@@ -40,6 +40,8 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# The counts of the doors, on the recorder that the binary installs for every crate.
+metrics.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
@@ -51,6 +53,8 @@ tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 # The hooks of `config` that put a view of the zones in place, for the tests of the zone routes.
 config = { workspace = true, features = ["test-support"] }
+# To read a count of a door that a test makes.
+metrics-exporter-prometheus.workspace = true
 
 [lints]
 workspace = true

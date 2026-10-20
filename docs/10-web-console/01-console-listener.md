@@ -1048,17 +1048,34 @@ to the listening addresses, counts each door address at its own weight.
 The names live in `crates/api/src/telemetry.rs`, with the prefix `dns_` of every metric of the
 workspace, so `tadoru/tests/manual.rs` holds them to `manual/observability.md`:
 
-- `dns_api_connections_open`, a gauge with the label `door`: `api` or `console`.
+- `dns_api_connections_open`, a gauge with the label `door`: `api` or `console`. A connection
+  counts from the moment it takes its place of the door, its handshake included, to its end.
+  The gauge is set to a level that the process keeps for each door, rather than moved by steps:
+  the recorder arrives with the first revision that names `metrics_listen`, maybe after the first
+  connections, and a step down that it never saw go up read -1.
 - `dns_api_tls_handshake_failures_total`, a counter with the labels `door` and `reason`:
   `timeout`, `protocol`, `eof`, `no_certificate` and `challenge`, the reasons of
   `api::tls::Failure`. `timeout`, `protocol` and `eof` are the reasons of `01-dot.md`, and
   `no_certificate` the one of `06-acme.md`. A door answers no TLS-ALPN-01 check, so a ClientHello
   that offers `acme-tls/1` counts as `challenge`.
-- `dns_api_attempts_refused_total`, a counter with the labels `door` and `class`, for each 429.
+- `dns_api_attempts_refused_total`, a counter with the labels `door` and `class`, `login` or
+  `credential`, for each 429 of the failed attempts. The 429 of a flush of the cache and of too
+  many changes at once count elsewhere or not at all.
 - `dns_api_bodies_waiting_total`, a counter with the label `door`, for each 503 `busy`.
 
-A failed login logs at `info` with the door, the client address and the name. The first 429 of a
-key in its window logs at `warn`. A 400 `proxy-header` logs at `warn` with the peer, because it
+The socket counts in none of them. The place that refuses an attempt does not know the door, so
+the problem it answers carries a mark of what to count, and the outermost layer of the router of a
+door counts it with the door. The mark never reaches the wire.
+
+A failed login logs at `info` with the door, the client address and the name. On the socket the
+uid takes the place of the address. Nothing bounds the name of a login, so the line holds it
+escaped and cut to 64 characters, with its length where it was cut. The first 429 of a key in its
+window logs at `warn`, once for each refusal, and a flood logs no more lines until a new window
+starts. A window starts when the old one passes, at a failure of a key with none, and when a
+success clears the key. The line names the class, the kind of the key with its address, and the
+refusal: `attempts` or `in_flight`. It leaves out the door, the name and the identifier, because
+an identifier is half of a credential. It is written after the lock of the counts is dropped, so
+a log that blocks stalls no attempt. A 400 `proxy-header` logs at `warn` with the peer, because it
 means a proxy that somebody set up wrong. No line carries a password, a token or a cookie.
 
 ### What this file leaves out
@@ -1093,7 +1110,7 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
 
 ## Tasks
 
-The first nineteen tasks give exit criterion 3, `api_listen` over TLS. The next nine give exit
+The first twenty tasks give exit criterion 3, `api_listen` over TLS. The next nine give exit
 criteria 1 and 2, the console. The guards and the failed attempts land before the task that
 exposes `api_listen`, so no build serves a TCP door without them. Each task that adds an answer or
 a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_REFERENCE=1`.
@@ -1229,8 +1246,11 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       shutdown. A test holds a request in flight on a door that a revision drops to its answer. A
       move from `api_listen` to `console_listen` in one revision is refused, and the old door
       keeps serving. Exit criterion 3 needs it.
-- [ ] `api_listen` exposed. The refusal of `api_listen` in `node_refusals` goes. The metrics land
-      in `crates/api/src/telemetry.rs`, with their rows in `manual/observability.md`. The packaging
+- [x] The metrics and the logs of the doors. The four metrics of "Metrics and logs" land in
+      `crates/api/src/telemetry.rs`, with their rows in `manual/observability.md`, and the doors
+      count them. A failed login logs at `info`, and the first 429 of a key in its window at
+      `warn`. A test holds each metric to the event that counts it. Exit criterion 3 needs it.
+- [ ] `api_listen` exposed. The refusal of `api_listen` in `node_refusals` goes. The packaging
       test counts the door at 256. `manual/console.md` is a new page that starts with `api_listen`
       and a token. It joins the tables of `manual/README.md` and of `README.md`. Exit criterion 3
       needs it.
