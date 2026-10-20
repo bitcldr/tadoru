@@ -501,6 +501,12 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       because the code implements the encodings it needs, and not every part of the RFC.
 - [ ] The live check: Firefox on mobile data with the DoH URL of this server opens a page. The
       query log shows `https` (needs a public host name and its certificate).
+- [ ] The idle timeout of a connection measures idleness, not age. `serve_http` reads the moment
+      of idleness only when its sleep starts, and closes at that moment if nothing is in flight, so
+      a client that asks every 15 seconds loses its connection 30 seconds after it opened. Look at
+      the clock again when the sleep ends, as `api::tcp` does. A test asks every third of the idle
+      timeout across two timeouts and holds the connection open. Found by the review of the TCP
+      doors of the management API.
 
 ## Testing
 
