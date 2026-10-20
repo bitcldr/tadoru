@@ -118,6 +118,13 @@ It also compares the files of one generation against each other. A group that na
 `blocking.toml` does not define is refused here too, and nothing in your state root is
 touched. [When something is refused](troubleshooting.md) has that refusal and the way out.
 
+An older generation of the archive, which a rollback can make active again, is checked with less
+than the newest one. It is not refused because a `[[forward]]` or a stub zone sits below a cut
+that its zone files lack, because an update can have added that cut to the journal of the zone. Its
+stub zones are not checked against its zones, and the rules of an ANAME that read `node.toml` do not
+run for it. A later rollback to such a generation checks the whole generation against the zones as
+they are then, and can refuse it, because the archive carries no journal.
+
 Then it says what it will replace and what it will delete, and replaces nothing. `--yes`
 is what makes it write. Read the deletion list: a file in your state root that the archive
 does not have is a file the restore removes.

@@ -63,6 +63,45 @@ pub fn check(
     check_zones(root, node, server, zones, stubs)
 }
 
+/// [`check`] for a generation of the history, which a rollback can make active again
+/// (`crate::check_set_of_history`).
+///
+/// One check reads its zones in another way. A `[[forward]]` below the name of a zone passes where
+/// the files lack a cut at or above it, because the journal of the zone can hold one that an update
+/// added, and the archive of a restore carries no journal. A forward at the name of a zone is
+/// still refused, because no update moves the name of a zone. Every other check runs as for the
+/// generation that is made active, on every zone at its files: the ANAMEs of the zone that the
+/// forward is in, and the chains of other zones that enter it, included. Review found the zone
+/// held by its name alone, which dropped those checks. The stub zones and the rule that reads
+/// `node.toml` are left out, as [`check_zones`] says: a rollback checks the whole generation at its
+/// time.
+pub fn check_history(
+    root: &Path,
+    blocking: &Blocking,
+    clients: &Checked,
+    server: &Server,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
+    check_groups(root, blocking, clients)?;
+    zones_read_as(
+        root,
+        None,
+        server,
+        zones,
+        &zone::Stubs::default(),
+        Cuts::OrInTheJournal,
+    )
+}
+
+/// Where a check of the zones finds the cuts of a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cuts {
+    /// In the zones as they are passed: at their files, or with their journals replayed.
+    AsPassed,
+    /// There, or in a journal that the check cannot read: a generation of the history.
+    OrInTheJournal,
+}
+
 /// Check `blocking.toml` and `clients.toml` against each other.
 ///
 /// Two checks, one per direction. Every source a group names is a source `blocking.toml`
@@ -106,7 +145,19 @@ pub fn check_zones(
     zones: &Zones,
     stubs: &zone::Stubs,
 ) -> Result<(), ConfigError> {
-    no_forward_lands_in_a_zone(root, server, zones)?;
+    zones_read_as(root, node, server, zones, stubs, Cuts::AsPassed)
+}
+
+/// [`check_zones`], with the cuts of the zones found as `cuts` says.
+fn zones_read_as(
+    root: &Path,
+    node: Option<&Node>,
+    server: &Server,
+    zones: &Zones,
+    stubs: &zone::Stubs,
+    cuts: Cuts,
+) -> Result<(), ConfigError> {
+    no_forward_lands_in_a_zone(root, server, zones, cuts)?;
     stubs
         .check_against(zones)
         .map_err(|error| crate::zones::stub_set_refused(root, &error))?;
@@ -873,7 +924,8 @@ fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16, u32) {
 /// the router that knows those names.
 ///
 /// A stopped zone is held to its name alone. A forward at its name is refused, and one inside it is
-/// not, because its files can lack a cut that its journal holds.
+/// not, because its files can lack a cut that its journal holds. With `cuts` at
+/// [`Cuts::OrInTheJournal`], every zone is held so for this check alone.
 ///
 /// The refusal names `server.toml`, because the forward is the newer half of the pair and the
 /// suffix is the line to edit. The zone is named in the text, so both sides are in the message.
@@ -881,6 +933,7 @@ fn no_forward_lands_in_a_zone(
     root: &Path,
     server: &Server,
     zones: &Zones,
+    cuts: Cuts,
 ) -> Result<(), ConfigError> {
     for (at, forward) in server.forwards().iter().enumerate() {
         // The operator's own class alone. `Zones::covering` answers with a served zone where no
@@ -890,9 +943,8 @@ fn no_forward_lands_in_a_zone(
             continue;
         };
         let at_apex = forward.suffix() == zone.apex();
-        if zone.cut_at_or_above(forward.suffix()).is_some()
-            || (zone.stopped().is_some() && !at_apex)
-        {
+        let cut_unknown = zone.stopped().is_some() || cuts == Cuts::OrInTheJournal;
+        if zone.cut_at_or_above(forward.suffix()).is_some() || (cut_unknown && !at_apex) {
             continue;
         }
         let problem = match at_apex {
