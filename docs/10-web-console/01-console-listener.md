@@ -604,7 +604,13 @@ counts only from a trusted sender.
    longer in `api_trust` gets no answer: HTTP/2 resets its stream, HTTP/1.1 answers 503 with
    `Connection: close`, and the connection starts its bounded shutdown. Served as an ordinary
    client instead, that peer keeps connections that its cap never counted. This is the rule of
-   DoH (`crates/server/src/https.rs`, `answer`).
+   DoH (`crates/server/src/https.rs`, `answer`). `api::tcp::serve` takes the test of trust as a
+   closure, and a connection that was exempt calls it again for each request. The reset carries
+   `REFUSED_STREAM`, so a client can send the request again on a new connection. A request that
+   arrives after the shutdown of the door starts gets the same reset. The idle close refuses
+   nothing itself. The requests in flight on the connection of a dropped proxy belong to its
+   other users, so each keeps `REQUEST_TIMEOUT`, 35 seconds, rather than the bound of a
+   shutdown.
 5. `guard::remote` makes it, a route layer outside the guard of the role, and the guard, a
    login, a setup, a change of one's own password and `/api/health` count their failures under
    `Remote::client`. A handler that proves its caller again takes `guard::Client`, the client of
@@ -1191,7 +1197,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `manual/troubleshooting.md` gains `proxy-header`. This ticks the task of `09-http-api.md` that
       shrinks `/health` and its `X-Forwarded-For` task. The task as planned held the close of an
       exempt connection as well, which is a task of its own. Exit criterion 3 needs it.
-- [ ] A proxy dropped from `api_trust` loses its exempt connection: `api::tcp::serve` reads the
+- [x] A proxy dropped from `api_trust` loses its exempt connection: `api::tcp::serve` reads the
       trust of each request, and a request on an exempt connection whose peer is no longer in
       `api_trust` gets no answer. HTTP/2 resets its stream, HTTP/1.1 answers 503 with
       `Connection: close`, and the connection starts its bounded shutdown. A test drops the proxy
