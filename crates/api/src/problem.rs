@@ -40,6 +40,9 @@ pub struct Problem {
     /// What is running now. Present on a conflict, and absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_revision: Option<u64>,
+    /// What the door counts of this answer, which never reaches the wire.
+    #[serde(skip)]
+    pub(crate) counted: Option<crate::telemetry::Counted>,
 }
 
 impl Problem {
@@ -54,6 +57,15 @@ impl Problem {
             setting: None,
             line: None,
             current_revision: None,
+            counted: None,
+        }
+    }
+
+    /// This problem, counted by the door as `counted`.
+    pub(crate) fn counted(self, counted: crate::telemetry::Counted) -> Self {
+        Self {
+            counted: Some(counted),
+            ..self
         }
     }
 
@@ -434,18 +446,23 @@ pub fn text_of(body: &[u8]) -> Result<String, Problem> {
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         let status = self.status();
+        let counted = self.counted;
         let body = serde_json::to_string(&self).unwrap_or_else(|_| {
             // Serializing this type cannot fail: it is strings and numbers. The
             // fallback is here because the alternative is `expect`, which the
             // workspace lints deny outside tests.
             String::from(r#"{"type":"/problems/internal","title":"Internal error","status":500}"#)
         });
-        (
+        let mut answer = (
             status,
             [(header::CONTENT_TYPE, "application/problem+json")],
             body,
         )
-            .into_response()
+            .into_response();
+        if let Some(counted) = counted {
+            answer.extensions_mut().insert(counted);
+        }
+        answer
     }
 }
 
