@@ -3037,3 +3037,271 @@ Decided 2026-10-19, with the zone routes of `09-authoritative-zones/07-zone-type
     reason. The kernel has nothing to say about a caller on a network address.
   - `crates/api/src/zones.rs`, `zone_changes.rs`, `03-config-store-and-api/09-http-api.md` and the
     test that a socket caller needs a credential change with this decision.
+
+## ADR-088: The management API gets two TLS listeners, with the node's certificate and its own ports
+
+Decided 2026-10-19, with `10-web-console/01-console-listener.md`. It lifts the refusal of `api_listen` in the way that ADR-018 foresaw, and it decides the
+three questions that ADR-018 left open: how many listeners, which certificate, and whether the
+console shares port 443 with DNS over HTTPS (DoH).
+
+- **Context:** ADR-018 refuses `api_listen` until the listener carries TLS, and ADR-086 gives that
+  listener to phase 10. The web console is a static export with no server of its own (console
+  ADR-001). It needs an origin that serves its files and the API together, so the browser calls
+  `/api` with no CORS (cross-origin resource sharing). Console ADR-004 asks for two listeners,
+  `console_listen` and `api_listen`, and says that the server's ADR wins where the two disagree.
+  The node already has one certificate, from two files (ADR-059) or from ACME. It already has a
+  TLS listener on port 443 where DoH runs. A homelab often forwards port 443 of its router to that
+  listener, so a phone outside the house reaches DoH.
+- **Decision:**
+  1. `node.toml` gains `console_listen` and `api_listen`. Each is a list of addresses, empty by
+     default. An empty list binds no port. `console_listen` serves the console files and every
+     route under `/api`. `api_listen` serves the routes under `/api` alone. The default ports are
+     8443 and 8453.
+  2. Both always carry TLS. No setting serves either of them over plain HTTP.
+  3. Both serve the one certificate of the node: the source of ADR-059 or the certificate that
+     ACME orders. A non-empty list needs a certificate source. A console under a host name of its
+     own puts that name on the same certificate, in `acme_names` or in the files.
+  4. Neither list shares an address and port with another listener, DoH included. One TCP
+     address and port serves one protocol, as the other listeners already say. The console can
+     take port 443 on an address where `https_listen` does not.
+  5. A wildcard address is refused in both lists. The operator names the interface that reaches
+     the API.
+  6. A request over TCP carries none of the trust of the socket. ADR-025, ADR-031, ADR-032,
+     ADR-041 and ADR-087 already say that the kernel's word does not travel. This decision makes it
+     the rule of the code: a TCP listener inserts no peer credential into a request.
+  7. No CORS. No answer carries an `Access-Control-` header, and `OPTIONS` answers 405.
+  8. The session cookie gets `Secure` on both listeners. The socket keeps it without the flag.
+  9. The `api` crate holds the two listeners, their TLS configuration and their handshake. It does
+     not depend on `server`. The listeners answer no TLS-ALPN-01 challenge, and the configuration
+     refuses `acme_challenge = "tls-alpn-01"` where one of them takes port 443. So the authority
+     never meets a listener that cannot answer it.
+  10. `api_listen` changes from one string to a list. The reader still takes the old string form,
+      so a hand-written `api_listen = ""` in an active generation does not stop a start.
+- **Why not the alternatives:**
+  - **One listener on port 443 for DoH and the console.** One port and one public certificate is
+    the simplest setup for a phone and a browser outside the house. But a DoH listener is meant
+    for strangers: `encrypted_allow_recursion` is often every address, so that a phone works from
+    anywhere. The login page of the management API then faces the whole internet on the port that
+    every scanner tries first. The two also want different rules on one socket. DoH takes 1000
+    connections, bodies of 64 KiB and its own proxy header rules. The console takes a strict
+    policy, cookies and a body limit per route. A listener that sends each path to one of two
+    services can keep the DNS path clear of axum, so ADR-001 does not forbid it. The reasons
+    against it are the exposure and the operation. An address that is open to strangers for DoH
+    is then open to them for the login page too. One firewall rule cannot tell the two apart.
+  - **One port, split by the server name of the handshake (SNI).** Two host names on one port 443,
+    one for DoH and one for the console. SNI is routing data, so a choice by it is sound, and many
+    proxies work that way. But both services are still on one address, so a stranger who reaches
+    DoH reaches the login page by sending the other name. The exposure is the same as one
+    listener, with a shared accept loop and a table of names to keep in step.
+  - **`console_listen` alone, with the API on it.** A script reaches the API there too. But a build
+    without the console then has no TCP door at all. A network of scripts and a network of browsers
+    also cannot get two addresses with two firewall rules.
+  - **A certificate of its own for the console.** Two certificate sources double the slots, the
+    generation lock of ACME, the health entries and the reload. One certificate can carry both
+    names, because the server ignores SNI.
+  - **A certificate that the server makes itself where no source is named.** A browser warns on
+    every visit, and an operator who clicks through the warning once clicks through it for an
+    attacker too. A node with no certificate keeps the socket.
+  - **A wildcard address.** TCP can serve one, unlike UDP (ADR-035). But it reaches every interface,
+    also the WAN side of a router that the operator forgot. The listener is the management API, so
+    the operator names the network.
+  - **The handshake of `server::tls`.** It knows the challenge table and the DNS metrics. `api`
+    then depends on `server`, and `server` depends on `pipeline`. The architecture forbids `api`
+    to depend on `pipeline`. A handshake of about 40 lines in `api` costs less than that edge.
+  - **Keep `api_listen` a string.** A dual-stack node then picks one family for its API, and the
+    two doors have two shapes. The list costs one bump of `info.version` (ADR-020), because
+    `GET /api/node` changes the type of a field.
+- **Consequences:**
+  - ADR-018 is met, not reversed. Its refusal of `api_listen` goes, because the listener carries
+    TLS.
+  - A node that names neither list has the doors that it has today: the socket alone.
+  - A browser by the IP address of the node gets a warning where the certificate holds names
+    alone. The manual tells the operator to open the console by a name of the certificate.
+  - A cookie is not isolated by port (RFC 6265 section 8.5). Another web service on the same host
+    name receives the session cookie for a path under `/api`. The manual tells the operator to give
+    the console a host name that no other web service shares.
+  - Managing the server from outside the house needs a second forwarded port, or a VPN. That is
+    the cost of keeping the login page off port 443 of DoH.
+  - `01-architecture.md` gains the rule that `api` holds the listeners of the management API and
+    never depends on `server`. The `description` of `api` changes.
+  - The descriptor budget of `packaging/` counts each address of the two lists.
+
+## ADR-089: `api_trust` names the proxies of the API, and failed attempts count per address
+
+Decided 2026-10-19, with `10-web-console/01-console-listener.md`. It supersedes part of ADR-018. This replaces two sentences of the Consequences of
+ADR-018: "`X-Forwarded-For` handling stays unbuilt" and "The failed-attempt limit counts per
+identifier rather than per address". The rest of ADR-018 stands.
+
+- **Context:** ADR-018 left both unbuilt, because nothing reached the socket through a proxy and a
+  socket has no address. The TLS listeners of the management API change both facts. A caller has
+  an address, and a homelab often puts Caddy, nginx or Traefik in front of every web service. Today
+  a login counts its failures under `uid:<n> <name>`. Over TCP the uid is gone, and a count per
+  name alone lets any stranger lock `admin` out. That is gap S2 of
+  `docs/99-reference/admin-portal-gaps.md`. A count per address lets each stranger lock out only
+  the users who share its address. Behind a proxy, though, every user has the address of the
+  proxy, so one stranger behind it locks out everybody. ADR-033 says that a claim counts only from
+  a trusted sender, and `http_trust` already names the proxies that DoH believes. Two more facts
+  shape the counts. `Attempts::allow` counts an attempt on the way in, so a hundred guesses at once
+  cannot all pass before one is counted. And a console polls every 15 seconds with a good session.
+  A count that a success adds to and never takes back then locks the console out of itself.
+- **Decision:**
+  1. `node.toml` gains `api_trust`, up to 16 addresses or subnets of reverse proxies, and
+     `api_client_header`, the header that they name a client in. `api_trust` is empty by default,
+     and the header is `X-Forwarded-For`. Entries of `api_trust` that together hold every address
+     of a family are refused, the rule of `proxy_protocol_from`.
+  2. For each request from a peer in `api_trust`, the TLS listeners of the API read the last
+     address of the last field of that header. That entry is the one that the proxy wrote. A proxy
+     that sends no such header, or no single address in it, gets 400 with the problem type
+     `proxy-header`. The address is a fact of the request, not of the connection, because a proxy
+     carries many users on one connection.
+  3. From any other peer, the header changes nothing, and the peer is the client.
+  4. Failed attempts fall in two classes, each with its own keys: logins (a password, a setup
+     token, the current password of a change) and credentials (a token, a session).
+  5. Over TCP, each class counts per prefix of the client: the whole IPv4 address, or the first 64
+     bits of an IPv6 address, 30 a minute. A second key counts per IPv6 `/48`, 120 a minute. A login
+     also counts per name and prefix, 10 a minute. A token or a session also counts per identifier,
+     10 a minute, as today.
+  6. Each key holds the failures that are done and the reservations in flight. A check takes the
+     keys of one attempt under one lock. Only where every key is under its limit does it reserve
+     one on each, and it returns a `Reservation`. A `Reservation` ends in one of three ways.
+     `failed` turns it into a failure. `succeeded` takes it back. A drop takes it back and counts
+     nothing. A drop covers a busy server, an error of the store and a cancelled request.
+     A success also clears the failures that are done on the key of its name or identifier. It
+     leaves the reservations of other attempts, and the failures on a key of an address. So the
+     limit of a name is the ten that the constant says.
+  7. A login checks every key of its class before it waits for the hashing permit.
+  8. A credential that proves no caller gets 401 on every protected route and on the open health
+     route, and it counts. A request with no credential gets liveness alone from the health route.
+     The other open routes read no credential, so a dead cookie never stands between a user and a
+     new login.
+  9. The socket keeps `uid:<n> <name>` and has no key of an address. Points 4, 6 and 7 hold there.
+  10. The listeners of the API read no PROXY protocol header.
+- **Why not the alternatives:**
+  - **`http_trust` for both.** One list of the proxies of this node is less to write. But the two
+    lists grant two powers. A proxy in `http_trust` names the DNS client of a query, and it is
+    exempt from the connection cap of DoH. A proxy in `api_trust` names the address that the
+    failed logins of the management API count under. An operator can put a public proxy in front
+    of DoH and keep the console on the LAN. One list then trusts the public proxy for both.
+  - **One fixed header.** Most proxies send `X-Forwarded-For`, but DoH already takes a header
+    setting for a proxy that sends `X-Real-IP`. The same shape on both is one rule to learn.
+  - **`Forwarded` of RFC 7239.** It carries quoted IPv6 addresses, ports and names that hide an
+    address, which `08-encrypted-transports/02-doh.md` rejected for the same reasons.
+  - **A count per name across addresses.** It lets any stranger lock that name out for everybody,
+    which is gap S2 over the network.
+  - **A count per prefix alone.** It bounds a stranger to 30 failures a minute. The key of a name
+    narrows the guesses at one name to 10 of those.
+  - **A key per IPv6 address, or per `/64` alone.** One host has a whole `/64`, and a home
+    connection often has a `/56` or a `/48`. A key per address gives an attacker 2^64 fresh
+    counts. A key per `/64` alone gives one with a `/48` 65536 of them.
+  - **A count only on a failure.** Then a hundred guesses at once all pass the check before the
+    first failure is counted, which is the race that counting on the way in closed.
+  - **A count on the way in with no refund.** Then each good request of a console that polls adds
+    a count, and the console locks itself out within a minute.
+  - **A success that clears the whole key, as today.** Then a good try clears the reservations of
+    bad tries in flight beside it, and a mix of good and bad tries passes the limit of an
+    identifier. A reservation that a busy server keeps locks out a user who did nothing wrong.
+  - **One budget for both classes.** Then a stranger who sends bad tokens to the open health route
+    uses up the budget that a login needs.
+  - **Liveness for a credential that proves no caller.** A dead session cookie then looks alive to
+    the console, and a revoked token looks alive to a monitor. A 401 says what happened.
+  - **A trusted proxy without the header counts as itself.** A proxy that somebody set up wrong
+    then looks like one user, and every user shares its count, in silence. The 400 shows the fault
+    at once. It is the rule of DoH.
+- **Consequences:**
+  - The open task of `03-config-store-and-api/09-http-api.md` for `X-Forwarded-For` and the task of
+    `10-auth-tokens.md` for a count per address close with this.
+  - Behind a proxy that is not in `api_trust`, or behind one NAT (network address translation)
+    router, every user shares one count of the address. The manual says so beside both settings.
+  - A stranger with many `/48`s still reaches the last bound, the four hashing permits of
+    `10-auth-tokens.md`. A login then waits up to five seconds and answers 503. The socket is the
+    way in that such a stranger cannot reach.
+  - An operator who puts every address in `api_trust` lets any machine choose its own address.
+    The refusal of a whole family stops the plain form of that mistake, not a list of the wrong
+    subnets.
+  - The door reads one hop of proxy, as DoH does. Behind two proxies, every user has the address
+    of the outer one.
+  - The audit rows still carry no address. Phase 15 owns the audit log.
+
+## ADR-090: The console is one pinned release, unpacked by a script and embedded by a feature
+
+Decided 2026-10-19, with `10-web-console/01-console-listener.md`. The maintainer chose the split of
+a script and a build, as RustFS does it, with the pin of this repository. This is the server half of
+console ADR-004, which says that the server records it in an ADR of its own.
+
+- **Context:** RustFS takes the newest release of its console at build time. Its script
+  `build-rustfs.sh` downloads the zip and unpacks it into a folder, and the crate `rust-embed`
+  embeds that folder. So two builds of one commit can ship two consoles. Console ADR-004 asks for
+  one pinned build instead. The console repository, `Tadoru-DNS/tadoru-console`, publishes each
+  release as a zip file with its SHA-256, and its build is reproducible (console `05-release.md`).
+  The names of its files hold the route groups of the console, such as `(dashboard)`. The same zip
+  holds `csp-hashes.json`, the hashes that the content security policy of the server must carry
+  (console ADR-017). A developer of the server, and the CI of every pull request, build without a
+  network and without the console. This repository has no release workflow yet.
+- **Decision:**
+  1. `crates/console-files/console.toml` is the pin. It holds the version, the URL and the
+     SHA-256 of one release, and a list of every file of that release with its own SHA-256. A new
+     console is a commit that changes the pin.
+  2. `scripts/fetch-console.sh` downloads the pinned zip with `curl`, checks its SHA-256 against
+     the pin, and unpacks it with `unzip` into a fresh directory. It renames that directory onto
+     `crates/console-files/unpacked/`. With `--pin <version>`, it writes a new pin from a release
+     and the `.sha256` file published beside it.
+  3. The binary has the Cargo feature `console`, off by default. It turns on `api/console`, and
+     that turns on the crate `console-files` with its feature `embed`. A build without the
+     feature has no console file, and its preflight refuses a non-empty `console_listen`.
+  4. `build.rs` fetches nothing and unpacks nothing. With the feature, it reads the directory that
+     `TADORU_CONSOLE_DIR` names, or `crates/console-files/unpacked/`. No directory fails the build,
+     and the message names the script.
+  5. `build.rs` follows no link and takes regular files alone. It computes the SHA-256 of each
+     file and compares it with the list of the pin. A file that the list lacks fails the build, and
+     so does a listed file that is missing or whose digest differs.
+  6. Each path follows the rules of a name: UTF-8 with no control character, `\`, `%`, `?` or
+     `#`, no empty segment, and no `.` or `..` segment. Parentheses are allowed. Each extension
+     must be in the closed table of types. The bounds are 4096 files and 64 MiB.
+  7. `csp-hashes.json` must hold the keys `script-src` and `style-src` alone, with values of the
+     form `'sha256-<base64>'` alone. Any other value fails the build, so a console release cannot
+     put `'unsafe-inline'` or a host into the policy of the server.
+  8. The build measures the policy. It warns past 4 KiB and fails past 16 KiB.
+  9. `build.rs` writes a table with `include_bytes!` of each checked file, its type, its tag and
+     the policy. No crate embeds the files.
+  10. The server serves each file as it is: no rewrite, no prefix and no compression.
+  11. Before `console_listen` serves a console, the pin names a console release that reads every
+      field of the server in the shape that it has at that time. The last task of the phase moves
+      the pin to the console release that takes the final `info.version` of the phase.
+- **Why not the alternatives:**
+  - **"Latest" at build time, as RustFS does.** One commit of the server then names no console, and
+    a test of the server passes against a console that nobody pinned.
+  - **The files in this repository.** Each release then adds megabytes of generated JavaScript to
+    the history, and a review of a console update reads a diff of minified files.
+  - **A download inside `build.rs`.** An offline build and a sandboxed one then fail, and a build
+    script that reaches the network is a build that a reader cannot reproduce from the source tree.
+  - **A zip reader of our own in Rust, over `flate2`.** It is about 150 lines of a parser that this
+    server has no other use for, with its own tests of a format. `unzip` already does that work,
+    outside the build. The list of digests then checks every file that `unzip` wrote, so a fault
+    of the unpack fails the build rather than reaching the binary.
+  - **The `zip` crate.** It is a proven reader, but it is a new dependency for one use at build
+    time, with features for formats that this build never reads. The same list of digests makes
+    any reader enough.
+  - **One digest of the zip alone, checked by the build.** It proves which zip the script fetched,
+    and nothing about the directory that the build reads. A file left from an older unpack, or
+    added by hand, then enters the binary. The list of each file closes that.
+  - **The `rust-embed` crate, as RustFS does.** It walks the folder again by its own rules, apart
+    from the checks, so a file that the checks never saw can enter the binary. It guesses a type
+    through `mime_guess`, which disagrees with the closed table. And it is a new dependency where
+    `include_bytes!` of the checked files does the same.
+  - **A policy for each page.** The header is shorter, but the console tests one policy with every
+    hash on every page. A page then meets a policy that its own test never sent. It waits for a
+    map of hashes per page from the console.
+- **Consequences:**
+  - `cargo build` and `cargo test` need no download. A build with the feature needs the script
+    first, or `TADORU_CONSOLE_DIR`. The script needs `curl`, `unzip` and a SHA-256 tool, and the
+    image build installs them in its build stage.
+  - A new console is one run of `scripts/fetch-console.sh --pin <version>` and a commit of the
+    pin, whose list shows each file that changed.
+  - A new kind of file in the console, such as a new image type, is a change of the table of types
+    here before the pin can move.
+  - The policy carries every inline script hash of the export, so its header grows with the
+    console. The manual names the buffer setting of a proxy, such as `proxy_buffer_size` of nginx.
+  - The architecture gains the crate `console-files`, which is pure and depends on nothing in the
+    workspace. `api` depends on it only with its feature `console`.
+  - The image holds the console. A release binary holds it once a release workflow exists. A build
+    from source holds it only where the builder asks for the feature.
