@@ -18,6 +18,11 @@ run.
 This page is rendered from the server's own route definitions, so an answer here is an
 answer this build gives.
 
+Every answer carries `Cache-Control: no-store`, so no browser or proxy keeps one. Every answer
+also carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
+`Cross-Origin-Resource-Policy: same-origin`.
+
 ## Getting in
 
 The API listens on a Unix domain socket, never on a port. Every example below
@@ -86,13 +91,18 @@ sends as null.
 Liveness, and what is running.
 
 Open: no credentials, because a monitoring system has to be able to ask whether the
-server is up.
+server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
+whole report needs a credential of any role. A credential that proves nobody is 401 there,
+and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
+socket answers the whole report to every caller.
 
 This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Health`](#schema-health) as `application/json` | The server is answering |
+| 200 | [`Health`](#schema-health) or [`Liveness`](#schema-liveness) as `application/json` | The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, too many failed attempts with this credential, or too many attempts at once |
 
 ```bash
 curl -s --unix-socket $S \
@@ -2534,6 +2544,16 @@ What the last pass over one source did.
 | `state` | string | yes | What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. |
 | `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
+
+<a id="schema-liveness"></a>
+
+### Liveness
+
+The open answer of `/api/health` on a TCP door, to a caller with no credential.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `live` | boolean | yes | Always `true`: a server that cannot answer this does not answer at all. |
 
 <a id="schema-login"></a>
 
