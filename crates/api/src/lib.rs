@@ -581,11 +581,22 @@ fn inode(_path: &std::path::Path) -> Option<u64> {
 /// (ADR-086), and until then this says so and names the setting to change.
 pub fn refuse_tcp_without_authentication(address: std::net::SocketAddr) -> String {
     format!(
-        "api_listen is {address}, and nothing encrypts that listener yet: a token \
+        "api_listen names {address}, and nothing encrypts that listener yet: a token \
          or a session cookie sent over plain HTTP is one any machine on the path \
-         can read and reuse. Set api_listen to \"\" in node.toml. ADR-018 keeps the \
+         can read and reuse. Set api_listen = [] in node.toml. ADR-018 keeps the \
          management API on the socket in the runtime directory until a listener \
          with TLS arrives in phase 10"
+    )
+}
+
+/// Refuse an address of `console_listen` while this server serves no console
+/// (`10-web-console/01-console-listener.md`). The listener and the console files come in later
+/// tasks, and until then this says so and names the setting to change.
+pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
+    format!(
+        "console_listen names {address}, and this release does not serve the console yet. Set \
+         console_listen = [] in node.toml. The management API stays on the socket in the \
+         runtime directory"
     )
 }
 

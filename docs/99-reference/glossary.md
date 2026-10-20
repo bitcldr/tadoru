@@ -39,6 +39,7 @@ abbreviations on first use; this is the quick lookup.
 | DHCID                                 | DHCP Identifier record ([RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701)): marks a name as the name a DHCP server registered |
 | DHCP                                  | Dynamic Host Configuration Protocol ([RFC 2131](https://datatracker.ietf.org/doc/html/rfc2131))                                                                                                         |
 | DNAME                                 | Delegation Name record ([RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672)): maps every name below its owner to the same labels below its target |
+| Door                                  | One way into the management API: the socket `api.sock`, an address of `api_listen`, or an address of `console_listen` (`10-web-console/01-console-listener.md`) |
 | DNSKEY                                | A zone's public key record (RFC 4034 section 2). A DS record in the parent names one of them |
 | DNSSEC                                | DNS Security Extensions: cryptographic signing of DNS data                                                                                                                                              |
 | DO                                    | DNSSEC OK: the EDNS flag that asks for DNSSEC records in an answer ([RFC 3225](https://datatracker.ietf.org/doc/html/rfc3225)) |

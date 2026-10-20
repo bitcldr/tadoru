@@ -342,18 +342,27 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # metrics_listen = "127.0.0.1:9153"
 
-#: Where the management API listens on the network, or empty for the socket alone.
+#: Where to serve the web console and the management API on one origin, over
+#: TLS. An address with a port after it, or without one to use 8443. The rules
+#: of listen apply, and an address and port of another TCP listener is refused.
+#: Empty by default, and an address here needs the two certificate files or
+#: acme_names.
 #:
 #: The socket in the runtime directory is always served, and it is how the
-#: command-line interface and a local dashboard reach this server. An address here
-#: is an extra listener on the network.
-#:
-#: A server started with this set refuses to start, and says why. Authentication
-#: exists, and it is what makes a network listener possible rather than safe: a
-#: token or a session cookie sent over plain HTTP is one any machine on the path
-#: can read and reuse. Phase 10 lifts this with a listener that carries TLS (ADR-018).
+#: command-line interface reaches this server. This release refuses an address
+#: here, because it does not serve the console yet.
 
-# api_listen = ""
+# console_listen = []
+
+#: Where to serve the management API alone, over TLS, for a script on another
+#: host. An address with a port after it, or without one to use 8453. The rules
+#: of console_listen apply. Empty by default.
+#:
+#: This release refuses an address here, and says why: a token or a session
+#: cookie sent over plain HTTP is one any machine on the path can read and reuse.
+#: Phase 10 lifts this with a listener that carries TLS (ADR-018).
+
+# api_listen = []
 
 #: }}}
 
@@ -1585,9 +1594,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file` and `tls_server_name` are not among the
-        // 37, for the reason `root_hints` gives below: they have no default, so the file names them
+        // 38, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 37);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 38);
         // `root_hints` is not among the 42. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

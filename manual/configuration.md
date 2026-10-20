@@ -26,7 +26,8 @@ because every setting in it is about this machine's own network.
 | -------------------- | -------------------- | ------------------ | -------------------------------------------------------------- |
 | `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry            |
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
-| `api_listen`         | `""`                 | One address        | Refused today, whatever it says. The API keeps to its socket   |
+| `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Refused today |
+| `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS. Refused today          |
 | `udp_workers`        | `0`                  | 0 to 256           | UDP workers, each with its own socket. Zero means one per core |
 | `exclude_ports`      | `[]`                 | Ports and ranges   | Source ports no query goes out from, such as a port a VPN uses |
 | `rate_bypass`        | `[]`                 | Up to 64 entries   | Clients no rate limit applies to, such as a monitoring box     |
@@ -56,6 +57,26 @@ client discards that reply. An IPv4 address written as an IPv6 address is refuse
 knows none of them. The same address twice can be bound once, and the second failure names the
 wrong listener. An empty list is a server that answers nothing.
 
+### The doors of the API
+
+The management API always answers on its socket in the runtime directory. `console_listen` and
+`api_listen` add doors on the network, each with TLS. `console_listen` serves the web console and
+the API on one address, and `api_listen` serves the API alone, for a script on another host. Both
+are empty by default, and an empty list binds no port.
+
+This release refuses an address in either list, and the refusal says why. The doors and the
+console arrive with phase 10. An address in `api_listen` is refused, because a token over plain
+HTTP is one any machine on the path can read and reuse.
+
+An entry of either list follows the rules of `listen`. A port left out defaults to 8443 for
+`console_listen` and to 8453 for `api_listen`. A wildcard address is refused too, so you name the
+network that reaches the API. An address and port of one list cannot be in the other list, or in
+`listen`, `tls_listen`, `https_listen`, `http_listen`, `acme_http_listen` or `metrics_listen`. An
+address in either list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+
+Older releases wrote `api_listen` as one string. A file with `api_listen = ""` or one address in
+quotes still reads, as an empty list or a list of one.
+
 ### DNS over TLS
 
 Three settings turn on DNS over TLS, which a phone set to use this server as its Private DNS
@@ -70,8 +91,8 @@ the revision that adds it is applied, and stops when a revision removes it. No r
 
 An entry of `tls_listen` follows the rules of `listen`, and a port left out defaults to 853.
 Port 53 is refused, because it carries plain DNS. An address and port that `listen` also names is
-refused, because one TCP port is plain or encrypted, not both. `metrics_listen` and `api_listen`
-cannot take an address of `tls_listen` either.
+refused, because one TCP port is plain or encrypted, not both. `metrics_listen`,
+`console_listen` and `api_listen` cannot take an address of `tls_listen` either.
 
 To move an address and port from one of `listen`, `tls_listen`, `https_listen` and `http_listen`
 to another, use two revisions. Remove it from the first list in one revision, and add it to the
@@ -195,13 +216,16 @@ The server refuses these values:
 - `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One certificate
   serves every name, so it comes from the files or from ACME, not both.
 - `acme_names` with `acme_terms_agreed = false`. Only you can agree to the terms.
-- `acme_names` with no address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
-  A certificate that nothing serves spends a limit of the authority for nothing.
+- `acme_names` with no address in `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`,
+  `console_listen` or `api_listen`. A certificate that nothing serves spends a limit of the
+  authority for nothing.
 - `acme_challenge = "http-01"` with an empty `acme_http_listen`.
 - `acme_challenge = "tls-alpn-01"` with an empty `tls_listen` and an empty `https_listen`. The
   authority checks over TCP, and `quic_listen` and `http3_listen` use UDP.
+- `acme_challenge = "tls-alpn-01"` with an address of `console_listen` or `api_listen` on port
+  443. The authority asks on port 443, and a door of the API answers no challenge.
 - An entry of `acme_http_listen` that breaks a rule of `tls_listen`, or that another TCP listener,
-  `metrics_listen` or `api_listen` names. A port left out defaults to 80.
+  `metrics_listen`, `console_listen` or `api_listen` names. A port left out defaults to 80.
 - An `acme_directory` that is not one of the two names and not an `https://` URL.
 - An entry of `acme_contact` that is not a `mailto:` address.
 

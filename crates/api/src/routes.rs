@@ -1832,7 +1832,7 @@ async fn read_server(
             body = config::raw::Node,
             description = "The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
             headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
-            example = json!({"listen": ["127.0.0.1:5300"], "metrics_listen": "127.0.0.1:9153", "api_listen": "", "udp_workers": 0, "allow_recursion": ["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]}),
+            example = json!({"listen": ["127.0.0.1:5300"], "metrics_listen": "127.0.0.1:9153", "api_listen": [], "udp_workers": 0, "allow_recursion": ["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]}),
         ),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and the running generation has no such file"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
@@ -3019,7 +3019,7 @@ async fn log_in(
     //
     // A connection whose uid nothing could read shares one bucket per name, which is what every
     // caller did before. Nothing ships a listener that produces one: the socket is the only
-    // door, and `api_listen` is refused (ADR-018).
+    // door, and `api_listen` and `console_listen` are refused (ADR-018).
     let guessing = match from {
         Some(local) => format!("uid:{} {name}", local.uid),
         None => format!("unknown {name}"),

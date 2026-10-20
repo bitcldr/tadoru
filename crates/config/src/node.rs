@@ -25,8 +25,11 @@ const DEVELOPMENT_PORT: u16 = 5300;
 /// Where the metrics endpoint listens when the address names no port.
 const METRICS_PORT: u16 = 9153;
 
-/// Where the management API listens when an address names no port.
-const API_PORT: u16 = 8053;
+/// Where `console_listen` listens when an address names no port.
+const CONSOLE_PORT: u16 = 8443;
+
+/// Where `api_listen` listens when an address names no port. Not 8053, the port of `http_listen`.
+const API_PORT: u16 = 8453;
 
 /// Where DNS over TLS listens when an address names no port (RFC 7858 section 3.1).
 const TLS_PORT: u16 = 853;
@@ -140,7 +143,8 @@ pub struct Node {
     ecs_trust: Vec<dns_proto::IpNet>,
     proxy_protocol_from: Vec<dns_proto::IpNet>,
     metrics_listen: Option<SocketAddr>,
-    api_listen: Option<SocketAddr>,
+    console_listen: Vec<SocketAddr>,
+    api_listen: Vec<SocketAddr>,
     udp_workers: Workers,
     exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
     outbound_addresses: Vec<IpAddr>,
@@ -384,16 +388,20 @@ impl Node {
         self.udp_workers
     }
 
-    /// Where the management API listens on the network, or `None` for the socket
-    /// alone.
+    /// Where to serve the web console and the API on one origin, over TLS. Empty for none.
+    /// TCP alone, and no address here is also in another TCP list
+    /// (`10-web-console/01-console-listener.md`).
+    pub fn console_listen(&self) -> &[SocketAddr] {
+        &self.console_listen
+    }
+
+    /// Where to serve the API alone over TLS, for a script on another host. Empty for none.
     ///
-    /// The socket in the runtime directory is always served. This is the extra
-    /// one, and until something can authenticate a caller the server refuses to
-    /// start with it set: a management interface on a network address that nobody
-    /// has to prove anything to is worse than one that is not there
-    /// (`09-http-api.md`).
-    pub fn api_listen(&self) -> Option<SocketAddr> {
-        self.api_listen
+    /// The socket in the runtime directory is always served. These are the addresses of a door on
+    /// the network, and the preflight of the binary refuses them until the door carries TLS
+    /// (ADR-018). It refuses an address of [`Node::console_listen`] until it serves the console.
+    pub fn api_listen(&self) -> &[SocketAddr] {
+        &self.api_listen
     }
 
     /// How many UDP workers can be asked for. Past the top the sockets cost
@@ -577,6 +585,41 @@ impl Node {
                 "TCP",
             )?,
         };
+        // The two doors of the API are TCP, and one port serves one of them. So a door meets every
+        // TCP list of DNS, and the other door.
+        let console_listen = match raw.console_listen {
+            None => defaults.console_listen,
+            Some(entries) => listener_addresses(
+                file,
+                "console_listen",
+                &entries,
+                CONSOLE_PORT,
+                &[
+                    ("listen", &listen),
+                    ("tls_listen", &tls_listen),
+                    ("https_listen", &https_listen),
+                    ("http_listen", &http_listen),
+                ],
+                "TCP",
+            )?,
+        };
+        let api_listen = match raw.api_listen {
+            None => defaults.api_listen,
+            Some(raw::AddressList(entries)) => listener_addresses(
+                file,
+                "api_listen",
+                &entries,
+                API_PORT,
+                &[
+                    ("listen", &listen),
+                    ("tls_listen", &tls_listen),
+                    ("https_listen", &https_listen),
+                    ("http_listen", &http_listen),
+                    ("console_listen", &console_listen),
+                ],
+                "TCP",
+            )?,
+        };
         // One UDP port serves one protocol as well. `listen` holds UDP on every entry, and the two
         // QUIC lists hold UDP alone, so they meet `listen` and each other, never `tls_listen`.
         let quic_listen = match raw.quic_listen {
@@ -641,7 +684,7 @@ impl Node {
         };
         let http_client_header = match raw.http_client_header {
             None => defaults.http_client_header,
-            Some(name) => header_name(file, name)?,
+            Some(name) => header_name(file, "http_client_header", name)?,
         };
         let tls_files = match (raw.tls_certificate_file, raw.tls_private_key_file) {
             (None, None) => None,
@@ -682,6 +725,8 @@ impl Node {
                 ("tls_listen", &tls_listen),
                 ("https_listen", &https_listen),
                 ("http_listen", &http_listen),
+                ("console_listen", &console_listen),
+                ("api_listen", &api_listen),
             ],
         )?;
         let acme = crate::certificate::active(
@@ -693,7 +738,14 @@ impl Node {
                 any_tls: !tls_listen.is_empty()
                     || !https_listen.is_empty()
                     || !quic_listen.is_empty()
-                    || !http3_listen.is_empty(),
+                    || !http3_listen.is_empty()
+                    || !console_listen.is_empty()
+                    || !api_listen.is_empty(),
+                door_on_443: console_listen
+                    .iter()
+                    .chain(&api_listen)
+                    .copied()
+                    .find(|door| door.port() == HTTPS_PORT),
             },
         )?;
         let certified = tls_files.is_some() || acme.is_some();
@@ -702,6 +754,12 @@ impl Node {
             ("https_listen", &https_listen, "DNS over HTTPS"),
             ("quic_listen", &quic_listen, "DNS over QUIC"),
             ("http3_listen", &http3_listen, "DNS over HTTP/3"),
+            ("console_listen", &console_listen, "the console"),
+            (
+                "api_listen",
+                &api_listen,
+                "the management API on the network",
+            ),
         ] {
             if !addresses.is_empty() && !certified {
                 return Err(ConfigError::invalid(
@@ -792,60 +850,45 @@ impl Node {
             ));
         }
 
-        // The same rules as the metrics endpoint: an empty string is a decision,
-        // a missing line is the default, and a port has to be written.
-        let api_listen = match raw.api_listen.as_deref() {
-            None => defaults.api_listen,
-            Some("") => None,
-            Some(text) => {
-                let address = check::address(file, "api_listen", text, API_PORT)?;
-                check::not_port_zero(file, "api_listen", address)?;
-                if listen
+        // The metrics endpoint is TCP too, and it can be a wildcard, which holds the port on every
+        // address.
+        if let Some(metrics) = metrics_listen
+            && let Some((setting, door)) = [
+                ("console_listen", &console_listen),
+                ("api_listen", &api_listen),
+            ]
+            .into_iter()
+            .find_map(|(setting, doors)| {
+                doors
                     .iter()
-                    .chain(&tls_listen)
-                    .chain(&https_listen)
-                    .chain(&http_listen)
-                    .any(|dns| overlaps(*dns, address))
-                {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "api_listen",
-                        format!(
-                            "{address} is also a DNS listener, and one address serves \
-                             one of them"
-                        ),
-                    ));
-                }
-                if metrics_listen.is_some_and(|metrics| overlaps(metrics, address)) {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "api_listen",
-                        format!("{address} is also the metrics endpoint"),
-                    ));
-                }
-                Some(address)
-            }
-        };
+                    .find(|door| overlaps(**door, metrics))
+                    .map(|door| (setting, *door))
+            })
+        {
+            return Err(ConfigError::invalid(
+                file,
+                "metrics_listen",
+                format!(
+                    "{metrics} is also in {setting} as {door}, and one address serves one of them"
+                ),
+            ));
+        }
 
-        // The HTTP-01 listener and the two endpoints are TCP too, and one port serves one of them.
-        for (setting, endpoint) in [
-            ("metrics_listen", metrics_listen),
-            ("api_listen", api_listen),
-        ] {
-            if let Some(endpoint) = endpoint
-                && let Some(taken) = acme_settings
-                    .http_listen
-                    .iter()
-                    .find(|http| overlaps(**http, endpoint))
-            {
-                return Err(ConfigError::invalid(
-                    file,
-                    setting,
-                    format!(
-                        "{endpoint} is also in acme_http_listen as {taken}, and one address serves one of them"
-                    ),
-                ));
-            }
+        // The HTTP-01 listener is TCP too, and one port serves one of them. The doors meet it in
+        // the check of `acme_http_listen`.
+        if let Some(endpoint) = metrics_listen
+            && let Some(taken) = acme_settings
+                .http_listen
+                .iter()
+                .find(|http| overlaps(**http, endpoint))
+        {
+            return Err(ConfigError::invalid(
+                file,
+                "metrics_listen",
+                format!(
+                    "{endpoint} is also in acme_http_listen as {taken}, and one address serves one of them"
+                ),
+            ));
         }
 
         let udp_workers = match raw.udp_workers {
@@ -944,6 +987,7 @@ impl Node {
             ecs_trust,
             proxy_protocol_from,
             metrics_listen,
+            console_listen,
             api_listen,
             udp_workers,
             exclude_ports,
@@ -998,9 +1042,10 @@ impl Default for Node {
             ecs_trust: Vec::new(),
             proxy_protocol_from: Vec::new(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
-            // The socket alone. An address here is the operator's decision and it
-            // needs authentication to be one this server will act on.
-            api_listen: None,
+            // The socket alone. An address on the network is the operator's decision, and it needs
+            // a certificate.
+            console_listen: Vec::new(),
+            api_listen: Vec::new(),
             udp_workers: Workers::PerCore,
             exclude_ports: Vec::new(),
             // The kernel chooses, by the rules of RFC 6724, which is right on a machine with one
@@ -1114,12 +1159,19 @@ fn absolute_path(
 
 /// Whether two TCP sockets bound to these addresses want the same port of the same address.
 ///
-/// A DNS listener is never a wildcard, but the metrics endpoint and the API can be. A wildcard
-/// holds the port on every address, so `0.0.0.0:853` and `127.0.0.1:853` cannot both be bound.
-/// Either family's wildcard counts for both, because an IPv6 wildcard socket can take IPv4 too.
+/// A listener is never a wildcard, but the metrics endpoint can be. A wildcard holds the port on
+/// every address of its family, so `0.0.0.0:853` and `127.0.0.1:853` cannot both be bound. An IPv6
+/// wildcard holds IPv4 too, because an IPv6 socket can take IPv4, and an IPv4 wildcard holds no
+/// IPv6 address. An IPv4 address written as an IPv6 one, such as `[::ffff:0.0.0.0]`, is the IPv4
+/// address it writes.
 fn overlaps(one: SocketAddr, other: SocketAddr) -> bool {
+    let holds = |wildcard: IpAddr, address: IpAddr| match wildcard {
+        IpAddr::V4(four) => four.is_unspecified() && address.is_ipv4(),
+        IpAddr::V6(six) => six.is_unspecified(),
+    };
+    let (one_ip, other_ip) = (one.ip().to_canonical(), other.ip().to_canonical());
     one.port() == other.port()
-        && (one.ip() == other.ip() || one.ip().is_unspecified() || other.ip().is_unspecified())
+        && (one_ip == other_ip || holds(one_ip, other_ip) || holds(other_ip, one_ip))
 }
 
 /// `tls_listen`, read and checked: the rules of `listen`, with port 853 as the default.
@@ -1274,14 +1326,14 @@ fn url_path(file: &Path, path: String) -> Result<String, ConfigError> {
     Ok(path)
 }
 
-/// `http_client_header`, checked: a header name as RFC 9110 section 5.1 writes one, a token of
+/// A header name for `setting`, checked: a name as RFC 9110 section 5.1 writes one, a token of
 /// the characters it lists.
-fn header_name(file: &Path, name: String) -> Result<String, ConfigError> {
+fn header_name(file: &Path, setting: &str, name: String) -> Result<String, ConfigError> {
     let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
     if name.is_empty() || !name.chars().all(token) {
         return Err(ConfigError::invalid(
             file,
-            "http_client_header",
+            setting,
             format!("{name:?} is not a header name. Write one such as \"X-Forwarded-For\""),
         ));
     }
@@ -1595,12 +1647,15 @@ impl From<&Node> for raw::Node {
                     .map(|address| address.to_string())
                     .unwrap_or_default(),
             ),
-            // Off is written as the empty string, which is how the file says it.
-            api_listen: Some(
-                node.api_listen
-                    .map(|address| address.to_string())
-                    .unwrap_or_default(),
+            console_listen: Some(
+                node.console_listen
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             ),
+            api_listen: Some(raw::AddressList(
+                node.api_listen.iter().map(ToString::to_string).collect(),
+            )),
             udp_workers: Some(match node.udp_workers {
                 Workers::PerCore => 0,
                 Workers::Fixed(n) => u32::try_from(n.get()).unwrap_or(u32::MAX),
@@ -2190,8 +2245,12 @@ mod tests {
             "also in acme_http_listen",
         );
         refused(
-            "api_listen = \"0.0.0.0:80\"\nacme_http_listen = [\"192.168.1.2\"]\n",
-            "also in acme_http_listen",
+            "api_listen = [\"192.168.1.2:80\"]\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "also in api_listen",
+        );
+        refused(
+            "console_listen = [\"192.168.1.2:80\"]\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "also in console_listen",
         );
         // A listener needs a certificate from one source or the other.
         refused("tls_listen = [\"192.168.1.2\"]\n", "or acme_names");
@@ -2240,7 +2299,7 @@ mod tests {
                 r#"api_listen = "192.168.1.2:853"{}"#,
                 with(r#""192.168.1.2""#)
             ),
-            "api_listen",
+            "192.168.1.2:853 is also in tls_listen",
         );
         // A wildcard holds the port on every address, so it cannot be bound beside a listener.
         refused(
@@ -2252,7 +2311,7 @@ mod tests {
         );
         refused(
             &format!(r#"api_listen = "[::]:853"{}"#, with(r#""127.0.0.1""#)),
-            "api_listen",
+            "[::]:853 listens on every address",
         );
         refused(
             r#"
@@ -2262,11 +2321,13 @@ mod tests {
             "metrics_listen",
         );
         refused(
-            r#"
-            metrics_listen = "0.0.0.0:8053"
-            api_listen = "127.0.0.1:8053"
-            "#,
-            "api_listen",
+            &format!(
+                r#"
+            metrics_listen = "0.0.0.0:8453"
+            api_listen = ["127.0.0.1:8453"]
+            {CERTIFICATE}"#
+            ),
+            "0.0.0.0:8453 is also in api_listen as 127.0.0.1:8453",
         );
         assert!(
             parse(&format!(
@@ -2275,6 +2336,9 @@ mod tests {
             ))
             .is_ok()
         );
+        // An IPv4 wildcard holds no IPv6 port.
+        let text = format!(r#"metrics_listen = "0.0.0.0:853"{}"#, with(r#""::1""#));
+        assert!(parse(&text).is_ok(), "{:?}", parse(&text));
     }
 
     /// The files go as a pair, a listener needs them, and a relative path names a file nobody
@@ -2777,11 +2841,15 @@ mod tests {
     /// literal that skipped the checks.
     #[test]
     fn a_node_survives_a_round_trip_through_the_file_shape() {
-        let named = r#"
+        let named = &format!(
+            r#"
             listen = ["10.0.0.1:53", "[2001:db8::1]:5300"]
             metrics_listen = ""
             udp_workers = 7
-        "#;
+            console_listen = ["10.0.0.1", "[2001:db8::1]:9443"]
+            api_listen = ["10.0.0.2:8453", "2001:db8::2"]
+            {CERTIFICATE}"#
+        );
 
         for node in [Node::default(), parse(named).unwrap()] {
             let text = toml::to_string(&raw::Node::from(&node)).unwrap();
@@ -2799,39 +2867,228 @@ mod tests {
         assert!(error.line.is_some(), "the parser gave no place");
     }
 
-    /// The API listener is off by default, reads an address, and cannot share one
-    /// with something else that wants the same socket.
+    /// The two doors of the API are off by default, read lists of addresses with their own default
+    /// ports, and need a certificate (`10-web-console/01-console-listener.md`, "The settings").
     #[test]
-    fn the_api_listener_is_off_until_an_address_says_otherwise() {
-        assert!(parse("").unwrap().api_listen.is_none());
-        assert!(parse(r#"api_listen = """#).unwrap().api_listen.is_none());
+    fn the_doors_of_the_api_are_off_until_an_address_says_otherwise() {
+        let node = parse("").unwrap();
+        assert!(node.console_listen().is_empty());
+        assert!(node.api_listen().is_empty());
 
-        let node = parse(r#"api_listen = "127.0.0.1:8053""#).unwrap();
-        assert_eq!(node.api_listen.unwrap().port(), 8053);
-        // The port is optional, as it is everywhere else in this file.
+        let node = parse(&format!(
+            r#"
+            console_listen = ["192.168.1.2", "[fd00::2]:9443"]
+            api_listen = ["192.168.1.2"]
+            {CERTIFICATE}"#
+        ))
+        .unwrap();
+        let ports = |doors: &[SocketAddr]| doors.iter().map(SocketAddr::port).collect::<Vec<_>>();
+        assert_eq!(ports(node.console_listen()), [8443, 9443]);
+        assert_eq!(ports(node.api_listen()), [8453]);
+    }
+
+    /// `api_listen` was one string, and a file of an older release still reads: `""` is an empty
+    /// list, and one address is a list of one. It writes back as a list.
+    #[test]
+    fn api_listen_still_reads_the_string_of_an_older_release() {
+        assert!(parse(r#"api_listen = """#).unwrap().api_listen().is_empty());
+        assert!(parse("api_listen = []").unwrap().api_listen().is_empty());
+        let node = parse(&format!(r#"api_listen = "127.0.0.1:8053"{CERTIFICATE}"#)).unwrap();
         assert_eq!(
-            parse(r#"api_listen = "10.0.0.1""#)
-                .unwrap()
-                .api_listen
-                .unwrap()
-                .port(),
-            8053
+            node.api_listen(),
+            [SocketAddr::from(([127, 0, 0, 1], 8053))]
         );
+        let written = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(
+            written.contains("api_listen = [\"127.0.0.1:8053\"]"),
+            "{written}"
+        );
+        let refused = toml::from_str::<raw::Node>("api_listen = 8453").expect_err("a number");
+        assert!(
+            refused.to_string().contains("a list of addresses"),
+            "{refused}"
+        );
+    }
 
-        for (text, expected) in [
-            (r#"api_listen = "127.0.0.1:0""#, "port"),
-            (
-                "listen = [\"127.0.0.1:5300\"]\napi_listen = \"127.0.0.1:5300\"",
-                "DNS listener",
+    /// Each refusal of the doors, by the setting it names and the words its message carries.
+    #[test]
+    fn what_a_door_of_the_api_refuses() {
+        let refused = |text: &str, setting: &str, words: &str| {
+            let error = parse(text).expect_err(text);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{text}: {error}");
+            assert!(error.problem.contains(words), "{text}: {}", error.problem);
+        };
+        for door in ["console_listen", "api_listen"] {
+            let with = |entries: &str| format!("{door} = [{entries}]{CERTIFICATE}");
+            refused(&with(r#""dns.example.net""#), door, "is not an address");
+            refused(&with(r#""0.0.0.0""#), door, "listens on every address");
+            refused(&with(r#""[::]:8443""#), door, "listens on every address");
+            refused(&with(r#""192.168.1.2:0""#), door, "port");
+            refused(&with(r#""::ffff:192.168.1.2""#), door, "written as an IPv6");
+            refused(
+                &with(r#""192.168.1.2:9000", "192.168.1.2:9000""#),
+                door,
+                "named twice",
+            );
+            for other in ["listen", "tls_listen", "https_listen", "http_listen"] {
+                refused(
+                    &format!(
+                        "{other} = [\"192.168.1.2:9000\"]\n{}",
+                        with(r#""192.168.1.2:9000""#)
+                    ),
+                    door,
+                    &format!("also in {other}"),
+                );
+            }
+            refused(
+                &format!("{door} = [\"192.168.1.2\"]"),
+                door,
+                if door == "console_listen" {
+                    "and the console needs a certificate"
+                } else {
+                    "and the management API on the network needs a certificate"
+                },
+            );
+            // QUIC and HTTP/3 are UDP, so a door can take the same port.
+            assert!(
+                parse(&format!(
+                    r#"quic_listen = ["192.168.1.2:9000"]
+                    http3_listen = ["192.168.2.2:9000"]
+                    {}"#,
+                    with(r#""192.168.1.2:9000", "192.168.2.2:9000""#)
+                ))
+                .is_ok()
+            );
+        }
+        // One TCP address and port serves one door.
+        refused(
+            &format!(
+                r#"console_listen = ["192.168.1.2:9000"]
+                api_listen = ["192.168.1.2:9000"]{CERTIFICATE}"#
             ),
-            (
-                "metrics_listen = \"127.0.0.1:9153\"\napi_listen = \"127.0.0.1:9153\"",
-                "metrics",
+            "api_listen",
+            "also in console_listen",
+        );
+        refused(
+            &format!(
+                r#"console_listen = ["192.168.1.2:9153"]
+                metrics_listen = "0.0.0.0:9153"{CERTIFICATE}"#
             ),
-        ] {
-            let error = parse(text).expect_err("that address is taken");
-            assert_eq!(error.setting.as_deref(), Some("api_listen"), "{text}");
-            assert!(error.problem.contains(expected), "{}", error.problem);
+            "metrics_listen",
+            "also in console_listen as 192.168.1.2:9153",
+        );
+        // An IPv4 address written as an IPv6 one is that IPv4 address, the wildcard as well.
+        for metrics in ["[::ffff:0.0.0.0]:9153", "[::ffff:192.168.1.2]:9153"] {
+            refused(
+                &format!(
+                    r#"api_listen = ["192.168.1.2:9153"]
+                    metrics_listen = "{metrics}"{CERTIFICATE}"#
+                ),
+                "metrics_listen",
+                "also in api_listen as 192.168.1.2:9153",
+            );
+        }
+        // An IPv6 wildcard holds IPv4 too, and an IPv4 wildcard holds no IPv6 address.
+        refused(
+            &format!(
+                r#"console_listen = ["192.168.1.2:9153"]
+                metrics_listen = "[::]:9153"{CERTIFICATE}"#
+            ),
+            "metrics_listen",
+            "also in console_listen",
+        );
+        assert!(
+            parse(&format!(
+                r#"console_listen = ["[::1]:9153"]
+                metrics_listen = "0.0.0.0:9153"{CERTIFICATE}"#
+            ))
+            .is_ok()
+        );
+        refused(
+            &format!(
+                r#"console_listen = ["[::1]:9153"]
+                metrics_listen = "[::]:9153"{CERTIFICATE}"#
+            ),
+            "metrics_listen",
+            "also in console_listen as [::1]:9153",
+        );
+        // The IPv4 wildcard written as an IPv6 address is the IPv4 wildcard, and holds no IPv6 port.
+        assert!(
+            parse(&format!(
+                r#"console_listen = ["[::1]:9153"]
+                metrics_listen = "[::ffff:0.0.0.0]:9153"{CERTIFICATE}"#
+            ))
+            .is_ok()
+        );
+    }
+
+    /// The doors are TLS listeners for the rules of ACME, and TLS-ALPN-01 meets no door on port
+    /// 443, because the authority asks there and a door answers no challenge.
+    #[test]
+    fn acme_counts_the_doors_and_keeps_tls_alpn_off_their_port() {
+        let acme = r#"
+            acme_names = ["dns.example.net"]
+            acme_terms_agreed = true
+        "#;
+        for door in ["console_listen", "api_listen"] {
+            let node = parse(&format!(
+                "{door} = [\"192.168.1.2\"]\nacme_challenge = \"dns-01\"{acme}"
+            ))
+            .unwrap();
+            assert!(node.acme().is_some(), "{door} serves the certificate");
+
+            let error = parse(&format!(
+                "https_listen = [\"192.168.1.2\"]\n{door} = [\"192.168.1.3:443\"]\n\
+                 acme_challenge = \"tls-alpn-01\"{acme}"
+            ))
+            .expect_err("a door on 443");
+            assert_eq!(error.setting.as_deref(), Some("acme_challenge"));
+            assert!(
+                error.problem.contains("192.168.1.3:443"),
+                "{}",
+                error.problem
+            );
+
+            // A door on 443 stands where the authority asks elsewhere, or where no authority asks.
+            assert!(
+                parse(&format!(
+                    "{door} = [\"192.168.1.3:443\"]\nacme_http_listen = [\"192.168.1.3\"]{acme}"
+                ))
+                .is_ok(),
+                "http-01"
+            );
+            assert!(
+                parse(&format!(
+                    "{door} = [\"192.168.1.3:443\"]\nacme_challenge = \"dns-01\"{acme}"
+                ))
+                .is_ok(),
+                "dns-01"
+            );
+            assert!(
+                parse(&format!("{door} = [\"192.168.1.3:443\"]{CERTIFICATE}")).is_ok(),
+                "files"
+            );
+            // Another port leaves the challenge to DoH on 443.
+            assert!(
+                parse(&format!(
+                    "https_listen = [\"192.168.1.2\"]\n{door} = [\"192.168.1.3\"]\n\
+                     acme_challenge = \"tls-alpn-01\"{acme}"
+                ))
+                .is_ok()
+            );
+            // A door alone does not answer TLS-ALPN-01, so it still needs tls_listen or
+            // https_listen.
+            let error = parse(&format!(
+                "{door} = [\"192.168.1.3\"]\nacme_challenge = \"tls-alpn-01\"{acme}"
+            ))
+            .expect_err("no DNS listener over TCP");
+            assert!(
+                error
+                    .problem
+                    .contains("tls_listen and https_listen are empty"),
+                "{}",
+                error.problem
+            );
         }
     }
 

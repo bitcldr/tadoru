@@ -144,8 +144,11 @@ pub(crate) struct RawAcme {
 pub(crate) struct Listeners {
     /// Whether `tls_listen` or `https_listen` names an address, which TLS-ALPN-01 needs.
     pub tls_over_tcp: bool,
-    /// Whether any encrypted listener names an address.
+    /// Whether any encrypted listener names an address, the two doors of the API included.
     pub any_tls: bool,
+    /// An address of `console_listen` or `api_listen` on port 443, where the authority asks a
+    /// TLS-ALPN-01 challenge that no door answers.
+    pub door_on_443: Option<SocketAddr>,
 }
 
 /// The ACME entries, each checked on its own. Every entry is read even while ACME is off, so a
@@ -265,7 +268,7 @@ pub(crate) fn active(
             file,
             "acme_names",
             "names a certificate, and no encrypted listener would serve it. Name an address in \
-             tls_listen, https_listen, quic_listen or http3_listen",
+             tls_listen, https_listen, quic_listen, http3_listen, console_listen or api_listen",
         ));
     }
     let challenge = match settings.challenge {
@@ -289,7 +292,22 @@ pub(crate) fn active(
                  answers it",
             ));
         }
-        ChallengeKind::TlsAlpn01 => AcmeChallenge::TlsAlpn01,
+        ChallengeKind::TlsAlpn01 => match listeners.door_on_443 {
+            // The authority asks on port 443, and a door of the API answers no challenge
+            // (`10-web-console/01-console-listener.md`).
+            Some(door) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "acme_challenge",
+                    format!(
+                        "is \"tls-alpn-01\", and the authority asks it on port 443, where {door} \
+                         is a door of the API that answers no challenge. Move the door to another \
+                         port, or set acme_challenge = \"http-01\" or \"dns-01\""
+                    ),
+                ));
+            }
+            None => AcmeChallenge::TlsAlpn01,
+        },
         // The record goes into a zone, so no listener of its own is needed. The check against the
         // zones needs them, and they are not in this file.
         ChallengeKind::Dns01 => AcmeChallenge::Dns01 {
