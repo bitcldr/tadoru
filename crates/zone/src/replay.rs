@@ -150,6 +150,31 @@ pub enum ReplayError {
     Broken { sequence: u64, error: ZoneError },
 }
 
+impl ReplayError {
+    /// The sequence of the transaction that does not replay, or `None` for a zone that takes no
+    /// transaction at all.
+    pub fn sequence(&self) -> Option<u64> {
+        match self {
+            Self::BuiltIn { .. } | Self::Stopped { .. } => None,
+            Self::Kind { sequence, .. }
+            | Self::MarkHoldsRecords { sequence, .. }
+            | Self::FreezeMovesSerial { sequence, .. }
+            | Self::FreezeSerial { sequence, .. }
+            | Self::OffSoa { sequence }
+            | Self::Refreshed { sequence }
+            | Self::Class { sequence, .. }
+            | Self::NotZoneData { sequence, .. }
+            | Self::SerialNotAhead { sequence, .. }
+            | Self::SerialBefore { sequence, .. }
+            | Self::NotHeld { sequence, .. }
+            | Self::NotOff { sequence, .. }
+            | Self::Held { sequence, .. }
+            | Self::SerialAfter { sequence, .. }
+            | Self::Broken { sequence, .. } => Some(*sequence),
+        }
+    }
+}
+
 impl Zone {
     /// The zone after `transaction`, a change that the journal holds.
     ///

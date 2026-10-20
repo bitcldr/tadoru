@@ -922,8 +922,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
 - `ConfigManager::replay_journals` (`crates/config/src/command/updates.rs`) takes the snapshot of
   the running revision at the start and gives it back with the journal of each operator's zone
   replayed onto it. Each zone reads its journal after the base of its marks, or after the base of
-  the header where the revision marks no journal, and replays each whole transaction past it with
-  `Zone::replay`. A journal with history that no revision marked is replayed only where the ledger
+  the header where the revision marks no journal, and replays the whole transactions past it with
+  `Zone::replay_all`, which builds the zone once. A journal with history that no revision marked is replayed only where the ledger
   says it was made while this revision was served (ADR-076). One made under another revision, or one
   whose first revision the ledger does not know or cannot read, is not replayed onto these files. A
   journal that holds no transaction past its header needs no such witness, but the ledger and the
@@ -1268,7 +1268,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     remake, which refuses the same state.
   - The point is `--at`, or else the last good frame. A good frame is a whole frame before the
     first bad one. A bad frame is past the floor and does not replay onto the zone of the revision,
-    which is at the floor. A frame with the sequence of a mark that counts and another checksum is
+    which is at the floor. The frames before the first mark that differs replay together
+    (`Zone::replay_all`), and a bad frame is one whose transaction that replay refuses. So a run
+    that breaks a rule and mends it is good where the whole prefix before that mark folds, as it is
+    for a start, and its history is kept only then. A point given with `--at` replays the prefix up
+    to it on its own, so a point inside a repair, after the break and before the mend, is
+    refused. A frame with the sequence of a mark that counts and another checksum is
     bad too. So is a mark that counts below the header base, which the file does not hold. A
     journal that does not replay is damage, so a cut that kept such a frame would stop again. Where
     no frame is bad, the last good frame is the last whole frame. That is the frame before the
@@ -1526,7 +1531,9 @@ A damaged journal has a way back. `tadoru zone journal cut <zone-id> [--at <sequ
 the server stopped. It keeps the frames up to the point, each with its sequence number and
 checksum, and writes them into a journal with a new id. The point is `--at`, or else the last good
 frame of the file. That is the last whole frame before the first frame that does not replay, or
-that differs from a mark that counts. Where no frame is bad, it is the frame before the damage, or
+that differs from a mark that counts. The frames before that mark replay together, so a run that
+breaks a rule and mends it is good where that whole prefix folds. A point given with `--at` inside
+the repair is refused. Where no frame is bad, it is the frame before the damage, or
 the last frame of a journal that ends short with no damage. Its header also records the point and
 the id of the journal it came from, and the ledger records the same link (ADR-079). It takes the
 order of the remake (ADR-079), and a second run finishes a link that the ledger records. The
@@ -1716,22 +1723,26 @@ served holds the journal up to that place. Any other head, or none, replays the 
 files, as before. A journal with no transaction, or one whose base is its head already, goes to the
 replay too, which says why it takes no checkpoint. The checkpoint builds its files once, under the
 lock of the applier, and the staging of its command takes that build. Benchmarks found that the
-checkpoint grew by about 1.6 s per transaction, with a replay in each of its two builds.
+checkpoint grew by about 1.6 s per transaction, with a replay one by one. With the fold, a
+checkpoint of a journal of 100 takes about 7.9 s, and one after one update about 6.8 s
+(`benchmarks.md`).
 
 Three triggers make a zone due: more than 1,000 transactions past its base, more than 4 MiB of them,
-or a work of their replay past `CHECKPOINT_REPLAY`, 4,000,000 (ADR-081). A start and the check of a
-generation rebuild the whole zone for each transaction, at about 7 µs a record. So the work is the
-size of the zone after each transaction past the base, summed, and the third trigger holds the
-replay of one zone to about 28 s. The work of a replay counts the records turned off with the rest.
+or a work of their replay past `CHECKPOINT_REPLAY`, 4,000,000 (ADR-081). The work is the size of the
+zone after each transaction past the base, summed. A replay that folds builds the zone once, so the
+third trigger keeps two reasons (ADR-097). It bounds a replay that the fold refuses, which then
+replays one by one at about 7 µs a record, to about 28 s per zone. It also bounds how often a large
+zone checkpoints, and so the rate of generations. The work of a replay counts the records turned off with the rest.
 A record turned off or on counts 0, one added off adds one, and one deleted while off takes one
 away. The work only grows, so a zone that shrinks does not fall back
 below the limit, and the tick that reads it again keeps it due. Against the strict limit, a zone of
 100,000 records that keeps its size is due at its 41st transaction, one of 10,000 at its 401st, and
 one of 4,000 records or fewer at its 1,001st, by the limit of transactions. The bound is per zone,
 and it is soft. A due zone gives way to updates, but no longer once its work passes twice the limit.
-A set of many zones near the limit costs about 28 s each at a start or a generation, and the replay
-that folds every change and builds the zone once (`10-dynamic-updates-later.md`) is what bounds a
-whole set. The applier counts the transactions at each update, from the reading that `bound` already
+A start or a generation replays each zone whose journal folds at about the cost of building it
+once, plus its changed records: about 0.6 s for a zone of 100,000 records with 1 to 100 transactions
+of one record each (`benchmarks.md`). A zone whose journal the fold refuses costs up to about 28 s
+more. The applier counts the transactions at each update, from the reading that `bound` already
 makes, with the size of the zone carried from the update before, so no update counts the records of
 the zone one by one. A start counts them for every zone that it serves and does not stop, from the
 size of the zone served. A listed zone with no anchor takes no update and no trigger, so its

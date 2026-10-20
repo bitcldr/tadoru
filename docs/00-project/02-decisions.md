@@ -3622,3 +3622,45 @@ ADR-094 names.
   - A revision that a build before this check staged is counted at its recovery, and warns.
   - Each generation that changes no zone counts no bound again, because the cache of the writers
     keeps it under the files of the zone.
+
+## ADR-097: The replay trigger of ADR-081 keeps its value, for the replay that is refused and the rate of generations (supersedes the reason of the trigger in ADR-081)
+
+Decided 2026-10-20, with the replay that folds a journal of
+`09-authoritative-zones/10-dynamic-updates-later.md`.
+
+- **Context:**
+  - ADR-081 makes a zone due for a checkpoint where the work of its replay passes
+    `CHECKPOINT_REPLAY`, 4,000,000. The work is the size of the zone after each transaction past its
+    base, summed.
+  - Its reason was the cost of a replay one transaction at a time. Each transaction built the whole
+    zone again. So a start or a generation spent the work at about 7 µs a record, about 28 s per
+    zone at the limit.
+  - `Zone::replay_all` folds the journal and builds the zone once. A journal that replays costs
+    about one build of the zone, plus microseconds for each change: about 0.6 s for a zone of
+    100,000 records, with 1, 10 or 100 transactions (`benchmarks.md`).
+  - A journal that the fold refuses is judged one by one, so every error stays the same error at the
+    same transaction. That replay costs what it cost before the fold, up to the transaction that it
+    refuses, after the fold that failed. An upgrade to a build with a stricter rule can refuse the
+    journal of every zone that breaks the new rule.
+  - ADR-081 asked for the value to be measured again once the fold landed.
+- **Decision:**
+  - The trigger stays, with the same count and the same value, 4,000,000.
+  - It has two reasons now:
+    - It bounds the replay that is refused. The fold and then the replay one by one cost about 28 s
+      per zone at the limit, as ADR-081 measured. Past twice the limit, they cost about 56 s. The
+      bound is soft.
+    - It bounds how often a large zone checkpoints, and so the rate of generations, which ADR-081
+      accepted. A zone of 100,000 records that keeps its size is due every 41 transactions, and one
+      of 10,000 every 401. A small zone is due at the cap of 1,000 transactions of ADR-070. The ten
+      kept generations then reach back as far as ADR-081 says.
+  - The rest of ADR-081 stands: the work only grows, the caps of ADR-070, the soft bound, and the
+    retry of a failed checkpoint.
+- **Why not a higher value:** a higher value makes the replay that is refused cost more, in
+  proportion. It also changes the rate of generations, which is a choice of its own. Nothing
+  measured asks for it. A later change of the value states both costs.
+- **Consequences:**
+  - A start or a generation whose journals replay costs about one build of each zone, not 28 s each.
+  - A zone whose journal the fold refuses still costs up to about 28 s more, or about 56 s past
+    twice the limit.
+  - The comment of `CHECKPOINT_REPLAY` and the text of the triggers in `05-dynamic-updates.md` give
+    these two reasons.

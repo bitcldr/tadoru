@@ -20,10 +20,15 @@ the design of each stays in `05-dynamic-updates.md`.
       configuration. A rollback, a restore, an adoption and the recovery of a staged revision warn
       and activate. So they can still leave the set past the whole until the operator makes room,
       and each update that grows a zone is refused until then. A checkpoint is not counted.
-- [ ] A replay in `zone` that folds every change of a journal and builds the zone once, so a
-      start or a generation costs the records plus the changes, not the records times the
-      changes. `Zone::replay`, `Zone::update` and `Zones::with_zone` rebuild the whole zone for each
-      transaction today.
+- [x] A replay in `zone` that folds every change of a journal and builds the zone once
+      (`Zone::replay_all`), so a start, a generation, a checkpoint and a cut cost the records plus
+      the changes, not the records times the changes. `replay_one`, the cut and `first_bad` call it.
+      The rules of a zone run on the zone at the head, with the replay one by one as the fallback on
+      any error, so every error is the same at the same transaction (option (a), the maintainer's
+      choice of 2026-10-20). `05-dynamic-updates.md` says the difference for a journal that this
+      build did not write, for a start and for a cut. An update is one transaction, so
+      `Zone::update` and `Zones::with_zone` stay as they are. ADR-097 keeps the trigger of ADR-081
+      with the reasons that remain.
 - [ ] `tadoru zone checkpoint <zone>`: a checkpoint by hand, with the server stopped or through the
       socket, and its entry in `manual/cli.md`. A listed zone with no anchor, and a zone that the
       triggers leave alone, need it. Today only `ConfigManager::checkpoint` makes one.
