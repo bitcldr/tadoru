@@ -443,6 +443,16 @@ impl Delegations {
         (cut, totals)
     }
 
+    /// Give `see` the apex of each cut that the store holds, live or not, for the totals of a browse
+    /// that count each name once over several stores.
+    pub fn each_cut(&self, mut see: impl FnMut(&Name<'static>)) {
+        for shard in &self.shards {
+            for apex in lock_read(shard).zones.keys() {
+                see(apex);
+            }
+        }
+    }
+
     /// How many zones the store holds, live or not.
     pub fn len(&self) -> usize {
         self.shards

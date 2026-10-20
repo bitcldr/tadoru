@@ -2115,8 +2115,8 @@ How much the answer cache holds.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `bytes` | integer | yes |  |
-| `names` | integer | yes | Names of the configuration running now. |
-| `older` | integer | yes | Names of an older configuration, which no query reaches. They stay until eviction or their time to live removes them. |
+| `names` | integer | yes | Owner names of the configuration running now, in the shared part and in the part of each stub zone at its trust epoch, each once. |
+| `older` | integer | yes | Owner names of another part, each once: an older configuration, or an older trust epoch of a stub zone, which moves where the stub gets a new chain of trust. No query reaches them. They stay until eviction or their time to live removes them. |
 
 <a id="schema-applied"></a>
 
@@ -2180,8 +2180,9 @@ One value the cache holds at the name, for one type.
 | --- | --- | --- | --- |
 | `kind` | [`EntryKind`](#schema-entrykind) | yes |  |
 | `records` | array of string | no | The records, one master file line each, with the time to live that is left. Only for `records`. |
-| `soa` | string | no | The SOA the denial came with, as one master file line. Only for `no-records`. |
+| `soa` | string | no | The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`. |
 | `stale` | boolean | yes | Past its time to live, and kept to answer while the upstreams do not. |
+| `stub` | string | no | The apex of the stub zone whose part of the cache holds this value, which a query of this type reads. At the apex of a stub, a DS value is in the part of the route above it. Absent for the shared part, and where `store_names` is off. |
 | `ttl` | integer | yes | The time to live a client is told now. For a stale value, the time to live a stale answer goes out with. |
 | `type` | string | yes | The record type, such as `A` or `TYPE65280`. |
 | `validation` | [`ValidationState`](#schema-validationstate) | yes |  |
@@ -2225,6 +2226,7 @@ What the cache holds at one name, and which labels below it hold something.
 | `more` | string | no | The `after` of the next page, or `null` on the last page. |
 | `name` | string | yes |  |
 | `names_hidden` | boolean | yes | `true` where `store_names` is off. Then `below` lists nothing, so the answer names no name the caller did not send. |
+| `stub` | string | no | The apex of the stub zone whose part of the cache holds the name, where a stub routes it. The entries, the denial above and the cut are then those that the walk of the stub stored, which a query of the name reads. Absent for the shared part, and where `store_names` is off, because it is a name the caller did not send. |
 | `tailored` | array of [`TailoredEntry`](#schema-tailoredentry) | yes |  |
 | `totals` | [`CacheTotals`](#schema-cachetotals) | yes |  |
 
@@ -2343,12 +2345,13 @@ A new token, shown once.
 
 ### CutEntry
 
-The servers of the zone cut at the name, as the recursive mode holds them.
+The servers of the zone cut at the name, as the walk of its route holds them: the walk from the
+root, or the walk of its stub.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `failing` | boolean | yes | Whether every server of the zone is failing now. |
-| `servers` | array of [`CutServer`](#schema-cutserver) | yes |  |
+| `servers` | array of [`CutServer`](#schema-cutserver) | yes | The servers. Empty where `store_names` is off, because their names are names the caller did not send. |
 | `ttl` | integer | yes | What is left of the time to live of the servers' names. Zero where it ran out, which the cut outlives. |
 
 <a id="schema-cutserver"></a>
@@ -2366,12 +2369,13 @@ One server of a zone cut, and the addresses held for it.
 
 ### CutTotals
 
-How much the store of zone cuts holds.
+How much the stores of zone cuts hold: the store of the walk from the root and that of the walk
+of each stub zone.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `bytes` | integer | yes |  |
-| `cuts` | integer | yes |  |
+| `cuts` | integer | yes | The names of the cuts, each once, though several stores hold it. |
 
 <a id="schema-discoveryanswered"></a>
 
@@ -2460,7 +2464,7 @@ One source that is serving nothing, and why.
 
 What a value of one type is.
 
-One of `records`, `no-records`, `failed`.
+One of `records`, `no-records`, `failed`, `no-name`.
 
 <a id="schema-failure"></a>
 
@@ -3126,7 +3130,7 @@ record proves absent.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `bytes` | integer | yes |  |
-| `older` | integer | yes | Zones of an older configuration, which no lookup reaches. They stay until the bound of the store removes them. |
+| `older` | integer | yes | Zones of an older configuration, or of an older trust epoch of a stub zone, which no lookup reaches. They stay until the bound of the store removes them. |
 | `zones` | integer | yes | Zones of the configuration running now that hold ranges. A zone counts once for each route that proved its ranges: the ordinary upstreams or the walk, and each `[[forward]]` entry. With `aggressive_nsec` off, a lookup that was in flight at the change can still leave one zone here. No answer reads it. |
 
 <a id="schema-stillstored"></a>

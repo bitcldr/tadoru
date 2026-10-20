@@ -170,9 +170,10 @@ The answer, for a name the cache holds something at:
   because reading a DNAME through `Cache::get` marks the entry as used.
 - `tailored` holds the answers stored per network. `network` is absent where `store_clients` is
   off, as the privacy section below says.
-- `delegation` is the cut at this exact name, where the delegation store holds one. It is absent
-  in the forwarding mode, which has no walk. Each server shows its live addresses alone, because a
-  dead address set is glue the walk no longer uses.
+- `delegation` is the cut at this exact name, from the store of the walk of its route: the walk of
+  its stub, or the walk from the root. It is absent where neither holds one, as in the forwarding
+  mode for a name that no stub routes. Each server shows its live addresses alone, because a dead
+  address set is glue the walk no longer uses.
 - `below` lists the labels directly below this name that hold something in any of the three
   stores, in the canonical order of [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)
   section 6.1. `names` counts the names at or below that label. A name two stores hold counts once. `more` is the `after` value for the
@@ -448,9 +449,12 @@ every old entry in memory.
 
 ### What a browse shows and hides
 
-A browse shows what the cache holds for the current generation. It hides:
+A browse shows what the cache holds for the current generation. A name that a stub routes is read
+in the part of the cache of the stub, and the answer names the apex of the stub
+(`09-authoritative-zones/07-zone-types.md`). It hides:
 
-- Entries of an older generation, which no query reaches.
+- Entries of an older generation, and entries of an older trust epoch of a stub, which no query
+  reaches. The totals count their names as `older`.
 - Entries past their TTL that `01-serve-stale.md` does not keep as stale.
 - The admission counts and the questions in flight.
 - Blocked names and the names of this server's own zones. Neither is ever in the cache.

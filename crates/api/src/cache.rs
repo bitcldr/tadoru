@@ -126,6 +126,10 @@ pub enum EntryKind {
     /// Asking did not work, and the failure is held so clients that ask again do not each ask
     /// upstream.
     Failed,
+    /// The name does not exist, for a question of this type alone, in the part of the cache that
+    /// `stub` names: the part that this type goes to is not the part of the name, as for DS at
+    /// the apex of a stub zone. `soa` says where the time to live came from.
+    NoName,
 }
 
 /// What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC
@@ -158,9 +162,14 @@ pub struct CacheEntry {
     /// `records`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub records: Option<Vec<String>>,
-    /// The SOA the denial came with, as one master file line. Only for `no-records`.
+    /// The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soa: Option<String>,
+    /// The apex of the stub zone whose part of the cache holds this value, which a query of this
+    /// type reads. At the apex of a stub, a DS value is in the part of the route above it. Absent
+    /// for the shared part, and where `store_names` is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stub: Option<String>,
 }
 
 /// The denial of the whole name: it does not exist, for any type.
@@ -193,7 +202,8 @@ pub struct CutServer {
     pub addresses: Vec<String>,
 }
 
-/// The servers of the zone cut at the name, as the recursive mode holds them.
+/// The servers of the zone cut at the name, as the walk of its route holds them: the walk from the
+/// root, or the walk of its stub.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CutEntry {
     /// What is left of the time to live of the servers' names. Zero where it ran out, which the
@@ -201,6 +211,8 @@ pub struct CutEntry {
     pub ttl: u32,
     /// Whether every server of the zone is failing now.
     pub failing: bool,
+    /// The servers. Empty where `store_names` is off, because their names are names the caller
+    /// did not send.
     pub servers: Vec<CutServer>,
 }
 
@@ -214,10 +226,12 @@ pub struct BelowEntry {
 /// How much the answer cache holds.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AnswerTotals {
-    /// Names of the configuration running now.
+    /// Owner names of the configuration running now, in the shared part and in the part of each
+    /// stub zone at its trust epoch, each once.
     pub names: usize,
-    /// Names of an older configuration, which no query reaches. They stay until eviction or their
-    /// time to live removes them.
+    /// Owner names of another part, each once: an older configuration, or an older trust epoch of
+    /// a stub zone, which moves where the stub gets a new chain of trust. No query reaches them.
+    /// They stay until eviction or their time to live removes them.
     pub older: usize,
     pub bytes: usize,
 }
@@ -230,9 +244,11 @@ pub struct TailoredTotals {
     pub bytes: usize,
 }
 
-/// How much the store of zone cuts holds.
+/// How much the stores of zone cuts hold: the store of the walk from the root and that of the walk
+/// of each stub zone.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CutTotals {
+    /// The names of the cuts, each once, though several stores hold it.
     pub cuts: usize,
     pub bytes: usize,
 }
@@ -246,8 +262,8 @@ pub struct SpanTotals {
     /// With `aggressive_nsec` off, a lookup that was in flight at the change can still leave one
     /// zone here. No answer reads it.
     pub zones: usize,
-    /// Zones of an older configuration, which no lookup reaches. They stay until the bound of the
-    /// store removes them.
+    /// Zones of an older configuration, or of an older trust epoch of a stub zone, which no lookup
+    /// reaches. They stay until the bound of the store removes them.
     pub older: usize,
     pub bytes: usize,
 }
@@ -265,13 +281,21 @@ pub struct CacheTotals {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CacheView {
     pub name: String,
+    /// The apex of the stub zone whose part of the cache holds the name, where a stub routes it.
+    /// The entries, the denial above and the cut are then those that the walk of the stub stored,
+    /// which a query of the name reads. Absent for the shared part, and where `store_names` is off,
+    /// because it is a name the caller did not send.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stub: Option<String>,
     /// One per type.
     pub entries: Vec<CacheEntry>,
     pub does_not_exist: Option<NameDenied>,
     /// The closest name above that holds a denial of the whole name, which answers this name too.
     pub denied_by: Option<String>,
     pub tailored: Vec<TailoredEntry>,
-    /// The zone cut at this exact name. Absent where the server forwards, which holds no cuts.
+    /// The zone cut at this exact name, from the walk of its route: the walk of its stub zone, or
+    /// the walk from the root. Absent where neither holds one, as where the server forwards and no
+    /// stub routes the name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delegation: Option<CutEntry>,
     /// The labels directly below the name, in canonical order.
@@ -650,8 +674,12 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
                     (EntryKind::NoRecords, None, Some(soa.to_string()))
                 }
                 tadoru_core::cached::Kind::Failed => (EntryKind::Failed, None, None),
+                tadoru_core::cached::Kind::NoName { soa } => {
+                    (EntryKind::NoName, None, Some(soa.to_string()))
+                }
             };
             CacheEntry {
+                stub: entry.stub.filter(|_| names).map(|apex| apex.to_string()),
                 rtype: entry.rtype.to_string(),
                 kind,
                 ttl: entry.ttl.seconds(),
@@ -687,6 +715,7 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
         servers: cut
             .servers
             .into_iter()
+            .filter(|_| names)
             .map(|server| CutServer {
                 name: server.name.to_string(),
                 addresses: server.addresses.iter().map(ToString::to_string).collect(),
@@ -710,9 +739,13 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
     let totals = survey.totals;
     CacheView {
         name: survey.name.to_string(),
+        stub: survey.stub.filter(|_| names).map(|apex| apex.to_string()),
         entries,
         does_not_exist,
-        denied_by: survey.denied_by.map(|name| name.to_string()),
+        denied_by: survey
+            .denied_by
+            .filter(|_| names)
+            .map(|name| name.to_string()),
         tailored,
         delegation,
         below,
@@ -764,6 +797,7 @@ mod tests {
             RData::A([192, 0, 2, 1].into()),
         );
         Survey {
+            stub: Some(Name::from_text("hiddenstub.example").unwrap()),
             name: name.clone(),
             entries: vec![tadoru_core::cached::Entry {
                 rtype: RecordType::A,
@@ -771,16 +805,24 @@ mod tests {
                 ttl: Ttl::new(200).unwrap(),
                 stale: false,
                 validation: tadoru_core::Validation::Unchecked,
+                stub: Some(Name::from_text("hiddenstub.example").unwrap()),
             }],
             does_not_exist: None,
-            denied_by: None,
+            denied_by: Some(Name::from_text("hiddendenier.example").unwrap()),
             tailored: vec![TailoredAnswer {
                 rtype: RecordType::A,
                 network: Some(dns_proto::IpNet::parse("198.51.100.0/24").unwrap()),
                 ttl: Ttl::new(20).unwrap(),
                 records: vec![record],
             }],
-            delegation: None,
+            delegation: Some(tadoru_core::cached::Cut {
+                ttl: Ttl::new(60).unwrap(),
+                failing: false,
+                servers: vec![tadoru_core::cached::CutServer {
+                    name: Name::from_text("hiddenserver.example").unwrap(),
+                    addresses: vec!["192.0.2.53".parse().unwrap()],
+                }],
+            }),
             below: vec![Below {
                 label: Label::new(b"hiddenlabel").unwrap(),
                 names: 2,
@@ -888,6 +930,13 @@ mod tests {
         );
         assert_eq!(answered["tailored"][0]["network"], "198.51.100.0/24");
         assert_eq!(answered["below"][0]["label"], "hiddenlabel");
+        assert_eq!(answered["stub"], "hiddenstub.example.");
+        assert_eq!(answered["denied_by"], "hiddendenier.example.");
+        assert_eq!(answered["entries"][0]["stub"], "hiddenstub.example.");
+        assert_eq!(
+            answered["delegation"]["servers"][0]["name"],
+            "hiddenserver.example."
+        );
         assert_eq!(answered["names_hidden"], false);
     }
 
@@ -912,6 +961,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(!body.contains("hiddenlabel"), "{body}");
         assert!(!body.contains("198.51.100"), "{body}");
+        assert!(!body.contains("hiddenstub"), "{body}");
+        assert!(!body.contains("hiddenserver"), "{body}");
+        assert!(!body.contains("hiddendenier"), "{body}");
+        assert!(!body.contains("192.0.2.53"), "{body}");
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(answered["names_hidden"], true);
         assert_eq!(answered["more"], serde_json::Value::Null);
@@ -1055,5 +1108,20 @@ mod tests {
         let (status, _, body) = call(&router, flush_as(&token, r#"{"all": true}"#)).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert!(body.contains("snapshot-not-removed"), "{body}");
+    }
+
+    /// A name that a stub routes names the apex of the stub, and a name of the shared part names
+    /// none, so the field is absent.
+    #[test]
+    fn a_name_of_a_stub_names_its_apex() {
+        let at = Name::from_text("www.corp.example").unwrap();
+        let mut survey = canned(&at);
+        survey.stub = Some(Name::from_text("corp.example").unwrap());
+        let view = serde_json::to_value(view_of(survey, true, true)).unwrap();
+        assert_eq!(view["stub"], "corp.example.");
+        let mut shared = canned(&at);
+        shared.stub = None;
+        let view = serde_json::to_value(view_of(shared, true, true)).unwrap();
+        assert!(view.get("stub").is_none(), "{view}");
     }
 }

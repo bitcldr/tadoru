@@ -649,14 +649,14 @@ impl Spans {
             .sum()
     }
 
-    /// The zones of `current`, the zones of the other generations, and the bytes of both, in one
+    /// The zones of the parts of `shown`, the zones of the other parts, and the bytes of both, in one
     /// pass. The bytes are the sum of each zone's, and each shard is read once, so its zones and its
     /// bytes agree. A fill in a shard that the pass already read is not in the count.
-    pub(crate) fn totals(&self, current: Generation) -> SpanTotals {
+    pub(crate) fn totals(&self, shown: &crate::Shown) -> SpanTotals {
         let mut totals = SpanTotals::default();
         for shard in &self.shards {
             for zone in reading(shard).values().flatten() {
-                if zone.generation == current {
+                if shown.holds_spans(&zone.via, zone.generation) {
                     totals.zones += 1;
                 } else {
                     totals.older += 1;
