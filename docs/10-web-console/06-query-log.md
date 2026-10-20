@@ -1,0 +1,578 @@
+# Query Log
+
+
+## What
+
+`GET /api/queries` gains three things:
+
+- Filters by the name, the record type, the response code, the source, the policy, the group, the
+  client name and failure, beside the time and the address of today.
+- A cursor that gives each row once, in both directions: older pages, and the rows written since
+  the last read.
+- The path of an answer: each exchange that forwarding or recursion had with a server for the
+  query, and the outcome of each. The `upstream` column, which is empty today, names the server
+  that answered.
+
+The rows gain an identifier that the database never gives twice. The cursor stands on it, and the
+hourly folding of `07-hourly-stats.md` stands on it too. The query log opens beside the start of the
+server, and not in front of it. So a long upgrade of the database does not hold DNS.
+
+This file covers the console requests D4 and D5 of `docs/99-reference/admin-portal-gaps.md`, part
+of D10, and the request for the servers that recursion asked.
+
+## Why
+
+The query log filters by time and by address alone (gap D4). A person who asks "why did this name
+fail" reads every row of the hour. The console does not filter the rows in the browser, because a
+filter over one page looks complete and is not (console ADR-015). The index `queries_by_name`
+exists, and no route uses it.
+
+Paging skips rows (gap D5). The documented step moves `to` to one millisecond before the oldest row,
+so the rows of that millisecond past the limit never appear. The console works around it with a
+count of the rows it holds at that millisecond. A newer poll also misses a slow answer: the row
+carries the time the query arrived, and the server writes it after the answer. So a poll that
+already passed that time never sees it (gap D10).
+
+The path of one answer on the console ends at "resolved". The log does not record which servers the
+resolver asked, so "why is this name slow" and "which server answered SERVFAIL" have no answer
+there. The metrics count failures per upstream, but not per query.
+
+A defect of today sits under the cursor. `queries` has no `INTEGER PRIMARY KEY`, so a new row gets
+the largest rowid plus one, and 1 in an empty table. Two things reuse a rowid that was given before:
+
+- A prune by age that removes every row, on a quiet server.
+- A prune by size, which deletes `ORDER BY at`. Where the row with the largest rowid has one of the
+  oldest times, as after the wall clock stepped back, it goes while other rows stay.
+
+`stats_watermark.folded_rowid` names a rowid. After either event, `aggregate` reads
+`rowid > watermark`. It skips every new row until the rowids pass the old watermark, and the hours
+of those rows get no bucket. Nothing says so. A cursor on the rowid has the same defect.
+
+`VACUUM` is not a third trigger in this build. The
+[SQLite VACUUM](https://www.sqlite.org/lang_vacuum.html) page allows it to renumber a table with no
+`INTEGER PRIMARY KEY`. The bundled SQLite keeps the rowids of a table that has an index, and
+`queries` has three. The design does not lean on that, because the page does not promise it.
+
+## Spec
+
+No RFC. The response codes and the record types are the numbers of the
+[IANA DNS parameters](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml)
+registry. Their names are the names that `dns-proto` writes.
+
+## Design
+
+Crates: `state` for the table, the reader and the filters. `resolver` for the path. `pipeline` for
+the row. `api` for the parameters and the answer. `tadoru` for the start.
+
+This file changes types of the OpenAPI document. `info.version` moves once for the phase, at the
+last task of the phase that changes a type.
+
+### The query log opens beside the start
+
+`TelemetryStore::open` runs on the start path today, before any listener serves
+(`tadoru/src/main.rs`). A migration that copies the table there holds DNS for as long as the copy
+takes. On a small board with an SD card, that can be minutes.
+
+So the open moves into the writer thread, and the store gains a state that every handle reads.
+
+`Lifecycle` is one value behind an `Arc`, shared by `TelemetryStore`, `QueryLog` and the writer
+thread. It is `Opening`, `Ready` or `Failed`, and only the writer thread moves it, in that order.
+
+1. `TelemetryStore::start(state_root, retention) -> Telemetry` returns at once, with the state
+   `Opening`. The queue exists, so `QueryLog::record` works from the first query.
+2. The writer thread opens the database and runs the migrations. Then it sets `Ready` and drains
+   the queue as today. An open that fails sets `Failed`, logs why, and ends the thread.
+3. While the state is `Opening`, rows wait in the bounded queue. A full queue drops and counts, as
+   today. The writer records the interval of the drops once it is ready, so a range over the start
+   says that it is incomplete. After `Failed`, the queue is closed, so `record` counts each row as
+   dropped, which `try_send` already does for a closed queue.
+4. `record` is the one call that works while the state is `Opening`. `TelemetryStore::reader`,
+   `carrying`, `QueryLog::fold` and `QueryLog::redact` read the state first. They answer
+   `StoreError::Starting` for `Opening` and `StoreError::Off` for `Failed`, and they send nothing to
+   the queue. So a redaction never waits behind a migration, and never meets a closed queue as a
+   storage failure.
+5. The routes map the two errors to 503. `Starting` is `query-log-starting`, with the words "the
+   query log is opening". `Off` is the answer of today for a log that is not running. That covers
+   `GET /api/queries`, `POST /api/queries/redact`, the three statistics routes, and the count of
+   what the log still carries in `PATCH /api/server`.
+6. `ApiState::queries` and `ApiState::query_log` stay `Some` from the start, and their `None`
+   keeps its meaning for a build with no query log at all, such as a test.
+
+The server goes on answering in every state (`03-config-store-and-api/08-state-stores.md`).
+
+### The identifier of a row
+
+Migration 10 rebuilds `queries` with `id INTEGER PRIMARY KEY AUTOINCREMENT`:
+
+1. `CREATE TABLE queries_new` with `id` first and every column of today after it.
+2. `INSERT INTO queries_new SELECT rowid, ...`, so each row keeps the identifier it has. The
+   watermark of the folding then still stands for the same row.
+3. `DROP TABLE queries`, `ALTER TABLE queries_new RENAME TO queries`, and the three indexes again.
+4. The high-water mark. The sequence of `queries` in `sqlite_sequence` is set to the larger of
+   `MAX(id)` and `folded_rowid`. So no later row gets an identifier at or below the watermark, in an
+   empty table too.
+5. The repair. Where `folded_rowid` is larger than `MAX(id)`, the defect above hit this store
+   already, and the rows past the drop were never folded. The migration sets `folded_rowid` to 0,
+   and the next passes of the folding rebuild every hour that has rows.
+
+`INTEGER PRIMARY KEY` makes `id` the row identifier itself, which `VACUUM` keeps by contract.
+`AUTOINCREMENT` keeps the largest identifier ever given, so a table that every row left does not
+give an old one again. The cost is one write to `sqlite_sequence` for each batch, inside the
+transaction of the batch.
+
+The repair of step 5 rebuilds the oldest hour that still has rows. That hour lost some rows to
+pruning, so its bucket can count fewer queries than before. The repair runs only on a store that the
+defect hit, and an hour of lost buckets is worse than one hour that counts low.
+
+The copy runs once, in the transaction of the migration, in the writer thread. In WAL mode the new
+pages go to the write-ahead log and then to the file. The old pages stay on the free list until
+`incremental_vacuum` gives them back. So the copy needs free space of about twice the table and its
+indexes. Before it starts, the writer reads the free space of the file system of the state root
+(`rustix::fs::statvfs`, ADR-030). Where the space is short, it does not start the copy. It logs the
+space needed, and the log stays off for this run of the server. The next start tries again. A copy
+that fails part way rolls back with its transaction. After the copy, a checkpoint and
+`incremental_vacuum` give the old pages back.
+
+`stats_watermark.folded_rowid` keeps its name and now reads `id`. Every statement that reads `rowid`
+of `queries` reads `id`.
+
+### Names in lower case
+
+`write_batch` in `state` folds `name` to lower case for every row, before it writes it. Both writers
+of rows pass there: `row_for` for a question, and `update::row` for a dynamic update. The fold is
+ASCII alone. DNS compares names in the same way
+([RFC 4343](https://datatracker.ietf.org/doc/html/rfc4343)).
+Migration 10 writes `lower(name)` in its copy, and SQLite `lower` folds ASCII alone too. So the
+filter by name reads the index with no fold at query time.
+
+A row of an older build held the name as the client wrote it, and the log now shows it in lower
+case. The buckets of `stats_domains` that an older build folded keep their keys as they are. So a
+top list across the upgrade can show one name twice, in two cases. Those buckets age out at
+`BUCKET_DAYS`. The manual says so in the note of the upgrade.
+
+### The filters
+
+| Parameter     | Takes                                 | Matches                             |
+| ------------- | ------------------------------------- | ----------------------------------- |
+| `name`        | One name                              | `name`, with the case folded        |
+| `subtree`     | `true` or `false`, `false` by default | With `name`: the names under it too |
+| `qtype`       | Types by name or number               | `qtype`                             |
+| `rcode`       | Codes by name or number               | `rcode`                             |
+| `failure`     | `true` or `false`                     | A failed answer, below              |
+| `source`      | Words of `source`                     | `source`                            |
+| `policy`      | Words of `policy`                     | `policy`                            |
+| `group`       | One group name                        | `client_group`, a new column        |
+| `client_name` | One client name                       | `client_name`                       |
+| `client`      | One address, as today                 | `client`                            |
+
+The rules:
+
+- Different filters combine with AND. A filter that takes several values takes them separated by
+  commas, and they combine with OR: `rcode=SERVFAIL,REFUSED`. One filter takes 16 values at most.
+- `qtype` reads a name with `dns_proto::RecordType::parse` or a number. `rcode` reads a name with
+  `dns_proto::Rcode::parse`, which this file adds beside `Display`, or a number. `parse` reads every
+  name that `Display` writes, `RCODE23` included, so the two cannot drift.
+- `source` takes `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` and `blocked`.
+  `policy` takes `applied`, `bypassed`, `disabled` and `group-off`. They read with the `from_label`
+  of each type, so a word that a later build adds is a word of the filter at once.
+- `failure=true` matches a failed answer: a question (`kind = 'query'`), not blocked
+  (`source <> 'blocked'`), with a code other than NOERROR and NXDOMAIN (`rcode NOT IN (0, 3)`). That
+  is the "Failed" of the console (`docs/02-monitor/03-query-log.md` in the console repository):
+  an update is "Update", a blocked row is "Blocked", and every other code is a failure, a code the
+  console does not know included. `failure=false` matches every other row. `07-hourly-stats.md`
+  counts the same predicate as `failures`.
+- A word or a value that does not read is 400, and the problem names the words that it takes.
+- `name` is read as a name with `dns_proto::Name::from_text`, so an escaped dot is a character of
+  a label. It is folded and written back in the presentation form that the column holds, with its
+  last dot.
+- `subtree` without `name` is 400, and `subtree` with the root is 400: the root covers every name,
+  so the caller leaves the filter out.
+- A filter on a column under a privacy switch matches nothing in a row written with that switch
+  off. The manual says so: a name filter with `store_names` off finds no new row.
+
+`subtree=true` matches the name and every name under it, on a boundary of labels. SQL narrows the
+rows first, with `name = ?1 OR substr(name, -length(?2)) = ?2`, where `?2` is `.` and the name. The
+comparison of `substr` is exact, so `_` and `%` are characters and no wildcard. The reader then
+reads each candidate with `Name::from_text` and keeps it where `Name::is_subdomain_of` holds. That
+check drops a name such as `a\.example.com.`, whose last dot before the suffix is escaped and so is
+not a boundary. `xexample.com.` never passes the first step, because `?2` begins with a dot.
+
+`group` reads a new column, `client_group`, by migration 11. `block_group` names the group of a
+blocked query alone, and no column names the group of a query that no rule blocked (gap D8). So
+"every query of the kids group" needs the group of every row. `row_for` fills `client_group` from
+`asker.group` for every question. A row of an older build has no `client_group`, and the filter does
+not match it.
+
+`client_name` is the filter for a device. The devices page of the console links each device to its
+queries by its name (`05-blocking-and-clients.md`). That works for a device picked by a subnet too.
+
+The probes of the console are `name`, `qtype` and `rcode` (`docs/99-reference/server-requests.md`
+in the console repository). This file takes the three names as they are. `failure`, `source`,
+`policy`, `group` and `client_name` have no probe yet.
+
+The statement is built from fixed fragments, one for each filter, and every value is a bound
+parameter. No text of a request goes into the SQL.
+
+### Each answer reads a bounded number of rows
+
+A filter that no index serves reads rows until it finds `limit` of them. A rare match over a month
+reads the month. So one answer reads at most `MAX_EXAMINED` rows, 65 536, along the index it walks.
+It stops at `limit` matches or at that bound, whichever comes first. Where it stops at the bound, it
+answers the rows it found and a cursor at the place it reached. The next request goes on from
+there.
+
+The index that the walk uses:
+
+| Filters in the request   | Index               |
+| ------------------------ | ------------------- |
+| `name` without `subtree` | `queries_by_name`   |
+| `client`                 | `queries_by_client` |
+| Neither                  | `queries_by_time`   |
+
+`name` wins over `client`, because a name is rarer than an address on a home network. The other
+filters apply inside the walk, in SQL, and the check of `subtree` in Rust after it. The walk reads
+in steps of 4096 rows. A step finds its lower end with a read of the index alone, and then reads the
+matching rows between the two ends. A `LIMIT` alone cannot bound the rows that SQLite reads, and a
+progress handler that stops a statement cannot say where it stopped.
+
+The bound keeps a viewer from holding the read connection for a month of rows. The read runs on a
+blocking thread, as today, so the writer is not held either way.
+
+### The cursor
+
+The answer gives two cursors, and each request sends one of them, or neither.
+
+| Field / parameter | Holds                                                      |
+| ----------------- | ---------------------------------------------------------- |
+| `before`          | Where the walk to older rows goes on                       |
+| `after`           | Where the read of newer rows goes on                       |
+| `caught_up`       | `true` where the read of newer rows reached the newest row |
+
+The rules:
+
+1. A first read sends neither. It reads one snapshot, and in it `ceiling`, the largest `id`. It
+   answers the newest rows with `id <= ceiling`, newest first by `at` and then by `id`. `before`
+   carries the position that the walk reached, and `ceiling`. `after` carries `ceiling`.
+2. An older read sends `before`. It answers the rows after that position in the same order, with
+   `id <= ceiling` still. It answers a new `before`, and leaves `before` out where the walk reached
+   `from`.
+3. A newer read sends `after`. It answers the rows with `id > after`, in the order of `id`, up to
+   `limit` and the bound of rows read. It answers the new `after` and `caught_up`.
+
+So each row comes once. A row with `id <= ceiling` comes from the first read or an older read, and
+those walk one order with no step back. A row with `id > ceiling` comes from a newer read, and those
+walk `id` with no step back. No later row gets an `id` at or below `ceiling`. The single writer
+commits its batches in order, and `AUTOINCREMENT` gives no `id` twice. A slow answer that the
+server writes late has a large `id`, so a newer read finds it whatever its `at`. That is the part of
+D10 that this closes: the console sees every row, at the cost of one poll of delay.
+
+The rows of a newer read are answered newest first by `at` too, like every answer. The order of the
+walk is in the cursor, not in the list.
+
+A cursor is text that the server writes and reads back: `v1.` and then decimal numbers with dots
+between them. It is opaque to a caller. Text that does not read is 400 `bad-cursor`. Both `before`
+and `after` in one request is 400. A cursor carries no filter, so a caller that changes a filter and
+sends an old cursor gets the new filter from that position. A row that pruning removed between two
+reads is not in the second one. A redaction between two reads shows in the rows that the second one
+reads.
+
+Moving `to` back still works, as today. The manual names the cursor as the way to page, and the old
+note about the millisecond goes. This is the paging of every list of the phase that runs newest
+first: `before` and `limit`.
+
+`limit` above 1000 is still read as 1000. The answer gains `limit`, the number that the server used,
+so the change is no longer silent.
+
+### The path of an answer
+
+#### What the resolver records
+
+`resolver` gains `Path`, the list of the exchanges that one resolution had, and `Step`:
+
+```rust
+/// The exchanges that one resolution had, in the order it started them.
+pub struct Path {
+    steps: Vec<Step>,
+    /// Steps past `MAX_STEPS`, counted and not kept.
+    left_out: u32,
+}
+
+pub struct Step {
+    pub server: std::net::SocketAddr,
+    pub protocol: UpstreamProtocol,
+    /// The zone that the walk asked. `None` in the forwarding mode.
+    pub zone: Option<Name<'static>>,
+    pub name: Name<'static>,
+    pub qtype: RecordType,
+    pub outcome: Outcome,
+    /// The queries that this exchange charged, as `Exchange::queries` counts them.
+    pub queries: u32,
+    pub elapsed: std::time::Duration,
+    pub purpose: Purpose,
+}
+
+pub enum Outcome {
+    Answer, Referral, NoData, NxDomain, Code(Rcode), Unusable, Timeout, Failed, Lost,
+}
+
+pub enum Purpose { Answer, Lookup, Chain }
+```
+
+A step is one exchange with one address: one `Exchange` of `UpstreamClient`, or one half of a
+hedge. It is not one packet. Inside one exchange, the client can send the question again: over TCP
+after a truncated datagram, or without an OPT record after FORMERR. One `Exchange` returns for all
+of them. `queries` says how many queries the exchange charged, so a step with 2 tells a reader
+that a second send happened. Which second send it was is not recorded. A record of each packet needs
+`UpstreamClient` to report each send, and nothing reads that detail today.
+
+`Outcome` says what the reply was to the resolver. `Code` is a failure code, such as SERVFAIL or
+REFUSED. `Unusable` is a reply that the rules of the reader refused, such as a lame referral.
+`Timeout` is no reply in time, and `Failed` is a connection that failed. `Lost` is the half of a
+hedge that the other half beat: it was sent, and the walk dropped it while it waited. Its `queries`
+comes from `Sends`, the count that the walk already keeps for a dropped exchange. `Purpose::Lookup`
+is the address of a name server, and `Purpose::Chain` is a question of the DNSSEC chain
+(`07-dnssec-validation/01-chain-of-trust.md`).
+
+`MAX_STEPS` is 64, the bound on queries of one walk (`Limits::queries`). The forwarding mode has
+fewer: one attempt per upstream, or the retry count plus one.
+
+One resolution of a query can start other resolutions, and each one records into the path of the
+query. So the path travels by argument, and no entry point returns its own.
+
+Each entry point gains a form that takes `path: &mut Path`. The form of today calls it with
+`Path::off()`, a path that records nothing and allocates nothing. So the tests and the probes keep
+their calls, and only the callers that write a row pass a real path:
+
+| Entry point                   | Traced form                  |
+| ----------------------------- | ---------------------------- |
+| `Resolution::resolve`         | `Resolution::resolve_traced` |
+| `Iteration::resolve`          | `Iteration::resolve_traced`  |
+| `Iteration::resolve_unjudged` | `resolve_unjudged_traced`    |
+| `stub::StubWalk::resolve`     | `StubWalk::resolve_traced`   |
+
+A nested resolution records into a child path. `Path::nested()` makes the child, and
+`Path::absorb(child, purpose)` appends its steps to the parent. Each step of the child whose
+purpose is `Answer` takes the purpose of the call: `Lookup` or `Chain`. `MAX_STEPS` bounds the
+parent and the child together. Steps past it go to `left_out`.
+
+The steps come from the places that hold each fact today:
+
+- **Forwarding.** `resolve_traced` records one step for each attempt of its loop, where it has the
+  address, the protocol, the `Exchange` and the time of the attempt. A failure that every upstream
+  caused has its steps too. An attempt that the loop skips, for an address past its count of
+  transmissions, sends nothing and records no step.
+- **The walk.** `Walk` gains `path`. `ask` in `iterate.rs` records a step for each exchange that it
+  books, the losing half of a hedge included, where the code books its cost today. The walk looks up
+  the addresses of servers and asks its chain questions through `ask` with the same `Walk`. So they
+  record their steps with their purpose. `resolve_traced` absorbs the path of its
+  `Walk` into the path of the caller at its end, on an error too. A walk that waits for a chain
+  question that another walk asks records no step for it, because it sent nothing.
+- **Stub servers by forwarders.** `Iteration::ask_forwarders` resolves the address of a stub server
+  through `Resolution`. It calls `resolve_traced` with a child of the path of its `Walk`, and
+  absorbs it as `Lookup`.
+- **The chain of a forwarding route.** In `pipeline`, `DnsService::forward` holds the path of the
+  query and passes it to `resolve_traced`. The chase that follows asks each chain question through
+  `Forwarder::ask_chain`, which calls `ask_unjudged`. Both gain a path argument. `ask_unjudged`
+  gives a child to the branch that it takes: `resolve_unjudged_traced` of a root walk,
+  `StubWalk::resolve_traced` of a stub, or `Resolution::resolve_traced` of the upstreams. The chase
+  absorbs the child as `Chain`. The chase asks one chain question at a time, so one `&mut Path` is
+  enough. A waiter on a chain question that another query leads records no step.
+- **The recursive mode.** `DnsService::recurse` passes the path of the query to
+  `Iteration::resolve_traced`.
+
+Every caller outside the tests is in this table or in the list above: `pipeline` calls the four
+entry points from `forward`, `recurse` and `ask_unjudged`, and `resolver` calls `Resolution` from
+`ask_forwarders`. The NTA probe of `Iteration::probe` keeps `Path::off()`, because it writes no row.
+
+The path costs a few small allocations for each resolution that leaves the server. Those already
+cost a round trip on the network. A cache answer makes no path.
+
+#### What the row records
+
+Migration 12 adds `path TEXT`, JSON in the manner of `chain`:
+
+```json
+{
+  "steps": [
+    {
+      "server": "192.0.2.1:53", "protocol": "udp", "zone": "com.", "name": "example.com.",
+      "qtype": 2, "answer": "referral", "queries": 1, "elapsed_us": 11873, "for": "answer"
+    }
+  ],
+  "left_out": 0
+}
+```
+
+`answer` holds the word of `Outcome` in lower case, such as `referral`, `timeout` or `lost`. A
+failure code gives its name, such as `SERVFAIL`. The text is cut at `MAX_PATH_TEXT`, 8192 bytes, by
+dropping steps from the end and counting them in `left_out`. So the bound on the queue of rows holds
+(`03-config-store-and-api/11-query-log.md`).
+
+`row_for` fills `path` for a forwarded and a recursed row, and for a stale row where the resolution
+of this query failed. Every waiter of a coalesced resolution gets the path of that resolution,
+because it is the work that answered it. The `Answer` of `pipeline` carries the path behind an
+`Arc`, so a copy for a waiter costs a count.
+
+`upstream` is filled at last. In the forwarding mode, it is the address of the attempt whose reply
+the client got, such as `9.9.9.9:853`. In the recursive mode, it is the server of the last step with
+the purpose `answer`. The task of `03-config-store-and-api/11-query-log.md` that waits for this is
+ticked in the commit that fills it.
+
+#### Privacy
+
+The steps of a walk name the zones that the walk crossed, and the servers of a zone name the zone
+too. A forwarder names part of the name as well: a `[[forward]]` entry sends one suffix, such as
+`home.lan`, to its own servers. So its address tells which suffix the name was under. So `path` and
+`upstream` follow `store_names` in every row: with names off, a row carries neither.
+
+The privacy is enforced twice, as for every other column
+(`03-config-store-and-api/12-privacy-levels.md`):
+
+- `row_for` leaves out what a switch turns off, from the snapshot of the query.
+- `write_batch` leaves it out again, from the one `Reading` of the switches that it takes for each
+  row. A query in flight read the old settings, and this is the last point before the disk. The
+  writer clears `client_group` where `clients` is off, and `path` and `upstream` where `names` is
+  off.
+
+The redaction of `client` clears `client_group`, and the redaction of `name` clears `path` and
+`upstream`. `carrying` counts each column that a redaction clears.
+
+### `GET /api/queries`, whole
+
+- **Role:** `reader`, any role. The socket proves nobody, as today.
+- **Request:** no body. The parameters `from`, `to`, `client` and `limit` of today, the filters
+  above, and `before` or `after`. Each one is in the `IntoParams` of `Range`, with its type and its
+  closed words as a schema enum.
+- **200, `application/json`:** `Queries`. No `ETag`: the log is not a resource that a caller sends
+  back.
+- **400, `application/problem+json`:** a range, a filter, a cursor or a pair of parameters that this
+  cannot read.
+- **401, 429, `application/problem+json`:** as on every route.
+- **500, `application/problem+json`:** reading the query log failed.
+- **503, `application/problem+json`:** the log is off, or `query-log-starting` while it opens.
+
+`Query` gains:
+
+| Field          | Holds                                                                     |
+| -------------- | ------------------------------------------------------------------------- |
+| `id`           | The identifier of the row, in the order the server wrote rows             |
+| `client_group` | The group of the client. Absent with `store_clients` off, and in old rows |
+| `path`         | `{ steps, left_out }`. Absent where no resolution ran or names are off    |
+
+`Queries` gains `before`, `after`, `caught_up` and `limit`. The text of `upstream` loses the
+sentence that says it is always absent, and says that it follows `store_names`.
+
+## Tasks
+
+Tasks 4 to 16 are what an exit criterion of the phase needs: "Each request of features 02 to 07 is a
+route or a field of the OpenAPI document". Tasks 1 to 3 are under all of them. Each task that adds
+a parameter or a field writes `manual/api.md` again, in the same commit:
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. It changes `manual/query-log.md` for
+what it adds too.
+
+- [ ] The open in the writer thread: `TelemetryStore::start`, `Lifecycle`, `StoreError::Starting`
+      and `StoreError::Off` from the reader, `carrying`, `fold` and `redact`, and the drops of the
+      start recorded once the log is ready.
+- [ ] The routes map `Starting` to 503 `query-log-starting` and `Off` to the 503 of a log that is
+      not running: the query log, the redaction, the three statistics routes and the count of `PATCH
+      /api/server`. Tests of each route while the log opens and after an open that failed.
+- [ ] Migration 10: `queries` rebuilt with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with the
+      identifiers kept and `lower(name)`. The sequence is set to the larger of `MAX(id)` and the
+      watermark, and a watermark past every row is repaired. The check of free space. The folding
+      reads `id`.
+- [ ] `write_batch` folds `name` for every row, and the note of the upgrade in
+      `manual/query-log.md`.
+- [ ] The cursor in `state`: `Reader::page` with `before`, `after` and `ceiling`, and its property
+      test.
+- [ ] The cursor in `api`: the parameters, `Query::id`, and the four fields of `Queries`.
+- [ ] Migration 11: `client_group`, filled by `row_for`, cleared by `write_batch` and by the
+      redaction, and counted by `carrying`. `Query::client_group`.
+- [ ] The filters in `state`: the fragments, the bounded walk over the three indexes, and the check
+      of `subtree`.
+- [ ] The filters in `api`: their parsing, `Rcode::parse` in `dns-proto` with a test over every code
+      that `Display` writes, and `failure`.
+- [ ] `resolver::Path`, `Step`, `Path::off`, `nested` and `absorb`, and `Resolution::resolve_traced`
+      with the steps of the forwarding mode. `resolve` calls it with `Path::off()`.
+- [ ] `DnsService::forward` passes the path of the query, and the chase passes a child through
+      `ask_chain` and `ask_unjudged`, absorbed as `Chain`.
+- [ ] `upstream` of a forwarded row, under `store_names` in `row_for` and in `write_batch`, and the
+      redaction of `name` clears it.
+- [ ] The steps of the walk: each exchange of `ask`, the losing half of a hedge, the lookups of
+      server addresses and the chain questions, bounded by `MAX_STEPS`. `Iteration::resolve_traced`,
+      `resolve_unjudged_traced` and `StubWalk::resolve_traced`, and `recurse` passes the path.
+- [ ] `ask_forwarders` resolves a stub server through `resolve_traced` with a child, absorbed as
+      `Lookup`.
+- [ ] `upstream` of a recursed row, from the last step with the purpose `answer`.
+- [ ] Migration 12: `path`, written by `row_for`, cleared by `write_batch` and by the redaction,
+      counted by `carrying`, and cut at `MAX_PATH_TEXT`. `Query::path`.
+      `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new columns.
+- [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
+      moves to a console release that has them (needs the release workflow).
+
+## Testing
+
+- **Each row once.** The property test of the cursor writes rows in a random order of `at`, with
+  late rows between reads. Pages of random size in both directions give each row once. The bound of
+  rows read is set low, so that walks stop at the bound as well as at `limit`.
+- **A late row is found.** A row written after a newer read, with an `at` older than the last row
+  that the read gave, comes in the next newer read. The old paging by `to` misses it, which is the
+  control.
+- **The high-water mark holds.** Two cases at the upgrade. An empty table with a watermark of 1000:
+  the next rows get identifiers past 1000, and they fold. Rows 1 to 5 with a watermark of 1000: the
+  repair sets the watermark to 0, and those rows fold. Today's code fails both, which is the
+  control. Break: drop the step that sets the sequence, and the first case fails.
+- **The prune by size does not reuse an identifier.** Rows whose largest `id` has the oldest `at`:
+  the prune removes it, and the next row gets a larger `id`.
+- **The identifier survives `VACUUM`.** Fill the table, prune half, run `VACUUM`, and a cursor from
+  before goes on with no row twice and no row lost. This holds the contract of the SQLite page. The
+  bundled SQLite keeps the rowids of an indexed table anyway, so this test cannot tell the old table
+  from the new one.
+- **The start does not wait.** With the open held in a test, the server answers a query.
+  `GET /api/queries`, `POST /api/queries/redact` and `GET /api/stats/hourly` answer 503
+  `query-log-starting` at once, and the redaction sends nothing to the queue. After an open that
+  fails, the same routes answer the 503 of a log that is not running, not 500.
+- **Short space stops the copy.** With the free space reported short, the copy does not start, the
+  log stays off, and the database is as it was.
+- **Each filter matches what it names and nothing else.** One row for each value of each column,
+  and each filter alone, then two filters at once. A list of values matches any of them.
+- **`failure` is the Failed of the console.** A SERVFAIL, a REFUSED, a code 23, a blocked SERVFAIL,
+  an update with REFUSED, a NOERROR and an NXDOMAIN: `failure=true` matches the first three alone.
+- **The name filter folds the case.** `name=www.example.com` finds a query for `WWW.Example.COM`,
+  and a dynamic update for `Home.Arpa` is found by `name=home.arpa`.
+- **`subtree` keeps to labels.** `name=example.com&subtree=true` finds `www.example.com.` and
+  `example.com.`, and not `xexample.com.` or `a\.example.com.`. `_dmarc.example.com.` is found,
+  and `_` is not a wildcard: `_x.example.com` does not find `ax.example.com.`.
+- **The bound holds.** With `MAX_EXAMINED` at 100 and no row that matches, the answer has no row and
+  a `before` past 100 rows. A walk of `before` cursors reaches `from` and ends.
+- **A bad value names the good ones.** `source=cached` is 400, and the problem lists the words.
+- **The path of a forward.** Two upstreams, the first silent, the second answering: the row holds a
+  `timeout` step and an `answer` step, and `upstream` is the second address.
+- **A fallback is counted.** A test upstream that truncates its datagram gives one step with
+  `queries` 2.
+- **The path of a walk.** A walk over test servers for the root, `test.` and `example.test.` holds
+  two referrals and one answer, each with its zone, and `upstream` is the last server. A hedge
+  gives a `lost` step for the half that lost.
+- **Nested resolutions join the path.** A forwarding route that checks DNSSEC: the chain questions
+  of its chase are in the row as `chain` steps. A stub whose servers are found through forwarders:
+  the address lookups are in the row as `lookup` steps.
+- **The path follows `store_names`.** With names off, a recursed row and a forwarded row carry no
+  `path` and no `upstream`. The redaction of `name` clears both.
+- **The writer clears what the switch turned off.** A row made with names on, written after names
+  went off, has no `path` and no `upstream`. A row made with clients on, written after clients went
+  off, has no `client_group`.
+- **The bound on the path.** A walk of 64 steps writes a path of at most 8192 bytes, with
+  `left_out` above 0. A path text that does not read answers `None`, as `chain` does.
+- **A viewer reads every filter and the path**, and a caller with no credential reads nothing.
+
+## References
+
+- `03-config-store-and-api/08-state-stores.md` - the database and what a failed open does.
+- `03-config-store-and-api/11-query-log.md` - the row, the queue and the indexes.
+- `03-config-store-and-api/12-privacy-levels.md` - the switches and the redaction.
+- `03-config-store-and-api/13-stats.md` - the watermark that the identifier fixes.
+- `05-recursive-resolver/01-iterative-resolution.md` - the walk, its hedge and its bounds.
+- `02-forwarder-and-cache/01-upstream-client.md` - the attempts of the forwarding mode.
+- ADR-030 - `rustix` for the calls that `std` does not expose.
+- [SQLite VACUUM](https://www.sqlite.org/lang_vacuum.html) and
+  [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html).
+- [RFC 4343](https://datatracker.ietf.org/doc/html/rfc4343) - DNS case insensitivity.
