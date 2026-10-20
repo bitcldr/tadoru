@@ -887,7 +887,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. Carries `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -902,13 +902,31 @@ curl -s --unix-socket $S -H "$A" \
 ```json
 {
   "enabled": true,
-  "id": "example-net",
-  "kind": "primary",
-  "name": "example.net.",
-  "records": 12,
-  "records_off": 0,
-  "serial": 2026101801,
-  "state": "static"
+  "id": "corp-example",
+  "kind": "stub",
+  "name": "corp.example.",
+  "state": "static",
+  "stub": {
+    "primaries": [
+      "10.0.0.53:53"
+    ],
+    "refreshed": 1789137404,
+    "servers": [
+      {
+        "addresses": [
+          "10.0.0.53"
+        ],
+        "name": "dc1.corp.example."
+      }
+    ],
+    "source": "learned",
+    "state": "fresh",
+    "timers": {
+      "expire": 604800,
+      "refresh": 3600,
+      "retry": 600
+    }
+  }
 }
 ```
 
@@ -3102,6 +3120,61 @@ A value the log still holds after the setting that writes it was turned off.
 | `column` | string | yes | `name` or `client`. |
 | `rows` | integer | no | How many rows still carry it. Absent for a count that failed. Absent is not zero. A column nobody can count is still a column with something in it. |
 
+<a id="schema-stubkind"></a>
+
+### StubKind
+
+Where the servers of a stub zone come from.
+
+One of `static`, `learned`.
+
+<a id="schema-stubrow"></a>
+
+### StubRow
+
+The servers of a stub zone, and where its last refresh stands.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `learned_from` | array of string | no | The primaries that the servers below were learned from. They differ from `primaries` for a moment after a revision changes them, until the refresh task forgets the old servers. Empty where `refreshed` is absent. |
+| `primaries` | array of string | no | The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static stub. |
+| `refreshed` | integer | no | When the last refresh that worked was, in seconds since 1970. Absent before the first, and for a static stub. |
+| `servers` | array of [`StubServerRow`](#schema-stubserverrow) | yes | The servers that the walk starts at: the NS set and the addresses. Empty for a learned stub before its first refresh, for a stub whose route is not in force, and for a stub that is off. |
+| `source` | [`StubKind`](#schema-stubkind) | yes | Where the servers come from. |
+| `state` | [`StubState`](#schema-stubstate) | no | Where the last refresh of the route in force stands now, read from the clock at each request, or `pending` for a stub whose route is not in force yet. Absent for a static stub whose route is in force, and for a stub that `zone.toml` turns off, which has no route and no refresh. |
+| `timers` | [`StubTimersRow`](#schema-stubtimersrow) | no | The timers of the last refresh, from the SOA of the primary, held to their bounds. Absent where `refreshed` is. |
+
+<a id="schema-stubserverrow"></a>
+
+### StubServerRow
+
+One server of a stub zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | array of string | yes | Its addresses where the stub holds them. Empty for a server outside the zone, whose addresses come from the ordinary path. |
+| `name` | string | yes | The name of the server, with its final dot. |
+
+<a id="schema-stubstate"></a>
+
+### StubState
+
+Where the last refresh of a learned stub stands at one time.
+
+One of `fresh`, `due`, `expired`, `unlearned`, `pending`.
+
+<a id="schema-stubtimersrow"></a>
+
+### StubTimersRow
+
+The timers of the last refresh of a learned stub, in seconds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `expire` | integer | yes | How long the servers stay usable without a refresh that works. |
+| `refresh` | integer | yes | How long the servers are good before the server asks a primary again. |
+| `retry` | integer | yes | How long it waits after a refresh that failed. |
+
 <a id="schema-tailoredentry"></a>
 
 ### TailoredEntry
@@ -3261,6 +3334,7 @@ One zone of an operator, as the server runs it.
 | `serial` | integer | no | The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of its own. |
 | `serving` | [`ZoneState`](#schema-zonestate) | no | What the zone answers where it is not served as usual: turned off, stopped for its journal, at its files, or unsettled. Absent where the zone answers from its records and takes the changes that its state says. |
 | `state` | [`ZoneEdits`](#schema-zoneedits) | yes | How the records of the zone change. |
+| `stub` | [`StubRow`](#schema-stubrow) | no | Where the servers of a stub zone come from, and where its last refresh stands. Present for a stub zone on `GET /api/zones/{id}` alone, so the list stays small. |
 
 <a id="schema-zonestate"></a>
 

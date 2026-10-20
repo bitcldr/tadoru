@@ -1092,6 +1092,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             certificates: listeners.certificate_report(),
             discovery: listeners.discovery_report(),
             listeners: &listeners,
+            zones: zone_handles(&service),
         },
         &roots.runtime.path,
         stopping,
@@ -2163,6 +2164,19 @@ struct Serving<'a> {
     discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
     /// The listener set, which serves the doors of the API once the API exists.
     listeners: &'a Arc<listeners::Listeners>,
+    /// What `GET /api/zones/{id}` reads beside the view of the zones ([`zone_handles`]).
+    zones: ZoneHandles,
+}
+
+/// The read-only handle of the zone routes of the API: the stub routes that the query path has in
+/// force.
+type ZoneHandles = api::Published<zone::StubsInForce>;
+
+/// The handle of the zone routes of the API over what `service` publishes with each policy that it
+/// puts in force (`09-authoritative-zones/07-zone-types.md`). Built in one place, so a test holds
+/// the wiring. Review found that nothing held it.
+fn zone_handles(service: &DnsService) -> ZoneHandles {
+    api::Published::new(service.stubs_in_force())
 }
 
 async fn run(
@@ -2187,6 +2201,7 @@ async fn run(
         certificates,
         discovery,
         listeners,
+        zones: stubs_in_force,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -2277,6 +2292,7 @@ async fn run(
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),
         discovery: Some(discovery),
+        stubs_in_force,
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
@@ -2450,6 +2466,16 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The handle of the zone routes reads what the query path puts in force, through the same
+    /// pointer: a stub route that a reload builds (ZSN1-03).
+    #[test]
+    fn the_zone_handles_read_what_the_query_path_puts_in_force() {
+        let service = DnsService::new();
+        let stubs = zone_handles(&service);
+        service.reload(5, service.settings());
+        assert_eq!(stubs.load().revision, 5);
+    }
 
     /// With no pointer, only a store listed whole and empty is a first boot. A revision, an entry
     /// named like one, and a store that cannot be listed each stop the start with their own
