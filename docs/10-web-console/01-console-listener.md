@@ -351,7 +351,7 @@ The changes:
 | `/api/blocking/sources/{id}/accept`    | POST          | Operator | Yes    | 16 KiB        |
 | `/api/blocking/state`                  | PUT           | Operator | Yes    | 16 KiB        |
 | `/api/cache/flush`                     | POST          | Operator | Yes    | 16 KiB        |
-| `/api/zones`                           | POST          | Operator | Yes    | 8 MiB         |
+| `/api/zones`                           | POST          | Operator | Yes    | 16 KiB        |
 | `/api/zones/{id}`                      | PATCH         | Operator | Yes    | 1 MiB         |
 | `/api/zones/{id}`                      | DELETE        | Operator | Yes    | 16 KiB        |
 | `/api/zones/{id}/freeze`, `.../thaw`   | POST          | Operator | Yes    | 16 KiB        |
@@ -376,8 +376,10 @@ handler. Two templates can match one path, such as `/api/accounts/history` and
 (`MatchedPath`), never by the path of the request.
 
 The body of a change of the configuration is a file of text or an object of settings. 1 MiB is
-far past any real one. A zone and a change of records can hold many records, so they keep
-`MAX_BODY`, 8 MiB.
+far past any real one. A change of records can hold many records, so it keeps `MAX_BODY`, 8 MiB.
+A new zone is an id, a name, a name server and at most 16 addresses, and the server writes its
+records from `[zones]`, so it takes 16 KiB. The plan gave it 8 MiB, and review found that three
+such requests could fill the protected budget with bodies of 300 bytes' worth.
 
 ### What the doors add to the answers
 
@@ -413,8 +415,9 @@ refuse a caller who proved who they are. That is a role above viewer, or a chang
 makes only with its forgery token. A read that a viewer may make declares no 403, because no
 caller who proved who they are gets one there. Where a handler gives the same answer for a reason
 of its own, such as a wrong current password, the document keeps that reason first and says that
-it comes from the handler, after the guard let the request in. A declared `Content-Length` past `MAX_BODY` still answers 413 before the
-guard, because the body limit of the router runs first and reads only the head.
+it comes from the handler, after the guard let the request in. A declared `Content-Length` past
+`MAX_BODY` still answers 413 before the guard, because the body limit of the router runs first and
+reads only the head.
 
 Every 405 of every door carries `Allow` with the methods that the path takes. The fallback of the
 API, `wrong_method`, writes it from `ROUTES` where axum does not.
@@ -515,22 +518,46 @@ and an unknown path keep their 405 and 404.
    The layer is `guard::role`, and `guard::row` finds the row, with `GET` standing for `HEAD`. A
    matched route with no row answers 500, and so does a router built without its door. Both are
    defects of this build, and failing closed keeps the route from serving with no check.
-2. **The body is bounded twice.** A declared `Content-Length` past the limit of the row answers
-   413 at once, before the request takes anything from a budget. The layer wraps every other body
-   in `http_body_util::Limited` at the limit of the row. So a body with no length that runs past it
-   answers 413 too. Then the request takes bytes from a budget of bodies in flight: its declared
-   length, or the limit of the row for a body with no length. The open routes and the console paths
-   share a budget of 4 MiB. The protected routes share one of 28 MiB, after the role check. A
-   request that cannot take its bytes within 5 seconds answers 503 `busy`. The body must then
-   arrive within 10 seconds, or the request answers 408 and gives its bytes back. Otherwise the
-   bytes come back at the moment the handler is done with the body.
+2. **The body is bounded twice.** A route that reads no body leaves the body of a request
+   unread. A declared `Content-Length` past the limit of the row answers 413 at once. The layer,
+   `guard::body`, reads every other body itself, one part at a time, into one buffer. Each part
+   takes its bytes from a budget of bodies in flight before the layer keeps it. The open routes
+   and the console paths share a budget of 4 MiB. The protected routes share one of 28 MiB,
+   after the role check. A part that cannot take its bytes within 5 seconds answers 503 `busy`.
+   A body past the limit of the row answers 413. A body that is not whole 10 seconds after the
+   head, the waits for room included, answers 408 and gives its bytes back. Otherwise the handler
+   gets the body whole, and the bytes come back when the handler has its answer.
 
-So no caller, with a credential or without, makes the server hold more than 32 MiB of request
-bodies. A stranger who sends heads with no body can fill the 4 MiB of the open routes. Each head
-holds its bytes for 10 seconds at most, and nothing more. A caller who proved its role still finds
-the 28 MiB. A viewer cannot send 8 MiB to a write route, because the 403 comes first. This closes
-the task of `09-http-api.md` that says no route reads its body before the credential, on every
-door.
+The plan took the declared length from the budget before the body. Review found that a head that
+sends nothing then held 16 KiB for 10 seconds, so 256 empty heads refused every login. Bytes that
+arrive are what the server holds, so they are what the budget counts. The plan also kept the
+parts as they came. A part is a handle of 32 bytes however short, so 16,384 parts of one byte held
+512 KiB for 16 KiB of budget. Review found that too, and the layer copies the parts instead.
+
+The budget pays for the room of the buffer, not for its length, so a buffer that doubles as it
+grows holds no more than it paid for, and never more than the limit of its row. So the buffers of
+the bodies being read never hold more than 32 MiB together. A stranger who fills the open budget
+has to send its 4 MiB. A caller who proved its role still finds the 28 MiB. A viewer cannot send
+8 MiB to a write route, because the 403 comes first. This closes the task of `09-http-api.md` that
+says no route reads its body before the credential, on every door.
+
+What the budgets do not count, each with its bound:
+
+- **A part that waits for room.** The layer reads a part before it knows the size of it, so a
+  part waits outside the budget while the request waits for room, 5 seconds at most. One request
+  holds one such part, and hyper bounds a part by its read buffer. The caps of a TCP door bound
+  the requests: 256 connections, each with 32 streams of HTTP/2.
+- **A copy in the handler.** A handler that turns its body into text holds a second copy, as long
+  as the body.
+- **A change that outlives its answer.** A change that runs past `WRITE_TIMEOUT` keeps its text
+  in the write path after the answer gives the bytes back. `WRITING_AT_ONCE` bounds those
+  changes to 8, of at most 1 MiB each.
+- **The time of the handler.** A body holds its bytes until the handler has its answer. A login
+  waits up to 5 seconds for the hashing permit, so a stranger's login holds its body for about
+  15 seconds.
+
+The semaphore of each budget serves the parts in turn, so a part waits behind the parts that
+came before it, whatever their size.
 
 A TCP door adds one more layer, outside these two: the `Remote` of each request, which the next
 part describes. The failed attempts read it.
@@ -917,9 +944,12 @@ it shares no code with it. The rules that it copies are the bounded graceful shu
   while it waits on a kept connection, so 10 seconds closed kept connections (`02-doh.md`).
 - **HTTP/2:** 32 streams at once on one connection.
 - **A body:** the limit of its route, a share of a budget of bodies in flight (4 MiB for the open
-  routes, 28 MiB for the protected ones), and 10 seconds to arrive.
-- **One request:** 30 seconds, and 20 for a change: `REQUEST_TIMEOUT` and `WRITE_TIMEOUT`, as
-  today.
+  routes, 28 MiB for the protected ones), and 10 seconds from the head to arrive. 8 MiB in 10
+  seconds is about 6.7 Mbit/s.
+- **One request:** 35 seconds, and 20 for a change: `REQUEST_TIMEOUT` and `WRITE_TIMEOUT`. The
+  35 hold the 10 of the body, the 20 of a change and 5 more, so a slow body and a stuck change
+  still answer with the problem document of the change. It was 30, which review found that the
+  two could use up together.
 - **A graceful shutdown:** 10 seconds at most. A peer that never acknowledges the PING frame of
   HTTP/2 is dropped at that bound (`02-doh.md`).
 
@@ -1051,13 +1081,23 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `09-http-api.md`. The probe route `/door` of the tests gets an open row under `cfg(test)`,
       and the module comment of `auth` stops saying that axum reads the body first. Exit
       criterion 3 needs it.
-- [ ] The limits of a body and the two budgets of bodies in flight. A test holds a head that
+- [x] The limits of a body and the two budgets of bodies in flight. A test holds a head that
       declares one byte past the limit of its row to 413, with nothing taken from a budget. A test
       holds a body with no length that runs past the limit to 413. A test fills the open budget with
       heads that send no body, and holds a protected request to its answer. A test holds a body that
       does not arrive to 408, and its bytes back in the budget. A test fills a budget and holds the
       next request to 503. The OpenAPI document declares the 408, the 413 and the 503. Exit
       criterion 3 needs it.
+- [ ] One deadline for a change of a zone, across its tries. `zone_changes` tries a change up to
+      three times, and each try waits up to `WRITE_TIMEOUT`, so a change can outlast
+      `REQUEST_TIMEOUT` and end in its bare 503. A test delays a body, answers `Moved` late and
+      blocks the retry, and holds the answer to the problem document of the change. Found by the
+      review of the limits of a body.
+- [ ] Bound the work that keeps a body after its answer. A refused keyed change
+      (`refuse_keyed_as`) and a change past `WRITE_TIMEOUT` keep their text in a blocking task
+      after the answer gives the bytes back. The first takes no place in `WRITING_AT_ONCE`. A test
+      blocks the write path, cancels such requests, and holds the tasks to a bound. Found by the
+      review of the limits of a body.
 - [ ] The answer headers of every door, and the reading of `/api/health` that chooses between
       `Liveness` and the whole report. A test per header holds its value on an API answer. With a
       dead cookie, `/api/openapi.json`, `/api/setup` and `POST /api/session` answer as before, and a
@@ -1081,8 +1121,8 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `api_trust`, and holds its open connection to a close at its next request. An open health
       read gets `Liveness`. A dead cookie gets 401, and the cookie is cleared. A viewer token gets
       the whole report. The OpenAPI document declares the 400 and `anyOf` for the health answer.
-      `manual/troubleshooting.md` gains `proxy-header`, the 408, the 429 and the 503. This ticks the
-      task of `09-http-api.md` that shrinks `/health` and its `X-Forwarded-For` task. Exit
+      `manual/troubleshooting.md` gains `proxy-header`. This ticks the task of `09-http-api.md`
+      that shrinks `/health` and its `X-Forwarded-For` task. Exit
       criterion 3 needs it.
 - [ ] The listener set holds `api_listen`, still refused by `node_refusals`. `Kind::Api`, the bind
       in the preflight, the serve after the commit and the stop of a dropped address.

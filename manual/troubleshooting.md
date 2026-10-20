@@ -1287,14 +1287,16 @@ sqlite3 /path/to/state/control.sqlite \
 
 ## The API refuses
 
-| Answer | Means                                                                                                   | Do                                                                                                               |
-| ------ | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| 401    | No credentials, or none this server knows                                                               | Log in again, or use a token that exists                                                                         |
-| 403    | A role that is not allowed, or a cookie without its forgery token                                       | Use an account with the role, or send `x-csrf-token`                                                             |
-| 409    | The revision moved, that change was already refused, or the key names a change of the records of a zone | Read again and send the new `If-Match`, or a new `Idempotency-Key`                                               |
-| 422    | A setting the server cannot use                                                                         | Read the `setting` and `line` in the problem document                                                            |
-| 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)      | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                            |
-| 503    | The query log is off, a change did not settle in time, or the server is stopping (`stopping`)           | For a change, read `GET /api/revisions` for the outcome. After `stopping`, send it again once the server is back |
+| Answer | Means                                                                                                                                  | Do                                                                                                                                                    |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 401    | No credentials, or none this server knows                                                                                              | Log in again, or use a token that exists                                                                                                              |
+| 403    | A role that is not allowed, or a cookie without its forgery token                                                                      | Use an account with the role, or send `x-csrf-token`                                                                                                  |
+| 408    | The body did not arrive within 10 seconds of the head (`body-too-slow`)                                                                | Send the request again from a faster link                                                                                                             |
+| 409    | The revision moved, that change was already refused, or the key names a change of the records of a zone                                | Read again and send the new `If-Match`, or a new `Idempotency-Key`                                                                                    |
+| 413    | The body passes the limit of the route (`body-too-large`)                                                                              | Send a smaller body. The answer names the limit                                                                                                       |
+| 422    | A setting the server cannot use                                                                                                        | Read the `setting` and `line` in the problem document                                                                                                 |
+| 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)                                     | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                                                                 |
+| 503    | The query log is off, a change did not settle in time, the server is stopping (`stopping`), or too many bodies arrive at once (`busy`) | For a change, read `GET /api/revisions` for the outcome. After `stopping`, send it again once the server is back. After `busy`, try again in a moment |
 
 The blocking routes have six of their own. The `type` in the document says which:
 
@@ -1318,9 +1320,10 @@ A body this server cannot read is a problem document too: one that is not JSON, 
 JSON the route cannot use, a missing content type, and a `PUT` body that is not text. Each
 names the part that is wrong.
 
-Three answers are the framework's own, with a bare status and no problem document. A body
-past the size limit is one. A body the server could not finish reading is another, such as a
-connection that closed halfway. A request that outlives the timeout is the third.
+A body past the limit of its route is a 413 problem document, and a body the server could not
+finish reading is a 400 one, such as a connection that closed halfway. One answer is the
+framework's own, with a bare status and no problem document: a request that outlives the timeout
+of 35 seconds answers 503.
 
 ## The command line refuses
 

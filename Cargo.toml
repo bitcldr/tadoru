@@ -49,7 +49,7 @@ axum = { version = "0.8", default-features = false, features = [
   "query",
 ] }
 tower = { version = "0.5", features = ["timeout", "limit"] }
-tower-http = { version = "0.6", features = ["limit", "timeout"] }
+tower-http = { version = "0.6", features = ["timeout"] }
 utoipa = { version = "5", features = ["axum_extras"] }
 serde_json = "1"
 # `http2` and `server-auto` for DNS over HTTPS, whose one listener speaks both versions and reads
