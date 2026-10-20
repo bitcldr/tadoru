@@ -2791,7 +2791,12 @@ async fn setup(
     let Some(token) = tadoru_core::Presented::parse(presented.expose()) else {
         return Problem::bad_request("that is not a setup token").into_response();
     };
-    let attempt = match state.attempts.allow(&[&token.id]) {
+    let keys = crate::auth::Key::of(
+        crate::auth::Class::Login,
+        None,
+        &format!("setup {}", token.id),
+    );
+    let attempt = match state.attempts.allow(&keys) {
         Ok(attempt) => attempt,
         Err(problem) => return problem.into_response(),
     };
@@ -3031,7 +3036,8 @@ async fn log_in(
     };
     // A check before the wait, so a stranger past a limit costs no hash, and the reservation
     // after it, so the logins that wait hold no room of the tries in flight.
-    if let Err(problem) = state.attempts.check(&[&guessing]) {
+    let keys = crate::auth::Key::of(crate::auth::Class::Login, None, &guessing);
+    if let Err(problem) = state.attempts.check(&keys) {
         return problem.into_response();
     }
 
@@ -3045,7 +3051,7 @@ async fn log_in(
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
     };
-    let attempt = match state.attempts.allow(&[&guessing]) {
+    let attempt = match state.attempts.allow(&keys) {
         Ok(attempt) => attempt,
         Err(problem) => return problem.into_response(),
     };
@@ -4127,7 +4133,12 @@ async fn set_password(
     // Guessing the current password is guessing a password, so a change of one's own password
     // reserves an attempt: a wrong current password counts, and a change that lands clears the
     // count, as a login does. It checks before the wait and reserves after it, as a login does.
-    if own && let Err(problem) = state.attempts.check(&[&caller.id]) {
+    let keys = crate::auth::Key::of(
+        crate::auth::Class::Login,
+        None,
+        &format!("account {}", caller.id),
+    );
+    if own && let Err(problem) = state.attempts.check(&keys) {
         return problem.into_response();
     }
 
@@ -4141,7 +4152,7 @@ async fn set_password(
         return busy_hashing().into_response();
     };
     let attempt = if own {
-        match state.attempts.allow(&[&caller.id]) {
+        match state.attempts.allow(&keys) {
             Ok(attempt) => Some(attempt),
             Err(problem) => return problem.into_response(),
         }
@@ -8076,6 +8087,30 @@ mod tests {
         let bob = store.account_named("bob").unwrap().expect("bob");
         assert_eq!(bob.role, Role::Admin);
         assert!(bob.can_log_in());
+    }
+
+    /// Wrong setup tokens whose identifier reads like the key of a login count under a key of
+    /// their own, so they cannot lock alice out of the logins from her uid. Found by review.
+    #[tokio::test]
+    async fn a_setup_token_cannot_spend_the_logins_of_a_uid() {
+        let (_dir, state, _manager, _token) = crate::testing::fresh();
+        let router = crate::router(state, crate::Door::Socket);
+        for _ in 0..10 {
+            let forged = tadoru_core::Secret::new(String::from("uid:1000 alice.not-the-secret"));
+            let (status, body) = call(&router, redeem_as(&forged, "alice")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        }
+        let mut login = Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"user": "alice", "password": "a wrong passphrase"}).to_string(),
+            ))
+            .unwrap();
+        login.extensions_mut().insert(crate::Peer { uid: 1000 });
+        let (status, body) = call(&router, login).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
 
     /// A setup request for one name, with the token as it is.

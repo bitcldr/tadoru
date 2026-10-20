@@ -582,16 +582,26 @@ the `/48`:
 
 | Key                     | What it counts                                    | Limit a minute |
 | ----------------------- | ------------------------------------------------- | -------------- |
-| `login <prefix> <name>` | Failed logins of one name from one prefix         | 10             |
+| `name <prefix> <name>`  | Failed logins of one name from one prefix         | 10             |
 | `login <prefix>`        | Every failed login from one prefix                | 30             |
 | `login <v6 /48>`        | Every failed login from one IPv6 `/48`            | 120            |
-| `<token or session id>` | Failed tries of one identifier, as today          | 10             |
+| `id <token or session>` | Failed tries of one identifier, as today          | 10             |
 | `cred <prefix>`         | Every failed token or session from one prefix     | 30             |
 | `cred <v6 /48>`         | Every failed token or session from one IPv6 `/48` | 120            |
 
 The key of a name bounds the guesses at one name from one prefix to 10, where the key of the prefix
 allows 30. No key counts one name across addresses. Such a key lets any stranger lock that name
 out for everybody, which is gap S2 again.
+
+Each kind of key has a first word of its own: `name`, `login`, `id` and `cred`. A caller chooses
+the name or the identifier it sends, and `Presented::parse` takes spaces, colons and slashes in an
+identifier. With a shared first word, a setup token named `2001:db8:1:2::/64` counted against the
+logins of that prefix, and one named `uid:1000 alice` locked out the logins of alice from uid 1000.
+On the socket, the key of a login is `name socket uid:<n> <name>`, a setup token counts under
+`name socket setup <id>`, and a change of one's own password under `name socket account <id>`. The
+socket has no key of an address. `auth::Key::of` builds the keys of one attempt from its class, its
+address and its name or identifier. Until `Remote` reads the client of a TCP door, every caller
+passes no address.
 
 **Reserve, then settle.** Each key holds two numbers in its window: the failures that are done,
 and the reservations of attempts in flight. `Attempts::allow` takes the keys of one attempt and,
@@ -639,7 +649,7 @@ four hashes at once, each a tenth of a second. A stranger with many `/48`s can s
 The login of an administrator then waits up to `HASHING_WAIT`, 5 seconds, and answers 503. The
 socket is the way in that such an attacker cannot reach.
 
-On the socket, the login key stays `uid:<n> <name>`, and the socket has no key of an address. The
+On the socket, the login key stays `name socket uid:<n> <name>`, and the socket has no key of an address. The
 classes, the reservation and the refund apply there too.
 
 Behind a proxy that is not in `api_trust`, every user has the address of the proxy. One stranger
@@ -1008,7 +1018,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       nothing on the earlier keys. A test holds a dropped reservation, such as a 503 of the hashing
       permit, to no count. A test holds that ten wrong passwords, and not five, reach the limit.
       Exit criterion 3 needs it.
-- [ ] The two classes and the keys of an address and of the `/48`, with the prefix of 64 bits.
+- [x] The two classes and the keys of an address and of the `/48`, with the prefix of 64 bits.
       The keys take an address as an argument, so the tests need no TCP door. A test sends 100
       requests with a good token from one address in a minute, and all of them answer. A test
       sends 31 bad tokens at once from one address, and at least one gets 429. A test holds that a
